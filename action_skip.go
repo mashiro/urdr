@@ -28,7 +28,7 @@ func (a *Action) RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedg
 }
 
 // pinSkips puts the identity of the skip ledger into the contract.
-func (r *Reactor) pinSkips(ctx context.Context, ledger interface {
+func (r *reactor) pinSkips(ctx context.Context, ledger interface {
 	Identity(context.Context) (string, error)
 }) error {
 	id, err := ledger.Identity(ctx)
@@ -43,7 +43,7 @@ func (r *Reactor) pinSkips(ctx context.Context, ledger interface {
 	return nil
 }
 
-func (r *Reactor) requestSkip(ctx context.Context, req *v.SkipFailureRequest) error {
+func (r *reactor) requestSkip(ctx context.Context, req *v.SkipFailureRequest) error {
 	c := r.app.cell
 	if r.actionLedger == nil {
 		_, err := c.SkipFailure(ctx, req)
@@ -61,7 +61,7 @@ type skipIndex map[skippedHandler]bool
 
 // loadActionSkips reads the ledger once at registration. A restore can
 // erase the Cell's skip marks and change the owner of a processing ID.
-func (r *Reactor) loadActionSkips(ctx context.Context) error {
+func (r *reactor) loadActionSkips(ctx context.Context) error {
 	if r.actionLedger == nil {
 		return nil
 	}
@@ -101,7 +101,7 @@ func (r *Reactor) loadActionSkips(ctx context.Context) error {
 	return nil
 }
 
-func (r *Reactor) prohibited(position, processing string) bool {
+func (r *reactor) prohibited(position, processing string) bool {
 	index := r.restoredSkips.Load()
 	return index != nil && (*index)[skippedHandler{position, processing}]
 }

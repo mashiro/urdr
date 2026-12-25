@@ -101,8 +101,8 @@ func TestATimerBelongsToOneStream(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	r := urdr.NewReactor(f.app, "shared", urdr.WithMaxBackoff(20*time.Millisecond))
-	urdr.ReactTo(r, f.accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+	r := urdr.NewAction(f.app, "shared", urdr.WithMaxBackoff(20*time.Millisecond))
+	urdr.On(r, f.accounts, (*testv1.AccountEvent).GetDeposited, "shared", func(ctx context.Context, re urdr.ActionContext, d *testv1.Deposited) error {
 		return f.deposit.Schedule(ctx, re, "one", re.RecordedAt.Add(time.Hour), depositReq(re.ID, d.GetAmount()))
 	})
 	f.migrate(t)
@@ -161,8 +161,8 @@ func TestAnEventChangesATimerOnce(t *testing.T) {
 			cell.left.Store(1)
 			var calls atomic.Int32
 			first := time.Now().Add(time.Hour).Truncate(time.Microsecond)
-			r := urdr.NewReactor(f.app, "later", urdr.WithMaxBackoff(20*time.Millisecond))
-			urdr.ReactTo(r, f.accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Deposited) error {
+			r := urdr.NewAction(f.app, "later", urdr.WithMaxBackoff(20*time.Millisecond))
+			urdr.On(r, f.accounts, (*testv1.AccountEvent).GetDeposited, "later/deposited", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Deposited) error {
 				n := calls.Add(1)
 				amount := int64(5)
 				if n > 1 {
@@ -181,7 +181,7 @@ func TestAnEventChangesATimerOnce(t *testing.T) {
 			if calls.Load() < 2 {
 				t.Fatalf("%d deliveries, want the event delivered again", calls.Load())
 			}
-			got := timers(t, f.cell)["later/urdrtest.v1.DepositRequest/one"]
+			got := timers(t, f.cell)["later/deposited/urdrtest.v1.DepositRequest/one"]
 			if amount(t, got) != 5 || !got.Due.Equal(first) {
 				t.Errorf("timer = %+v, want the first change, due %v", got, first)
 			}
@@ -429,7 +429,7 @@ func TestActionStepFixesATimerAcrossLostAnswers(t *testing.T) {
 	action := urdr.NewAction(f.app, "orders")
 	urdr.On(action, f.accounts, (*testv1.AccountEvent).GetDeposited, "remind", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
 		deliveries.Add(1)
-		cmd, err := urdr.ActionStepResult(ctx, a, "amount", func(ctx context.Context) (*testv1.DepositRequest, error) {
+		cmd, err := urdr.StepResult(ctx, a, "amount", func(ctx context.Context) (*testv1.DepositRequest, error) {
 			if err := f.deposit.Schedule(ctx, a, "nested", a.RecordedAt.Add(time.Hour), depositReq("bad", 1)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				return nil, errors.New("nested schedule did not fail")
 			}

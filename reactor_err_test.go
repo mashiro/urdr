@@ -12,6 +12,7 @@ import (
 	"github.com/mashiro/urdr"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -22,11 +23,11 @@ func TestErrIsNilOnceAnotherProcessTookOver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		cell := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 1})
-		open := func(handle func(version uint64) error) (*urdr.App, *urdr.Reactor, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
+		open := func(handle func(version uint64) error) (*urdr.App, *urdr.Action, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
 			app := urdr.New(cell)
 			carts := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
-			r := urdr.NewReactor(app, "mailer")
-			urdr.React(r, carts, func(_ context.Context, e urdr.Reaction[*load.CartEvent]) error { return handle(e.Version) })
+			r := urdr.NewAction(app, "mailer")
+			reacting.OnEvery(r, carts, "mailer", func(_ context.Context, e reacting.Event[*load.CartEvent]) error { return handle(e.Version) })
 			return app, r, load.NewLoadServiceAddItemCommand(carts, loadcart.State.Add)
 		}
 		failed := make(chan struct{}, 100)
@@ -83,8 +84,8 @@ func TestErrStaysWhileTheWorkerHandlesAnotherShard(t *testing.T) {
 		slow, failing := ids[0], ids[1]
 		failed, busy, finish := make(chan struct{}, 100), make(chan struct{}), make(chan struct{})
 		var repaired atomic.Bool
-		mailer := urdr.NewReactor(app, "mailer", urdr.WithWorkers(1))
-		urdr.React(mailer, carts, func(_ context.Context, e urdr.Reaction[*load.CartEvent]) error {
+		mailer := urdr.NewAction(app, "mailer", urdr.WithWorkers(1))
+		reacting.OnEvery(mailer, carts, "mailer", func(_ context.Context, e reacting.Event[*load.CartEvent]) error {
 			switch {
 			case e.ID == slow:
 				close(busy)

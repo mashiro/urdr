@@ -29,7 +29,7 @@ import (
 
 // RecordEvery is how often a running process records again what its App
 // registered, and ForgetAfter how far behind the latest recording a
-// stream type, reactor falls before a console reading the
+// stream type, group falls before a console reading the
 // database alone takes it as gone: no process runs it any more.
 const (
 	RecordEvery = 10 * time.Minute
@@ -42,11 +42,11 @@ type Reader interface {
 	Application(ctx context.Context) (*urdrv1.Application, error)
 	// Events returns what reads the events, as the application is now.
 	Events(ctx context.Context) (Events, error)
-	// Pause makes the reactor begin no more reactions until ResumeReactor
+	// Pause makes the group begin no more reactions until ResumeReactor
 	// makes it go on, as urdr.Reactor's Pause and Resume do.
 	Pause(ctx context.Context, reactor string) error
 	ResumeReactor(ctx context.Context, reactor string) error
-	// SetHandlerVersion hands the reactor to the processes registering the
+	// SetHandlerVersion hands the group to the processes registering the
 	// version.
 	SetHandlerVersion(ctx context.Context, reactor string, version uint64) error
 	// Actor is who calls, for the requests they make.
@@ -242,14 +242,14 @@ func (s *Service) ListRunningErasures(ctx context.Context, _ *urdrv1.ListRunning
 	return urdrv1.ListRunningErasuresResponse_builder{Erasures: all.GetErasures(), RecordedOutside: all.GetRecordedOutside()}.Build(), nil
 }
 
-// reactor checks that the application has the reactor.
+// group checks that the application has the group.
 func (s *Service) reactor(ctx context.Context, name string) error {
 	app, err := s.app.Application(ctx)
 	if err != nil {
 		return err
 	}
 	if !slices.ContainsFunc(app.GetReactors(), func(r *urdrv1.Reactor) bool { return r.GetName() == name }) {
-		return connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
+		return connect.Errorf(connect.CodeNotFound, "no group is named %q", name)
 	}
 	return nil
 }
@@ -287,7 +287,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	f := store.ScheduleFilter{Command: req.GetCommand(), Limit: limit}
 	switch {
 	case req.GetReactor() != "" && req.GetProcessingId() != "":
-		return nil, connect.NewError(connect.CodeInvalidArgument, "a timer belongs to a reactor or to a processing ID, so select one of them")
+		return nil, connect.NewError(connect.CodeInvalidArgument, "a timer belongs to a group or to a processing ID, so select one of them")
 	case req.GetReactor() != "":
 		f.Owner = store.TimerOwner{Kind: store.TimerOfReactor, Name: req.GetReactor()}
 	case req.GetProcessingId() != "":
@@ -694,7 +694,7 @@ func notReadable(streamType string) error {
 	return connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
 }
 
-// Status summarizes reactors, and schedules.
+// Status summarizes groups, and schedules.
 type Status struct {
 	Reactors []Progress
 	Overdue  int
@@ -704,7 +704,7 @@ type Status struct {
 	Ledgers    []*urdrv1.LedgerStatus
 }
 
-// Progress summarizes one reactor across all shards.
+// Progress summarizes one group across all shards.
 type Progress struct {
 	Source         string
 	Name           string

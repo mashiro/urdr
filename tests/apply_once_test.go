@@ -135,7 +135,7 @@ func TestApplyOnceAcrossReplayAndDelivery(t *testing.T) {
 	eachOnceModel(t, func(t *testing.T, f *fixture, m onceModel) {
 		ctx := awaitCtx(t)
 		apply := m.handler(nil)
-		reader := urdr.NewReactor(f.app, "totals")
+		reader := urdr.NewView(f.app, "totals")
 		urdr.ObserveBatch(reader, f.accounts, apply)
 		f.migrate(t)
 		f.deposits(t, 1, 2)

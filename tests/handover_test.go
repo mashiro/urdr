@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -233,7 +234,7 @@ func TestReplaceRefusals(t *testing.T) {
 		changeEmission(t, next.app, "ended", urdr.WithReplace(less), urdr.WithEndedProcessing("accounts", "receipts", "account"))
 
 		for what, misuse := range map[string]func(){
-			"a reactor":  func() { urdr.WithReplace(urdr.NewReactor(next.app, "reactor")) },
+			"a relay":    func() { urdr.WithReplace(reacting.NewRelay(next.app, "relay")) },
 			"nothing":    func() { urdr.WithReplace(nil) },
 			"no new one": func() { urdr.WithSplit(less) },
 		} {
@@ -286,7 +287,7 @@ func TestSplitMeetsATakenName(t *testing.T) {
 func TestReplaceView(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		old, next := open(nil), open(nil)
-		amounts := func(r *deployment, opts ...urdr.ReactorOption) *urdr.View {
+		amounts := func(r *deployment, opts ...urdr.GroupOption) *urdr.View {
 			g := urdr.NewView(r.app, "amounts", opts...)
 			urdr.Observe(g, r.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 				r.note(fmt.Sprint(d.Event.GetDeposited().GetAmount()))
@@ -319,53 +320,6 @@ func (c *forgetfulCell) MoveGroups(ctx context.Context, r *v.MoveGroupsRequest) 
 	return forget(c, out, err)
 }
 
-// A reactor's worker loses its grant to another handler version while its
-// handler runs. It can neither record its step nor set its timer any more.
-func TestLateReactorChangesNothing(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		old, next := open(nil), open(nil)
-		started, release, result := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-		late := urdr.NewReactor(old.app, "reminder")
-		urdr.React(late, old.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-			close(started)
-			<-release
-			// The context of the reaction has ended by now, and its deadline is no
-			// part of what keeps it from the Cell.
-			ctx = context.WithoutCancel(ctx)
-			err := urdr.Step(ctx, r, "mail", func(context.Context) error { return nil })
-			result <- errors.Join(err, old.deposit.Schedule(ctx, r, "remind", time.Now().Add(time.Hour), depositReq("a", 7)))
-			return nil
-		})
-		old.migrate(t)
-		stop := run(t, old.app)
-		deposit(t, old.fixture, "a", 1)
-		select {
-		case <-started:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-
-		steps := 0
-		now := urdr.NewReactor(next.app, "reminder", urdr.WithHandlerVersion(2))
-		urdr.React(now, next.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-			return urdr.Step(ctx, r, "mail", func(context.Context) error { steps++; return nil })
-		})
-		next.migrate(t)
-		close(release)
-		wantCode(t, <-result, connect.CodeFailedPrecondition)
-		stop()
-		if got := timers(t, next.cell); len(got) != 0 {
-			t.Fatal("the late worker has set", got)
-		}
-		run(t, next.app)
-		urdrtest.Settle(t, next.app)
-		if steps != 1 {
-			t.Fatal("the step of the late worker counts:", steps)
-		}
-	})
-}
-
 // keepingCell loses the cleanup of steps, as a process that ends after an
 // acknowledgement does.
 type keepingCell struct {
@@ -392,7 +346,7 @@ func TestReplaceCollectsSteps(t *testing.T) {
 			r := open(func(inner urdr.Cell) urdr.Cell { c.Cell = inner; return c })
 			g := urdr.NewAction(r.app, "accounts", urdr.WithHandlerVersion(version))
 			urdr.On(g, r.accounts, (*testv1.AccountEvent).GetDeposited, "deposits", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
-				return urdr.ActionStep(ctx, a, "mail", func(context.Context) error { r.note(a.ID); return nil })
+				return urdr.Step(ctx, a, "mail", func(context.Context) error { r.note(a.ID); return nil })
 			})
 			return r, c, g
 		}

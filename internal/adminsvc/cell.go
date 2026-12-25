@@ -35,7 +35,7 @@ type CellApp interface {
 	OpenWatch(context.Context, *v.WatchEventsRequest) ([]store.Record, string, Follow, error)
 }
 
-// NewCell serves the app's exposed streams and reactor controls on a cell.
+// NewCell serves the app's exposed streams and group controls on a cell.
 func NewCell(app CellApp, cell CellReader) *Service {
 	stopped, stop := context.WithCancel(context.Background())
 	return &Service{app: app, cell: cell, stopped: stopped, stop: stop}

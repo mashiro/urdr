@@ -27,7 +27,7 @@ import (
 )
 
 // App holds an application's streams, unique namespaces,
-// reactors, and relays. Register everything before calling Migrate or Run.
+// groups, and relays. Register everything before calling Migrate or Run.
 type App struct {
 	eventAppender
 	cell         Cell
@@ -44,7 +44,7 @@ type App struct {
 	ledgers      adminsvc.LedgerProbe
 	processors   map[string]bool
 	uniques      map[string]bool
-	reactors     []*Reactor
+	reactors     []*reactor
 	erasers      map[eraserKey]*viewEraser
 	ledger       recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
@@ -144,16 +144,16 @@ type boundCommand struct {
 	streamTypes []string
 }
 
-// seedError is why a reactor could not be registered.
+// seedError is why a group could not be registered.
 type seedError struct {
-	r   *Reactor
+	r   *reactor
 	err error
 }
 
 // seed registers the selected subscribers before any worker pulls. It reports
 // the failure that ended the round first, followed by any subscribers still
 // waiting for a source. A placed subscriber already has its position.
-func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor, placed map[*Reactor]bool) (failed []seedError) {
+func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*reactor, placed map[*reactor]bool) (failed []seedError) {
 	if len(reactors) == 0 {
 		return nil
 	}
@@ -170,7 +170,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		}
 	}()
 
-	place := func(r *Reactor) error {
+	place := func(r *reactor) error {
 		if placed[r] {
 			return nil
 		}
@@ -188,11 +188,11 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		return err
 	}
 	// An Action that waits for a View can start only after it.
-	reactors = append(slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return r.waits != nil }),
-		slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return r.waits == nil })...)
+	reactors = append(slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return r.waits != nil }),
+		slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return r.waits == nil })...)
 	// Copy positions before raising any version. The other way round, the new
-	// release could move a reactor on before its position is copied.
-	waiting := map[*Reactor]bool{}
+	// release could move a group on before its position is copied.
+	waiting := map[*reactor]bool{}
 	for _, r := range copyOrder(reactors) {
 		if err := place(r); cellstate.WaitsForSource(err) {
 			waiting[r] = true
@@ -224,7 +224,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	return nil
 }
 
-func (r *Reactor) seed(ctx context.Context) error {
+func (r *reactor) seed(ctx context.Context) error {
 	req := r.startRequest()
 	req.HandlerVersion = r.version
 	var accepted func(context.Context) error
@@ -263,7 +263,7 @@ func (r *Reactor) seed(ctx context.Context) error {
 	return nil
 }
 
-func (r *Reactor) startRequest() v.StartSubscriberRequest_builder {
+func (r *reactor) startRequest() v.StartSubscriberRequest_builder {
 	req := v.StartSubscriberRequest_builder{Subscriber: r.name, Contract: r.contract}
 	switch {
 	case r.start.now:
@@ -277,17 +277,17 @@ func (r *Reactor) startRequest() v.StartSubscriberRequest_builder {
 	return req
 }
 
-// copyOrder returns the reactors that start from another one and those they
+// copyOrder returns the groups that start from another one and those they
 // start from, each after its source. checkStart rules out cycles.
-func copyOrder(reactors []*Reactor) []*Reactor {
-	byName := map[string]*Reactor{}
+func copyOrder(reactors []*reactor) []*reactor {
+	byName := map[string]*reactor{}
 	for _, r := range reactors {
 		byName[r.name] = r
 	}
-	var order []*Reactor
-	added := map[*Reactor]bool{}
-	var add func(*Reactor)
-	add = func(r *Reactor) {
+	var order []*reactor
+	added := map[*reactor]bool{}
+	var add func(*reactor)
+	add = func(r *reactor) {
 		if r == nil || added[r] {
 			return
 		}
@@ -304,13 +304,13 @@ func copyOrder(reactors []*Reactor) []*Reactor {
 }
 
 // checkStart panics if following the sources from r leads back to r.
-func (a *App) checkStart(r *Reactor) {
+func (a *App) checkStart(r *reactor) {
 	if strings.Contains(r.start.reactor, "@") {
-		panic(fmt.Sprintf("urdr: reactor %q cannot start from a tracked View, whose progress belongs to its tables", r.name))
+		panic(fmt.Sprintf("urdr: group %q cannot start from a tracked View, whose progress belongs to its tables", r.name))
 	}
 	for from := r.start.reactor; from != ""; {
 		if from == r.name {
-			panic(fmt.Sprintf("urdr: reactor %q starts from itself", r.name))
+			panic(fmt.Sprintf("urdr: group %q starts from itself", r.name))
 		}
 		source := a.reactor(from)
 		if source == nil {
@@ -320,24 +320,24 @@ func (a *App) checkStart(r *Reactor) {
 	}
 }
 
-func (a *App) reactor(name string) *Reactor {
-	if i := slices.IndexFunc(a.reactors, func(r *Reactor) bool { return r.name == name }); i >= 0 {
+func (a *App) reactor(name string) *reactor {
+	if i := slices.IndexFunc(a.reactors, func(r *reactor) bool { return r.name == name }); i >= 0 {
 		return a.reactors[i]
 	}
 	return nil
 }
 
-// seedForRun seeds the reactors until all of them are ready or ctx ends. It
+// seedForRun seeds the groups until all of them are ready or ctx ends. It
 // leaves out each one that is refused for good, or that stands by. A deployment
 // that needs every one of them calls Migrate before starting workers.
-func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
-	defer func(all []*Reactor) {
+func (a *App) seedForRun(ctx context.Context, reactors []*reactor) bool {
+	defer func(all []*reactor) {
 		for _, r := range all {
 			r.setStarting(nil) // Nobody tries any more.
 		}
 	}(slices.Clone(reactors))
 	refused := map[string]bool{}
-	placed := map[*Reactor]bool{}
+	placed := map[*reactor]bool{}
 	for ctx.Err() == nil {
 		failed := a.seed(ctx, a.telemetry.startRoot, reactors, placed)
 		if len(failed) == 0 {
@@ -346,22 +346,22 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 		left := len(reactors)
 		for _, f := range failed {
 			r, err := f.r, f.err
-			// A reactor that has not started waits for its source. Nobody in this
+			// A group that has not started waits for its source. Nobody in this
 			// process starts one that is refused.
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
 				r.setRefused(err)
 				if r.standsBy(err) {
 					slog.WarnContext(ctx, "urdr: a group stands by until an operation gives it to this release; see App.BeginEmissionChange", "reactor", r.name, "err", err)
 				} else {
-					slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+					slog.ErrorContext(ctx, "urdr: not running a group that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				}
 				refused[r.name] = true
-				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
+				reactors = slices.DeleteFunc(reactors, func(o *reactor) bool { return o == r })
 				continue
 			}
 			// A round ends at the first failure, so it says nothing about the others.
 			r.setStarting(err)
-			slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "reactor", r.name, "err", err)
+			slog.WarnContext(ctx, "urdr: seeding groups failed, retrying", "reactor", r.name, "err", err)
 		}
 		if len(reactors) == left && !engine.Sleep(ctx, time.Second) {
 			break
@@ -380,12 +380,12 @@ func refusedForGood(err error) bool {
 // standsBy tells whether r can start after all, once an operation replaces the
 // contract that the Cell has for it, or takes a processing ID from another
 // group. The generation of a tracked View never comes back that way.
-func (r *Reactor) standsBy(err error) bool {
+func (r *reactor) standsBy(err error) bool {
 	return r.contract != nil && r.bind == nil && cellstate.Incompatible(err)
 }
 
 // standBy waits until the Cell accepts r. It returns false when it never will.
-func (r *Reactor) standBy(ctx context.Context) bool {
+func (r *reactor) standBy(ctx context.Context) bool {
 	for engine.Sleep(ctx, emissionRetry) {
 		err := r.seed(ctx)
 		switch {
@@ -397,14 +397,14 @@ func (r *Reactor) standBy(ctx context.Context) bool {
 			r.setRefused(err)
 		default:
 			r.setRefused(err)
-			slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+			slog.ErrorContext(ctx, "urdr: not running a group that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 			return false
 		}
 	}
 	return false
 }
 
-// Migrate initializes the event database, seeds new reactors and adds what the
+// Migrate initializes the event database, seeds new groups and adds what the
 // App registers to the emission contract. It logs a warning about what needs an
 // operation (BeginEmissionChange), without which the rest of the App works.
 func (a *App) Migrate(ctx context.Context) (err error) {
@@ -416,23 +416,23 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	return undecided(a.extendEmission(ctx))
 }
 
-// prepare gives every reactor its position, except those that an operation
+// prepare gives every group its position, except those that an operation
 // starts.
-func (a *App) prepare(ctx context.Context, except ...*Reactor) error {
+func (a *App) prepare(ctx context.Context, except ...*reactor) error {
 	if err := a.cell.Migrate(ctx); err != nil {
 		return err
 	}
 	if err := a.checkErased(ctx); err != nil {
 		return err
 	}
-	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return slices.Contains(except, r) })
-	if failed := a.seed(ctx, a.telemetry.start, reactors, map[*Reactor]bool{}); len(failed) > 0 {
+	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *reactor) bool { return slices.Contains(except, r) })
+	if failed := a.seed(ctx, a.telemetry.start, reactors, map[*reactor]bool{}); len(failed) > 0 {
 		return failed[0].err
 	}
 	return nil
 }
 
-// Follower selects a group, reactor, relay or scheduler for Run.
+// Follower selects a View, Action, relay or scheduler for Run.
 type Follower interface {
 	follower()
 }
@@ -481,13 +481,13 @@ func (c *runConfig) runs(f Follower) bool {
 }
 
 // has tells whether Run runs r: it is selected, and not refused.
-func (c *runConfig) has(r *Reactor) bool {
+func (c *runConfig) has(r *reactor) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return c.runs(r.asFollower()) && r.refused == nil
 }
 
-// Run executes all selected groups, reactors, relays and scheduled commands, and
+// Run executes all selected Views, Actions, relays and scheduled commands, and
 // records what the application registers, until ctx ends or Close is called.
 // After Close it returns at once.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
@@ -522,7 +522,7 @@ func checkFollowerName(name string) {
 func (a *App) addReactor(name string) {
 	a.register("registering " + name)
 	if a.reactorNames[name] {
-		panic(fmt.Sprintf("urdr: reactor %q is already registered", name))
+		panic(fmt.Sprintf("urdr: group %q is already registered", name))
 	}
 	a.reactorNames[name] = true
 }

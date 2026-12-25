@@ -19,6 +19,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/permit"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
@@ -36,8 +37,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	owner := urdr.NewUnique(app, "sku")
 	urdr.ClaimUnique(owner, cart, func(e urdr.Envelope[*load.CartEvent], tx *urdr.UniqueTx) { tx.Claim(e.Event.GetItemAdded().GetSku()) })
 	add := load.NewLoadServiceAddItemCommand(cart, loadcart.State.Add)
-	r := urdr.NewReactor(app, "required")
-	urdr.Observe(r, cart, func(context.Context, urdr.Delivery[*load.CartEvent]) error { return nil })
+	reacting.NewRelay(app, "required")
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -194,10 +194,10 @@ func cellDeleteSubscribers(t *testing.T, c urdr.Cell) {
 		t.Fatalf("empty exclusion: %v", err)
 	}
 	if err := remove(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "unstarted") {
-		t.Fatalf("unstarted reactor: %v", err)
+		t.Fatalf("unstarted group: %v", err)
 	}
 	// A pause before first start records no position. Only the caller's
-	// reactor counts until a subscriber starts, even after a resume.
+	// group counts until a subscriber starts, even after a resume.
 	for _, name := range []string{"unstarted", "other", "resumed", "billing", "from-now"} {
 		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build()); err != nil {
 			t.Fatal(err)

@@ -29,7 +29,7 @@ service CartService {
   // this one itself, unmarked: a cart without events counts 0, where a query
   // on a stream answers NotFound.
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
-  // Counts units of a SKU across carts, from an index that a reactor keeps
+  // Counts units of a SKU across carts, from an index that a View keeps
   // and that may be behind. It can wait for a command.
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = true;

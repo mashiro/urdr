@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -33,7 +34,7 @@ func newMoodyReactor(bad ...string) *moodyReactor {
 	return m
 }
 
-func (m *moodyReactor) react(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+func (m *moodyReactor) react(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.bad[r.ID] {
@@ -73,7 +74,7 @@ func depositTo(t *testing.T, f *fixture, id string, amount int64) string {
 	return res.Token
 }
 
-func parkedStreams(t *testing.T, r *urdr.Reactor) []urdr.Parked {
+func parkedStreams(t *testing.T, r *urdr.Action) []urdr.Parked {
 	t.Helper()
 	parked, next, err := r.Parked(t.Context(), "", 100)
 	if err != nil || next != "" {
@@ -87,8 +88,8 @@ func TestAReactorGoesOnWithOtherStreamsWhileOneFails(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newSingleShardFixture(t)
 	m := newMoodyReactor("bad")
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxBackoff(50*time.Millisecond), urdr.WithHandlerVersion(3))
-	urdr.React(mail, f.accounts, m.react)
+	mail := urdr.NewAction(f.app, "mail", urdr.WithMaxBackoff(50*time.Millisecond))
+	reacting.OnEvery(mail, f.accounts, "mail", m.react)
 	f.migrate(t)
 	stop := run(t, f.app)
 
@@ -118,7 +119,7 @@ func TestAReactorGoesOnWithOtherStreamsWhileOneFails(t *testing.T) {
 	}
 
 	status, err := adminClient(t, f).GetStatus(ctx, &urdrv1.GetStatusRequest{})
-	if err != nil || len(status.GetReactors()) != 1 || status.GetReactors()[0].GetParked() != 1 || status.GetReactors()[0].GetHandlerVersion() != 3 {
+	if err != nil || len(status.GetReactors()) != 1 || status.GetReactors()[0].GetParked() != 1 {
 		t.Errorf("admin status = %v, %v", status, err)
 	}
 
@@ -147,8 +148,8 @@ func TestMaxParkedStopsTheShard(t *testing.T) {
 			t.Parallel()
 			f := newSingleShardFixture(t)
 			m := newMoodyReactor("a", "b")
-			mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxParked(limit), urdr.WithMaxBackoff(20*time.Millisecond), urdr.WithMaxRetries(0))
-			urdr.React(mail, f.accounts, m.react)
+			mail := urdr.NewAction(f.app, "mail", urdr.WithMaxParked(limit), urdr.WithMaxBackoff(20*time.Millisecond), urdr.WithMaxRetries(0))
+			reacting.OnEvery(mail, f.accounts, "mail", m.react)
 			f.migrate(t)
 			depositTo(t, f, "a", 1)
 			depositTo(t, f, "b", 1)
@@ -185,8 +186,8 @@ func TestMaxRetriesLeavesTheStreamToAnOperator(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newSingleShardFixture(t)
 	m := newMoodyReactor("bad")
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxRetries(2), urdr.WithMaxBackoff(5*time.Millisecond))
-	urdr.React(mail, f.accounts, m.react)
+	mail := urdr.NewAction(f.app, "mail", urdr.WithMaxRetries(2), urdr.WithMaxBackoff(5*time.Millisecond))
+	reacting.OnEvery(mail, f.accounts, "mail", m.react, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 	stuck := depositTo(t, f, "bad", 1)
@@ -224,10 +225,10 @@ func TestMaxBackoffBoundsTheWait(t *testing.T) {
 	t.Parallel()
 	f := newSingleShardFixture(t)
 	m := newMoodyReactor("bad")
-	quick := urdr.NewReactor(f.app, "quick", urdr.WithMaxBackoff(2*time.Millisecond))
-	slow := urdr.NewReactor(f.app, "slow")
-	urdr.React(quick, f.accounts, m.react)
-	urdr.React(slow, f.accounts, m.react)
+	quick := urdr.NewAction(f.app, "quick", urdr.WithMaxBackoff(2*time.Millisecond))
+	slow := urdr.NewAction(f.app, "slow")
+	reacting.OnEvery(quick, f.accounts, "quick", m.react)
+	reacting.OnEvery(slow, f.accounts, "slow", m.react)
 	f.migrate(t)
 	stop := run(t, f.app)
 	depositTo(t, f, "bad", 1)
@@ -249,7 +250,7 @@ func TestMaxBackoffBoundsTheWait(t *testing.T) {
 	}
 	f = newSingleShardFixture(t)
 	if v := panics(func() {
-		urdr.NewReactor(f.app, "both", urdr.WithMaxRetries(3), urdr.WithGiveUpAfter(time.Hour))
+		urdr.NewAction(f.app, "both", urdr.WithMaxRetries(3), urdr.WithGiveUpAfter(time.Hour))
 	}); v == nil {
 		t.Error("retries that end twice did not panic")
 	}
@@ -260,8 +261,8 @@ func TestDeletingAParkedStream(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newSingleShardFixture(t)
 	m := newMoodyReactor("bad")
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxBackoff(5*time.Millisecond))
-	urdr.React(mail, f.accounts, m.react)
+	mail := urdr.NewAction(f.app, "mail", urdr.WithMaxBackoff(5*time.Millisecond))
+	reacting.OnEvery(mail, f.accounts, "mail", m.react)
 	f.migrate(t)
 	run(t, f.app)
 	depositTo(t, f, "bad", 1)

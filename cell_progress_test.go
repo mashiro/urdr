@@ -19,17 +19,18 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Context, urdr.Delivery[*load.CartEvent]) error) (*urdr.Reactor, []string) {
+func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Context, urdr.Delivery[*load.CartEvent]) error) (*urdr.View, []string) {
 	t.Helper()
 	ctx := t.Context()
 	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-	r := urdr.NewReactor(app, "prefix", urdr.WithWorkers(1))
+	r := urdr.NewView(app, "prefix", urdr.WithWorkers(1))
 	urdr.Observe(r, stream, handle)
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -317,7 +318,7 @@ func appendCartEvent(t *testing.T, c urdr.Cell, version uint64) string {
 func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	app := urdr.New(c)
-	r := urdr.NewReactor(app, "paused", urdr.WithStart(urdr.FromNow()))
+	r := reacting.NewRelay(app, "paused", urdr.WithStart(urdr.FromNow()))
 	if err := r.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}

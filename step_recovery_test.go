@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -19,11 +20,13 @@ import (
 // haltedShard answers about one shard as a Cell with a halted lane does.
 type haltedShard struct {
 	*urdrtest.Cluster
-	shard int
+	shard int // allShards halts every one
 }
 
+const allShards = -1
+
 func (c haltedShard) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
-	if j, err := c.ShardOf(r.GetPosition()); err != nil || j == c.shard {
+	if j, err := c.ShardOf(r.GetPosition()); err != nil || j == c.shard || c.shard == allShards {
 		return nil, connect.NewError(connect.CodeDataLoss, "subscriber lane halted")
 	}
 	return c.Cluster.PassedEvent(ctx, r)
@@ -34,36 +37,58 @@ func TestStepRecoveryGoesOnBesideAHaltedLane(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		c := haltedShard{Cluster: urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 4})}
-		app, s := taskApp(c)
-		observeNothing(urdr.NewReactor(app, "mail", urdr.WithStart(urdr.FromNow())), s)
-		create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
-		positions := map[int]string{}
-		for len(positions) < 4 {
-			out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
+		// steps runs an App until nothing is left to do.
+		steps := func(cell urdr.Cell, work func(create func() string)) {
+			app, s := taskApp(cell)
+			urdr.On(urdr.NewAction(app, "notifications"), s, (*task.TaskEvent).GetCreated, "mail", func(ctx context.Context, a urdr.ActionContext, _ *task.Created) error {
+				return urdr.Step(ctx, a, "send", func(context.Context) error { return nil })
+			})
+			create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+			if err := app.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			run, cancel := context.WithCancel(ctx)
+			defer synctest.Wait()
+			defer cancel()
+			go app.Run(run)
+			work(func() string {
+				out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return tokens.End(t, out.Token)
+			})
+			// A halted shard delays the next grant of the group.
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		shards := map[int]bool{}
+		steps(haltedShard{c.Cluster, allShards}, func(create func() string) {
+			for len(shards) < 4 {
+				j, err := c.ShardOf(create())
+				if err != nil {
+					t.Fatal(err)
+				}
+				shards[j] = true
+			}
+		})
+		left := func(j int) int {
+			t.Helper()
+			found, err := cellstate.Scan(ctx, c, j, cellstate.ActionStepRoot("mail"), "", 100)
 			if err != nil {
 				t.Fatal(err)
 			}
-			position := tokens.End(t, out.Token)
-			j, err := c.ShardOf(position)
-			if err != nil {
-				t.Fatal(err)
-			}
-			positions[j] = position
+			return len(found)
 		}
-		if err := app.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		for j, position := range positions {
-			if err := cellstate.Apply(ctx, c, j, cellstate.Put(cellstate.StepPrefix("mail", position)+"pay", "done", 0)); err != nil {
-				t.Fatal(err)
+		for j := range shards {
+			if left(j) == 0 {
+				t.Fatalf("shard %d lost its steps too early", j)
 			}
 		}
-		urdrtest.Run(t, app)
-		synctest.Wait()
-		for j := range positions {
-			left, err := cellstate.Scan(ctx, c, j, cellstate.StepRoot("mail"), "", 1)
-			if err != nil || len(left) == 1 != (j == c.shard) {
-				t.Errorf("shard %d has the steps %v, %v", j, left, err)
+		steps(c, func(func() string) {})
+		for j := range shards {
+			if kept := left(j) > 0; kept != (j == c.shard) {
+				t.Errorf("shard %d has steps: %v", j, kept)
 			}
 		}
 	})
@@ -94,7 +119,7 @@ func TestActionStepCleanupAfterLostAck(t *testing.T) {
 			app, s := taskApp(cell)
 			a := urdr.NewAction(app, "notifications")
 			urdr.On(a, s, (*task.TaskEvent).GetCreated, "mail", func(ctx context.Context, a urdr.ActionContext, _ *task.Created) error {
-				return urdr.ActionStep(ctx, a, "send", func(context.Context) error { return nil })
+				return urdr.Step(ctx, a, "send", func(context.Context) error { return nil })
 			})
 			create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
 			if err := app.Migrate(ctx); err != nil {

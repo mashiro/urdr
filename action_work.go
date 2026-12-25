@@ -38,7 +38,7 @@ func (a *Action) RecordWork(ctx context.Context, ledger recovery.WorkLedger) err
 
 // saveWork copies what the Cell holds now. A decision stands without the start
 // of its attempt, which the ledger can have missed.
-func (r *Reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, record *v.EffectRecord) error {
+func (r *reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, record *v.EffectRecord) error {
 	if r == nil || r.workLedger == nil {
 		return nil
 	}

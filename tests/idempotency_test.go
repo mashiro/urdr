@@ -10,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/subscriber"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -24,7 +25,7 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	var mu sync.Mutex
 	keys := map[string][]string{}
 	tries := map[string]int{}
-	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "mailer"), f.accounts, "mailer", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		k := r.Position

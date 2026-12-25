@@ -174,7 +174,7 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 	yes := true
 	starts := map[string]v.StartSubscriberRequest_builder{
 		"from now":            {FromNow: &yes},
-		"from a reactor":      {FromSubscriber: new("source")},
+		"from a group":        {FromSubscriber: new("source")},
 		"from the beginning":  {},
 		"at a version":        {FromNow: &yes, HandlerVersion: 2},
 		"without registering": {},
@@ -270,7 +270,7 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 						}
 						d, err = pull(0)
 					}
-					want := map[string]int{"from now": 1, "at a version": 1, "from a reactor": 1}[name]
+					want := map[string]int{"from now": 1, "at a version": 1, "from a group": 1}[name]
 					if want == 0 {
 						want = 2
 					}
@@ -293,7 +293,7 @@ func TestClearedLaneKeepsStepsOfItsNewRange(t *testing.T) {
 	}{
 		"from now":           {v.StartSubscriberRequest_builder{FromNow: &yes}, nil},
 		"from the beginning": {v.StartSubscriberRequest_builder{}, []string{"a1", "a2", "b1"}},
-		"from a reactor":     {v.StartSubscriberRequest_builder{FromSubscriber: new("source")}, []string{"a2"}},
+		"from a group":       {v.StartSubscriberRequest_builder{FromSubscriber: new("source")}, []string{"a2"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := openClearedCell(t)
@@ -346,9 +346,9 @@ func TestStartRecordOutlivesTheLanes(t *testing.T) {
 	c.clearLanes("list", 0, 1)
 	c.clearLanes("mail", 0, 1)
 	_, err := c.start("mail", viewContract(1), 0)
-	c.want("a View under the name of a Reactor", err, connect.CodeFailedPrecondition)
+	c.want("a View under the name of a relay", err, connect.CodeFailedPrecondition)
 	_, err = c.start("list", nil, 0)
-	c.want("a Reactor under the name of a View", err, connect.CodeFailedPrecondition)
+	c.want("a relay under the name of a View", err, connect.CodeFailedPrecondition)
 
 	contract := cellstate.ContractKey("list")
 	stored, err := c.client().GetState(t.Context(), v.GetStateRequest_builder{Keys: []string{contract}}.Build())

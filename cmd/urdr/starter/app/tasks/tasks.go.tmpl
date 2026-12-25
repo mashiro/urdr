@@ -1,4 +1,4 @@
-// Package tasks demonstrates commands, queries and a completion reactor.
+// Package tasks demonstrates commands, queries and an Action.
 // Each task has its own event stream.
 package tasks
 

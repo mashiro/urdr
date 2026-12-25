@@ -1,344 +1,259 @@
 package urdr
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
-	"slices"
-	"unicode/utf8"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/store"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 )
 
-// Step runs fn as a step of the reaction: a side effect that is not done
-// again once it is done. The first time the reaction calls the step for
-// its event, fn runs, and when it returns no error that is recorded in the
-// database at once, in a write of its own. When the reaction runs again
-// for the event (a retry after something later in it failed, a process
-// that stopped before the reactor's position was recorded, a Retry of an
-// event the reactor gave up on, another process taking the reactor
-// over), Step does not call fn and returns nil. An error from fn is
-// returned as it is, with nothing recorded, for the reaction to return.
-//
-// A step is recorded under the reactor's name, whatever its partitions,
-// the event's position and its own name, which is the application's, not
-// empty and of at most 500 characters (InvalidArgument otherwise, before
-// fn runs). Once a call's fn has succeeded, another call with the name in
-// the same reaction returns as that one did without running fn, so a loop
-// names its steps ("ship/"+id); a call made while fn runs in another
-// waits for it (or for ctx to end), and runs fn itself when that one
-// failed, also when its fn succeeded and the step's write failed. A step
-// called with its own name inside its fn is FailedPrecondition, since it
-// would wait for itself. The reactor cleans up steps separately after Ack
-// for an event whose successful reaction called a step, and for one that
-// SkipFailed or WithGiveUpAfter gave up on. A crash between Ack and cleanup
-// can leave step records behind. A reaction that calls none (a version of
-// the application whose handler no longer calls them) leaves those
-// recorded before, until the stream is deleted or the rows are deleted
-// by hand.
-//
-// A step is still done at least once: a process that stops after fn's
-// effect and before the step is recorded does it again, as does one whose
-// write of it fails, and two processes that react to the event at once
-// (a lease lost, OPERATIONS.md §3) may both run fn, of which the first
-// one's step is recorded. Envelope.IdempotencyKey makes the effect itself
-// safe to repeat. The write is made even when ctx has ended, as the
-// process stops: the effect is done.
-//
-// fn's context is ctx inside the step's span. The reaction sends,
-// schedules and cancels its commands outside fn (Send, Schedule and
-// Cancel fail with fn's context): their ids count the commands the
-// reaction issues, and a step that is not run again would issue none. A
-// reaction may run steps at the same time, from goroutines it waits for.
-// The steps recorded for the event come with the events the reactor's
-// round reads: a step that runs is one write, and one that is replayed
-// costs no statement. A step another process records after the round read
-// is not seen, and fn runs again here; the step recorded first stays, and
-// both calls return it. Two processes react to one event only while a
-// lease changes hands.
-func Step(ctx context.Context, c Cause, name string, fn func(context.Context) error) error {
-	_, _, err := reactionOf(c).step(ctx, name, "", false, func(ctx context.Context) ([]byte, error) { return nil, fn(ctx) })
+// StepOption identifies a result within an Action handler.
+type StepOption func(*stepOptions)
+
+type stepOptions struct{ item *string }
+
+// WithStepItem identifies an item in the event. Even an empty item is
+// distinct from a step without this option.
+func WithStepItem(item string) StepOption {
+	return func(o *stepOptions) { o.item = &item }
+}
+
+// Step records a successful call for retries of this processing ID
+// and event. The call can run more than once before a result commits.
+// Use the handler context and wait for every step before returning. A step that
+// is already running fails with Aborted, and its function runs no other step.
+func Step(ctx context.Context, a ActionContext, name string, fn func(context.Context) error, opts ...StepOption) error {
+	_, err := actionStep(ctx, a, name, "", func(ctx context.Context) ([]byte, error) { return []byte{}, fn(ctx) }, opts)
 	return err
 }
 
-// StepResult is Step for a side effect with a result, a message, which
-// is recorded with the step in binary protobuf: the first time it returns
-// what fn returned, and when the reaction runs again for the event, the
-// result recorded, without calling fn. A nil result is recorded, and
-// returned, as an empty message.
-//
-// The result is recorded with its message's full name. When the step is
-// recorded with another (the type changed between two versions of the
-// application, or the name is one of a Step), or the result cannot be
-// decoded, StepResult returns an error and does not run fn: the effect is
-// done, and the reaction fails until the step can be read, or the event
-// is skipped. Step fails likewise on a step recorded with a result.
-func StepResult[T proto.Message](ctx context.Context, c Cause, name string, fn func(context.Context) (T, error)) (T, error) {
-	return stepResult(ctx, c, name, false, fn)
-}
-
-// stepResult is StepResult, for a late step when late is true (cause.step).
-func stepResult[T proto.Message](ctx context.Context, c Cause, name string, late bool, fn func(context.Context) (T, error)) (T, error) {
-	var zero, result T
-	typ := zero.ProtoReflect().Descriptor().FullName()
-	empty := func() T { return zero.ProtoReflect().Type().New().Interface().(T) }
-	data, own, err := reactionOf(c).step(ctx, name, string(typ), late, func(ctx context.Context) ([]byte, error) {
-		var err error
-		if result, err = fn(ctx); err != nil {
+// StepResult returns the first committed choice, even if a concurrent
+// worker computed a different value. Use that result to choose later sends.
+// A nil result records an empty message. A change of type fails the step.
+func StepResult[T proto.Message](ctx context.Context, a ActionContext, name string, fn func(context.Context) (T, error), opts ...StepOption) (T, error) {
+	var zero T
+	typ := zero.ProtoReflect().Type()
+	data, err := actionStep(ctx, a, name, string(typ.Descriptor().FullName()), func(ctx context.Context) ([]byte, error) {
+		result, err := fn(ctx)
+		if err != nil {
 			return nil, err
 		}
 		if !result.ProtoReflect().IsValid() {
-			result = empty()
+			return []byte{}, nil
 		}
 		return proto.Marshal(result)
-	})
+	}, opts)
 	if err != nil {
 		return zero, err
 	}
-	if own {
-		return result, nil
-	}
-	result = empty()
+	result := typ.New().Interface().(T)
 	if err := proto.Unmarshal(data, result); err != nil {
-		return zero, fmt.Errorf("step %q: decoding the %s recorded: %w", name, typ, err)
+		return zero, connect.NewError(connect.CodeDataLoss, "invalid Action step result").WithCause(err)
 	}
 	return result, nil
 }
 
-// stepKey is the context key of the mark a step's function runs with:
-// its stepScope.
-type stepKey struct{}
-
-// stepScope is a step whose function runs, in the reaction c, and the
-// step around it, when it runs in another step's function.
-type stepScope struct {
-	c     *cause
-	name  string
-	outer *stepScope
-}
-
-// within reports whether ctx is that of the function of the reaction's
-// step with the name, or of a step inside it.
-func (c *cause) within(ctx context.Context, name string) bool {
-	s, _ := ctx.Value(stepKey{}).(*stepScope)
-	for ; s != nil; s = s.outer {
-		if s.c == c && s.name == name {
-			return true
-		}
+func actionStep(ctx context.Context, a ActionContext, name, typ string, compute func(context.Context) ([]byte, error), opts []StepOption) (data []byte, err error) {
+	if a.c != nil && a.c.effects != nil {
+		return a.testStep(ctx, name, typ, compute, opts)
 	}
-	return false
-}
-
-// outsideSteps returns an error when ctx is one a step's function runs
-// with: what (Send, Schedule or Cancel) is the reaction's, not a step's.
-// It is FailedPrecondition, which a reaction's error is not a decision
-// for: the reaction fails, and is retried.
-func outsideSteps(ctx context.Context, what string) error {
-	if ctx.Value(stepKey{}) == nil {
-		return nil
+	if a.sends == nil || ctx.Value(deliveryGrantKey{}) != a.sends.grant {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "a step needs its Action's delivery context")
 	}
-	return connect.Errorf(connect.CodeFailedPrecondition, "urdr: %s was called in a step's function: a reaction sends, schedules and cancels its commands outside its steps, "+
-		"since a step that is not run again would issue none", what)
-}
-
-// step runs one step of the reaction, in a span of its own: it returns
-// the result recorded under the name when there is one, and otherwise
-// runs fn and records what it returns with typ, the full name of the
-// result's message (empty for none). own reports whether the result
-// returned is the one fn returned in this call.
-//
-// A late step is one whose function may run again at no cost once the
-// reaction has finished, a remote command's request and its response: it
-// is not written when it is done, but kept for the reaction, and recorded
-// when the reaction does not finish (keep).
-func (c *cause) step(ctx context.Context, name, typ string, late bool, fn func(context.Context) ([]byte, error)) (data []byte, own bool, err error) {
-	if name == "" {
-		return nil, false, connect.NewError(connect.CodeInvalidArgument, "a step needs a name")
+	if err := outsideSteps(ctx, "Step"); err != nil {
+		return nil, err
 	}
-	if utf8.RuneCountInString(name) > store.MaxStepName {
-		return nil, false, connect.Errorf(connect.CodeInvalidArgument, "a step's name has at most %d characters", store.MaxStepName)
+	var o stepOptions
+	for _, opt := range opts {
+		opt(&o)
 	}
-	if c.within(ctx, name) {
-		return nil, false, connect.Errorf(connect.CodeFailedPrecondition, "urdr: step %q was called in its own function, where it would wait for itself", name)
-	}
-	ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.step "+c.reactor, trace.WithAttributes(
-		attribute.String("urdr.reactor", c.reactor), attribute.String("urdr.step", name)))
+	g := a.sends.grant
+	ctx, span := g.owner.app.telemetry.tracer.Start(ctx, "urdr.step "+g.subscriber, trace.WithAttributes(
+		attribute.String("urdr.reactor", g.subscriber), attribute.String("urdr.processing_id", a.processingID), attribute.String("urdr.step", name)))
 	defer func() {
 		if err != nil {
 			fail(span, err)
 		}
 		span.End()
 	}()
-	st, ok, err := c.claim(ctx, name)
-	if err != nil {
-		return nil, false, err
+	step := v.ActionStep_builder{Position: a.position, ProcessingId: a.processingID, Name: name, ResultType: typ}.Build()
+	if o.item != nil {
+		step.SetItem([]byte(*o.item))
 	}
-	span.SetAttributes(attribute.String("urdr.outcome", stepOutcome(ok)))
-	if !ok {
-		if data, st, err = c.run(ctx, name, typ, late, fn); err != nil {
-			return nil, false, err
-		}
-		// Unless another process recorded the step first.
-		own = st.Type == typ && bytes.Equal(st.Data, data)
+	r := v.RecordEffectRequest_builder{Subscriber: g.subscriber, SourceEpoch: g.epoch, Step: step}.Build()
+	key := cellstate.ActionKey(r)
+	if err := a.sends.begin(key); err != nil {
+		return nil, err
 	}
-	if st.Type != typ {
-		return nil, false, fmt.Errorf("step %q is recorded with %s, not %s", name, resultName(st.Type), resultName(typ))
-	}
-	return st.Data, own, nil
-}
-
-// stepOutcome names what a step did, for its span: it ran its function,
-// or replayed the result recorded.
-func stepOutcome(recorded bool) string {
-	if recorded {
-		return "replayed"
-	}
-	return "ran"
-}
-
-// resultName names a step's result for an error, from its message's full
-// name.
-func resultName(typ string) string {
-	if typ == "" {
-		return "no result"
-	}
-	return "a " + typ
-}
-
-// claim returns the step recorded under the name for the reaction's
-// event, or, when there is none, claims the name for the call, which then
-// runs the step (run). A call of a name another call has claimed waits
-// until that one is done, or ctx ends, and then looks again: it finds the
-// step recorded, or, when the other one failed, claims the name itself.
-// The first call of a reaction that was given no steps
-// reads the recorded ones from the database, once for the reaction.
-func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error) {
+	defer func() { a.sends.finish(key, err) }()
+	outcome := "replayed"
 	for {
-		c.stepMu.Lock()
-		if c.steps == nil {
-			steps := map[string]store.Step{}
-			recorded, err := c.readSteps(ctx)
-			if err != nil {
-				c.stepMu.Unlock()
-				return store.Step{}, false, err
+		r.SetGrantId(g.id())
+		out, err := g.cell.RecordEffect(ctx, r)
+		if err != nil {
+			return nil, undecided(err)
+		}
+		if out.HasStepValue() {
+			span.SetAttributes(attribute.String("urdr.outcome", outcome))
+			if g.owner != nil && g.owner.workLedger != nil {
+				step.SetValue(out.GetStepValue())
+				if err := g.owner.saveWork(ctx, key, step, nil); err != nil {
+					return nil, err
+				}
 			}
-			for _, st := range recorded {
-				steps[st.Name] = st
-			}
-			c.steps, c.running, c.written = steps, map[string]chan struct{}{}, len(steps) > 0
+			g.steps.Store(key, a.position)
+			return out.GetStepValue(), nil
 		}
-		if st, ok := c.steps[name]; ok {
-			c.stepMu.Unlock()
-			return st, true, nil
+		if step.HasValue() {
+			return nil, connect.NewError(connect.CodeDataLoss, "the Cell did not confirm the Action step")
 		}
-		running, ok := c.running[name]
-		if !ok {
-			c.running[name] = make(chan struct{})
-			c.stepMu.Unlock()
-			return store.Step{}, false, nil
+		outcome = "ran"
+		span.SetAttributes(attribute.String("urdr.outcome", outcome))
+		value, err := compute(context.WithValue(ctx, stepKey{}, true))
+		if err != nil {
+			return nil, err
 		}
-		c.stepMu.Unlock()
-		select {
-		case <-running:
-		case <-ctx.Done():
-			return store.Step{}, false, ctx.Err()
+		if value == nil {
+			value = []byte{}
 		}
+		step.SetValue(value)
 	}
 }
 
-// run runs the function of a step whose name the call claimed, records
-// what it returns with typ, and returns that and the step recorded:
-// another process's when it recorded the step first. Done, whether it
-// failed or not, it lets the calls that wait for the name go on.
-func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(context.Context) ([]byte, error)) (data []byte, st store.Step, err error) {
-	recorded := false
-	defer func() {
-		c.stepMu.Lock()
-		defer c.stepMu.Unlock()
-		if recorded {
-			c.steps[name] = st
-			if late {
-				c.late = append(c.late, st)
-			}
-		}
-		close(c.running[name])
-		delete(c.running, name)
-	}()
-	if c.effects != nil {
-		c.effects.StartStep(name)
+// testStep runs a step in a test without a Cell (urdrtest.React).
+func (a ActionContext) testStep(ctx context.Context, name, typ string, compute func(context.Context) ([]byte, error), opts []StepOption) ([]byte, error) {
+	if err := outsideSteps(ctx, "Step"); err != nil {
+		return nil, err
 	}
-	outer, _ := ctx.Value(stepKey{}).(*stepScope)
-	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
-		return nil, store.Step{}, err
+	var o stepOptions
+	for _, opt := range opts {
+		opt(&o)
 	}
-	st = store.Step{Reactor: c.reactor, Name: name, Type: typ, Data: data}
-	if !late {
-		if st, err = c.record(ctx, st); err != nil {
-			return nil, store.Step{}, err
-		}
+	if !cellatomic.ValidName(name) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid step name")
 	}
-	recorded = true
-	return data, st, nil
+	return a.c.effects.Step(name, o.item, typ, func() ([]byte, error) { return compute(context.WithValue(ctx, stepKey{}, true)) })
 }
 
-// keep records the late steps of a reaction that failed and will run again. A
-// step that cannot be written is run again too, which is what a late step allows, and so are those done after
-// it, which are not written: a remote command's response is not recorded
-// without its request.
-func (c *cause) keep(ctx context.Context) {
-	c.stepMu.Lock()
-	late := c.late
-	c.late = nil
-	c.stepMu.Unlock()
-	for _, st := range late {
-		if _, err := c.record(ctx, st); err != nil {
-			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "position", c.eventRecord.Position, "step", st.Name, "err", err)
+// stepKey is of the context that a step's function runs with.
+type stepKey struct{}
+
+// outsideSteps refuses a call in a step's function: a step that is not run
+// again would issue none. The error is no decision, so the event is retried.
+func outsideSteps(ctx context.Context, what string) error {
+	if ctx.Value(stepKey{}) == nil {
+		return nil
+	}
+	return connect.Errorf(connect.CodeFailedPrecondition, "urdr: %s was called in a step's function: a handler sends, schedules and runs its steps outside of a step", what)
+}
+
+// collect keeps steps of parked events and of the unacknowledged suffix.
+// A late execution cannot recreate the result without its original grant.
+func (g *deliveryGrant) collect(ctx context.Context, r *reactor) error {
+	var problem error
+	g.steps.Range(func(key, value any) bool {
+		problem = r.collectActionStep(ctx, g.epoch, value.(string), key.(string))
+		return problem == nil
+	})
+	return problem
+}
+
+// collectSkipped removes the steps of an event that a grant passed over. An
+// earlier grant recorded them.
+func (r *reactor) collectSkipped(ctx context.Context, pos string) error {
+	c := r.app.cell
+	j, err := c.ShardOf(pos)
+	if err != nil {
+		return err
+	}
+	for _, h := range r.contract.GetHandlers() {
+		root := cellstate.ActionStepRoot(h.GetProcessingId()) + pos + "/"
+		if err := cellstate.Walk(ctx, c, j, root, func(e *v.StateEntry) error {
+			return r.collectActionStep(ctx, c.Epoch(), pos, e.GetKey())
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *reactor) collectActionStep(ctx context.Context, epoch, pos, key string) error {
+	c, name := r.app.cell, r.name
+	ack, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: name, Position: pos}.Build())
+	if err != nil || !ack.GetPassed() {
+		return err
+	}
+	// A former owner can advance past an event after handing off
+	// this processing ID. Only the current owner can confirm passage.
+	control, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{cellstate.ContractKey(name)}}.Build())
+	if err != nil {
+		return err
+	}
+	if len(control.GetEntries()) != 1 {
+		return cellstate.ContractDamaged(name)
+	}
+	stored := new(v.GroupContract)
+	if proto.Unmarshal(control.GetEntries()[0].GetValue(), stored) != nil {
+		return cellstate.ContractDamaged(name)
+	}
+	id, _ := r.contractID.Load().(string)
+	if id == "" || cellstate.ContractID(stored) != id {
+		return nil
+	}
+	j, err := c.ShardOf(pos)
+	if err != nil {
+		return err
+	}
+	err = cellstate.Apply(ctx, epochState{c, epoch}, j, cellstate.Delete(key, 1))
+	if connect.CodeOf(err) == connect.CodeAborted {
+		return nil
+	}
+	return err
+}
+
+// recoverActionSteps scans once per shard for results that a lost response to
+// an Ack or a former owner has left. It runs when these groups start, and when
+// one of them gets its processing IDs back. Others collect their own results.
+func (a *App) recoverActionSteps(ctx context.Context, reactors ...*reactor) {
+	owners := map[string]*reactor{}
+	for _, r := range reactors {
+		if r.contract == nil || r.contract.GetView() {
+			continue
+		}
+		for _, h := range r.contract.GetHandlers() {
+			owners[cellstate.ActionStepRoot(h.GetProcessingId())] = r
+		}
+	}
+	if len(owners) == 0 {
+		return
+	}
+	c := a.cell
+	for j := range c.Shards() {
+		err := cellstate.Walk(ctx, c, j, cellstate.ActionStepPrefix, func(e *v.StateEntry) error {
+			key := e.GetKey()
+			pos := cellstate.StepPosition(key)
+			if pos == "" {
+				return connect.NewError(connect.CodeDataLoss, "invalid Action step key")
+			}
+			root, _, ok := strings.Cut(key, "/"+pos+"/")
+			if r := owners[root+"/"]; ok && r != nil {
+				return r.collectActionStep(ctx, c.Epoch(), pos, key)
+			}
+			return nil
+		})
+		if ctx.Err() != nil {
 			return
 		}
+		if err != nil {
+			slog.WarnContext(ctx, "urdr: recovering Action steps", "shard", j, "err", err)
+		}
 	}
-}
-
-// unlate forgets a late step that is not to be recorded: a remote
-// command's request the destination did not take.
-func (c *cause) unlate(name string) {
-	c.stepMu.Lock()
-	defer c.stepMu.Unlock()
-	c.late = slices.DeleteFunc(c.late, func(st store.Step) bool { return st.Name == name })
-}
-
-// record records a step that ran, and returns the one recorded: another
-// process's when it recorded the step first. It is written even when ctx
-// has ended, within store.RecordTimeout: the step is done, and doing it
-// again is what recording avoids.
-func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
-	if c.effects != nil {
-		return c.effects.RecordStep(ctx, st)
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
-	defer cancel()
-	var err error
-
-	st, err = c.recordCellStep(rctx, st)
-
-	if err == nil {
-		c.stepMu.Lock()
-		c.written = true
-		c.stepMu.Unlock()
-	}
-	return st, err
-}
-
-// stepped reports whether steps are recorded for the reaction's event in
-// the database, as far as the reaction knows: its round read some, or it
-// recorded one. A late step that was not written is none.
-func (c *cause) stepped() bool {
-	c.stepMu.Lock()
-	defer c.stepMu.Unlock()
-	return c.written
 }

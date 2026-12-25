@@ -405,7 +405,7 @@ func WithIgnoredSubscribers(names ...string) DeleteOption {
 }
 
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
-// steps once every started subscriber in the Cell and every reactor registered
+// steps once every started subscriber in the Cell and every group registered
 // in this App has passed its last event, subject to WithIgnoredSubscribers.
 //
 // It erases in the Cell alone. It fails with FailedPrecondition while a scheduled

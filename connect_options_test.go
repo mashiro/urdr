@@ -151,7 +151,7 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 
 func TestAppReportsHaltedSubscriber(t *testing.T) {
 	app := urdr.New(&remoteSetupProbe{Cell: urdrtest.NewCluster()})
-	urdr.NewReactor(app, "halted")
+	urdr.NewAction(app, "halted")
 	got, err := app.Status(t.Context())
 	if err != nil || len(got.Reactors) != 1 || !got.Reactors[0].Stopped || got.Reactors[0].Err == nil {
 		t.Fatalf("lost subscriber halt: %+v, %v", got, err)

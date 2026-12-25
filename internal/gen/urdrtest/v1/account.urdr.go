@@ -44,7 +44,7 @@ func NewAccountServiceOpenClient(commands urdrv1connect.CommandServiceClient) *u
 	return urdr.NewCommandClient[*OpenRequest, *OpenResponse]("/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId)
 }
 
-// NewAccountServiceOpenRemote sends this command from a reactor with durable retries.
+// NewAccountServiceOpenRemote sends this command from an Action with durable retries.
 // commands is as for NewAccountServiceOpenClient.
 func NewAccountServiceOpenRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
 	return urdr.NewRemoteCommand[*OpenRequest, *OpenResponse]("urdrtest.v1.AccountService.Open", "/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId, opts...)
@@ -96,7 +96,7 @@ func NewAccountServiceDepositClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*DepositRequest, *DepositResponse]("/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)
 }
 
-// NewAccountServiceDepositRemote sends this command from a reactor with durable retries.
+// NewAccountServiceDepositRemote sends this command from an Action with durable retries.
 // commands is as for NewAccountServiceDepositClient.
 func NewAccountServiceDepositRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
 	return urdr.NewRemoteCommand[*DepositRequest, *DepositResponse]("urdrtest.v1.AccountService.Deposit", "/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId, opts...)
@@ -148,7 +148,7 @@ func NewAccountServiceWithdrawClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*WithdrawRequest, *WithdrawResponse]("/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId)
 }
 
-// NewAccountServiceWithdrawRemote sends this command from a reactor with durable retries.
+// NewAccountServiceWithdrawRemote sends this command from an Action with durable retries.
 // commands is as for NewAccountServiceWithdrawClient.
 func NewAccountServiceWithdrawRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
 	return urdr.NewRemoteCommand[*WithdrawRequest, *WithdrawResponse]("urdrtest.v1.AccountService.Withdraw", "/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId, opts...)
@@ -201,7 +201,7 @@ func NewAccountServiceTransferClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*TransferRequest, *TransferResponse]("/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId)
 }
 
-// NewAccountServiceTransferRemote sends this command from a reactor with durable retries.
+// NewAccountServiceTransferRemote sends this command from an Action with durable retries.
 // commands is as for NewAccountServiceTransferClient.
 func NewAccountServiceTransferRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
 	return urdr.NewRemoteCommand[*TransferRequest, *TransferResponse]("urdrtest.v1.AccountService.Transfer", "/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId, opts...)
@@ -289,7 +289,7 @@ func NewAccountServiceGetAccountQuery[S urdr.State[S, E], E proto.Message](urdrS
 	return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead, urdr.WithResponseVersion((*GetAccountResponse).SetVersion))
 }
 
-// NewAccountServiceListLedgerQuery answers ListLedger after the group or reactor
+// NewAccountServiceListLedgerQuery answers ListLedger after the View or Action
 // has reached the command token in its after (urdr.AwaitQuery).
 func NewAccountServiceListLedgerQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) urdr.Handler[*ListLedgerRequest, *ListLedgerResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)

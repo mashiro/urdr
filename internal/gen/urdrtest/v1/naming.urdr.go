@@ -43,7 +43,7 @@ func NewUserServiceCreateClient(commands urdrv1connect.CommandServiceClient) *ur
 	return urdr.NewCommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
 }
 
-// NewUserServiceCreateRemote sends this command from a reactor with durable retries.
+// NewUserServiceCreateRemote sends this command from an Action with durable retries.
 // commands is as for NewUserServiceCreateClient.
 func NewUserServiceCreateRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
 	return urdr.NewRemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse]("urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)

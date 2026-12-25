@@ -8,13 +8,14 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 )
 
 func TestAReactorsFailureIsRecordedUntilItPasses(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var fixed atomic.Bool
-	urdr.React(urdr.NewReactor(f.app, "notifier"), f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "notifier"), f.accounts, "notifier", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		if !fixed.Load() {
 			return errors.New("the mail server is down")
 		}
@@ -24,7 +25,7 @@ func TestAReactorsFailureIsRecordedUntilItPasses(t *testing.T) {
 	run(t, f.app)
 	other := urdr.New(f.another())
 	urdr.NewStream[Account, *testv1.AccountEvent](other, "account")
-	urdr.NewReactor(other, "notifier")
+	urdr.NewAction(other, "notifier")
 
 	res := deposits(t, f, 1)
 	reactor := func() urdr.Progress {

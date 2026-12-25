@@ -44,7 +44,7 @@ func NewLoadServiceCreateCartClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*CreateCartRequest, *CreateCartResponse]("/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
 }
 
-// NewLoadServiceCreateCartRemote sends this command from a reactor with durable retries.
+// NewLoadServiceCreateCartRemote sends this command from an Action with durable retries.
 // commands is as for NewLoadServiceCreateCartClient.
 func NewLoadServiceCreateCartRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
 	return urdr.NewRemoteCommand[*CreateCartRequest, *CreateCartResponse]("urdrtest.load.v1.LoadService.CreateCart", "/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
@@ -96,7 +96,7 @@ func NewLoadServiceAddItemClient(commands urdrv1connect.CommandServiceClient) *u
 	return urdr.NewCommandClient[*AddItemRequest, *AddItemResponse]("/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
 }
 
-// NewLoadServiceAddItemRemote sends this command from a reactor with durable retries.
+// NewLoadServiceAddItemRemote sends this command from an Action with durable retries.
 // commands is as for NewLoadServiceAddItemClient.
 func NewLoadServiceAddItemRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
 	return urdr.NewRemoteCommand[*AddItemRequest, *AddItemResponse]("urdrtest.load.v1.LoadService.AddItem", "/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
@@ -168,7 +168,7 @@ func NewLoadServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewLoadServiceGetSkuTotalsQuery answers GetSkuTotals after the group or reactor
+// NewLoadServiceGetSkuTotalsQuery answers GetSkuTotals after the View or Action
 // has reached the command token in its after (urdr.AwaitQuery).
 func NewLoadServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)

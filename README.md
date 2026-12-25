@@ -4,7 +4,7 @@ urdr is a Go framework for building distributed CQRS applications on
 PostgreSQL 19 or later and FoundationDB 8.0.1. Define commands, events and queries in `.proto`,
 write state transitions and event handlers in Go, and choose where to
 store your read models. urdr provides sharded event storage, optimistic
-concurrency, typed batch delivery, replay, reactions, timers,
+concurrency, typed batch delivery, replay, Actions, timers,
 subscriptions over Connect, and telemetry.
 
 > **Status: in development.** There is no release and no published module
@@ -29,7 +29,7 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   command can also decide on two streams atomically (`NewCommand2`).
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
   shard (default 64) with its own strictly contiguous, gap-free sequence
-  `(shard, seq)`. Writes, reactors and
+  `(shard, seq)`. Writes, Views, Actions and
   relays share one database across App instances.
 - **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
@@ -45,19 +45,15 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   for it too, and another generation of the View can take over while commands go
   on.
 - **Queries** read stream state or application data. A query can wait
-  for the View or reactor to acknowledge a command token.
-- **[Actions](docs/API.md#views-and-actions)** deliver events to named handlers
-  with stable keys for external writes. A View and an Action can share an
-  App while keeping independent progress and retries.
+  for a View or an Action to handle the events of a command.
+- **[Actions](docs/API.md#6-reacting-to-events)** do everything else that follows
+  an event: call other systems with stable keys, record steps, send commands to
+  this or another App and set timers. They run in parallel across shards, at
+  least once, with their own progress, retries and pause.
 - **Unique** enforces cross-stream claims in the command transaction.
 - **[Emission contract](docs/API.md#emission-contract)**: the Cell checks in
   the command transaction that a writer agrees with the other releases on
   event cases, upcaster versions, claim rules and required processing.
-- **Reactors** for side effects and process managers: shard-native
-  parallel execution (zero wasted log scanning), at-least-once delivery,
-  named `Step` checkpoints, deterministic idempotency keys, timers,
-  pausing/resuming, `WithStart` to choose where a new reactor starts, and
-  `WithHandlerVersion` to hand a reactor from one release to the next.
 - **Any web framework**: commands and queries are plain Go functions;
   `httpjson` answers them over plain HTTP with JSON from Echo, Gin, chi or
   `net/http`.
@@ -68,7 +64,7 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 - **Failed deliveries**: an event that keeps failing holds back its own
   stream, not the other streams of its shard, up to a limit. It is retried
   until it succeeds or is skipped.
-- **Operations**: pausing/resuming reactors, per-shard lag metrics, an admin service with
+- **Operations**: pausing and resuming Views, Actions and relays, per-shard lag metrics, an admin service with
   a web console (embedded or standalone against a Cell), the `urdr`
   CLI, gRPC reflection, snapshots, stream history and deletion, and
   OpenTelemetry via the `otel` extension.
@@ -300,7 +296,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.
 - `otel/` — OpenTelemetry SDK extension.
 - `httpjson/` — plain HTTP/JSON handler adapter.
-- `urdrtest/` — test helpers for handlers, reactions, and end-to-end runs.
+- `urdrtest/` — test helpers for handlers, Views, Actions, and end-to-end runs.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
 - `tests/load/` — standalone k6 server and workloads.
 - `examples/cart/`, `examples/orders/`, `examples/starter/` — example applications.

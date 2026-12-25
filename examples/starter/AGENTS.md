@@ -10,7 +10,7 @@ the directory `go list -m -f '{{.Dir}}' github.com/mashiro/urdr` prints.
 - `proto/tasks/v1/tasks.proto`: the service, its requests and responses,
   and a task's events (`TaskEvent`, a message with a `oneof`).
 - `tasks/tasks.go`: the state (`Task` and its `Apply`), the handlers, the
-  task list, and `New`, which wires them and the reactor.
+  task list, and `New`, which wires them and the Action.
 - `cmd/server/main.go`: the server, set up from environment variables.
   Locally they come from `.env`, which is committed: add a new setting
   there, and a secret one to `.env.local`, which Git ignores.
@@ -40,7 +40,7 @@ go run ./cmd/server
   of a service that `tasks.New` serves with `Serve…WithResend`. Such a command
   needs `urdr.WithAuthorization` or `urdr.AllowEveryone`, and no interceptor may change its request.
   protovalidate rules check an RPC's request before the handler, not a
-  command a reactor sends or schedules: a rule it must keep is in the
+  command an Action sends or schedules: a rule it must keep is in the
   handler too.
 - **Stored events stay as written.** Add a field to an event or a case
   to `TaskEvent`; never change a field's or a case's number, the
@@ -75,7 +75,7 @@ go run ./cmd/server
   deliver typed events to your own handler. Keep storage inside the
   handler. Deduplicate by `Delivery.Position` and return success after
   the write commits. The same handler can rebuild with `Stream.Replay`
-  without changing the live reactor's progress. When a row combines many
+  without changing the live View's progress. When a row combines many
   streams, `urdr.ApplyOnce` deduplicates for a handler of batches, for
   `urdr.ObserveBatch` and `Stream.ReplayBatch`.
 - **Command ids and expected versions.** A command's optional
@@ -91,5 +91,5 @@ go run ./cmd/server
   apply the request's `existing` or `new`.
   The rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
   with `urdrtest.Run(t, app)`. `urdrtest.Given` stores the events a test
-  starts from; before reading what a reactor or an
-  observer did, call `urdrtest.Settle(t, app)` instead of sleeping.
+  starts from; before reading what a View or an
+  Action did, call `urdrtest.Settle(t, app)` instead of sleeping.

@@ -388,7 +388,7 @@ func Group(name string, stored *v.StateEntry, owners []Owner, placed bool) (*v.G
 		return nil, err
 	}
 	if g == nil && Started(owners) {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q is a Reactor and not a View or an Action", name)
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q is a Relay and not a View or an Action", name)
 	}
 	if !placed {
 		return nil, nil
@@ -396,7 +396,7 @@ func Group(name string, stored *v.StateEntry, owners []Owner, placed bool) (*v.G
 	return g, nil
 }
 
-// CheckUnfixed refuses an administrative change that only a Reactor allows.
+// CheckUnfixed refuses an administrative change that only a Relay allows.
 func CheckUnfixed(name string, stored *v.StateEntry, owners []Owner) error {
 	if stored.GetVersion() != 0 {
 		return ProtectedGroup()
@@ -446,7 +446,7 @@ func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry, owners []Own
 func kind(g *v.GroupContract) string {
 	switch {
 	case g == nil:
-		return "Reactor"
+		return "Relay"
 	case g.GetView():
 		return "View"
 	}

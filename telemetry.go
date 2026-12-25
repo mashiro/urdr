@@ -44,9 +44,9 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 	t.commands, _ = meter.Int64Counter("urdr.commands", metric.WithDescription("Commands run, by command and outcome."))
 	t.duration, _ = meter.Float64Histogram("urdr.command.duration", metric.WithUnit("s"), metric.WithDescription("How long commands take."),
 		metric.WithExplicitBucketBoundaries(durationBuckets...))
-	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by reactors."))
+	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by groups."))
 	t.failed, _ = meter.Int64Counter("urdr.reactions.failed", metric.WithDescription("Reactions that failed and will be retried."))
-	t.skipped, _ = meter.Int64Counter("urdr.events.skipped", metric.WithDescription("Events reactors went on after without success, because the handler returned Skip, an operator skipped the event or WithGiveUpAfter ran out."))
+	t.skipped, _ = meter.Int64Counter("urdr.events.skipped", metric.WithDescription("Events groups went on after without success, because the handler returned Skip, an operator skipped the event or WithGiveUpAfter ran out."))
 	return t
 }
 
@@ -203,7 +203,7 @@ func streamAttr(stream string) attribute.KeyValue { return attribute.String("urd
 
 func eventAttr(r store.Record) attribute.KeyValue { return attribute.String("urdr.event", r.Case) }
 
-func reactorAttrs(r *Reactor) []attribute.KeyValue {
+func reactorAttrs(r *reactor) []attribute.KeyValue {
 	return []attribute.KeyValue{attribute.String("urdr.reactor", r.name)}
 }
 

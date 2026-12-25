@@ -53,7 +53,7 @@
 //   - New<Service><RPC>Client, when the request has a command id: the client
 //     of the RPC that can safely send a request again (urdr.CommandClient). It
 //     takes the client of the server's urdr.v1.CommandService;
-//   - New<Service><RPC>Remote, for the same RPCs: the command as a reactor of
+//   - New<Service><RPC>Remote, for the same RPCs: the command as an Action of
 //     another application sends it (urdr.RemoteCommand);
 //   - Serve<Service><RPC>, for the same RPCs: lets a server's CommandService
 //     serve the RPC (urdr.ServeCommands), and Forward<Service><RPC>, the same
@@ -94,7 +94,7 @@
 //	  string after = 2 [(urdr.v1.after) = true];
 //	}
 //
-// A token marked (urdr.v1.after) waits until a group or reactor has passed the
+// A token marked (urdr.v1.after) waits until a View or an Action has passed the
 // command's events, and one marked (urdr.v1.applied) until a tracked View has
 // the evidence that it applied them.
 //
@@ -364,7 +364,7 @@ type query struct {
 	// its state; after the request's token field, for a query that waits.
 	streamID, after *protogen.Field
 	// applied is whether the token waits for a tracked View's evidence, and
-	// not for a reactor to pass.
+	// not for a View to pass.
 	applied bool
 	// version is the response's field for the stream's version, if it has
 	// one.
@@ -1230,7 +1230,7 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	}
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
-		g.P("// ", name, " answers ", m.GoName, " after the group or reactor")
+		g.P("// ", name, " answers ", m.GoName, " after the View or Action")
 		g.P("// has reached the command token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
 		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
 		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
@@ -1352,7 +1352,7 @@ func genRemote(g *protogen.GeneratedFile, c command) {
 	g.P("}")
 	g.P()
 	name = "New" + rpc + "Remote"
-	g.P("// ", name, " sends this command from a reactor with durable retries.")
+	g.P("// ", name, " sends this command from an Action with durable retries.")
 	g.P("// commands is as for New", rpc, "Client.")
 	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
 	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")

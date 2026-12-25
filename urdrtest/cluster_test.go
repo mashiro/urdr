@@ -49,7 +49,7 @@ func TestClusterEndToEnd(t *testing.T) {
 
 	var mu sync.Mutex
 	var renamedTitles []string
-	r := urdr.NewReactor(app, "renames")
+	r := urdr.NewView(app, "renames")
 	urdr.ObserveTo(r, stream, (*task.TaskEvent).GetRenamed, func(_ context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Renamed) error {
 		mu.Lock()
 		renamedTitles = append(renamedTitles, d.ID+":"+ev.GetTitle())
@@ -58,7 +58,7 @@ func TestClusterEndToEnd(t *testing.T) {
 	})
 
 	var batchSeen int
-	rb := urdr.NewReactor(app, "all-batch")
+	rb := urdr.NewView(app, "all-batch")
 	urdr.ObserveBatch(rb, stream, func(_ context.Context, batch []urdr.Delivery[*task.TaskEvent]) error {
 		mu.Lock()
 		batchSeen += len(batch)
@@ -117,7 +117,7 @@ func TestClusterEndToEnd(t *testing.T) {
 	}
 	for _, p := range st.Reactors {
 		if p.TotalEvents != 3 || p.Behind != 0 {
-			t.Fatalf("unexpected reactor progress: %+v", p)
+			t.Fatalf("unexpected group progress: %+v", p)
 		}
 	}
 
@@ -166,7 +166,7 @@ func (p *memPublisher) snapshot() []publish.Message {
 func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "source-actor"), "corr-42")
 
-	// Two independent cells: sourceCell drives targetCell via SendDelivery,
+	// Two independent cells: sourceCell drives targetCell with an Action,
 	// and publishes outbox events through a broker relay.
 	sourceApp := urdr.New(urdrtest.NewCluster())
 	sourceTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](sourceApp, "task")
@@ -201,19 +201,19 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	var effectKeys []string
 	var effectMu sync.Mutex
-	saga := urdr.NewReactor(sourceApp, "mirror-saga")
-	urdr.ObserveTo(saga, sourceTasks, (*task.TaskEvent).GetCreated, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Created) error {
-		k1 := d.EffectKey("step-a")
-		k2 := d.EffectKey("step-a")
-		k3 := d.EffectKey("step-b")
+	saga := urdr.NewAction(sourceApp, "mirror-saga")
+	urdr.On(saga, sourceTasks, (*task.TaskEvent).GetCreated, "mirror", func(ctx context.Context, d urdr.ActionContext, ev *task.Created) error {
+		k1 := d.Effect("step-a")
+		k2 := d.Effect("step-a")
+		k3 := d.Effect("step-b")
 		if k1 != k2 || k1 == k3 {
-			t.Errorf("EffectKey mismatch: %q vs %q vs %q", k1, k2, k3)
+			t.Errorf("Effect mismatch: %q vs %q vs %q", k1, k2, k3)
 		}
 		effectMu.Lock()
 		effectKeys = append(effectKeys, k1)
 		effectMu.Unlock()
 
-		_, rejected, err := tgtCreate.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{
+		_, rejected, err := tgtCreate.Send(ctx, d, "mirror", task.CreateTaskRequest_builder{
 			TaskId: d.ID, Title: "mirror:" + ev.GetTitle(),
 		}.Build())
 		if err != nil {
@@ -224,7 +224,7 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 				return rejected
 			}
 			// Explicit compensation back on sourceCell when targetCell rejects.
-			_, compRej, compErr := srcRename.SendDelivery(ctx, d, "compensate", task.RenameTaskRequest_builder{
+			_, compRej, compErr := srcRename.Send(ctx, d, "compensate", task.RenameTaskRequest_builder{
 				TaskId: d.ID, Title: "compensated",
 			}.Build())
 			if compErr != nil {
@@ -235,13 +235,13 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 			}
 			return nil
 		}
-		// RemoteCommand.SendDelivery sends idempotent RPC without mutating caller's request.
+		// RemoteCommand.Send does not change the caller's request.
 		orig := task.CreateTaskRequest_builder{TaskId: d.ID, Title: ev.GetTitle()}.Build()
-		if _, rRej, rErr := remoteNotify.SendDelivery(ctx, d, "notify", orig); rErr != nil || rRej != nil {
-			t.Errorf("RemoteCommand.SendDelivery = rej=%v err=%v", rRej, rErr)
+		if err := remoteNotify.SendAccepted(ctx, d, "notify", orig); err != nil {
+			t.Errorf("RemoteCommand.SendAccepted = %v", err)
 		}
 		if orig.GetCommandId() != "" {
-			t.Errorf("RemoteCommand.SendDelivery mutated caller request CommandId=%q", orig.GetCommandId())
+			t.Errorf("RemoteCommand.SendAccepted mutated caller request CommandId=%q", orig.GetCommandId())
 		}
 		return nil
 	})

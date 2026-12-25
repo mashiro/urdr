@@ -134,11 +134,11 @@ func TestDurableActionSkip(t *testing.T) {
 			// The backup predates the first owner and its skip.
 			backup := c.Backup()
 			f = newFixtureFor(nil, func() urdr.Cell { return c })
-			var opts []urdr.ReactorOption
+			var opts []urdr.GroupOption
 			if auto {
-				opts = []urdr.ReactorOption{urdr.WithGiveUpAfter(time.Millisecond), urdr.WithMaxBackoff(10 * time.Millisecond)}
+				opts = []urdr.GroupOption{urdr.WithGiveUpAfter(time.Millisecond), urdr.WithMaxBackoff(10 * time.Millisecond)}
 			} else {
-				opts = []urdr.ReactorOption{urdr.WithMaxRetries(0)}
+				opts = []urdr.GroupOption{urdr.WithMaxRetries(0)}
 			}
 			a := urdr.NewAction(f.app, "notices", opts...)
 			if err := a.RecordSkips(t.Context(), ledger); err != nil {

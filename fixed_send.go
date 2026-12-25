@@ -23,8 +23,8 @@ import (
 type FixedDestination interface{ fixedDestination() *v.FixedDestination }
 
 func (c *RemoteCommand[C, R]) fixedDestination() *v.FixedDestination {
-	if c.contract == nil || c.contract.HasOutcomeRetention() || c.retention != 0 {
-		panic("urdr: a fixed send to " + c.name + " needs WithRemoteContract and a destination that never forgets an outcome; use SendAction for others")
+	if c.contract == nil || c.contract.HasOutcomeRetention() {
+		panic("urdr: a fixed send to " + c.name + " needs WithRemoteContract and a destination that never forgets an outcome; use Send for others")
 	}
 	return v.FixedDestination_builder{Name: c.name, Procedure: c.client.procedure, Source: c.contract.GetSource(), Epoch: c.contract.GetEpoch(),
 		Operation: c.client.operation, TargetRules: c.contract.GetTargetRules()}.Build()
@@ -38,8 +38,8 @@ type SendPlan[V proto.Message] struct {
 	// same sends in every process and release, so it may use only the event,
 	// the fields of FixedSends and the decisions that SendFixed returns. It has
 	// no context, because it must not read anything else. urdr cannot check
-	// this. Record a choice that depends on more with ActionStepResult in Then
-	// and send it with SendAction.
+	// this. Record a choice that depends on more with StepResult in Then
+	// and send it with Send.
 	Send func(sends *FixedSends, event V) error
 	// Then does the rest of the work once every send has a decision. It can be
 	// nil. If it fails, its retries use the recorded decisions.
@@ -373,7 +373,7 @@ func (a *Action) ReconcileFixedSends(ctx context.Context) ([]UnresolvedSend, err
 }
 
 type fixedReconciler struct {
-	r          *Reactor
+	r          *reactor
 	cell       Cell
 	contract   string
 	generation uint64

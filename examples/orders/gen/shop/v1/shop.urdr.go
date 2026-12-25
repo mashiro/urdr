@@ -44,7 +44,7 @@ func NewOrderServicePlaceOrderClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*PlaceOrderRequest, *PlaceOrderResponse]("/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId)
 }
 
-// NewOrderServicePlaceOrderRemote sends this command from a reactor with durable retries.
+// NewOrderServicePlaceOrderRemote sends this command from an Action with durable retries.
 // commands is as for NewOrderServicePlaceOrderClient.
 func NewOrderServicePlaceOrderRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse] {
 	return urdr.NewRemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse]("shop.v1.OrderService.PlaceOrder", "/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId, opts...)
@@ -96,7 +96,7 @@ func NewOrderServiceConfirmOrderClient(commands urdrv1connect.CommandServiceClie
 	return urdr.NewCommandClient[*ConfirmOrderRequest, *ConfirmOrderResponse]("/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId)
 }
 
-// NewOrderServiceConfirmOrderRemote sends this command from a reactor with durable retries.
+// NewOrderServiceConfirmOrderRemote sends this command from an Action with durable retries.
 // commands is as for NewOrderServiceConfirmOrderClient.
 func NewOrderServiceConfirmOrderRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse] {
 	return urdr.NewRemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse]("shop.v1.OrderService.ConfirmOrder", "/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId, opts...)
@@ -148,7 +148,7 @@ func NewOrderServiceCancelOrderClient(commands urdrv1connect.CommandServiceClien
 	return urdr.NewCommandClient[*CancelOrderRequest, *CancelOrderResponse]("/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId)
 }
 
-// NewOrderServiceCancelOrderRemote sends this command from a reactor with durable retries.
+// NewOrderServiceCancelOrderRemote sends this command from an Action with durable retries.
 // commands is as for NewOrderServiceCancelOrderClient.
 func NewOrderServiceCancelOrderRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CancelOrderRequest, *CancelOrderResponse] {
 	return urdr.NewRemoteCommand[*CancelOrderRequest, *CancelOrderResponse]("shop.v1.OrderService.CancelOrder", "/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId, opts...)

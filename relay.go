@@ -16,7 +16,7 @@ import (
 // Relay publishes events to a message broker through a publish.Publisher,
 // sharded across the Cell's event log.
 type Relay struct {
-	r       *Reactor
+	r       *reactor
 	pub     publish.Publisher
 	streams map[string]publication
 }
@@ -25,16 +25,19 @@ func (*Relay) follower() {}
 
 const publishTimeout = 30 * time.Second
 
-// NewRelay registers a broker relay on app. Its progress is stored under name, as
-// NewReactor's is. It publishes nothing until Publish names streams.
+// NewRelay registers a broker relay on app. Its progress is stored under name. It publishes nothing until Publish names streams.
 // WithMaxParked(0) sends one message at a time per shard and waits for
 // acceptance before the next send.
-func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
+func NewRelay(app *App, name string, pub publish.Publisher, opts ...GroupOption) *Relay {
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
 	}
 	l := &Relay{pub: pub, streams: map[string]publication{}}
-	l.r = NewReactor(app, name, opts...)
+	checkFollowerName(name)
+	l.r = newReactor(app, name, opts...)
+	if l.r.required {
+		panic(fmt.Sprintf("urdr: WithRequiredProcessing on %q: only a View or an Action can own required processing", name))
+	}
 	if l.r.destination == nil {
 		l.r.destination = NewDestination(l.r.workers, 10000)
 	}
@@ -63,10 +66,13 @@ func Publish(l *Relay, streams ...Exposed) {
 }
 
 // Await waits until the relay has published every event of the command that
-// returned token, as Reactor.Await does.
+// returned token.
 func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
 
-// Parked is Reactor.Parked for the relay.
+// Parked lists one page of the streams that wait because an event of theirs was
+// not published. Pass the next cursor as after to continue. The last page has an
+// empty one, and none has more than 1000 streams. A page can be shorter than
+// limit. SkipFailed goes on after the event.
 func (l *Relay) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
 	return l.r.Parked(ctx, after, limit)
 }
@@ -78,7 +84,8 @@ func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 func (l *Relay) Pause(ctx context.Context) error  { return l.r.Pause(ctx) }
 func (l *Relay) Resume(ctx context.Context) error { return l.r.Resume(ctx) }
 
-// SetHandlerVersion is Reactor.SetHandlerVersion for the relay.
+// SetHandlerVersion sets the version that may publish (WithHandlerVersion), also
+// to a lower one to roll back.
 func (l *Relay) SetHandlerVersion(ctx context.Context, n int) error {
 	return l.r.SetHandlerVersion(ctx, n)
 }

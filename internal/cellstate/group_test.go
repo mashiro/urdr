@@ -27,7 +27,7 @@ func TestContractIDStaysTheSame(t *testing.T) {
 		t.Errorf("the ID changed to %s", id)
 	}
 	if ContractID(nil) != "" {
-		t.Error("a Reactor has a contract")
+		t.Error("a Relay has a contract")
 	}
 }
 
@@ -148,16 +148,16 @@ func TestGroupNamesTheDamagedRecord(t *testing.T) {
 		{"a cleared lane", stored, []Owner{start(id), lane(id)}, false, false, 0, ""},
 		{"all lanes cleared", stored, []Owner{start(id)}, false, false, 0, ""},
 		{"no start record", stored, []Owner{lane(id)}, true, true, 0, ""},
-		{"a Reactor", nil, []Owner{start(""), lane("")}, true, false, connect.CodeFailedPrecondition, "is a Reactor"},
-		{"a Reactor with cleared lanes", nil, []Owner{start("")}, false, false, connect.CodeFailedPrecondition, "is a Reactor"},
+		{"a Relay", nil, []Owner{start(""), lane("")}, true, false, connect.CodeFailedPrecondition, "is a Relay"},
+		{"a Relay with cleared lanes", nil, []Owner{start("")}, false, false, connect.CodeFailedPrecondition, "is a Relay"},
 		{"the start record of another", stored, []Owner{start("other"), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
-		{"the start record of a Reactor", stored, []Owner{start(""), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
-		{"a Reactor with the start record of a group", nil, []Owner{start(id), lane("")}, true, false, connect.CodeDataLoss, "the start record of"},
+		{"the start record of a relay", stored, []Owner{start(""), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
+		{"a Relay with the start record of a group", nil, []Owner{start(id), lane("")}, true, false, connect.CodeDataLoss, "the start record of"},
 		// Nothing tells which side is damaged, even if most records agree.
 		{"the contract of another", stored, []Owner{start("other"), lane("other")}, true, false, connect.CodeDataLoss, "either can be damaged"},
 		{"one lane of another", stored, []Owner{start(id), lane(id), lane("other"), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
-		{"one lane of a Reactor", stored, []Owner{start(id), lane(id), lane("")}, true, false, connect.CodeDataLoss, "either can be damaged"},
-		{"a Reactor with one lane of a group", nil, []Owner{start(""), lane(""), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
+		{"one lane of a relay", stored, []Owner{start(id), lane(id), lane("")}, true, false, connect.CodeDataLoss, "either can be damaged"},
+		{"a Relay with one lane of a group", nil, []Owner{start(""), lane(""), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
 		{"a contract without lanes that agree", stored, []Owner{start("other"), halted}, false, false, connect.CodeDataLoss, "the contract and the start record of"},
 		{"a lost contract", nil, []Owner{start(id), lane(id)}, true, false, connect.CodeDataLoss, "is missing"},
 		{"a lost contract without lanes", nil, []Owner{start(id)}, false, false, connect.CodeDataLoss, "is missing"},

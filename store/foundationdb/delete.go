@@ -421,8 +421,8 @@ func (g *gateway) sweepEvents(tx fdb.Transaction, j int, d *deletion, n uint64) 
 }
 
 // sweepSteps erases the steps of deleted events, page by page, and reports
-// whether it saw the last one. A step key contains its reactor and position,
-// so this visits all steps on the shard. Reactors record steps of other
+// whether it saw the last one. A step key contains its group and position,
+// so this visits all steps on the shard. Groups record steps of other
 // streams all the time, so a page must not conflict with them.
 func (g *gateway) sweepSteps(tx fdb.Transaction, j int, d *deletion) (bool, error) {
 	prefix := g.key(j, "state", "step/")

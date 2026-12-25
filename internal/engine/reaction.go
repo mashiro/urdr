@@ -15,8 +15,8 @@ import (
 // each with its stream's newID.
 type ReactionEffects interface {
 	Send(command string, message proto.Message, refs []store.StreamRef, newID [2]func() string, authorize func() error) error
-	StartStep(name string)
-	RecordStep(context.Context, store.Step) (store.Step, error)
+	// Step returns the result given for a step, or runs it.
+	Step(name string, item *string, typ string, run func() ([]byte, error)) ([]byte, error)
 	// History returns the encoded events of the stream before the one reacted
 	// to, for a handler that takes the state.
 	History() [][]byte
@@ -34,20 +34,20 @@ type ReactionOutcome struct {
 // TimerChange is the last change of one timer that a reaction declared.
 type TimerChange struct {
 	Timer store.TimerName
-	// ProcessingID is the handler that declared it, empty in a reactor.
+	// ProcessingID is the handler that declared it.
 	ProcessingID string
 	// Schedule is nil for a cancellation.
 	Schedule *v.ScheduledRequest
 }
 
-// ReactionRunner binds a reactor's handlers to its stream type contract.
-// Embedding it gives engine access without exposing a public Reactor method.
-type ReactionRunner[S any] func(context.Context, S, store.Record, ReactionEffects, map[string]store.Step) (ReactionOutcome, error)
+// ReactionRunner binds a group's handlers to its stream type contract.
+// Embedding it gives engine access without exposing a public method.
+type ReactionRunner[S any] func(context.Context, S, store.Record, ReactionEffects) (ReactionOutcome, error)
 
 func (run ReactionRunner[S]) runner() ReactionRunner[S] { return run }
 
-// ReactionTarget exposes the test entry point of a group or reactor.
+// ReactionTarget exposes the test entry point of a group.
 type ReactionTarget[S any] interface{ runner() ReactionRunner[S] }
 
-// Runner returns the single-event entry point of a registered reactor.
+// Runner returns the single-event entry point of a registered group.
 func Runner[S any](r ReactionTarget[S]) ReactionRunner[S] { return r.runner() }

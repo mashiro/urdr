@@ -119,13 +119,13 @@ type trackedProcess struct {
 type applyFunc = func(context.Context, pgx.Tx, []accountEnvelope) error
 
 // process starts nothing. A nil apply is the ledger's own.
-func process(b *books, cell urdr.Cell, generation string, apply applyFunc, opts ...urdr.ReactorOption) *trackedProcess {
+func process(b *books, cell urdr.Cell, generation string, apply applyFunc, opts ...urdr.GroupOption) *trackedProcess {
 	return processOn(b, b, cell, "ledger", generation, apply, opts...)
 }
 
 // processOn is process with another View name and with its own access to the
 // evidence in b.
-func processOn(b *books, db urdr.ViewStore[pgx.Tx], cell urdr.Cell, name, generation string, apply applyFunc, opts ...urdr.ReactorOption) *trackedProcess {
+func processOn(b *books, db urdr.ViewStore[pgx.Tx], cell urdr.Cell, name, generation string, apply applyFunc, opts ...urdr.GroupOption) *trackedProcess {
 	f := newFixtureFor(nil, func() urdr.Cell { return cell })
 	if apply == nil {
 		apply = applyTo(generation)
@@ -585,7 +585,7 @@ func TestTheApplicationsDatabaseRestarts(t *testing.T) {
 	admin, open := testStore(t)
 	b := newBooks(t)
 	p := process(b, open(), "v1", nil, urdr.WithMaxBackoff(50*time.Millisecond)).migrated(t)
-	other := urdr.NewReactor(p.app, "others")
+	other := urdr.NewView(p.app, "others")
 	urdr.Observe(other, p.accounts, func(context.Context, accountDelivery) error { return nil })
 	if err := p.app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -611,7 +611,7 @@ func TestTheApplicationsDatabaseRestarts(t *testing.T) {
 	stop()
 	// A process that starts now runs what does not need that database.
 	next := process(b, open(), "v1", nil)
-	beside := urdr.NewReactor(next.app, "beside")
+	beside := urdr.NewView(next.app, "beside")
 	urdr.Observe(beside, next.accounts, func(context.Context, accountDelivery) error { return nil })
 	urdrtest.Run(t, next.app)
 	if err := beside.Await(ctx, second); err != nil {
@@ -1033,7 +1033,7 @@ func TestAGenerationKeepsItsContract(t *testing.T) {
 	urdrtest.Run(t, p.app)
 	token := p.put(t, "1", 7)
 	p.wantList(t, "1", token, 7)
-	build := func(set func(*fixture, *urdr.TrackedView[pgx.Tx]), opts ...urdr.ReactorOption) *trackedProcess {
+	build := func(set func(*fixture, *urdr.TrackedView[pgx.Tx]), opts ...urdr.GroupOption) *trackedProcess {
 		f := newFixtureFor(nil, func() urdr.Cell { return p.cell })
 		view := urdr.NewTrackedView(f.app, "ledger", "v1", b, opts...)
 		set(f, view)
@@ -1504,8 +1504,8 @@ func TestTrackedViewRegistration(t *testing.T) {
 		"no case": func() {
 			urdr.ProjectBatch(other, accounts, applyTo("v1"), urdr.WithCase(func(*testv1.AccountEvent) *testv1.Opened { return nil }))
 		},
-		"a copy":                  func() { urdr.NewTrackedView(app, "copy", "v1", b, urdr.WithStart(urdr.FromReactor("others"))) },
-		"a copy of it":            func() { urdr.NewReactor(app, "copy", urdr.WithStart(urdr.FromReactor("ledger@v1"))) },
+		"a copy":                  func() { urdr.NewTrackedView(app, "copy", "v1", b, urdr.WithStart(urdr.FromRelay("others"))) },
+		"a copy of it":            func() { urdr.NewAction(app, "copy", urdr.WithStart(urdr.FromRelay("ledger@v1"))) },
 		"another View's query":    func() { urdr.AppliedQuery(view, after, read, urdr.WithGeneration(other, read)) },
 		"a generation twice":      func() { urdr.AppliedQuery(view, after, read, urdr.WithGeneration(view, read)) },
 		"a query without a token": func() { urdr.AppliedQuery(view, nil, read) },

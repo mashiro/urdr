@@ -36,7 +36,7 @@ func DeliveredSteps(c interface {
 	return v.ApplyStateRequest_builder{Shard: int32(j), Changes: r.GetChanges(), SourceEpoch: r.GetSourceEpoch()}.Build(), nil
 }
 
-// CheckSteps allows a Reactor to change the steps of the event at pos. It may
+// CheckSteps allows a relay to change the steps of the event at pos. It may
 // finish an event that it has while the lane is paused. A fixed group has no
 // handler without a processing ID, so this refuses it.
 func (g Granted) CheckSteps(pos string) error {

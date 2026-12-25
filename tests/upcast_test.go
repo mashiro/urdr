@@ -29,7 +29,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	f.accounts.Upcast("v1", depositsInCents)
 	var mu sync.Mutex
 	var projected []bool // whether each projected event was a MoneyIn
-	urdr.Observe(urdr.NewReactor(f.app, "cases"), f.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewView(f.app, "cases"), f.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Event.WhichEvent() == testv1.AccountEvent_MoneyIn_case)

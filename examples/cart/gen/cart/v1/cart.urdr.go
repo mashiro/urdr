@@ -44,7 +44,7 @@ func NewCartServiceCreateCartClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*CreateCartRequest, *CreateCartResponse]("/cart.v1.CartService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
 }
 
-// NewCartServiceCreateCartRemote sends this command from a reactor with durable retries.
+// NewCartServiceCreateCartRemote sends this command from an Action with durable retries.
 // commands is as for NewCartServiceCreateCartClient.
 func NewCartServiceCreateCartRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
 	return urdr.NewRemoteCommand[*CreateCartRequest, *CreateCartResponse]("cart.v1.CartService.CreateCart", "/cart.v1.CartService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
@@ -96,7 +96,7 @@ func NewCartServiceAddItemClient(commands urdrv1connect.CommandServiceClient) *u
 	return urdr.NewCommandClient[*AddItemRequest, *AddItemResponse]("/cart.v1.CartService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
 }
 
-// NewCartServiceAddItemRemote sends this command from a reactor with durable retries.
+// NewCartServiceAddItemRemote sends this command from an Action with durable retries.
 // commands is as for NewCartServiceAddItemClient.
 func NewCartServiceAddItemRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
 	return urdr.NewRemoteCommand[*AddItemRequest, *AddItemResponse]("cart.v1.CartService.AddItem", "/cart.v1.CartService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
@@ -148,7 +148,7 @@ func NewCartServiceRemoveItemClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*RemoveItemRequest, *RemoveItemResponse]("/cart.v1.CartService/RemoveItem", commands, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId)
 }
 
-// NewCartServiceRemoveItemRemote sends this command from a reactor with durable retries.
+// NewCartServiceRemoveItemRemote sends this command from an Action with durable retries.
 // commands is as for NewCartServiceRemoveItemClient.
 func NewCartServiceRemoveItemRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RemoveItemRequest, *RemoveItemResponse] {
 	return urdr.NewRemoteCommand[*RemoveItemRequest, *RemoveItemResponse]("cart.v1.CartService.RemoveItem", "/cart.v1.CartService/RemoveItem", commands, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId, opts...)
@@ -228,7 +228,7 @@ func NewCartServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewCartServiceGetSkuTotalsQuery answers GetSkuTotals after the group or reactor
+// NewCartServiceGetSkuTotalsQuery answers GetSkuTotals after the View or Action
 // has reached the command token in its after (urdr.AwaitQuery).
 func NewCartServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)

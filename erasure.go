@@ -246,7 +246,7 @@ func (e *Erasure) Decided() bool {
 // for the stream type in the App that has it.
 //
 // From then on commands on the stream fail with Unavailable. The operation
-// waits, as Delete does, until every started subscriber and every reactor of this
+// waits, as Delete does, until every started subscriber and every group of this
 // App has passed the last event, subject to WithIgnoredSubscribers. It also keeps
 // out new subscribers that would still get events of this stream type and
 // switches of these Views, until it ends.
@@ -664,8 +664,8 @@ func (a *App) erased(ctx context.Context, e recovery.Erasure) (*Erasure, error) 
 	return op, nil
 }
 
-// awaitErased waits until checkErased lets the workers of the reactors start.
-func (a *App) awaitErased(ctx context.Context, reactors []*Reactor) bool {
+// awaitErased waits until checkErased lets the workers of the groups start.
+func (a *App) awaitErased(ctx context.Context, reactors []*reactor) bool {
 	starting := func(err error) {
 		for _, r := range reactors {
 			r.setStarting(err)

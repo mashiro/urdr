@@ -50,7 +50,7 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	failed := make(chan error, 1)
 	first := urdr.NewAction(src.app, "payments")
 	urdr.On(first, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		failed <- err
 		<-ctx.Done()
 		return ctx.Err()
@@ -83,11 +83,11 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	second := urdr.NewAction(again.app, "payments")
 	urdr.On(second, again.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		remote := trackedDeposit(calls)
-		if _, err := remote.SendAction(ctx, a, "credit", depositReq("changed", e.GetAmount())); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, err := remote.Send(ctx, a, "credit", depositReq("changed", e.GetAmount())); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			return errors.New("another target was not refused")
 		}
 		for range 2 {
-			d, err := remote.SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+			d, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 			if err != nil {
 				return err
 			}
@@ -139,7 +139,7 @@ func TestActionRetriesALostStartBeforeAcknowledging(t *testing.T) {
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		n := deliveries.Add(1)
-		d, err := remote.SendActionItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
+		d, err := remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
 		// Lose first the start reply, then the destination reply. Returning nil
 		// by mistake must not advance past an unresolved send.
 		if n <= 2 {
@@ -180,7 +180,7 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		for range 2 {
-			d, err := remote.SendAction(ctx, a, "credit", depositReq("target", -1))
+			d, err := remote.Send(ctx, a, "credit", depositReq("target", -1))
 			if err != nil {
 				return err
 			}
@@ -188,7 +188,7 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 				t.Errorf("unexpected rejection %v", d)
 			}
 		}
-		d, err := remote.SendActionItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
+		d, err := remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func payingAction(t *testing.T, src *fixture, commands urdrv1connect.CommandServ
 
 func payOnDeposit(src *fixture, action *urdr.Action, commands urdrv1connect.CommandServiceClient, answers chan<- error, leave <-chan struct{}) {
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		d, err := trackedDeposit(commands).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		d, err := trackedDeposit(commands).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		if err == nil && d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
 			err = errors.New("not accepted")
 		}

@@ -19,6 +19,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -66,7 +67,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		}
 	}
 	app := urdr.New(troubledCell{cell, since}, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
-	urdr.NewReactor(app, "mail")
+	reacting.NewRelay(app, "mail")
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

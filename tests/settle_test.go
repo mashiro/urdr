@@ -8,6 +8,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -37,7 +38,7 @@ func TestSettleDoesNotTrustOneStatus(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	open := testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount)
 	var reacted atomic.Int32
-	urdr.React(urdr.NewReactor(app, "slow"), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(app, "slow"), accounts, "slow", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		time.Sleep(200 * time.Millisecond)
 		reacted.Add(1)
 		return nil
@@ -62,7 +63,7 @@ func TestRunContextGivesTheWorkTheContextsValues(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var got atomic.Value
-	urdr.React(urdr.NewReactor(f.app, "values"), f.accounts, func(ctx context.Context, _ urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "values"), f.accounts, "values", func(ctx context.Context, _ reacting.Event[*testv1.AccountEvent]) error {
 		got.Store(ctx.Value(runKey{}))
 		return nil
 	})

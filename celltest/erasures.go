@@ -418,7 +418,7 @@ func checkErasureRegistration(_ *testing.T, e *erasureCell) {
 		e.want("another View "+when, e.start("other@v1", generation("three", "placed"), false), emission.IsClosed)
 		e.want("an Action "+when, e.start("mail", waiter("mail", false, "placed"), false), emission.IsClosed)
 		_, err := e.StartSubscriber(e.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "plain"}.Build())
-		e.want("a reactor "+when, err, emission.IsClosed)
+		e.want("a group "+when, err, emission.IsClosed)
 		e.must(e.start("list@v1", generation("one", "placed"), false))
 	}
 	during("before the decision")

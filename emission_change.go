@@ -34,7 +34,7 @@ type EmissionChangeOption func(*emissionChangeConfig)
 type emissionChangeConfig struct {
 	request *v.BeginEmissionChangeRequest
 	// groups are the ones of this release that the operation starts.
-	groups []*Reactor
+	groups []*reactor
 }
 
 // WithEndedProcessing ends the obligation of a View or an Action to handle the
@@ -68,15 +68,15 @@ func WithSplit(from *Action, into ...*Action) EmissionChangeOption {
 	if len(into) == 0 {
 		panic(fmt.Sprintf("urdr: WithSplit(%q) needs the Actions that split off", r.name))
 	}
-	to := make([]*Reactor, len(into))
+	to := make([]*reactor, len(into))
 	for i, g := range into {
 		to[i] = changedGroup("WithSplit", g)
 	}
 	return func(c *emissionChangeConfig) { c.change(r, to...) }
 }
 
-func changedGroup(option string, f Follower) *Reactor {
-	var r *Reactor
+func changedGroup(option string, f Follower) *reactor {
+	var r *reactor
 	switch g := f.(type) {
 	case *Action:
 		if g != nil {
@@ -93,7 +93,7 @@ func changedGroup(option string, f Follower) *Reactor {
 	return r
 }
 
-func (c *emissionChangeConfig) change(r *Reactor, split ...*Reactor) {
+func (c *emissionChangeConfig) change(r *reactor, split ...*reactor) {
 	g := v.GroupChange_builder{Subscriber: r.name, Contract: r.contract}.Build()
 	for _, to := range split {
 		g.SetSplit(append(g.GetSplit(), v.NewGroup_builder{Subscriber: to.name, Contract: to.contract}.Build()))
@@ -155,7 +155,7 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 //
 // It hands each group of WithReplace and WithSplit over once the former owner
 // has no failed event left that only it can handle, and no effect without a
-// known outcome (SendAction). Its workers get no more events then. Complete
+// known outcome (RemoteCommand.Send). Its workers get no more events then. Complete
 // waits for those that are still busy, for at most the time of one grant after
 // they stop, and makes what they do later fail. The group stands still in
 // between, also when ctx ends.

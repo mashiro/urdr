@@ -13,7 +13,7 @@ before making the service public.
 - `.env`: those variables for running locally, without secrets. Put your
   own in `.env.local`, which Git ignores and which wins.
 
-This starter opens a PostgreSQL Cell for its commands, recorded reaction
+This starter opens a PostgreSQL Cell for its commands, background work
 and admin server. To switch to FoundationDB, change the opener and
 [set DATABASE_URL](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-by-import).
 Both support the same handlers. To use a storage server, pass the Cell
@@ -42,7 +42,7 @@ golangci-lint run
 
 `.golangci.yml` turns on the `exhaustive` linter: a `switch` over a
 stream's events must name each of them, so that an event added to the
-proto shows every `Apply` and reaction that has to handle it.
+proto shows every `Apply` and handler that has to handle it.
 
 `third_party/proto` holds the protos that `proto/` imports (urdr's options
 and protovalidate's rules). Commit it, and write it again with

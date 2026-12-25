@@ -295,8 +295,8 @@ func TestStatusPrintsATable(t *testing.T) {
 	}
 	want := []string{
 		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
-		"reactor mailer 15 0 0s 0 0 - - -",
-		"reactor biller 14 1 1s 0 0 paused - -",
+		"group mailer 15 0 0s 0 0 - - -",
+		"group biller 14 1 1s 0 0 paused - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -330,9 +330,9 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 	}
 	want := []string{
 		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
-		"reactor mailer 15 0 0s 0 0 - - -",
-		"reactor biller 14 1 1s 0 0 paused - -",
-		"reactor list 15 2 1s 0 0 frozen - -",
+		"group mailer 15 0 0s 0 0 - - -",
+		"group biller 14 1 1s 0 0 paused - -",
+		"group list 15 2 1s 0 0 frozen - -",
 		"",
 		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE UNKNOWN_SENDS UNKNOWN_SINCE OPERATOR_SKIPS",
 		"list p1 " + when + " 1 " + when + " 2 " + when + " 3 " + when + " 4",
@@ -507,7 +507,7 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{}, {"help"}, {"-h"}} {
-		if code, stdout, _ := urdr(t, args...); code != 0 || !slices.Contains(lines(stdout), "resume resumes a paused reactor") {
+		if code, stdout, _ := urdr(t, args...); code != 0 || !slices.Contains(lines(stdout), "resume resumes a paused group") {
 			t.Errorf("%q: exit code %d, stdout %q", args, code, stdout)
 		}
 	}

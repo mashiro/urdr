@@ -15,6 +15,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -23,10 +24,10 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
-	bonus := urdr.NewReactor(f.app, "bonus", urdr.WithWorkers(2))
-	urdr.React(bonus, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
+	bonus := urdr.NewAction(f.app, "bonus", urdr.WithWorkers(2))
+	reacting.OnEvery(bonus, f.accounts, "bonus", func(context.Context, reacting.Event[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t, ledgerTable)
 	s := f.another()
 	run(t, f.app)

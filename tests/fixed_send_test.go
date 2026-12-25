@@ -111,7 +111,7 @@ func TestAFixedSendKeepsItsDecisionWhenTheRestFails(t *testing.T) {
 		if _, err := bank.SendFixed(s, "late", depositReq("target", 1)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Errorf("a send after the plan: %v", err)
 		}
-		if _, err := bank.SendAction(ctx, a, "credit", depositReq("target", 1)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, err := bank.Send(ctx, a, "credit", depositReq("target", 1)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Errorf("a tracked send under the same effect: %v", err)
 		}
 		if attempts.Add(1) == 1 {
@@ -373,11 +373,11 @@ func TestRestoreFixedSends(t *testing.T) {
 				if a.ID == "other" {
 					return nil
 				}
-				receipt, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
+				receipt, err := urdr.StepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
 					return depositReq("receipt", int64(choices.Add(1))), nil
 				})
 				if err == nil {
-					_, err = trackedDeposit(tracked).SendAction(ctx, a, "receipt", receipt)
+					_, err = trackedDeposit(tracked).Send(ctx, a, "receipt", receipt)
 				}
 				return err
 			},

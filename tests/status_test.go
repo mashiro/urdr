@@ -41,7 +41,7 @@ func TestStatusReportsHowFarReactorsAre(t *testing.T) {
 	run(t, f.app)
 	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
 	if err := f.app.Check(ctx); err != nil {
-		t.Errorf("retrying reactor blocked commands: %v", err)
+		t.Errorf("retrying group blocked commands: %v", err)
 	}
 	s, err = f.app.Status(ctx)
 	if err != nil {
@@ -56,7 +56,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := f.unluckyLedger(t)
+	ledger := f.skippableLedger(t)
 	run(t, f.app)
 	client := adminClient(t, f)
 

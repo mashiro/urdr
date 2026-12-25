@@ -39,7 +39,7 @@ func TestEveryPathUpcastsOnce(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var delivered []int64
-	urdr.Observe(urdr.NewReactor(f.app, "amounts"), f.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewView(f.app, "amounts"), f.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		delivered = append(delivered, e.Event.GetDeposited().GetAmount())

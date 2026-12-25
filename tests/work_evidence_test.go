@@ -49,10 +49,10 @@ func TestEvidenceBeforeUsingActionWork(t *testing.T) {
 			var chose atomic.Bool
 			result := make(chan error, 1)
 			urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-				target, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) { return depositReq("target", e.GetAmount()), nil })
+				target, err := urdr.StepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) { return depositReq("target", e.GetAmount()), nil })
 				if err == nil {
 					chose.Store(true)
-					_, err = trackedDeposit(calls).SendAction(ctx, a, "credit", target)
+					_, err = trackedDeposit(calls).Send(ctx, a, "credit", target)
 				}
 				result <- err
 				<-ctx.Done()
@@ -128,14 +128,14 @@ func restoreActionWork(t *testing.T, moved bool) {
 			t.Fatal(err)
 		}
 		urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-			target, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
+			target, err := urdr.StepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
 				if choices.Add(1) != 1 {
 					return depositReq("other", e.GetAmount()), nil
 				}
 				return depositReq("target", e.GetAmount()), nil
 			})
 			if err == nil {
-				_, err = trackedDeposit(calls).SendAction(ctx, a, "credit", target)
+				_, err = trackedDeposit(calls).Send(ctx, a, "credit", target)
 			}
 			answers <- err
 			return err
@@ -251,7 +251,7 @@ func TestConfirmActionWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		_, err := remote.SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		_, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		failed <- err
 		<-ctx.Done()
 		return ctx.Err()
@@ -376,7 +376,7 @@ func TestRestoreWorkWithGaps(t *testing.T) {
 						t.Fatal(err)
 					}
 					urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay-"+name, func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-						_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+						_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 						answers <- err
 						return err
 					})
@@ -513,7 +513,7 @@ func TestRecordWorkAfterRetries(t *testing.T) {
 			}
 		}
 		urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-			_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+			_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 			answers <- err
 			if finish.Load() {
 				return err

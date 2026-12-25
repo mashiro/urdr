@@ -29,7 +29,7 @@ For [application startup](API.md#choosing-a-database-by-import), use
 Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
 `WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
-The App supports reactions, steps,
+The App supports Actions, steps,
 timers and the admin service. The standalone console reads the Cell
 registry and the record of what operators did.
 
@@ -75,7 +75,7 @@ func create(ctx context.Context, file, id, commandID string) error {
 
 See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
-cross-stream sagas with `SendDelivery` and `Delivery.EffectKey`, broker outbox
+cross-stream sagas with Actions, broker outbox
 relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
 `urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP,
 [mount `cluster.Handler(client)`](API.md#independent-storage-service)
@@ -241,7 +241,7 @@ ID on shard zero. A pull reads it only for a lane that is missing or has not
 started while events wait there. If the record exists, an operator
 [cleared the lane](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt)
 and the pull goes on to the other shards. If it does not, the first grant of
-a Reactor starts every shard. Registration compares the contract entry with
+a relay starts every shard. Registration compares the contract entry with
 the lanes and the start record, and returns `DataLoss` if they disagree. A
 change of the emission contract makes the same comparison.
 
@@ -306,7 +306,7 @@ diagnostics.
 ## Deleting streams
 
 `DeleteStream` reads the subscriber range on the stream's shard. It checks
-all stored positions and the calling App's reactors except names explicitly
+all stored positions and the calling App's subscribers except names explicitly
 ignored for this deletion. Workers write their lanes every few milliseconds,
 so the deletion does not conflict with grants, acknowledgements, renewals or
 retries. A lane never moves back, so a subscriber that has read the stream
@@ -343,7 +343,7 @@ passing them to handlers.
 
 Later transactions visit the steps of the shard, 32 at a time, and erase those
 whose event is a tombstone. They read the steps without conflict tracking,
-because reactors record steps of other streams all the time. The last one
+because Actions record steps of other streams all the time. The last one
 removes the directory and cursor and clears the high bit. Repeat an interrupted
 deletion to finish it.
 
@@ -400,8 +400,8 @@ transaction stamp and an event ordinal unique within the packet. Only this
 adapter knows that. Preserve the full opaque position in receipts and in
 `caused_by`, including when the triggering event came from another source.
 Delivery follows log order within a shard. There is no order
-across shards. A reactor advances past types it does not observe. Keep
-the same handlers on all workers sharing a reactor name.
+across shards. A group advances past types it does not observe. Keep
+the same handlers on all workers sharing a group name.
 
 A decision can contain up to 256 events and fit in a 1 MiB request
 (excluding snapshots larger than 64 KiB, which are skipped on FoundationDB).

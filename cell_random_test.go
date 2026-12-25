@@ -402,7 +402,7 @@ func (r *randomCalls) deleteStream() randomOp {
 	}}
 }
 
-// changeState writes what a reactor and an operator keep for a delivery.
+// changeState writes what a group and an operator keep for a delivery.
 func (r *randomCalls) changeState() randomOp {
 	subscriber, at, kind := pick(r.Rand, randomSubscribers...), r.IntN(1000), r.IntN(3)
 	expected, generation := int64(r.IntN(3)-1), r.Uint64N(3)

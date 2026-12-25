@@ -18,7 +18,7 @@ import (
 // ActionStepPrefix identifies steps shared across Action deployments.
 const ActionStepPrefix = "step/%00"
 
-// ActionStepRoot separates processing IDs from all escaped reactor names.
+// ActionStepRoot separates processing IDs from all escaped group names.
 // Hashing the ID bounds the key even when every byte needs escaping.
 func ActionStepRoot(id string) string {
 	return ActionStepPrefix + fmt.Sprintf("%x/", sha256.Sum256([]byte(id)))

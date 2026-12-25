@@ -77,7 +77,7 @@ func TestDestinationBoundsEverySecond(t *testing.T) {
 func TestRateLimitReturnsTheGrantWithoutReportingAHandlerFailure(t *testing.T) {
 	d := NewDestination(1, 1)
 	d.start(time.Now)
-	r := &Reactor{destination: d, batch: func(context.Context, []store.Record) (int, error) {
+	r := &reactor{destination: d, batch: func(context.Context, []store.Record) (int, error) {
 		t.Fatal("reached handler while at capacity")
 		return 0, nil
 	}}

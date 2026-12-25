@@ -115,7 +115,7 @@ func TestUpcasterVersion(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		observed := func(r *deployment) {
-			urdr.Observe(urdr.NewReactor(r.app, "amounts"), r.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
+			urdr.Observe(urdr.NewView(r.app, "amounts"), r.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 				r.note(fmt.Sprint(d.Event.GetDeposited().GetAmount()))
 				return nil
 			})

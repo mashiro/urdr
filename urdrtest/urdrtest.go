@@ -1,5 +1,5 @@
 // Package urdrtest tests an urdr application: its command handlers as
-// given, when, then, and its reactors' reactions to an event, without a
+// given, when, then, and its groups' reactions to an event, without a
 // database, and its background work running against one.
 //
 //	urdrtest.Decide(t, Cart.RemoveItem, urdr.Events(added("apple", 2)), removeReq("apple")).
@@ -294,7 +294,7 @@ func (d Decision2[A, EA, B, EB]) ThenRejected(code connect.Code) Decision2[A, EA
 //	urdrtest.Given(t, app, cartv1.CartStreamType, "42", added("apple", 2))
 //
 // No command handler or authorization runs, but the events are otherwise like
-// those of a command: they claim unique values, and the app's reactors handle
+// those of a command: they claim unique values, and the app's groups handle
 // them. Every 256 events are stored as one command and have its limits, such as
 // 1 MiB in all. Given fails the test if the events cannot be stored.
 func Given[E proto.Message](t testing.TB, app *urdr.App, streamType, id string, events ...E) {
@@ -338,16 +338,16 @@ func RunContext(ctx context.Context, t testing.TB, app *urdr.App, opts ...urdr.R
 // SettleTimeout is how long Settle waits.
 var SettleTimeout = 10 * time.Second
 
-// Settle waits until every reactor of the app
+// Settle waits until every group of the app
 // has passed every event stored so far and no scheduled command is
 // overdue, so that the test can read their tables or check their side
-// effects. It fails the test when a reactor has stopped, or when that
+// effects. It fails the test when a group has stopped, or when that
 // does not happen within SettleTimeout (e.g. a reaction keeps failing).
 // The app must be running (Run). It returns once two statuses read one
 // after the other are settled at the same positions, since one status can
 // miss a scheduled command scheduled and run while it is read. A command
 // whose schedule is cancelled or replaced while it runs is missed if it
-// still runs at both reads. A paused reactor (Reactor.Pause) is not
+// still runs at both reads. A paused group (Reactor.Pause) is not
 // waited for, since it passes no event until it is resumed: Settle
 // returns with its events not reacted to, though a reaction that was in
 // progress when it was paused may still be running.

@@ -15,7 +15,7 @@ import (
 
 // adminApp is the App an admin server operates (AdminServer): its
 // registrations, the streams of the stream types AdminStreams names, and
-// its reactors.
+// its groups.
 type adminApp struct {
 	app     *App
 	streams map[string]exposure
@@ -121,13 +121,13 @@ func (a *adminApp) State(ctx context.Context, streamType, id string, version uin
 	return x.state(ctx, id, version)
 }
 
-func (a *adminApp) reactor(name string) (*Reactor, error) {
+func (a *adminApp) reactor(name string) (*reactor, error) {
 	for _, r := range a.app.reactors {
 		if r.name == name {
 			return r, nil
 		}
 	}
-	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
+	return nil, connect.Errorf(connect.CodeNotFound, "no group is named %q", name)
 }
 
 // OpenWatch uses operator reads, including while an audit blocks delivery.

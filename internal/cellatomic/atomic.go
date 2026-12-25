@@ -154,7 +154,7 @@ func CheckDelete(r *v.DeleteStreamRequest) error {
 // Unread tracks subscribers behind the last event on the stream's shard.
 type Unread map[string]bool
 
-// NewUnread starts with the caller's reactors, including those without
+// NewUnread starts with the caller's groups, including those without
 // any stored progress. The Cell sets each started name to true if behind
 // or false if caught up, in the transaction that marks the stream deleted.
 func NewUnread(r *v.DeleteStreamRequest) Unread {

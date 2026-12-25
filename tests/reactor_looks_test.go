@@ -8,6 +8,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -25,7 +26,7 @@ func TestAReactionReceivesTheUpcastEvent(t *testing.T) {
 		return e
 	})
 	var deposits, withdrawals atomic.Int64
-	urdr.React(urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, "bonus", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.HasWithdrawn() {
 			withdrawals.Add(1)
 		}
@@ -55,14 +56,14 @@ func TestAReactionReceivesTheUpcastEvent(t *testing.T) {
 	}
 }
 
-// A paused reactor passes nothing, the events no handler takes neither:
+// A paused group passes nothing, the events no handler takes neither:
 // its position stays until it is resumed.
 func TestAPausedReactorPassesNoEvent(t *testing.T) {
 	t.Parallel()
 	tr := newFixtureOn(t, nil)
 	var deposits atomic.Int64
-	r := urdr.NewReactor(tr.app, "deposits", urdr.WithWorkers(1))
-	urdr.ReactTo(r, tr.accounts, (*testv1.AccountEvent).GetDeposited, func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error {
+	r := urdr.NewAction(tr.app, "deposits", urdr.WithWorkers(1))
+	urdr.On(r, tr.accounts, (*testv1.AccountEvent).GetDeposited, "deposits/deposited", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
 		deposits.Add(1)
 		return nil
 	})
@@ -84,7 +85,7 @@ func TestAPausedReactorPassesNoEvent(t *testing.T) {
 	if err := r.Await(ctx, res.Token); err != nil {
 		t.Fatal(err)
 	}
-	// The reactor passes a withdrawal while it runs.
+	// The group passes a withdrawal while it runs.
 	if err := r.Await(ctx, withdraw()); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,7 @@ func TestAPausedReactorPassesNoEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(status.Reactors) != 1 || status.Reactors[0].Behind != 2 {
-		t.Fatalf("the paused reactor is behind as %+v, want the two withdrawals since it was paused", status.Reactors)
+		t.Fatalf("the paused group is behind as %+v, want the two withdrawals since it was paused", status.Reactors)
 	}
 	if err := r.Resume(ctx); err != nil {
 		t.Fatal(err)
@@ -112,10 +113,9 @@ func TestAPausedReactorPassesNoEvent(t *testing.T) {
 	}
 }
 
-// An upcaster may give a stored event another case, and a function that is
-// no accessor of a case may return a message for some of a case's events:
-// the reactor passes none of the events either could take.
-func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
+// An upcaster may give a stored event another case: the Action passes no event
+// that it could take.
+func TestAnActionPassesNoEventThatAnUpcasterMayGiveIt(t *testing.T) {
 	t.Parallel()
 	tr := newFixture(t)
 	// A withdrawal is read as a deposit of nothing.
@@ -125,23 +125,12 @@ func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
 		}
 		return e
 	})
-	var upcast, large atomic.Int64
-	urdr.ReactTo(urdr.NewReactor(tr.app, "deposits"), tr.accounts, (*testv1.AccountEvent).GetDeposited,
-		func(_ context.Context, _ urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+	var upcast atomic.Int64
+	urdr.On(urdr.NewAction(tr.app, "deposits"), tr.accounts, (*testv1.AccountEvent).GetDeposited, "deposits/deposited",
+		func(_ context.Context, _ urdr.ActionContext, d *testv1.Deposited) error {
 			if d.GetAmount() == 0 {
 				upcast.Add(1)
 			}
-			return nil
-		})
-	urdr.ReactTo(urdr.NewReactor(tr.app, "large"), tr.accounts,
-		func(e *testv1.AccountEvent) *testv1.Deposited {
-			if d := e.GetDeposited(); d.GetAmount() > 50 {
-				return d
-			}
-			return nil
-		},
-		func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error {
-			large.Add(1)
 			return nil
 		})
 	tr.migrate(t)
@@ -156,14 +145,14 @@ func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, tr.app)
-	if upcast.Load() != 1 || large.Load() != 1 {
-		t.Errorf("reactions to the withdrawal read as a deposit = %d, to the deposit over 50 = %d; want 1 and 1", upcast.Load(), large.Load())
+	if upcast.Load() != 1 {
+		t.Errorf("reactions to the withdrawal read as a deposit = %d, want 1", upcast.Load())
 	}
 }
 
 // Another process's event that the store sees while the process waits for
 // an append of its own does not wait for that append: one that takes long
-// would keep the reactors from the events of every other process.
+// would keep the groups from the events of every other process.
 func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)
@@ -175,7 +164,7 @@ func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
 	app := urdr.New(gatedStore{another(), func() { entered.Do(func() { close(slow); <-release }) }})
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var reacted atomic.Int32
-	urdr.React(urdr.NewReactor(app, "bonus"), accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(app, "bonus"), accounts, "bonus", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.ID == "other" {
 			reacted.Add(1)
 		}

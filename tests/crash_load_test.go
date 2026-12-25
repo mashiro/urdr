@@ -233,7 +233,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		if behind == 0 {
 			break
 		} else if time.Now().After(deadline) {
-			t.Fatalf("the reactors are still %d events behind", behind)
+			t.Fatalf("the groups are still %d events behind", behind)
 		}
 	}
 	urdrtest.Settle(t, a.app)
@@ -282,8 +282,8 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 					t.Errorf("the deposit at %s was not mailed", e.Position)
 
 				}
-				if !audits[e.IdempotencyKey("audit")] {
-					t.Errorf("the deposit at %s was passed by the reactor that takes the deposits alone", e.Position)
+				if !audits[e.Position] {
+					t.Errorf("the deposit at %s was passed by the group that takes the deposits alone", e.Position)
 				}
 				if !notices[e.IdempotencyKey("notice")] {
 					t.Errorf("the step of the deposit at %s was not done", e.Position)

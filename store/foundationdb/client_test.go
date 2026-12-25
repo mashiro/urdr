@@ -612,8 +612,8 @@ func TestClearedLaneRetriesFailures(t *testing.T) {
 	}
 }
 
-// An operator clears the lanes of a reactor without stopping its worker, against
-// the runbook. Events from before the reactor must still not reach it.
+// An operator clears the lanes of a group without stopping its worker, against
+// the runbook. Events from before the group must still not reach it.
 func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
@@ -640,10 +640,10 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 			}
 			reader := sdkmetric.NewManualReader()
 			got := make(chan string, 16)
-			release := func(opts ...urdr.Option) (*urdr.App, *urdr.Reactor, func() string) {
+			release := func(opts ...urdr.Option) (*urdr.App, *urdr.View, func() string) {
 				app := urdr.New(cell, opts...)
 				s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-				mail := urdr.NewReactor(app, "mail", urdr.WithStart(urdr.FromNow()))
+				mail := urdr.NewView(app, "mail", urdr.WithStart(urdr.FromNow()))
 				urdr.Observe(mail, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
 					got <- d.Position
 					return nil
@@ -661,7 +661,7 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 			app, mail, write := release(urdr.WithExtensions(func(x *urdr.Extender) {
 				x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
 			}))
-			write() // Before the reactor starts.
+			write() // Before the group starts.
 			if err := app.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -697,7 +697,7 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 				t.Fatal(err)
 			}
 			if a, b := <-got, <-got; len(got) != 0 || a != tokens.End(t, first) || b != tokens.End(t, last) {
-				t.Errorf("the reactor got %s, %s and %d more", a, b, len(got))
+				t.Errorf("the group got %s, %s and %d more", a, b, len(got))
 			}
 			if st, err := app.Status(ctx); err != nil || st.Reactors[0].Stopped {
 				t.Errorf("status after the start = %+v, %v", st, err)
@@ -753,7 +753,7 @@ func TestTasks(t *testing.T) {
 	if err != nil || replay.Token != result.Token {
 		t.Fatal(replay, err)
 	}
-	r := urdr.NewReactor(coldApp, "titles")
+	r := urdr.NewView(coldApp, "titles")
 	positions := make(chan string, 3)
 	urdr.Observe(r, cold, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent]) error {
 		select {
@@ -763,7 +763,7 @@ func TestTasks(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	renames := urdr.NewReactor(coldApp, "renames")
+	renames := urdr.NewView(coldApp, "renames")
 	renamed := make(chan string, 2)
 	urdr.ObserveTo(renames, cold, (*task.TaskEvent).GetRenamed, func(ctx context.Context, _ urdr.Delivery[*task.TaskEvent], ev *task.Renamed) error {
 		select {
@@ -842,7 +842,7 @@ func TestDomain(t *testing.T) {
 			if e != nil || yy.Token != y.Token || yy.State.Lines["tea"] != 2 {
 				t.Fatal(yy, e)
 			}
-			r := urdr.NewReactor(cold, "both")
+			r := urdr.NewView(cold, "both")
 			tasksSeen, cartsSeen := make(chan string, 2), make(chan string, 2)
 			urdr.Observe(r, ta, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error { tasksSeen <- d.Position; return nil })
 			urdr.Observe(r, ca, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { cartsSeen <- d.Position; return nil })
@@ -887,13 +887,13 @@ func TestRelayAndSaga(t *testing.T) {
 	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
 	rename := task.NewTaskServiceRenameTaskCommand(stream, tasks.Task.Rename)
 
-	// Pre-create "mirror-taken" so SendDelivery receives AlreadyExists and triggers compensation.
+	// Pre-create "mirror-taken" so Send receives AlreadyExists and triggers compensation.
 	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "mirror-taken", Title: "existing"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 
-	saga := urdr.NewReactor(app, "saga")
-	urdr.ObserveTo(saga, stream, (*task.TaskEvent).GetCreated, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Created) error {
+	saga := urdr.NewAction(app, "saga")
+	urdr.On(saga, stream, (*task.TaskEvent).GetCreated, "mirror", func(ctx context.Context, d urdr.ActionContext, ev *task.Created) error {
 		if d.ID != "src-ok" && d.ID != "src-taken" {
 			return nil
 		}
@@ -901,17 +901,17 @@ func TestRelayAndSaga(t *testing.T) {
 		if d.ID == "src-taken" {
 			targetID = "mirror-taken"
 		}
-		if key := d.EffectKey("mirror"); key == "" || key != d.EffectKey("mirror") {
-			t.Errorf("non-deterministic EffectKey")
+		if key := d.Effect("mirror"); key == "" || key != d.Effect("mirror") {
+			t.Errorf("non-deterministic Effect")
 		}
-		_, rej, err := create.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{
+		_, rej, err := create.Send(ctx, d, "mirror", task.CreateTaskRequest_builder{
 			TaskId: targetID, Title: "copy:" + ev.GetTitle(),
 		}.Build())
 		if err != nil {
 			return err
 		}
 		if rej != nil {
-			_, compRej, compErr := rename.SendDelivery(ctx, d, "compensate", task.RenameTaskRequest_builder{
+			_, compRej, compErr := rename.Send(ctx, d, "compensate", task.RenameTaskRequest_builder{
 				TaskId: d.ID, Title: "compensated",
 			}.Build())
 			if compErr != nil {

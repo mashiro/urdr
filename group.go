@@ -1,6 +1,7 @@
 package urdr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,14 +26,14 @@ type View struct{ group }
 // Action runs named handlers with stable identities for external effects.
 type Action struct{ group }
 
-// ReactionTarget is a View, Action or Reactor for urdrtest.React.
+// ReactionTarget is a View or an Action for urdrtest.React.
 type ReactionTarget interface {
 	engine.ReactionTarget[reactionStream]
 }
 
 type group struct {
 	reactionRunner
-	r *Reactor
+	r *reactor
 }
 
 func (*group) follower() {}
@@ -44,7 +45,7 @@ func (a *Action) SkipFailed(ctx context.Context, position string) error {
 }
 
 // Await waits until the group has handled every event of the command that
-// returned token, as Reactor.Await does. Filtered events count as handled.
+// returned token. Filtered events count as handled.
 func (g group) Await(ctx context.Context, token string) error { return g.r.Await(ctx, token) }
 
 // Pause stops new grants. Outstanding work may still finish.
@@ -53,17 +54,25 @@ func (g group) Pause(ctx context.Context) error { return g.r.Pause(ctx) }
 // Resume allows the group to acquire grants again.
 func (g group) Resume(ctx context.Context) error { return g.r.Resume(ctx) }
 
-// Err returns the failures this process knows, as Reactor.Err does. A group that
+// Err returns the failures this process knows. A group that
 // Run left out returns how its contract differs from the registered one.
 func (g group) Err() error { return g.r.Err() }
 
-func newGroup(app *App, name string, view bool, opts []ReactorOption) group {
+// Parked lists one page of the streams that wait because an event of theirs
+// failed, or waits for a View. Pass the next cursor as after to continue. The
+// last page has an empty one, and none has more than 1000 streams. A page can
+// be shorter than limit.
+func (g group) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
+	return g.r.Parked(ctx, after, limit)
+}
+
+func newGroup(app *App, name string, view bool, opts []GroupOption) group {
 	checkFollowerName(name)
 	return addGroup(app, name, view, opts)
 }
 
 // addGroup is newGroup for a name that urdr builds itself.
-func addGroup(app *App, name string, view bool, opts []ReactorOption) group {
+func addGroup(app *App, name string, view bool, opts []GroupOption) group {
 	if !cellatomic.ValidName(name) {
 		panic("urdr: invalid group name")
 	}
@@ -78,7 +87,7 @@ func addGroup(app *App, name string, view bool, opts []ReactorOption) group {
 
 // NewView registers a projection group with a fixed handler contract.
 // Register one observer per stream type. A batch observer owns the group.
-func NewView(app *App, name string, opts ...ReactorOption) *View {
+func NewView(app *App, name string, opts ...GroupOption) *View {
 	g := &View{newGroup(app, name, true, opts)}
 	g.r.owner = g
 	return g
@@ -86,7 +95,7 @@ func NewView(app *App, name string, opts ...ReactorOption) *View {
 
 // NewAction registers a group of effects. Register each handler with On.
 // Workers with a different contract cannot acquire this group's progress.
-func NewAction(app *App, name string, opts ...ReactorOption) *Action {
+func NewAction(app *App, name string, opts ...GroupOption) *Action {
 	g := &Action{newGroup(app, name, false, opts)}
 	g.r.owner = g
 	return g
@@ -98,7 +107,9 @@ type ActionContext struct {
 	Type    string
 	Version uint64
 	// RecordedAt is when the event was recorded (Envelope.RecordedAt).
-	RecordedAt   time.Time
+	RecordedAt time.Time
+	// Metadata tells which command appended the event, and who acted.
+	Metadata     Metadata
 	position     string
 	processingID string
 	timerOwner   string
@@ -129,6 +140,14 @@ func (a ActionContext) ItemEffect(name, item string) string {
 // emptyItem stands in the key for an item that is there and empty. No stream
 // has as many versions, so it is apart from the keys of reactions too.
 const emptyItem = math.MaxUint64
+
+// effectKey is Effect without an item, and ItemEffect with one.
+func (a ActionContext) effectKey(name string, item *string) string {
+	if item == nil {
+		return a.Effect(name)
+	}
+	return a.ItemEffect(name, *item)
+}
 
 func (a ActionContext) effect(name, item string, variant uint64) string {
 	switch {
@@ -214,7 +233,7 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 		e, err := stream.decode(rec)
 		return err == nil && get(e).ProtoReflect().IsValid()
 	})
-	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
+	react(r, stream, cases, func(ctx context.Context, re reaction[E]) error {
 		if r.prohibited(re.Position, processingID) {
 			return nil
 		}
@@ -222,21 +241,38 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 		if !e.ProtoReflect().IsValid() {
 			return nil
 		}
-		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, position: re.Position, processingID: processingID, timerOwner: owner, c: re.c}
+		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, Metadata: re.Metadata, position: re.Position, processingID: processingID, timerOwner: owner, c: re.c}
 		grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
 		if grant != nil {
 			a.sends = &actionSends{grant: grant}
 		}
 		err := fn(ctx, a, e)
+		var skipped error
 		if o.optional && errors.As(err, new(skipError)) {
-			err = nil
+			skipped, err = optionalSkip{err}, nil
 		}
 		if a.sends != nil {
-			return a.sends.close(err)
+			err = a.sends.close(err)
 		}
-		return err
+		return cmp.Or(err, skipped)
 	})
 	return registered
+}
+
+// OnWithState is On for a handler that also takes the stream's state after the
+// event, without the events that came later. Upcasters and snapshots apply as
+// for a command. A state that cannot be read is retried, like an error of fn.
+func OnWithState[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, S, V) error, opts ...ActionOption) {
+	if fn == nil {
+		panic("urdr: invalid action handler")
+	}
+	On(action, stream, get, processingID, func(ctx context.Context, a ActionContext, event V) error {
+		state, err := stream.stateAfter(ctx, a)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, a, state, event)
+	}, opts...)
 }
 
 // selectedCase returns the one case of a union that get returns.
@@ -265,7 +301,7 @@ func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get fu
 	return selected
 }
 
-func (r *Reactor) addGroupHandler(typ string, cases []string, processingID, timerOwner string) {
+func (r *reactor) addGroupHandler(typ string, cases []string, processingID, timerOwner string) {
 	if r.contract == nil {
 		return
 	}
@@ -283,8 +319,13 @@ func (r *Reactor) addGroupHandler(typ string, cases []string, processingID, time
 	r.contract.SetHandlers(append(r.contract.GetHandlers(), h))
 }
 
-func (r *Reactor) handlerError(err error) error {
-	if r.contract != nil && errors.As(err, new(skipError)) {
+// optionalSkip is the Skip of a handler that may decline its work.
+type optionalSkip struct{ error }
+
+func (e optionalSkip) Unwrap() error { return e.error }
+
+func (r *reactor) handlerError(err error) error {
+	if r.contract != nil && errors.As(err, new(skipError)) && !errors.As(err, new(optionalSkip)) {
 		return fmt.Errorf("urdr: group %q cannot skip an event: %v", r.name, err)
 	}
 	return err

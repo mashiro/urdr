@@ -9,7 +9,7 @@ github.com/mashiro/urdr/cmd/urdr@latest new <dir>`) writes a Go module
 (`--module`, the directory's name by default) with a task service on
 PostgreSQL: commands with ids and expected versions, a query from stream
 state, a task list with keyset pagination,
-a reactor, handler tests and HTTP
+a View, handler tests and HTTP
 tests on `postgrestest.Open(t)`, and a server that [`urdr.Run`](#10-the-application--testing)
 configures from environment variables and `.env`. It
 writes the buf workspace (§3) with urdr's protos in `third_party/proto`,
@@ -448,7 +448,7 @@ app.Handler(
 - `App.Handler` and `App.Serve` panic when the server does not serve the RPC
   itself, or when it is named twice, such as once as a command of this process
   and once as a forwarded one.
-- Everything else, such as a command that only reactors send, is
+- Everything else, such as a command that only Actions send, is
   `Unimplemented` with the same answer as an RPC that does not exist.
 
 `Prepare`, `Lookup` and `Execute` all run `WithAuthorization` before they
@@ -508,7 +508,7 @@ While a handler runs for a prepared request, it can execute no other request of
 the same message type: `Execute` answers `ReasonRequestChanged` and decides
 nothing. The server could not tell such a request from a changed one. Commands
 of other types are free. To handle several of one type, for example a batch, use
-an RPC with a request message of its own, or a reaction.
+an RPC with a request message of its own, or an Action.
 
 **One round trip for each request.** Preparing takes one more round trip for
 each new request, because the client asks for the server's contract: its
@@ -709,7 +709,7 @@ input loader or expected-version accessor, this follows
 
 `app.Serve` and `app.Handler` validate every RPC request against its
 `buf.validate` rules (`connectrpc.com/validate`) before the handler runs;
-pass `urdr.WithoutValidation()` to disable. Commands sent by reactors or
+pass `urdr.WithoutValidation()` to disable. Commands sent by Actions or
 timers bypass RPC interceptors, so domain invariants still belong in
 handlers.
 
@@ -787,7 +787,7 @@ for a field that means something else.
 - `Respond<Service><RPC>` when the response marks its version and token
 - `New<Service><RPC>Client`, a `urdr.CommandClient` that can
   [send a request again](#sending-a-command-again), and
-  `New<Service><RPC>Remote` for reactors, when the request marks a command ID.
+  `New<Service><RPC>Remote` for Actions, when the request marks a command ID.
   Both take the client of the server's `urdr.v1.CommandService`
 - `Serve<Service><RPC>` and `Forward<Service><RPC>` for the same RPCs, which a
   server or a gateway passes to `urdr.ServeCommands`
@@ -905,9 +905,9 @@ read the actor with `urdr.ActorFrom(ctx)`.
     urdr.WithResponseVersion((*cartv1.GetCartResponse).SetVersion))
   ```
 
-- **Application queries**: pass a reactor to
-  `urdr.AwaitQuery(reactor, (*Req).GetAfter, handler)`. The handler
-  reads the destination after the reactor reaches the supplied token.
+- **Application queries**: pass a View to
+  `urdr.AwaitQuery(view, (*Req).GetAfter, handler)`. The handler
+  reads the destination after the View reaches the supplied token.
 - **Queries that need evidence**: `urdr.AppliedQuery` answers from a
   [tracked View](#tracked-views) once it has applied the command, and reads in
   the snapshot that proves it.
@@ -920,14 +920,14 @@ read the actor with `urdr.ActorFrom(ctx)`.
   - `carts.State(ctx, id)` reads the latest stream state and version.
   - `carts.StateAt(ctx, id, version)` (`0` for latest). The state at a
     version is built from the events the process keeps when it keeps them
-    up to there, without a database call: a reaction or a handler that
+    up to there, without a database call: an Action or a handler that
     asks for the state at its event's or its command's version in the
     process that appended it reads nothing. The latest state is always
     read.
   - `carts.Delete(ctx, id)` deletes events, snapshots, unique claims and
     recorded steps. Every subscriber started in the Cell must have passed
     the stream's last event, including subscribers of other Apps. The
-    calling App's reactors count even before they start. If one is behind,
+    calling App's own subscribers count even before they start. If one is behind,
     deletion fails with `FailedPrecondition` listing up to five unread
     subscribers in name order and the number of remaining subscribers.
     Deletion is idempotent. Even an ID with no events stays reserved.
@@ -945,175 +945,162 @@ read the actor with `urdr.ActorFrom(ctx)`.
 
 ## 6. Reacting to events
 
-A reactor runs side effects and sends/schedules follow-up commands in the
-background. Each subscriber runs one Pull loop per App by default.
-Set `urdr.WithWorkers(n)` to change the number of loops.
+Two kinds of group follow the events in the background. A **View** keeps a
+read model up to date. An **Action** does everything else: it calls other
+systems, sends commands and sets timers. This section is about Actions.
+[Views and Actions](#views-and-actions) has the rules that both share.
 
 ```go
-fulfilment := urdr.NewReactor(app, "fulfilment",
-	urdr.WithWorkers(8),
-	urdr.WithMaxBackoff(time.Minute),
-	urdr.WithStart(urdr.FromNow()),
-)
+fulfilment := urdr.NewAction(app, "fulfilment", urdr.WithWorkers(8))
 
-urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
-	func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent], placed *orderv1.Placed) error {
-		receipt, err := urdr.StepResult(ctx, r, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
-			return payments.Charge(ctx, r.IdempotencyKey("charge"), placed.GetTotal())
+urdr.On(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, "charge-order",
+	func(ctx context.Context, a urdr.ActionContext, placed *orderv1.Placed) error {
+		receipt, err := urdr.StepResult(ctx, a, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
+			return payments.Charge(ctx, a.Effect("charge"), placed.GetTotal())
 		})
 		if err != nil {
 			return err
 		}
-		_, rejected, err := recordPayment.Send(ctx, r, orderv1.RecordPaymentRequest_builder{
-			OrderId: r.ID, ReceiptId: receipt.GetId(),
+		return recordPayment.SendAccepted(ctx, a, "record-payment", orderv1.RecordPaymentRequest_builder{
+			OrderId: a.ID, ReceiptId: receipt.GetId(),
 		}.Build())
-		if err != nil || rejected != nil {
-			return err
-		}
-		return cancelUnpaid.Schedule(ctx, r, "unpaid/"+r.ID, r.RecordedAt.Add(30*time.Minute),
-			orderv1.CancelUnpaidRequest_builder{OrderId: r.ID}.Build())
 	})
 ```
 
-- **The events a reactor takes**: `urdr.ReactTo` is a handler of one case
-  of the stream's events, the one its accessor returns, and `urdr.React` a
-  handler of every case. A reactor passes the events none of its handlers
-  takes: its position moves past them, `Await` returns for them, and no
-  handler runs. Registered upcasters run before event selection.
-- **The stream's state in a reaction**: `urdr.ReactWithState` and
-  `urdr.ReactToWithState` also pass the stream's state after the event. Later
-  events are left out, so a retry gets the same state.
+- **Handlers.** `urdr.On` handles one case of the stream's events, the one
+  its accessor returns. The string is the *processing ID*. It names this work
+  for good, also when the handler moves to another Action. An Action passes
+  the events that none of its handlers takes. Registered upcasters run before
+  event selection.
+- **The event.** `a.ID`, `a.Type` and `a.Version` identify the stream and its
+  version. `a.RecordedAt` is when the event was recorded, `a.Metadata` tells
+  which command appended it and who acted, and `a.Position()` identifies the
+  event.
+- **The stream's state.** `urdr.OnWithState` also passes the stream's state
+  after the event. Later events are left out, so a retry gets the same state.
 
   ```go
-  urdr.ReactToWithState(checkout, orders, (*orderv1.OrderEvent).GetCancelled,
-  	func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent], o Order, _ *orderv1.Cancelled) error {
-  		return releaseCoupon.SendAccepted(ctx, r, couponv1.ReleaseRequest_builder{
-  			Code: o.CouponCode, OrderId: r.ID,
+  urdr.OnWithState(checkout, orders, (*orderv1.OrderEvent).GetCancelled, "release-coupon",
+  	func(ctx context.Context, a urdr.ActionContext, o Order, _ *orderv1.Cancelled) error {
+  		return releaseCoupon.SendAccepted(ctx, a, "release", couponv1.ReleaseRequest_builder{
+  			Code: o.CouponCode, OrderId: a.ID,
   		}.Build())
   	})
   ```
-- **Changing a reactor's handlers**: processes running the same reactor
-  name share its position. While an old release still runs, it passes the
-  events that only the new release handles, and the new release never sees
-  them. `Run` logs a warning when it finds such a release. Choose by what
-  the new handler needs:
-  - *Its own order, failures and starting point*: give it a new reactor
-    name. An old release cannot move its position. `WithStart` chooses
-    where it starts.
-  - *The order and failures of the existing handlers*: keep the name and
-    raise `urdr.WithHandlerVersion(n)`. Once `Migrate` or `Run` of the new
-    release has started version `n`, lower versions receive no events and
-    cannot acknowledge the ones they hold. Those are delivered again to
-    the new handlers when the lease ends, about ten seconds later.
-    Events acknowledged before stay passed.
-  - A redelivered event can have run part of its old handlers.
-    `cmd.Send` keys depend on the order of the sends, so add new sends
-    after the existing ones.
-  - [Operations](OPERATIONS.md#changing-the-handlers-of-a-reactor) covers
-    deployment order and rollback.
-- **Where a new reactor starts**: `urdr.WithStart(p)` applies the first time
-  a reactor name starts and changes nothing afterwards.
-  - `urdr.FromBeginning()`, the default: every event still stored.
-  - `urdr.FromNow()`: events stored after `Migrate` or `Run` first starts it.
-  - `urdr.FromReactor("notifier")`: after the events that reactor has
-    acknowledged on each shard, to
-    [move a handler to a reactor of its own](OPERATIONS.md#moving-a-handler-to-its-own-reactor).
-  - To start at a time, read from the beginning and return early for an
-    event whose `r.RecordedAt` is before it.
-- **Idempotency & steps**: `r.IdempotencyKey(effect)` derives a
-  deterministic UUID from `(run_id, stream_type, stream_id, version, effect)`.
-  `urdr.Step` and `urdr.StepResult` record completed side effects in
-  Cell state keyed by reactor, event position and step name. A retry reuses a
-  saved result. Cleanup follows Ack.
-- **Commands & timers**: `cmd.Send(ctx, r, req)` returns
-  `(result, rejected, err)` with a deterministic idempotency key derived
-  from `(reactor, event position, ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
-  only an error, for a reaction that expects no rejection: a rejection is
-  recorded under that key and a retry would get it again, so it comes back
-  as a `urdr.Skip` error carrying the `*connect.Error` and the reactor
-  goes on after the event. `rejected` holds only a recorded rejection. A
-  conflict over a `Unique` value, a failed `Load` or an overload is `err`
-  whatever its code is, and the reaction runs again. So does a scheduled
-  command. `cmd.Schedule(ctx, r, timerID, due, req)`
-  and `cmd.Cancel(ctx, r, timerID)` set and cancel
-  [timers](#timers-and-reservations). Each change is recorded before Ack.
-  Requests outside a handler use `cmd.ScheduleAt` and `cmd.Unschedule`.
-- **Destination limits**. Create one `d := urdr.NewDestination(8, 200)` per
-  service in a process. Pass `urdr.WithDestination(d)` to each reactor or
-  relay using that service, including those in other Apps. This example
-  admits up to eight concurrent calls and 200 starts in any one second.
-  Both arguments must be positive. A batch counts once. Each individual
-  attempt to isolate a rejected input counts again. A handler that performs
-  several operations still counts as one call. Client retries are internal
-  to that call. A relay defaults to its own limit of one concurrent call
-  per worker and 10,000 starts per second. Other reactors opt in.
-  - Report a service outage with `Unavailable`, `ResourceExhausted` or
-    `DeadlineExceeded`. Network errors and timeouts while the worker
-    context is live also count. The Kafka and Redis publishers classify
-    broker failures for you. Use a different error for invalid input.
-  - During an outage the worker acknowledges only completed work or
-    returns its grant unchanged. It leaves a failed batch intact. The
-    pause applies to everyone sharing `d`. When an `OnSend` handler probes
-    for recovery, it looks up each fixed command first. If the lookup
-    fails, it sends nothing for that command. If the destination has
-    already decided, the handler uses its decision. Custom handlers must
-    reconcile unknown outcomes before sending again.
-- **Failure handling & operations**:
-  - An individual input failure parks its stream. The later events of that stream wait, in
-    order, and the reactor goes on with the other streams.
-    `WithMaxParked(n)` bounds the parked streams per shard (default 16). At
-    the bound, the shard waits at the next failing event of another stream.
-    With 0, every failure makes its shard wait.
-  - The event is retried after 100 milliseconds, then after twice the last
-    wait up to 30 seconds, plus up to 20% at random. `WithMaxBackoff(d)`
-    changes the longest wait.
-  - Retries go on until the event succeeds or is skipped.
-    `WithMaxRetries(n)` leaves a parked stream to an operator after `n`
-    failed retries. An event at which the shard itself waits is always
-    retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
-  - `page, next, err := reactor.Parked(ctx, after, limit)` lists the parked
-    streams with the failed event, its error and the next retry. A page has
-    at most 1000 and can be shorter than `limit`. Go on until `next` is empty.
-  - Return `urdr.Skip(err)` when the event can never succeed. The reactor
-    logs `err` and goes on as after a success, so a crash before Ack, or
-    another failing handler of the event, repeats the reaction. The database keeps no record of it. Store one in the
-    handler if someone has to find the event later.
-  - `WithGiveUpAfter(d)` skips an event that has failed for `d`. The skip
-    and its entry in `urdr requests` commit together, with the last error. It
-    does not skip during a pause, and a resume starts the time again.
-  - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` stop and resume new grants
-    across all processes. An outstanding grant may still finish and Ack.
-  - `reactor.SkipFailed(ctx, position)` skips the failed event at `position`,
-    from `Progress.Failing` or `Parked.Position` (`""` skips the first one
-    that failed since the last resume). Its stream goes on after it, and the
-    reactor never handles the event again. `urdr requests` lists the skip
-    with who did it and the last error. See
-    [Operations](OPERATIONS.md#an-event-that-keeps-failing) for what to do
-    when the event was needed after all.
-  - Pausing and resuming, or raising `WithHandlerVersion`, retries every
-    failed event at once, including those `WithMaxRetries` gave up retrying.
-  - An error text is cut at 4096 bytes.
-  - The counter `urdr.events.skipped` counts all of these skips per reactor.
-  - A relay has the same methods.
-- **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
-  the reactor has handled every event of a command's token (its
-  reaction returned, or the event was skipped or given up on), so a handler
-  can run a command, await the reactor and read what the reaction did:
 
-  ```go
-  res, err := checkout.Execute(ctx, req)
-  if err != nil {
-  	return nil, err
-  }
-  if err := fulfilment.Await(ctx, res.Token); err != nil {
-  	return nil, err // ctx ended while the reaction was failing or paused
-  }
-  ```
+A handler can run again for the same event, after an error or a crash. There
+are five ways to act from one. Each takes a name that is the same on every
+run. Make the names constants of up to 512 bytes.
 
-  While the reaction keeps failing or the reactor is paused, `Await` waits
-  until `ctx` ends; the reaction still happens later. `*urdr.Reactor` is a
-  `urdr.Awaiter`, so `urdr.AwaitQuery(reactor, (*Req).GetAfter, handler)`
-  answers a query after the reaction.
+| To | Use | On a repeated run |
+| --- | --- | --- |
+| Call another system | `a.Effect(name)` as its idempotency key | The system sees the same key |
+| Keep a result or a choice | `urdr.Step`, `urdr.StepResult` | The recorded result is returned |
+| Run a command of this App | `cmd.Send`, `cmd.SendAccepted` | The first outcome is returned |
+| Run a command of another App | `remote.Send`, `remote.SendAccepted` | The saved request gets the first decision |
+| Do something later | `cmd.Schedule`, `cmd.Cancel` | The first change stays |
+
+To use one name for several items of an event, pass an item that is the same on
+every run, such as a SKU: `a.ItemEffect`, `urdr.WithStepItem`, `cmd.SendItem`
+and `remote.SendItem`. The item can be any string from the event, also an empty
+one. Do not use a loop index that may change on retry.
+
+- **Steps.** `urdr.StepResult(ctx, a, name, fn)` runs `fn` and records the
+  message it returns. `urdr.Step` is for work that returns only an error. The
+  first successful write fixes the result, even if two attempts compute
+  different ones. The function can still run twice when the process stops
+  before that write, so give external writes a key too. Keep sends, timers and
+  other steps outside of the function. The recorded step must fit in 64 KiB. It
+  is removed once the event was passed.
+- **Commands.** `cmd.Send(ctx, a, effect, req)` returns
+  `(result, rejected, err)`. The command ID derives from the event, the
+  processing ID and the effect. Another request under the same effect fails with
+  `FailedPrecondition`, and so does a second send of one effect in one run.
+  `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
+  a failed `Load` or an overload is `err` whatever its code is, and the handler
+  runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
+  rejection comes back as a `urdr.Skip` error that carries the
+  `*connect.Error`. The rejection is recorded, so the event then waits for an
+  operator, or an optional handler skips it.
+- **Remote commands.** See
+  [durable remote commands](#independent-databases-and-durable-remote-commands).
+- **Timers.** See [Timers and reservations](#timers-and-reservations).
+
+**Failures**
+
+- A failed event parks its stream. The later events of that stream wait, in
+  order, and the group goes on with the other streams. `WithMaxParked(n)`
+  bounds the parked streams per shard (default 16). At the bound, the shard
+  waits at the next failing event of another stream. With 0, every failure
+  makes its shard wait.
+- The event is retried after 100 milliseconds, then after twice the last
+  wait up to 30 seconds, plus up to 20% at random. `WithMaxBackoff(d)`
+  changes the longest wait.
+- Retries go on until the event succeeds or is skipped.
+  `WithMaxRetries(n)` leaves a parked stream to an operator after `n`
+  failed retries. An event at which the shard itself waits is always
+  retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
+- An event is work that has to be done, unless its handler has
+  `urdr.WithOptionalProcessing()`. Such a handler can return `urdr.Skip(err)`
+  for an event that can never succeed. The Action logs `err` and goes on as
+  after a success. The database keeps no record of it. In a required handler
+  `Skip` is a failure like any other.
+- `WithGiveUpAfter(d)` skips an event that has failed for `d`, and
+  `action.SkipFailed(ctx, position)` lets an operator do it. Both need every
+  handler of the event's case to be optional. The skip and its entry in
+  `urdr requests` commit together, with the last error. See
+  [Operations](OPERATIONS.md#an-event-that-keeps-failing).
+- `page, next, err := action.Parked(ctx, after, limit)` lists the parked
+  streams with the failed event, its error and the next retry. A page has
+  at most 1000 and can be shorter than `limit`. Go on until `next` is empty.
+- `action.Pause(ctx)` and `action.Resume(ctx)` stop and resume new grants
+  across all processes. An outstanding grant may still finish. A resume retries
+  every failed event at once, including those `WithMaxRetries` left.
+- An error text is cut at 4096 bytes. The counter `urdr.events.skipped` counts
+  all skips per group.
+- A View and a relay fail, wait and pause in the same way. A View has no
+  `SkipFailed`.
+
+**Limiting calls to a service.** Create one `d := urdr.NewDestination(8, 200)`
+per service in a process. Pass `urdr.WithDestination(d)` to each group or
+relay using that service, including those in other Apps. This example
+admits up to eight concurrent calls and 200 starts in any one second.
+Both arguments must be positive. A batch counts once. Each individual
+attempt to isolate a rejected input counts again. A handler that performs
+several operations still counts as one call. Client retries are internal
+to that call. A relay defaults to its own limit of one concurrent call
+per worker and 10,000 starts per second. Views and Actions opt in.
+
+- Report a service outage with `Unavailable`, `ResourceExhausted` or
+  `DeadlineExceeded`. Network errors and timeouts while the worker
+  context is live also count. The Kafka and Redis publishers classify
+  broker failures for you. Use a different error for invalid input.
+- During an outage the worker acknowledges only completed work or
+  returns its grant unchanged. It leaves a failed batch intact. The
+  pause applies to everyone sharing `d`. When an `OnSend` handler probes
+  for recovery, it looks up each fixed command first. If the lookup
+  fails, it sends nothing for that command. If the destination has
+  already decided, the handler uses its decision. Custom handlers must
+  reconcile unknown outcomes before sending again.
+
+**Answering after the work.** `action.Await(ctx, token)` waits until
+the Action has handled every event of a command's token, or skipped it. A
+handler can run a command, await the Action and read what it did:
+
+```go
+res, err := checkout.Execute(ctx, req)
+if err != nil {
+	return nil, err
+}
+if err := fulfilment.Await(ctx, res.Token); err != nil {
+	return nil, err // ctx ended while the Action was failing or paused
+}
+```
+
+While the Action keeps failing or is paused, `Await` waits until `ctx` ends. The
+work still happens later. Views, Actions and relays are `urdr.Awaiter`s, so
+`urdr.AwaitQuery(view, (*Req).GetAfter, handler)` answers a query after the
+events were handled.
 
 ## 7. Other services following the events
 
@@ -1139,7 +1126,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `subscriber.IdempotencyKey(e, effect)` matches `Envelope.IdempotencyKey`.
 - **Broker relay (`urdr.NewRelay`, `urdr.Publish`)**: publishes exposed
   streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
-  using sharded workers and the options of a reactor.
+  using sharded workers and the options of a group.
   By default a relay can publish a batch and park a failing stream.
   With `urdr.WithMaxParked(0)` the relay sends one message at a time per
   shard. It waits for the publisher to accept each message before sending
@@ -1157,7 +1144,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 
 - **Upcasting**: `stream.Upcast("2", func(e E) E { ... })` transforms older
   event cases once on every read (commands, queries,
-  reactors, subscriptions) while leaving stored bytes immutable. The first
+  Views, Actions, subscriptions) while leaving stored bytes immutable. The first
   argument is the version of the function, a name of up to 255 bytes. Change
   it with the function. Kept state and snapshots of another version are not
   used. If the stream type has events, the new version needs a
@@ -1210,7 +1197,7 @@ events, and the last one always does:
 
 Without the operation the new release runs, and logs a warning. Its commands
 that store events of that stream type fail with `Unavailable`. Its
-reactors leave events with another upcaster version to the former release.
+groups leave events with another upcaster version to the former release.
 `app.CheckEmission(ctx)` adds what needs no operation and returns the rest as
 an error, so that a deployment can stop before it starts the new processes.
 
@@ -1300,7 +1287,7 @@ stopped. Each gets the streams that `billing` had parked.
 - A worker of the former release that goes on later cannot acknowledge, record
   an effect or a step, or change a timer. It cannot be kept from a request that
   it has already sent, so the destination still has to deduplicate.
-- An effect without a known outcome (`SendAction`) stays with the release that
+- An effect without a known outcome (`Send`) stays with the release that
   sent it. `Complete` waits until that one has found out.
 - The destinations of `OnSend` go with the processing ID and cannot change under
   it. The new owner knows which events were delivered and which decisions are
@@ -1309,7 +1296,7 @@ stopped. Each gets the streams that `billing` had parked.
   release has handled all that are stored.
 - A skip that is recorded goes with the group. New skips are refused from the
   moment that `Complete` stops the grants until the new owner is active.
-- Results of `ActionStep` and timers belong to the processing ID and go with
+- Results of steps and timers belong to the processing ID and go with
   it. The new release reuses a recorded result for a parked event, so the step
   has to keep its name and type.
 - Handlers that share timers through `WithTimersOf` stay in one Action.
@@ -1360,10 +1347,10 @@ changes by a new [generation](#tracked-views) instead.
   its turn on the stream.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
-  every reactor and relay. It also has what is
+  every View, Action and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
   parking, events that wait for a View, tracked sends without a result, operator
-  skips, whether a handover froze the reactor (`Frozen`), the state of the
+  skips, whether a handover froze the group (`Frozen`), the state of the
   audit, the operations in progress and the ledgers that the Cell requires
   (`Ledgers`). `app.Check()` checks database connectivity.
 - **Admin server & web console**:
@@ -1379,7 +1366,7 @@ changes by a new [generation](#tracked-views) instead.
   Or serve from a migrated Cell via `admin.Serve(ctx, addr, cell, opts...)` / `admin.Standalone(cell, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
-  `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
+  `status`, `pause`, `resume`, `handler-version <relay> <version>`,
   `skip [--event <position>]`,
   `parked <name>`, `requests [--operation <id>] [--since <time>] [--until <time>]`, `scheduled`,
   `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `evidence`, `streams`, `read`, `event <position>`, `state`,
@@ -1461,10 +1448,10 @@ or SIGTERM and prints errors to stderr before exiting with status 1.
 `otel.Startup` instruments migration and RPCs with one SDK. The cart
 example also passes a pgx tracer to its PostgreSQL driver.
 
-### Running reactors in their own processes
+### Running background work in its own processes
 
-By default every process serves requests and runs the reactors, relays and
-scheduled commands. To scale or deploy them separately, register the same
+By default every process serves requests and runs the Views, Actions, relays
+and scheduled commands. To scale or deploy them separately, register the same
 application in both and choose what each one runs:
 
 ```go
@@ -1485,14 +1472,14 @@ func Worker(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 Give each its own `main` that passes the function as `urdr.Config.App`, with
 the same `DATABASE_URL`. On one host they also need different `ADDR`s.
 
-- To give one slow reactor its own processes, name it with
+- To give one slow Action its own processes, name it with
   `urdr.RunWith(urdr.Only(notifier))` there and `urdr.Except(notifier)`
   elsewhere. Work that no process runs waits, including scheduled commands.
-- `Await` works in the API for a reactor that a worker runs. An index kept
+- `Await` works in the API for a View that a worker runs. An index kept
   in memory does not, so use a shared destination.
 - Separate processes do not protect events during a rolling deploy. Two
-  releases of the worker still share one position. See
-  [Changing the handlers of a reactor](OPERATIONS.md#changing-the-handlers-of-a-reactor)
+  releases of a relay still share one position. See
+  [Changing what a relay publishes](OPERATIONS.md#changing-what-a-relay-publishes)
   for the deployment order.
 
 ### Adding authentication
@@ -1550,9 +1537,9 @@ app := urdr.New(cell,
 ```
 
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
-  and seeds new reactors. Applications migrate their own databases.
+  and seeds new subscribers. Applications migrate their own databases.
 - `app.Run(ctx, opts...)`: unlike `urdr.Run`, serves nothing. It runs
-  reactors, relays and scheduled commands (`urdr.Only(...)`,
+  Views, Actions, relays and scheduled commands (`urdr.Only(...)`,
   `urdr.Except(...)`, `urdr.Schedules`).
 - `app.Serve(ctx, addr, opts...)`: starts extensions, runs `app.Run`
   (configured via `urdr.RunWith`), and serves Connect/gRPC/gRPC-Web over
@@ -1587,7 +1574,7 @@ app := urdr.New(cell,
   `urdrtest.Decide2With` with `.Then(events...)` / `.ThenRejected(code)` and
   options `urdrtest.WithActor`, `urdrtest.WithNow`, `urdrtest.WithID`,
   `urdrtest.WithIDs`, `urdrtest.Upcast`.
-- **Pure reactor tests (no database)**:
+- **Pure View and Action tests (no database)**:
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
   `urdrtest.Scheduled`, `urdrtest.Canceled`. For a handler that takes the
@@ -1608,7 +1595,7 @@ app := urdr.New(cell,
 - **Starting a test from events**: `urdrtest.Given` stores events in a stream
   of the App, without the commands that lead there. A test of the service then
   covers what `urdrtest.Decide` leaves out, such as authorization and the
-  stream rule of a request. Call it after `app.Migrate`. Reactors handle the
+  stream rule of a request. Call it after `app.Migrate`. Views and Actions handle the
   events like any others.
 
   ```go
@@ -1631,12 +1618,11 @@ app := urdr.New(cell,
 | Mistake | Caught by |
 | --- | --- |
 | Returning another stream type's event | compiler (`[]E`) |
-| Handling another stream type's event in `Apply`, `Observe`, or `React` | compiler (`Which…()`, `Envelope[E]`, `Reaction[E]`) |
+| Handling another stream type's event in `Apply`, `Observe` or `On` | compiler (`Which…()`, `Delivery[E]`) |
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
-| Sending a command without a `Cause` | compiler (`Cause`) |
-| Setting a timer from anything but a `Reaction` or an `ActionContext` | compiler (`TimerCause`) |
+| Sending a command, running a step or setting a timer outside of an Action's handler | compiler (`ActionContext`) |
 | Serving a query that needs evidence with one that only waits for passage | compiler (`AppliedHandler`) |
 | Writing a tracked View through another kind of database transaction | compiler (`TrackedView[Tx]`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
@@ -1697,9 +1683,7 @@ subscriber grants and inspection. The operational methods use the generated
   position then has about 1,000 characters and the longest cursor about
   360,000. A position becomes part of other keys, whose length a database
   limits. A receipt is one position. The state key of a step holds one between
-  the names of the reactor and the step, where a `/` or `%` takes three bytes
-  and another character up to four. The names can therefore need more room than
-  the position. A client refuses a Cell or a position beyond these limits. An
+  two digests. A client refuses a Cell or a position beyond these limits. An
   adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
@@ -1783,60 +1767,26 @@ configuration handshake, position functions and RPC behavior.
 
 ## Views and Actions
 
-Use a View for a read model and an Action for external effects. Each has
-its own checkpoint, pause, retries and initial position. Use `Only` or
-`Except` to run them in separate processes. The default start is
-`FromBeginning()`. Use `WithStart(FromNow())` for future events only.
+A View keeps a read model and an Action does external work, as in
+[Reacting to events](#6-reacting-to-events). Each has its own checkpoint,
+pause, retries and initial position. Use `Only` or `Except` to run them in
+separate processes. The default start is `FromBeginning()`. Use
+`WithStart(FromNow())` for future events only. To start at a time, read from
+the beginning and return early for an event whose `RecordedAt` is before it.
 The first successful start fixes the position. A restart never resets it.
 
-```go
-notices := urdr.NewAction(app, "notifications", urdr.WithWorkers(4))
-urdr.On(notices, carts, (*cartv1.CartEvent).GetItemAdded, "item-added-notice",
-    func(ctx context.Context, a urdr.ActionContext, e *cartv1.ItemAdded) error {
-        return inbox.Deliver(ctx, a.Effect("notice"), a.ID, e.GetSku())
-    })
-```
+A processing ID is unique across Actions in one Cell. Register up to 256
+handlers per group. Use generated case getters with `On` and `ObserveTo`.
+Handlers of an Action run in order. A failure can repeat earlier effects. Give
+independent work separate groups. A View accepts one observer per stream type or
+a single batch observer. Use `urdrtest.React` to exercise either group without a
+database. Set `Envelope.Position` there for a handler that sends, sets a timer or
+calls `Effect` or `ItemEffect`, since the key derives from it.
 
-Here `inbox` is application code. It must accept the same key and request
-on a retry and return success for a completed duplicate. Use a stable
-destination and payload from the event. For several writes of the same
-kind use `a.ItemEffect("notice", itemID)` with a stable item ID. The item
-can be any string from the event, also an empty one. Equal items share a
-key. The effect name is a constant of up to 512 bytes, and an invalid one
-panics. Do not use a loop index that may change on retry. `a.Position()`
-identifies the event. `a.ID`, `a.Type` and `a.Version` identify the stream and
-its version, and `a.RecordedAt` is when the event was recorded.
+#### Operating recorded sends
 
-The processing ID (`"item-added-notice"`) is unique across Actions in
-one Cell. Register up to 256 handlers per group. Use generated case
-getters with `On` and `ObserveTo`. Handlers of an Action run in order.
-A failure can repeat earlier effects. Give independent work separate
-groups. A View accepts one observer per stream type or a single batch
-observer. Use `urdrtest.React` to exercise either group without a database.
-Set `Envelope.Position` there for a handler that calls `Effect` or
-`ItemEffect`, since the key derives from it.
-
-To send a prepared command to another urdr application from an Action,
-use the handler's context and its `ActionContext` together.
-
-```go
-decision, err := bank.SendAction(ctx, a, "credit", request)
-if err != nil {
-    return err
-}
-if decision.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
-    return handleRejection(ctx, a)
-}
-return nil
-```
-
-Here `bank` is a `RemoteCommand`. `SendActionItem(ctx, a, "credit", itemID,
-request)` uses the item key. Both clone the request and set the command ID
-from the key. The sender saves the prepared command, up to 1 MiB including
-its effect metadata, before asking the destination to execute it. A retry
-uses the original deadline. The deadline for a new tracked send comes
-from the destination contract at preparation, even for an old event.
-`WithRemoteRetention` governs the other send methods.
+The sender's Cell records every [remote send](#independent-databases-and-durable-remote-commands)
+of an Action.
 
 The operator API `ListPendingSends` lists tracked sends awaiting a decision
 in the source Cell. `limit` defaults to 50 and cannot exceed 100. Pass
@@ -1880,7 +1830,7 @@ the `RemoteCommand` it sends with. The App need not run. The call looks the
 stored request up at the destination and records its decision. It never sends
 the command, acknowledges the event or replaces a decision. It fails while a
 worker holds a grant, and when the destination has no decision. The handler
-gets the decision from `SendAction` once the Action is resumed. See
+gets the decision from `Send` once the Action is resumed. See
 [the procedure](OPERATIONS.md#reconcile-a-send-of-a-paused-action).
 
 If the destination forgets old decisions, pass
@@ -1891,24 +1841,9 @@ Only `ReconcileSend` and `ConfirmWork` use the archive. Authenticate the
 operator and pass their name with `WithActor`. Ordinary delivery never
 calls the archive.
 
-A decision records acceptance or a final business rejection. A timeout or
-a duplicate without that evidence is an error. Return the error and make
-the same calls on redelivery. The worker also fails the invocation if it
-returns nil with a tracked call still unresolved. Only a live delivery
-can make these calls. Exercise them with a running Action and a Cell.
-
-Keep the remote name, procedure, authorized namespace, request and choice
-of effects fixed. The name must identify one destination and authorization
-scope. The sender compares the name, procedure and request, and the
-destination checks the prepared contract. Credentials are application
-configuration and are never copied into the record. Use a destination that
-enforces deduplication through the deadline and refuses later execution.
-Review [recovery and retention](OPERATIONS.md#tracked-action-sends) before
-using this with sensitive data.
-
 #### Sends without a record
 
-`SendAction` writes to the sender's Cell before and after each send. `OnSend`
+`RemoteCommand.Send` writes to the sender's Cell before and after each send. `OnSend`
 writes neither when its handler succeeds. Use it when the event alone decides
 what is sent.
 
@@ -1932,7 +1867,7 @@ the same sends for the same event. Use only the event, the fields of
 decision and not an error. urdr cannot check that the function follows this
 rule. It refuses a recorded send whose request differs, and the destination
 refuses another request under the same key. For a choice that needs anything
-else, use `ActionStepResult` and `SendAction` in `Then`, which is optional.
+else, use `StepResult` and `Send` in `Then`, which is optional.
 
 `To` names every destination. Each one needs `WithRemoteContract` and has to
 keep all outcomes, or `OnSend` panics. Names, procedures and contracts of the
@@ -2021,26 +1956,9 @@ After a restore, registration reads the ledger once and remembers the
 confirmed positions for its processing IDs. A different handler at the
 same position can still run.
 
-`WithGiveUpAfter` on a View and `FromReactor` on either kind of fixed
-group panic at registration. Pause stops new
-grants and allows outstanding work to finish. Use a Reactor for mutable handler versions.
-
-### Saving an Action's choice
-
-Call `urdr.ActionStepResult(ctx, a, "quote", quote, urdr.WithStepItem(sku))`
-with the handler context and its `ActionContext`. The function `quote`
-takes a context and returns a typed protobuf message and an error. Use
-the returned message to decide what to send. For work that returns only
-an error use `urdr.ActionStep`. Wait for the call to finish before returning
-from the handler. Keep sends and other steps outside the callback.
-
-Reuse the same step name, result type and item ID on each attempt.
-An empty item differs from omitting `WithStepItem`. A nil message records
-the empty message. The first successful write fixes the result, even if
-two attempts compute different answers. The stored step, including its
-identifiers, must fit in 64 KiB. Concurrent execution or a crash before
-that write can repeat the callback. Deduplicate external writes separately.
-
+`WithGiveUpAfter` on a View and `FromRelay` on a View or an Action panic at
+registration. Pause stops new
+grants and allows outstanding work to finish.
 
 ## Timers and reservations
 
@@ -2064,7 +1982,7 @@ urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPaid, "keep-paid",
 - **Owner.** In an Action the owner is the processing ID, so the name does not
   depend on the group. `urdr.WithTimersOf` lets another handler of the same
   Action use the timers of an earlier one. The Cell stores this in the contract
-  of the group. In a Reactor the owner is the name of the Reactor.
+  of the group.
 - **One stream.** The first event that schedules or cancels a timer decides
   which stream owns it. An event of another stream fails with
   `FailedPrecondition`. When several streams should share a due time, send a
@@ -2218,7 +2136,7 @@ rebuild into a separate index. The application decides when to switch reads.
 For a bounded replay, call `carts.Replay(ctx, index)`. It reads all cart
 IDs through the shard heads captured at the start, in order within each
 shard, using the stream's upcaster. It stops at the first error. It does
-not change the reactor's checkpoints or run other handlers. See the
+not change the View's checkpoints or run other handlers. See the
 [recovery procedure](OPERATIONS.md#rebuilding-an-application-owned-read-model).
 
 ### Choosing how to handle repeats
@@ -2241,7 +2159,7 @@ UPDATE carts SET status = $1, version = $2 WHERE id = $3 AND version < $2
 
 Do the same when inserting the row. This drops an event that arrives after a
 newer one of its stream, which happens when a replay runs beside the
-reactor. That is right when each write replaces the
+View. That is right when each write replaces the
 whole row. When a write depends on earlier ones, such as adding to a count,
 use receipts or rebuild into a separate destination.
 
@@ -2284,11 +2202,11 @@ avoid deadlocks. `receipts/postgres` runs the transaction again after one.
 **No shared transaction.** Do not save a receipt separately from the write. A
 crash between the two loses or repeats the change. If the service offers
 neither a conditional write nor an idempotency key, keep the model in a
-database with transactions and copy finished rows to the service. `EffectKey`
-is not a key for this: it depends on the reactor, so a replay or a renamed
-reactor makes another one for the same event.
+database with transactions and copy finished rows to the service. An
+Action's `Effect` is not a key for this. It depends on the processing ID, so a
+replay under another one makes another key for the same event.
 
-To change the shape of a model, build it under a new reactor name with new
+To change the shape of a model, build it under a new View name with new
 tables and new receipts, then
 [switch reads](OPERATIONS.md#rebuilding-an-application-owned-read-model).
 
@@ -2299,94 +2217,70 @@ Events and unique claims commit together. Application handlers run asynchronousl
 For commands with a proto `command_id`, code generation provides
 `New<Service><Method>Remote(commands, ...urdr.RemoteOption)`. Pass the client of
 the destination's [command service](#sending-a-command-again), which has to
-name the RPC in `urdr.ServeCommands`. In a reactor:
+name the RPC in `urdr.ServeCommands`. Send from the handler of an Action:
 
 ```go
 addItem := cartv1.NewCartServiceAddItemRemote(urdrv1connect.NewCommandServiceClient(conn))
-// Inside the reaction, with a typed request and its triggering reaction:
-response, rejected, err := addItem.Send(ctx, reaction, "add-item", request)
-if err != nil { return err } // durable reactor retry, including unknown outcomes
-if rejected != nil { /* handle the business rejection */ }
-_ = response
+
+// In a handler, with its context and its ActionContext:
+decision, err := addItem.Send(ctx, a, "add-item", request)
+if err != nil {
+	return err // the event is retried, also when the outcome is unknown
+}
+if decision.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
+	return handleRejection(ctx, a)
+}
+return nil
 ```
 
-`addItem.SendAccepted(ctx, reaction, "add-item", request)` is the same send for
-a reaction that needs no response and expects no rejection: it returns only an
-error, and a rejection is a `urdr.Skip` error that carries the `*connect.Error`.
+`addItem.SendAccepted(ctx, a, "add-item", request)` is for a handler that
+expects no rejection. It returns only an error, and a rejection is a `urdr.Skip`
+error that carries the `*connect.Error`. `addItem.SendItem` takes an item.
 
-The effect name is stable across retries and deployments. The request and
-the successful response are recorded when the reaction fails, so that the
-retries send the request it sent and do not call the destination again once
-it answered; a reaction that finishes writes nothing for
-them, and one that runs again before its progress was recorded (a process that
-stopped) sends its request again, which the destination answers from its record
-(explicit outcomes remain indefinitely by default, subject to the
-[outcome retention policy](#opening-storage-directly)). Changing a request under the same
-effect is an error (`FailedPrecondition`, never a rejection): before delivery
-when the request was recorded or sent in the same reaction, and otherwise from
-an urdr destination, which holds a command id for the request it took. A
-destination of another kind that does not compare requests answers a changed one
-with the first one's outcome, so a reaction that sends to one makes its request
-from its event alone. The destination must be an urdr application or answer
-`urdr.v1.CommandService` and `urdr.v1.Resend` like one, and persist command
-outcomes;
-its idempotency key includes the triggering run, stream/version, reactor, remote
-operation, and effect name. Requests are cloned, never modified in place. Use
-`WithRemoteTimeout` to bound an attempt (default 10 seconds). A timeout does not
-prove rejection: retry with the same identity, then compensate a late success if
-necessary. `rejected` holds only what the destination recorded for this request
-(`urdr.DecisionOf`). Every other error is `err`, whatever its code is.
+A send works like this:
 
-The request is [prepared](#sending-a-command-again) for the destination before
-its first send, which costs one more round trip for each effect. An event that
-was not sent before is prepared for the destination as it is now. A retry with this record is
-refused when the destination was restored or changed its target rules since,
-and needs an operator (`urdr.ReasonOf`). urdr does not prepare it again by
-itself, because a refusal does not prove that no attempt was decided.
+- The command ID derives from the event, the processing ID and the effect. The
+  request is cloned and never modified in place.
+- The request is [prepared](#sending-a-command-again) for the destination, which
+  costs one more round trip. The sender's Cell records it, up to 1 MiB with its
+  metadata, before the destination is asked to run it. A retry sends the
+  recorded request with its original deadline, whichever process does it.
+  Another request under the same effect fails with `FailedPrecondition`.
+- The decision is recorded too. A later run gets it without a call.
+- A decision is an acceptance or a final business rejection. Everything else is
+  `err`, whatever its code is. A timeout does not prove a rejection. Return the
+  error, and the same send is tried again. If a handler ignores the error and
+  returns nil, the event still fails.
+- `WithRemoteTimeout` bounds an attempt (default 10 seconds).
+- A destination that forgets outcomes decides a request until the deadline that
+  its contract gave at preparation, even for an old event. After that the
+  send fails with `ReasonResendExpired` and needs an operator.
+- A retry is refused when the destination was restored or changed its target
+  rules since the request was prepared, and needs an operator (`urdr.ReasonOf`).
+  urdr does not prepare it again by itself, because a refusal does not prove
+  that no attempt was decided. See
+  [Operations](OPERATIONS.md#tracked-action-sends).
+- Several sends of different effects may run at once. Wait for all of them before
+  the handler returns. Do not send in the function of a `Step`.
 
-A process that stops before the record is written prepares the request again,
-for the destination as it is then. If the destination was restored or changed
-its rules in between, the command can run twice. urdr has no durable record of
-a send before the send.
+`WithRemoteContract(contract)` prepares every send for the contract that
+`CommandClient.Contract` returned once and saves the round trip. Keep the
+contract in the application's configuration, the same for all of its processes.
+The destination then refuses every send after a restore or a change of its
+rules, also of new events, until an operator has resolved the unfinished events
+and configured the new contract. The same goes for a destination that forgot
+nothing when the contract was made and does now (`ReasonRetentionTooShort`).
 
-`WithRemoteContract(contract)` closes this gap and saves the round trip. It
-prepares every send for the contract that `CommandClient.Contract` returned
-once. Keep the contract in the application's configuration, the same for all of
-its processes. The destination then refuses every send after a restore or a
-change of its rules, also of new events, until an operator has resolved the
-unfinished events and configured the new contract. The same goes for a
-destination that forgot nothing when the contract was made and does now
-(`ReasonRetentionTooShort`).
+Keep the remote name, procedure, authorized namespace, request and choice of
+effects fixed. The name must identify one destination and authorization scope.
+The destination must be an urdr application or answer `urdr.v1.CommandService`
+and `urdr.v1.Resend` like one, and persist command outcomes. Credentials are
+application configuration and are never copied into the record. Review
+[recovery and retention](OPERATIONS.md#tracked-action-sends) before using this
+with sensitive data.
 
-`SendDelivery` keeps the record only in its process, at
-most 1000 of them for each `RemoteCommand`. It forgets one when the outcome is
-known, when no server decides the request any more (`ReasonResendExpired`) or
-when its reactor is done with the event. When there is no room, a send for
-another event is `Unavailable` and sends nothing.
-
-A destination that forgets command IDs is refused with `FailedPrecondition`
-until `WithRemoteRetention(least)` allows it. The destination then decides a
-request only until `least` after its event was recorded, whichever process sends
-it. A later send gets an outcome that is still there. Otherwise it fails with
-`ReasonResendUndecided` for a minute and with `ReasonResendExpired` after that,
-and needs an operator. This is also so for an event that was never sent, such
-as one that a new reactor finds in the history or that waited during a long
-stop. urdr cannot prove that nobody sent it, so it does not send it. Such an
-event takes no room among the 1000 records, but it stops its stream and, with
-enough others, its shard. See
-[Operations](OPERATIONS.md#events-older-than-the-remote-retention). Choose a
-`least` that covers the longest outage, at most the destination's retention. Do
-not raise it while events wait. Do not wrap `RemoteCommand.Send` in `Step`; it manages its own steps.
-A reaction may send remote commands of different effects at once, each from
-a goroutine of its own, and wait for them all: an effect's identity is its
-name, not the order of the sends, so a reaction that runs again sends none
-of those delivered a second time. A local command's `Send` takes its
-identity from the order of the reaction's sends, which must stay the same
-from one run to the next.
-Business decisions and delivery errors occupy separate return values.
-For an isolated `urdrtest.React` test, supply the event version and `Metadata.RunID`
-and pass a fake command service to the remote constructor; remote calls
-are not intercepted by `urdrtest.Sent`.
+In `urdrtest.React`, pass a fake command service to the remote constructor.
+Remote calls are not intercepted by `urdrtest.Sent`.
 
 ### Independent storage service
 
@@ -2524,7 +2418,7 @@ func TestCell(t *testing.T) {
 
 On a Cell, `Migrate` seeds each subscriber once. `Run` seeds any selected
 subscriber still missing. `FromNow` starts at the first seed's
-shard ends, and `FromReactor` at the positions another subscriber has
+shard ends, and a relay with `FromRelay` at the positions another relay has
 acknowledged by then. `Migrate` copies positions before it raises any
 handler version. Pausing or resuming before that seed leaves the choice of
 starting position open. Seeding preserves the pause. `Pause` prevents
@@ -2541,18 +2435,18 @@ acknowledge them, and leaves the leases in place. `PullDelivery` at any
 other version returns an empty grant with `superseded` set.
 
 `AdminServer` and `AdminHandler` expose application metadata, status,
-activity, reactor pause and resume, and the streams named by `AdminStreams`.
+activity, pause and resume, and the streams named by `AdminStreams`.
 `ListStreams` follows storage order. Pass `next_id` as `after_id` for the
 next page. `WatchEvents` starts at the captured ends of all shards and can
 send the latest events first. `ServeEvents` uses audited replay to deliver
 events to external consumers. Restrict the storage endpoint to trusted
 clients. Operator reads can access the log during a delivery audit halt.
 
-An App runs one `PullDelivery` loop per active observer by default.
+An App runs one `PullDelivery` loop per View, Action or relay by default.
 This subscriber RPC returns the grant, its control generation, any recorded
 failure and the indexes of skipped records from one transaction. A failed
 event is retried under a later grant, which reads that state again.
-Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
+Use `urdr.NewView(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for
 its Ack before pulling again. While a slow handler runs, the client periodically calls `RenewGrant`
@@ -2579,7 +2473,7 @@ before Ack can repeat every event in it, also one whose handler returned
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)
-returns a scoped opaque position. Use `Envelope.Position` in history and reactions. Stream versions still start at one.
+returns a scoped opaque position. Use `Envelope.Position` in history and `ActionContext.Position` in Actions. Stream versions still start at one.
 
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
@@ -2635,10 +2529,10 @@ Gateway supplies pages.
 `State` / `StateAt` read the current state or a particular version. Apps
 support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
-`Relay.Await`), idempotent saga follow-ups (`Delivery.EffectKey`,
-`Command.SendDelivery`, `RemoteCommand.SendDelivery`), and `Await`.
+`Relay.Await`), Actions (`Command.Send`, `RemoteCommand.Send`,
+`Step`), and `Await`.
 `App.Status`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
-subscriber's progress. A Cell supports administration, reactions, steps,
+subscriber's progress. A Cell supports administration, steps,
 commands, timers, unique claims and commands on any two streams of that Cell. Use a new
 subscriber name to consume the log from the beginning.
 
@@ -2797,15 +2691,15 @@ Both databases support single-stream commands
 `Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
 services, as [Independent storage service](#independent-storage-service)
-lists. A Cell also runs `React`, `ReactTo`, `Command.Send`, `Step` and
+lists. A Cell also runs Actions with `Command.Send`, `Step` and
 `StepResult`. Timers, `WithGiveUpAfter` and skipping are
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
 Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`
 checks subscribers across Apps on both databases.
 
-A successful `Await` means the observer acknowledged the event. A crash
-after the observer's own write can deliver the event again, so
+A successful `Await` means the subscriber acknowledged the event. A crash
+after the handler's own write can deliver the event again, so
 deduplicate by `Delivery.Position`.
 
 ### Position scope
@@ -3104,7 +2998,7 @@ An event that waits gives back its grant. The worker, the grant and the connecti
 are free for the View, so an App with one worker and one connection makes progress.
 The stream is parked, and its later events wait. Other streams go on, up to
 `WithMaxParked`. The event is checked again within two seconds.
-`Reactor.Parked` has `Waiting`, and the console and `urdr parked` say `waiting`.
+`Action.Parked` has `Waiting`, and the console and `urdr parked` say `waiting`.
 Waiting counts as no failure and ends no retry limit. An application's database
 that is away also makes events wait. An event that the View omitted, or whose
 evidence is lost, fails, because waiting cannot help.
@@ -3191,7 +3085,7 @@ through `tx`. The evidence of the events changes in the same transaction, and
 - `BeginErasure` closes the stream. Its commands return `Unavailable`, reads go
   on, and other streams are not affected. Switches of these Views wait, and
   so does a new subscriber that would get events of this stream type. It fails
-  when a View of this App has no `OnErase` or a reactor has not started yet.
+  when a View of this App has no `OnErase` or a subscriber has not started yet.
 - `Complete` waits until every subscriber has handled the stream. It
   first runs each function in a transaction that it rolls back, so one that
   cannot work fails while the operation can still be aborted. Then it decides,
@@ -3216,7 +3110,7 @@ that one of its events scheduled. While the stream is closed, `Schedule` for it
 returns `Unavailable`. An event of the stream itself can still schedule one, which
 the operation then waits for. A command that comes due meanwhile does not run on
 the closed stream. Cancel it, give up on a committed firing, or `Abort`. Once the
-stream is erased, `Schedule` returns `FailedPrecondition`, and a reaction to an
+stream is erased, `Schedule` returns `FailedPrecondition`, and a handler of an
 event of another stream goes on without scheduling anything on it.
 
 An operation outlives its process. `App.Erasures` returns the ones that run, and
@@ -3299,7 +3193,7 @@ was changed, lost a stream or came from another database or epoch with
 `InvalidArgument`. The signature hides nothing. Anyone who holds a token can
 read its stream types and IDs, and a token gives no access to a stream.
 
-`Reactor.Await`, `View.Await`, `Action.Await` and `AwaitQuery` check both streams
+`View.Await`, `Action.Await`, `Relay.Await` and `AwaitQuery` check both streams
 at one read version:
 
 | The subscriber | `Await` |
@@ -3312,7 +3206,7 @@ at one read version:
 | any, and one of the streams was deleted | `FailedPrecondition` |
 | any, and the query period of the token is over | `FailedPrecondition` |
 
-A subscriber that starts with `FromReactor` also gets the unread events of the
+A relay that starts with `FromRelay` also gets the unread events of the
 streams that were parked for the other one. Those stay in its range after it
 catches up. An empty string is no token, and `Await` returns nil for it at once.
 
@@ -3339,7 +3233,7 @@ error. For a command whose clients
 [prepare requests](#sending-a-command-again), also pass the generated
 `Forward<Service><RPC>` to `urdr.ServeCommands`. Headers/trailers are not forwarded; local errors and causes remain
 unchanged. Forward makes one call and adds no retry or persistence. Use
-`RemoteCommand.Send` for durable effects from reactors. Authentication and
+`RemoteCommand.Send` for durable effects from Actions. Authentication and
 actor propagation remain the application's responsibility.
 
 Neither helper requires a new proto option or generator convention. Batch

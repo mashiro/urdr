@@ -20,7 +20,7 @@ func TestObserveRedeliversWithTheSamePositionAfterRestart(t *testing.T) {
 }
 
 func testInterruptedDelivery(t *testing.T, batch bool) {
-	register := func(r *urdr.Reactor, f *fixture, handle func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error) {
+	register := func(r *urdr.View, f *fixture, handle func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error) {
 		if !batch {
 			urdr.Observe(r, f.accounts, handle)
 			return
@@ -37,7 +37,7 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	first := urdr.NewReactor(f.app, "statement")
+	first := urdr.NewView(f.app, "statement")
 	written := make(chan string, 1)
 	register(first, f, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 		select {
@@ -67,7 +67,7 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 		t.Fatal("acknowledged an interrupted write")
 	}
 	next := newFixtureFor(f.db, f.another)
-	reader := urdr.NewReactor(next.app, "statement")
+	reader := urdr.NewView(next.app, "statement")
 	delivered := make(chan string, 1)
 	register(reader, next, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 		select {
@@ -97,7 +97,7 @@ func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := awaitCtx(t)
-	reader := urdr.NewReactor(f.app, "statement")
+	reader := urdr.NewView(f.app, "statement")
 	urdr.Observe(reader, f.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t)
 	var want, got []string
@@ -126,7 +126,7 @@ func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
 		t.Fatalf("replay returned %d events, error %v", len(got), err)
 	}
 	if passed(t, f.cell, "statement", first) {
-		t.Fatal("replay advanced the live reactor")
+		t.Fatal("replay advanced the live group")
 	}
 	failed := errors.New("write failed")
 	err = f.accounts.Replay(ctx, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return failed })
@@ -139,7 +139,7 @@ func TestObserveBatchRetriesAndReplays(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	reader := urdr.NewReactor(f.app, "daily")
+	reader := urdr.NewView(f.app, "daily")
 	var attempts [][]string
 	apply := func(_ context.Context, batch []urdr.Delivery[*testv1.AccountEvent]) error {
 		var ids []string
@@ -219,7 +219,7 @@ func TestObserverSplitsARejectedBatchAcrossRateWindows(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newSingleShardFixture(t)
-	r := urdr.NewReactor(f.app, "split", urdr.WithDestination(urdr.NewDestination(1, 1)))
+	r := urdr.NewView(f.app, "split", urdr.WithDestination(urdr.NewDestination(1, 1)))
 	first := true
 	urdr.ObserveBatch(r, f.accounts, func(_ context.Context, ds []urdr.Delivery[*testv1.AccountEvent]) error {
 		if first {

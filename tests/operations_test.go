@@ -10,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 )
 
 // wantHistory compares the stages that an admin client sees of an operation of
@@ -43,10 +44,22 @@ func (f *fixture) unluckyProject(ctx context.Context, e urdr.Delivery[*testv1.Ac
 
 // unluckyLedger installs an observer that cannot apply a deposit of 13. It starts
 // no worker.
-func (f *fixture) unluckyLedger(t *testing.T) *urdr.Reactor {
+func (f *fixture) unluckyLedger(t *testing.T) *urdr.View {
 	t.Helper()
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, f.unluckyProject)
+	f.migrate(t, ledgerTable)
+	return ledger
+}
+
+// skippableLedger installs an Action that cannot apply a deposit of 13. An
+// operator may skip the event. It starts no worker.
+func (f *fixture) skippableLedger(t *testing.T) *urdr.Action {
+	t.Helper()
+	ledger := urdr.NewAction(f.app, "ledger")
+	reacting.OnEvery(ledger, f.accounts, "ledger", func(ctx context.Context, e reacting.Event[*testv1.AccountEvent]) error {
+		return f.unluckyProject(ctx, urdr.Delivery[*testv1.AccountEvent]{Envelope: e.Envelope})
+	}, urdr.WithOptionalProcessing())
 	f.migrate(t, ledgerTable)
 	return ledger
 }

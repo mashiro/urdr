@@ -44,7 +44,7 @@ func NewTaskServiceCreateTaskClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*CreateTaskRequest, *CreateTaskResponse]("/tasks.v1.TaskService/CreateTask", commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId)
 }
 
-// NewTaskServiceCreateTaskRemote sends this command from a reactor with durable retries.
+// NewTaskServiceCreateTaskRemote sends this command from an Action with durable retries.
 // commands is as for NewTaskServiceCreateTaskClient.
 func NewTaskServiceCreateTaskRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateTaskRequest, *CreateTaskResponse] {
 	return urdr.NewRemoteCommand[*CreateTaskRequest, *CreateTaskResponse]("tasks.v1.TaskService.CreateTask", "/tasks.v1.TaskService/CreateTask", commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId, opts...)
@@ -96,7 +96,7 @@ func NewTaskServiceRenameTaskClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*RenameTaskRequest, *RenameTaskResponse]("/tasks.v1.TaskService/RenameTask", commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId)
 }
 
-// NewTaskServiceRenameTaskRemote sends this command from a reactor with durable retries.
+// NewTaskServiceRenameTaskRemote sends this command from an Action with durable retries.
 // commands is as for NewTaskServiceRenameTaskClient.
 func NewTaskServiceRenameTaskRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RenameTaskRequest, *RenameTaskResponse] {
 	return urdr.NewRemoteCommand[*RenameTaskRequest, *RenameTaskResponse]("tasks.v1.TaskService.RenameTask", "/tasks.v1.TaskService/RenameTask", commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId, opts...)
@@ -148,7 +148,7 @@ func NewTaskServiceCompleteTaskClient(commands urdrv1connect.CommandServiceClien
 	return urdr.NewCommandClient[*CompleteTaskRequest, *CompleteTaskResponse]("/tasks.v1.TaskService/CompleteTask", commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId)
 }
 
-// NewTaskServiceCompleteTaskRemote sends this command from a reactor with durable retries.
+// NewTaskServiceCompleteTaskRemote sends this command from an Action with durable retries.
 // commands is as for NewTaskServiceCompleteTaskClient.
 func NewTaskServiceCompleteTaskRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse] {
 	return urdr.NewRemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse]("tasks.v1.TaskService.CompleteTask", "/tasks.v1.TaskService/CompleteTask", commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId, opts...)

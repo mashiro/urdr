@@ -162,7 +162,7 @@ func (e *emissionView) missing() error {
 
 // CheckEmission returns what this release cannot do under the emission contract
 // of the Cell, or nil. The commands of a stream type that it names fail with
-// Unavailable, and its reactors do not take the events of a stream type that is
+// Unavailable, and its groups do not take the events of a stream type that is
 // upcast in another way. BeginEmissionChange makes the contract follow this
 // release. Run it before a rollout to stop one that needs an operation.
 func (a *App) CheckEmission(ctx context.Context) error {
@@ -300,7 +300,7 @@ func (e *emissionView) because(err error, decisions []*v.CommitDecisionRequest) 
 // permitWork returns the contract to pull work under. It is an error to pull
 // while this release upcasts an event in another way than the contract says:
 // the work belongs to workers of the release that does.
-func (r *Reactor) permitWork(ctx context.Context) (*emissionView, *v.EmissionPermit, error) {
+func (r *reactor) permitWork(ctx context.Context) (*emissionView, *v.EmissionPermit, error) {
 	a := r.app
 	view, err := a.emissionNow(ctx)
 	if err != nil {
@@ -364,4 +364,4 @@ func WithCaseChange[E, From, To proto.Message](from func(E) From, to func(E) To)
 //
 // A handler that is new for a stream type with events needs an operation too.
 // Until then, no event of a case that the Cell has not stored before is stored.
-func WithRequiredProcessing() ReactorOption { return func(r *Reactor) { r.required = true } }
+func WithRequiredProcessing() GroupOption { return func(r *reactor) { r.required = true } }

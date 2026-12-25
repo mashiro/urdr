@@ -457,7 +457,7 @@ var (
 	// In a query's request without a stream, marks the string field that holds
 	// the token of the command whose events a tracked View must have applied
 	// (urdr.AppliedQuery). It is another promise than after's, which only waits
-	// until a reactor has passed the events.
+	// until a View or an Action has passed the events.
 	//
 	// optional bool applied = 369850;
 	E_Applied = &file_urdr_v1_options_proto_extTypes[9]

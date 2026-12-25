@@ -31,7 +31,7 @@ service TaskService {
   }
   // Lists tasks, a page at a time, in task ID order. This RPC and the next
   // read many tasks, so the application writes them itself, unmarked: a
-  // query reads one stream or waits for a reactor.
+  // query reads one stream or waits for a View.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   // Reads tasks by ID, omitting missing tasks.
   rpc GetTasks(GetTasksRequest) returns (GetTasksResponse);
@@ -66,7 +66,7 @@ message CreateTaskResponse {
   // The task's version after the command, to send as the next one's
   // expected_version.
   uint64 version = 2 [(urdr.v1.version) = true];
-  // Names the command's event, for a query that waits until a reactor has
+  // Names the command's event, for a query that waits until a View has
   // handled it (urdr.v1.after). No query here needs to: all read the events
   // themselves.
   string token = 3 [(urdr.v1.token) = true];

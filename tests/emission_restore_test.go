@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -311,7 +312,7 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 		ended chan error
 		kept  urdr.Reservation
 	}
-	type reaction = urdr.Reaction[*testv1.AccountEvent]
+	type reaction = reacting.Event[*testv1.AccountEvent]
 	// The first error of a command after the restore ends the test.
 	handle := func(w *work, send func(after *fixture) error) error {
 		err := send(w.reopen())
@@ -323,7 +324,7 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 	}
 	react := func(send func(ctx context.Context, w *work, after *fixture, r reaction) error) func(*testing.T, *work) {
 		return func(_ *testing.T, w *work) {
-			urdr.React(urdr.NewReactor(w.app, "book"), w.accounts, func(ctx context.Context, r reaction) error {
+			reacting.OnEvery(urdr.NewAction(w.app, "book"), w.accounts, "book", func(ctx context.Context, r reaction) error {
 				return handle(w, func(after *fixture) error { return send(ctx, w, after, r) })
 			})
 		}
@@ -364,8 +365,8 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 					})
 				})
 		}},
-		"reactor": {prepare: react(func(ctx context.Context, w *work, _ *fixture, r reaction) error {
-			return w.deposit.SendAccepted(ctx, r, depositReq("booked", 1))
+		"send": {prepare: react(func(ctx context.Context, w *work, _ *fixture, r reaction) error {
+			return w.deposit.SendAccepted(ctx, r.A, "deposit", depositReq("booked", 1))
 		})},
 		"schedule from outside": {prepare: react(func(ctx context.Context, w *work, _ *fixture, _ reaction) error {
 			book := w.kept
@@ -378,13 +379,13 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			return err
 		})},
 		"step": {prepare: react(func(ctx context.Context, _ *work, _ *fixture, r reaction) error {
-			return urdr.Step(ctx, r, "pay", func(context.Context) error { return nil })
+			return urdr.Step(ctx, r.A, "pay", func(context.Context) error { return nil })
 		})},
 		"timer": {silent: true, prepare: func(_ *testing.T, w *work) {
-			urdr.React(urdr.NewReactor(w.app, "book"), w.accounts, func(ctx context.Context, r reaction) error {
+			reacting.OnEvery(urdr.NewAction(w.app, "book"), w.accounts, "book", func(ctx context.Context, r reaction) error {
 				w.reopen()
 				silent(w)
-				return w.deposit.Schedule(ctx, r, "book", time.Now(), depositReq("booked", 1))
+				return w.deposit.Schedule(ctx, r.A, "book", time.Now(), depositReq("booked", 1))
 			})
 		}},
 		// The storage has the schedule. Its decision comes from before the restore.
@@ -398,27 +399,11 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 				return err
 			})
 		})},
-		// The Cause knows the epoch without the context of the handler.
-		"later App with a cause": {prepare: react(func(_ context.Context, _ *work, after *fixture, r reaction) error {
-			return after.deposit.SendAccepted(context.Background(), r, depositReq("booked", 1))
+		// The ActionContext knows the epoch without the context of the handler.
+		"later App with an ActionContext": {prepare: react(func(_ context.Context, _ *work, after *fixture, r reaction) error {
+			return after.deposit.SendAccepted(context.Background(), r.A, "book", depositReq("booked", 1))
 		})},
-		"later App with a delivery": {prepare: func(_ *testing.T, w *work) {
-			urdr.Observe(urdr.NewReactor(w.app, "book"), w.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
-				return handle(w, func(after *fixture) error {
-					_, _, err := after.deposit.SendDelivery(context.Background(), d, "book", depositReq("booked", 1))
-					return err
-				})
-			})
-		}},
-		"later App with a batch": {prepare: func(_ *testing.T, w *work) {
-			urdr.ObserveBatch(urdr.NewReactor(w.app, "book"), w.accounts, func(_ context.Context, ds []urdr.Delivery[*testv1.AccountEvent]) error {
-				return handle(w, func(after *fixture) error {
-					_, _, err := after.deposit.SendDelivery(context.Background(), ds[0], "book", depositReq("booked", 1))
-					return err
-				})
-			})
-		}},
-		// The context knows the epoch without the Cause.
+		// The context knows the epoch without the ActionContext.
 		"later App with the context": {prepare: react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
 			_, err := after.deposit.Execute(ctx, withID(depositReq("booked", 1), "book"))
 			return err

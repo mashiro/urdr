@@ -19,6 +19,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -126,7 +127,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				app := urdr.New(reads)
 				stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 				add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-				reactor := urdr.NewReactor(app, "items")
+				reactor := urdr.NewView(app, "items")
 				seen := make(chan string, 1)
 				urdr.Observe(reactor, stream, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
 					select {
@@ -188,7 +189,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 		t.Fatal(err)
 	}
 	first := tokens.End(t, add("one"))
-	reactor := urdr.NewReactor(app, "fresh", urdr.WithStart(urdr.FromNow()))
+	reactor := urdr.NewView(app, "fresh", urdr.WithStart(urdr.FromNow()))
 	seen := make(chan string, 3)
 	urdr.Observe(reactor, stream, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { seen <- d.Position; return nil })
 	if err := app.Migrate(ctx); err != nil {
@@ -263,17 +264,17 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-	r := urdr.NewReactor(app, "react/once")
+	r := urdr.NewAction(app, "react/once")
 	var calls, steps atomic.Int32
-	urdr.React(r, stream, func(ctx context.Context, re urdr.Reaction[*load.CartEvent]) error {
+	reacting.OnEvery(r, stream, "react/once", func(ctx context.Context, re reacting.Event[*load.CartEvent]) error {
 		if re.ID != "src" {
 			return nil
 		}
 		call := calls.Add(1)
-		if err := urdr.Step(ctx, re, "pay", func(context.Context) error { steps.Add(1); return nil }); err != nil {
+		if err := urdr.Step(ctx, re.A, "pay", func(context.Context) error { steps.Add(1); return nil }); err != nil {
 			return err
 		}
-		_, rej, err := command.Send(ctx, re, load.AddItemRequest_builder{CartId: "dst", Sku: "tea", Quantity: 3}.Build())
+		_, rej, err := command.Send(ctx, re.A, "command", load.AddItemRequest_builder{CartId: "dst", Sku: "tea", Quantity: 3}.Build())
 		if err != nil {
 			return err
 		}
@@ -284,7 +285,7 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 			return errors.New("later")
 		}
 		return urdr.Skip(errors.New("never"))
-	})
+	}, urdr.WithOptionalProcessing())
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -348,12 +349,12 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-	reactor := urdr.NewReactor(app, "redelivery", urdr.WithWorkers(1))
+	reactor := urdr.NewAction(app, "redelivery", urdr.WithWorkers(1))
 	var first, second, effects atomic.Int32
-	urdr.React(reactor, stream, func(ctx context.Context, r urdr.Reaction[*load.CartEvent]) error {
+	reacting.OnEvery(reactor, stream, "redelivery", func(ctx context.Context, r reacting.Event[*load.CartEvent]) error {
 		if r.Version == 1 {
 			first.Add(1)
-			return urdr.Step(ctx, r, "pay", func(context.Context) error { effects.Add(1); return nil })
+			return urdr.Step(ctx, r.A, "pay", func(context.Context) error { effects.Add(1); return nil })
 		}
 		if second.Add(1) == 1 {
 			return errors.New("offline")

@@ -232,7 +232,7 @@ work could resume and which work must stay stopped.
   same value without recomputing it. The value is not collected before the new
   owner passes, and a type mismatch stops the work.
 - **Copying progress and parked streams.** Park A1, advance through B1 and then
-  copy with `FromReactor`. A1 changes from not passed to passed, and B1 stays
+  copy with `FromRelay`. A1 changes from not passed to passed, and B1 stays
   out of range throughout. The result is the same after a restart, and a whole
   token that includes both is out of range.
 - **Mixed optional and required handlers.** For one event, only the first

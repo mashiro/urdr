@@ -15,6 +15,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -23,7 +24,7 @@ import (
 // rejected, and sets a timer to withdraw a fee; a withdrawal cancels the
 // timer; a deposit of nothing is given up on.
 type welcome struct {
-	reactor  *urdr.Reactor
+	reactor  *urdr.Action
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
 }
 
@@ -36,31 +37,31 @@ func newWelcome() welcome {
 	withdraw := urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw, urdr.WithTargetRules[*testv1.WithdrawRequest]("test"))
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithNewID[*testv1.OpenRequest](func() string { return "new" }))
-	r := urdr.NewReactor(app, "welcome")
-	urdr.ReactTo(r, accounts, (*testv1.AccountEvent).GetOpened, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
-		_, rejected, err := deposit.Send(ctx, re, depositReq(re.ID, 100))
+	r := urdr.NewAction(app, "welcome")
+	urdr.On(r, accounts, (*testv1.AccountEvent).GetOpened, "welcome", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Opened) error {
+		_, rejected, err := deposit.Send(ctx, re, "deposit", depositReq(re.ID, 100))
 		if err != nil {
 			return err
 		}
 		if rejected != nil {
-			_, _, err = withdraw.Send(ctx, re, withdrawReq(re.ID, 0))
+			_, _, err = withdraw.Send(ctx, re, "withdraw", withdrawReq(re.ID, 0))
 			return err
 		}
 		return withdraw.Schedule(ctx, re, re.ID, feeDue, withdrawReq(re.ID, 5))
 	})
-	urdr.ReactTo(r, accounts, (*testv1.AccountEvent).GetWithdrawn, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Withdrawn) error {
+	urdr.On(r, accounts, (*testv1.AccountEvent).GetWithdrawn, "goodbye", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Withdrawn) error {
 		if urdr.ActorFrom(ctx) == "admin" {
 			// An operator's withdrawal opens an account for the ledger,
 			// with an id the command makes.
-			res, _, err := open.Send(ctx, re, testv1.OpenRequest_builder{Email: "ledger@example.com"}.Build())
+			res, _, err := open.Send(ctx, re, "open", testv1.OpenRequest_builder{Email: "ledger@example.com"}.Build())
 			if err != nil {
 				return err
 			}
 			return withdraw.Schedule(ctx, re, res.ID, feeDue, withdrawReq(res.ID, 1))
 		}
 		return withdraw.Cancel(ctx, re, re.ID)
-	})
-	urdr.ReactTo(r, accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+	}, urdr.WithTimersOf("welcome"))
+	urdr.On(r, accounts, (*testv1.AccountEvent).GetDeposited, "thanks", func(ctx context.Context, re urdr.ActionContext, d *testv1.Deposited) error {
 		if d.GetAmount() == 0 {
 			return urdr.Skip(errors.New("nothing deposited"))
 		}
@@ -68,7 +69,7 @@ func newWelcome() welcome {
 			return errors.New("the ledger is down")
 		}
 		return nil
-	})
+	}, urdr.WithOptionalProcessing())
 	return welcome{reactor: r, accounts: accounts}
 }
 
@@ -138,11 +139,11 @@ func TestReactFailsACommandNamingNoStream(t *testing.T) {
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
-	reactor := urdr.NewReactor(app, "r")
+	reactor := urdr.NewAction(app, "r")
 	var rejected *connect.Error
 	var err error
-	urdr.React(reactor, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		_, rejected, err = deposit.Send(ctx, re, depositReq("", 1))
+	reacting.OnEvery(reactor, accounts, "r", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		_, rejected, err = deposit.Send(ctx, re.A, "deposit", depositReq("", 1))
 		return nil
 	})
 	urdrtest.React(t, reactor, accounts, accountEvent("1", opened))
@@ -156,8 +157,8 @@ func TestReactFailsWithNoHandlerForTheStream(t *testing.T) {
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	others := urdr.NewStream[Account, *testv1.AccountEvent](app, "other")
-	reactor := urdr.NewReactor(app, "r")
-	urdr.React(reactor, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
+	reactor := urdr.NewAction(app, "r")
+	reacting.OnEvery(reactor, accounts, "r", func(context.Context, reacting.Event[*testv1.AccountEvent]) error { return nil })
 	got := failures(t, func(tb testing.TB) { urdrtest.React(tb, reactor, others, accountEvent("1", opened)) })
 	if len(got) != 1 {
 		t.Errorf("React on a stream with no handler reported %v, want one failure", got)
@@ -237,13 +238,13 @@ func failures(t *testing.T, fn func(tb testing.TB)) []string {
 
 // overdraft warns with the balance a withdrawal left, which the event does not
 // say.
-func overdraft(app *urdr.App) (*urdr.Reactor, *urdr.Stream[Account, *testv1.AccountEvent], func() []string) {
+func overdraft(app *urdr.App) (*urdr.Action, *urdr.Stream[Account, *testv1.AccountEvent], func() []string) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	r := urdr.NewReactor(app, "overdraft")
+	r := urdr.NewAction(app, "overdraft")
 	var mu sync.Mutex
 	var seen []string
-	urdr.ReactToWithState(r, accounts, (*testv1.AccountEvent).GetWithdrawn,
-		func(_ context.Context, re urdr.Reaction[*testv1.AccountEvent], a Account, w *testv1.Withdrawn) error {
+	urdr.OnWithState(r, accounts, (*testv1.AccountEvent).GetWithdrawn, "overdraft",
+		func(_ context.Context, re urdr.ActionContext, a Account, w *testv1.Withdrawn) error {
 			mu.Lock()
 			defer mu.Unlock()
 			seen = append(seen, fmt.Sprintf("%s@%d: -%d leaves %d", re.ID, re.Version, w.GetAmount(), a.Balance))
@@ -264,20 +265,20 @@ func withdrawn(amount int64) *testv1.AccountEvent {
 	return testv1.AccountEvent_builder{Withdrawn: testv1.Withdrawn_builder{Amount: amount}.Build()}.Build()
 }
 
-// The state is the one after the event, whatever happened before the reactor
+// The state is the one after the event, whatever happened before the Action
 // got to it, and the same when the handler is tried again.
-func TestReactWithStateGetsTheStateAfterTheEvent(t *testing.T) {
+func TestOnWithStateGetsTheStateAfterTheEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
-	r := urdr.NewReactor(f.app, "balances")
+	r := urdr.NewAction(f.app, "balances")
 	var mu sync.Mutex
 	var seen []string
-	urdr.ReactWithState(r, f.accounts, func(_ context.Context, re urdr.Reaction[*testv1.AccountEvent], a Account) error {
+	urdr.OnWithState(r, f.accounts, (*testv1.AccountEvent).GetDeposited, "balances", func(_ context.Context, re urdr.ActionContext, a Account, _ *testv1.Deposited) error {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, fmt.Sprintf("%d: %d", re.Version, a.Balance))
-		if len(seen) == 2 {
+		if len(seen) == 1 {
 			return errors.New("try again")
 		}
 		return nil
@@ -295,7 +296,7 @@ func TestReactWithStateGetsTheStateAfterTheEvent(t *testing.T) {
 	urdrtest.Settle(t, f.app)
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"1: 0", "2: 100", "2: 100", "3: 150"}; !slices.Equal(seen, want) {
+	if want := []string{"2: 100", "2: 100", "3: 150"}; !slices.Equal(seen, want) {
 		t.Errorf("saw %q, want %q", seen, want)
 	}
 }
@@ -355,12 +356,12 @@ func TestScheduleRefusesACommandWithoutAStream(t *testing.T) {
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithNewID[*testv1.OpenRequest](urdr.NewID))
-	r := urdr.NewReactor(app, "timers")
-	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		if err := open.Schedule(ctx, re, "open", feeDue, openReq("", "a@example.com")); err != nil {
+	r := urdr.NewAction(app, "timers")
+	reacting.OnEvery(r, accounts, "timers", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		if err := open.Schedule(ctx, re.A, "open", feeDue, openReq("", "a@example.com")); err != nil {
 			t.Errorf("schedule of a command that makes the id: %v", err)
 		}
-		return deposit.Schedule(ctx, re, "deposit", feeDue, depositReq("", 1))
+		return deposit.Schedule(ctx, re.A, "deposit", feeDue, depositReq("", 1))
 	})
 	wantCode(t, urdrtest.React(t, r, accounts, accountEvent("1", opened)).Err, connect.CodeInvalidArgument)
 }

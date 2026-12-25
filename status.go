@@ -16,7 +16,7 @@ import (
 
 // Status summarizes the lag, failures, pauses, and overdue schedules of an App.
 type Status struct {
-	// Reactors holds relays too.
+	// Reactors holds Views, Actions and relays.
 	Reactors []Progress
 	// Overdue counts the scheduled commands that are due and have not run.
 	Overdue int
@@ -87,7 +87,7 @@ const (
 	AuditDamaged AuditState = "damaged"
 )
 
-// Audit is the log audit of a Cell. One damaged shard of a reactor shows in
+// Audit is the log audit of a Cell. One damaged shard of a group shows in
 // Progress.Stopped instead.
 type Audit struct {
 	State AuditState
@@ -116,7 +116,7 @@ type OperationStage string
 const (
 	// StageClosing has closed the affected events. The cut is not known yet.
 	StageClosing OperationStage = "closing"
-	// StageCut knows the cut. Reactors finish the work before it.
+	// StageCut knows the cut. Groups finish the work before it.
 	StageCut OperationStage = "cut"
 	// StagePrepared lets the application publish the new generation.
 	StagePrepared OperationStage = "prepared"
@@ -158,12 +158,12 @@ type Operation struct {
 	StreamType, StreamID string
 }
 
-// Progress summarizes a reactor or relay across all shards.
+// Progress summarizes a group or relay across all shards.
 type Progress struct {
 	Source string // Database identity for cluster progress.
 	Name   string
 	// TotalEvents is how many events are stored, and Behind how many of them
-	// the reactor has not passed. Lag is the age of the oldest of those.
+	// the group has not passed. Lag is the age of the oldest of those.
 	TotalEvents uint64
 	Behind      uint64
 	Lag         time.Duration
@@ -186,11 +186,11 @@ type Progress struct {
 	Outstanding
 }
 
-// Outstanding tells what a reactor has not resolved, across all shards. The
+// Outstanding tells what a group has not resolved, across all shards. The
 // times are zero when there is nothing.
 type Outstanding struct {
 	// Oldest is the position of the oldest event that is not resolved: one that
-	// the reactor has not passed, or one that waits in a parked stream. It was
+	// the group has not passed, or one that waits in a parked stream. It was
 	// stored at OldestAt. Lag is its age.
 	Oldest   string
 	OldestAt time.Time
@@ -210,7 +210,7 @@ type Outstanding struct {
 	// acknowledgement has passed. A skip that has not taken effect, one after
 	// WithGiveUpAfter and an update that turned out to be applied do not count.
 	OperatorSkips uint64
-	// Frozen tells that a handover keeps the reactor from new events until the
+	// Frozen tells that a handover keeps the group from new events until the
 	// operation ends (Status.Operations).
 	Frozen bool
 }
@@ -236,7 +236,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	return out, nil
 }
 
-// workLedger returns how to ask the ledger that this process uses for a reactor.
+// workLedger returns how to ask the ledger that this process uses for a group.
 func (a *App) skipLedger(name string) adminsvc.LedgerIdentity {
 	if r := a.reactor(name); r != nil {
 		return r.skipIdentity
@@ -376,23 +376,23 @@ func (a *App) observeStatus(meter metric.Meter) {
 		all = append(all, g)
 		return g
 	}
-	behind := count("urdr.lag.events", "Events a reactor has not passed yet.")
+	behind := count("urdr.lag.events", "Events a group has not passed yet.")
 	lag := seconds("urdr.lag", "How long ago the oldest unread event was stored.")
-	stopped := count("urdr.stopped", "1 when the Cell stopped a reactor on a shard, or when it is failing or refused in this process.")
+	stopped := count("urdr.stopped", "1 when the Cell stopped a group on a shard, or when it is failing or refused in this process.")
 	parked := count("urdr.parked", "Streams that wait for a failed event of theirs.")
-	full := count("urdr.parked.full", "Shards with as many parked streams as the reactor allows.")
+	full := count("urdr.parked.full", "Shards with as many parked streams as the group allows.")
 	fullFor := seconds("urdr.parked.full.duration", "How long the first of these shards has been full.")
 	waiting := count("urdr.waiting", "Events that wait for a View and did not fail.")
 	waitingFor := seconds("urdr.waiting.duration", "How long the first of these events has waited.")
 	unknown := count("urdr.sends.unknown", "Tracked sends without a recorded decision, with those on their way.")
 	unknownFor := seconds("urdr.sends.unknown.duration", "How long ago the first of these sends began.")
-	paused := count("urdr.paused", "1 when a reactor is paused.")
+	paused := count("urdr.paused", "1 when a group is paused.")
 	overdue := count("urdr.scheduled.overdue", "Ready timers on the latest pages polled by this scheduler.")
 	audit := count("urdr.audit", "1 for the state of the log audit, on a storage that needs one.")
 	auditAge := seconds("urdr.audit.age", "How long ago the log audit last succeeded.")
 	operations := count("urdr.operations", "Operations on the deployment that have not ended.")
 	operationsFor := seconds("urdr.operations.duration", "How long ago the oldest of these operations began.")
-	frozen := count("urdr.frozen", "1 when a handover keeps a reactor from new events.")
+	frozen := count("urdr.frozen", "1 when a handover keeps a group from new events.")
 	ledgers := count("urdr.ledger", "Ledgers outside of the backup that the Cell requires, by what this process finds.")
 	skips, _ := meter.Int64ObservableCounter("urdr.operator.skips",
 		metric.WithDescription("Events that an operator skipped and an acknowledgement has passed."))
@@ -491,7 +491,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 		ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
 		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")
-		// Trouble of the Cell must not hide the reactors, or the reverse.
+		// Trouble of the Cell must not hide the groups, or the reverse.
 		err := errors.Join(observeReactors(ctx, o), observeCell(ctx, o), observeLedgers(ctx, o))
 		end(err)
 		return err

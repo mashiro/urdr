@@ -125,10 +125,10 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 func TestPostgresCellRejectsEmbeddedState(t *testing.T) {
 	ctx := t.Context()
 	db := legacyDatabase(t)
-	if _, err := db.Exec(ctx, "CREATE TABLE urdr_steps(reactor text,shard int2,seq int8,step_name text); INSERT INTO urdr_steps(reactor,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE urdr_steps(group text,shard int2,seq int8,step_name text); INSERT INTO urdr_steps(group,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
 		t.Fatal(err)
 	}
-	if cell, err := postgres.Open(ctx, db.Config().ConnString()); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
+	if cell, err := postgres.Open(ctx, db.Config().ConnString()); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy group state") {
 		t.Fatal(cell, err)
 	}
 }

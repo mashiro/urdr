@@ -166,7 +166,7 @@ func TestHaltedLaneKeepsItsGroup(t *testing.T) {
 				_, err = c.start("list", viewContract(2), 0)
 				c.want(when+": another revision", err, connect.CodeFailedPrecondition)
 				_, err = c.start("list", nil, 0)
-				c.want(when+": a reactor", err, connect.CodeFailedPrecondition)
+				c.want(when+": a group", err, connect.CodeFailedPrecondition)
 				_, err = c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: 1}.Build())
 				c.want(when+": a handler version", err, connect.CodeFailedPrecondition)
 				// The other shards go on after a restart.
@@ -231,7 +231,7 @@ func TestClearedLaneWaitsForItsGroup(t *testing.T) {
 	c.set("mail", nil)
 	for range 2 {
 		d, err := c.pull(0, "list", "", 0)
-		c.superseded("a reactor under the name of the group", d, err)
+		c.superseded("a relay under the name of the group", d, err)
 		d, err = c.pull(0, "mail", "", 0)
 		c.superseded("a release without a version", d, err)
 	}

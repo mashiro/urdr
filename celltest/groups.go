@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -52,7 +53,7 @@ func checkGroupSource(t *testing.T, c urdr.Cell) {
 	// A refusal for good differs from a source that may still start.
 	_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "source", FromSubscriber: new("nobody")}.Build())
 	if !cellstate.Incompatible(err) {
-		t.Fatalf("a reactor under the name of a View = %v, want an incompatible contract", err)
+		t.Fatalf("a relay under the name of a View = %v, want an incompatible contract", err)
 	}
 	stored, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{cellstate.ContractKey("source"), cellstate.ContractKey("copy")}}.Build())
 	if err != nil || stored.GetEntries()[0].GetVersion() != 1 || stored.GetEntries()[1].GetVersion() != 0 {
@@ -78,7 +79,7 @@ func (c triedCell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequ
 	return out, err
 }
 
-// checkGroupLateSource starts a reactor from a View that no process has started
+// checkGroupLateSource starts a relay from a View that no process has started
 // yet. Waiting for the View repairs that, but not another subscriber under its
 // name.
 func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
@@ -88,14 +89,13 @@ func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
 	if err := c.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	release := func(c urdr.Cell) (*urdr.App, *urdr.View, *urdr.Reactor, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
+	release := func(c urdr.Cell) (*urdr.App, *urdr.View, *urdr.Relay, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
 		app := urdr.New(c)
 		s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		nothing := func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil }
 		list := urdr.NewView(app, "list")
 		urdr.Observe(list, s, nothing)
-		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("list")))
-		urdr.Observe(heir, s, nothing)
+		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("list")))
 		return app, list, heir, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
 	}
 	tried := triedCell{c, "heir", make(chan error, 1)}
@@ -122,7 +122,7 @@ func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
 		t.Fatal(err)
 	}
 	if err := copyFrom("wrong", "reactor", "contract"); !cellstate.Incompatible(err) {
-		t.Errorf("copying a View from a reactor = %v, want an incompatible contract", err)
+		t.Errorf("copying a View from a relay = %v, want an incompatible contract", err)
 	}
 	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "paused", Paused: true}.Build()); err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
 	if err := list.Await(ctx, before); err != nil {
 		t.Fatal("list", err)
 	}
-	// The reactor has its place only after it started from the View.
+	// The relay has its place only after it started from the View.
 	if before != "" {
 		if err := heir.Await(ctx, before); err != nil && connect.CodeOf(err) != connect.CodeOutOfRange {
 			t.Fatal("heir", err, heir.Err())
@@ -161,7 +161,7 @@ func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
 	}
 }
 
-// checkGroupRace starts a name as a group and as a reactor at once. The stored
+// checkGroupRace starts a name as a group and as a relay at once. The stored
 // contract has to tell which one won.
 func checkGroupRace(t *testing.T, c urdr.Cell) {
 	t.Helper()
@@ -187,7 +187,7 @@ func checkGroupRace(t *testing.T, c urdr.Cell) {
 			won, lost = lost, won
 		}
 		if won != nil || !cellstate.Incompatible(lost) {
-			t.Fatalf("group = %v, reactor = %v, stored = %v", asGroup, asReactor, stored)
+			t.Fatalf("group = %v, relay = %v, stored = %v", asGroup, asReactor, stored)
 		}
 	}
 }
@@ -315,7 +315,7 @@ func checkGroups(t *testing.T, c urdr.Cell) {
 	}
 }
 
-// checkGroupCrossSource runs two processes that each start a reactor from a
+// checkGroupCrossSource runs two processes that each start a relay from a
 // group of the other one. Neither may hold back what the other waits for, over
 // one step or several.
 func checkGroupCrossSource(t *testing.T, c urdr.Cell) {
@@ -325,19 +325,18 @@ func checkGroupCrossSource(t *testing.T, c urdr.Cell) {
 	if err := c.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Each reactor that copies names its source.
+	// Each relay that copies names its source.
 	sources := map[string]string{"a": "", "b": "", "from-a": "a", "from-b": "b", "relay": "from-a", "end": "relay"}
-	release := func() (*urdr.App, map[string]*urdr.Reactor, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
+	release := func() (*urdr.App, map[string]*urdr.Relay, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
 		app := urdr.New(c)
 		s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		all := map[string]*urdr.Reactor{}
+		all := map[string]*urdr.Relay{}
 		for name, source := range sources {
-			opts := []urdr.ReactorOption{urdr.WithHandlerVersion(2)}
+			opts := []urdr.GroupOption{urdr.WithHandlerVersion(2)}
 			if source != "" {
-				opts = append(opts, urdr.WithStart(urdr.FromReactor(source)))
+				opts = append(opts, urdr.WithStart(urdr.FromRelay(source)))
 			}
-			all[name] = urdr.NewReactor(app, name, opts...)
-			urdr.Observe(all[name], s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
+			all[name] = reacting.NewRelay(app, name, opts...)
 		}
 		return app, all, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
 	}
@@ -368,7 +367,7 @@ func checkGroupCrossSource(t *testing.T, c urdr.Cell) {
 }
 
 // checkGroupLostContract deletes the contract of a View. Its lanes still name
-// it, so neither another subscriber nor an operator can take it for a Reactor.
+// it, so neither another subscriber nor an operator can take it for a Relay.
 func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 	t.Helper()
 	ctx := t.Context()
@@ -448,8 +447,8 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 		"of another": v.StateChange_builder{Key: key, Value: other, IfVersion: cellstate.Any}.Build(),
 	} {
 		replace(change)
-		want(when+": a Reactor under the name", start("list", nil, ""), connect.CodeDataLoss)
-		want(when+": a Reactor that copies under the name", start("list", nil, "mail"), connect.CodeDataLoss)
+		want(when+": a Relay under the name", start("list", nil, ""), connect.CodeDataLoss)
+		want(when+": a Relay that copies under the name", start("list", nil, "mail"), connect.CodeDataLoss)
 		want(when+": the same contract", start("list", contract(1), ""), connect.CodeDataLoss)
 		want(when+": another contract", start("list", contract(2), ""), connect.CodeDataLoss)
 		want(when+": a copy", start("copy", nil, "list"), connect.CodeDataLoss)
@@ -469,7 +468,7 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 			t.Errorf("%s: another subscriber: %v", when, err)
 		}
 	}
-	// An operator can skip for a Reactor, and restoring the contract is enough.
+	// An operator can skip for a Relay, and restoring the contract is enough.
 	skip.SetSubscriber("mail")
 	if _, err := c.SkipFailure(ctx, skip); err != nil {
 		t.Error(err)

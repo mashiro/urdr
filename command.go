@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
@@ -409,7 +408,7 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 func appKey(id string) string { return "app/" + id }
 
 // requestHash binds an idempotency key to the payload independently of
-// the command ID, which may be assigned by the caller or a reaction.
+// the command ID, which may be assigned by the caller or an Action.
 func (c *Command[S, C]) requestHash(cmd C, key string) ([]byte, error) {
 	if key == "" {
 		return nil, nil
@@ -547,25 +546,43 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 	return nil
 }
 
-// Send runs the command on behalf of a reaction, once however often the
-// reaction runs. rejected is the command's own refusal, for the reaction to act
-// on: ignoring it loses it. Return err for urdr to retry the reaction. It is
-// any error without a recorded decision (DecisionOf), so also the conflict of
-// a Unique claim, a failed Load or a deleted stream.
+// Send runs the command on behalf of an Action's handler, once however often
+// the handler runs for the event. effect names the send within the handler. The
+// command ID derives from the event, the processing ID and effect, as
+// ActionContext.Effect does, so keep the name and the command fixed.
 //
-// The command id is derived from the event and from how many commands the
-// reaction issued before, so issue them in the same order each time, and add
-// new ones after the others.
-func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	rc := reactionOf(cause)
+// rejected is the command's own refusal, for the handler to act on: ignoring it
+// loses it. Return err for urdr to retry the event. It is any error without a
+// recorded decision (DecisionOf), so also the conflict of a Unique claim, a
+// failed Load or a deleted stream.
+func (c *Command[S, C]) Send(ctx context.Context, a ActionContext, effect string, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	return c.send(ctx, a, effect, nil, cmd)
+}
+
+// SendItem is Send for one of several items of the event, which item tells
+// apart, as ActionContext.ItemEffect does.
+func (c *Command[S, C]) SendItem(ctx context.Context, a ActionContext, effect, item string, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	return c.send(ctx, a, effect, &item, cmd)
+}
+
+func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string, item *string, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
 	}
 	if err := unprepared(cmd); err != nil {
 		return Result[S]{}, nil, err
 	}
+	id, rc := a.effectKey(effect, item), a.c
+	key := "reaction/" + id
+	if !rc.once(c.name + "/" + key) {
+		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends %s twice for one event: name each effect, or use SendItem", effect, c.name)
+	}
+	defer func() {
+		if err != nil {
+			rc.forget(c.name + "/" + key)
+		}
+	}()
 	ctx = withOrigin(rc.work.in(ctx), rc.origin)
-	key := rc.nextKey()
 	if rc.effects == nil {
 		res, err = c.execute(ctx, cmd, key, true)
 	} else {
@@ -577,6 +594,9 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 				res.IDs = append(res.IDs, ref.ID)
 			}
 		}
+	}
+	if cellatomic.IDReused(err) {
+		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q on %q changed its request", effect, c.name).WithCause(err)
 	}
 	return settled(res, err)
 }
@@ -590,51 +610,13 @@ func settled[R any](res R, err error) (R, *connect.Error, error) {
 	return res, nil, err
 }
 
-// SendDelivery executes the command on behalf of an observer delivery
-// (Observe, ObserveTo, or ObserveBatch) under a deterministic command ID
-// derived from the event's durable position, observer reactor, command name,
-// and effect. It works across FoundationDB cells, cluster servers, and
-// PostgreSQL stores, separating recorded rejections (rejected) from every
-// other error (err), as Send does. Return err from the observer to retry;
-// handle rejected with a business transition or compensating command.
-func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effect string, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	if d == nil || effect == "" || utf8.RuneCountInString(effect) > 200 || !cmd.ProtoReflect().IsValid() {
-		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "delivery send needs a delivery, command, and effect name of 1-200 characters")
-	}
-	if err := unprepared(cmd); err != nil {
-		return Result[S]{}, nil, err
-	}
-	pos, reactor, stream, version, origin := d.deliveryMeta()
-	ctx = d.deliveryWork().in(ctx)
-	if pos == "" {
-		return Result[S]{}, nil, connect.NewError(connect.CodeFailedPrecondition, "delivery send needs the triggering event's durable position")
-	}
-	eventKey := idempotency.Key(pos, reactor, stream.Type, version, effect)
-	key := "delivery/" + idempotency.Key(eventKey, reactor, c.name, 0, "command")
-	o := originFrom(ctx)
-	if o.CausedBy == "" {
-		o.CausedBy = origin.CausedBy
-	}
-	if o.CorrelationID == "" {
-		o.CorrelationID = origin.CorrelationID
-	}
-	if o.Actor == "" {
-		o.Actor = origin.Actor
-	}
-	res, err = c.execute(withOrigin(ctx, o), cmd, key, false)
-	if cellatomic.IDReused(err) {
-		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "delivery effect %q on %q changed its request", effect, c.name).WithCause(err)
-	}
-	return settled(res, err)
-}
-
-// SendAccepted is Send for a reaction that expects the command to be accepted.
-// A rejection is recorded under the id the reaction gives the command, so
-// sending again gets it again: SendAccepted returns it as a Skip error, which
-// still carries the *connect.Error, and the reactor gives up on the event. Use
-// Send to act on a rejection instead.
-func (c *Command[S, C]) SendAccepted(ctx context.Context, cause Cause, cmd C) error {
-	_, rejected, err := c.Send(ctx, cause, cmd)
+// SendAccepted is Send for a handler that expects the command to be accepted.
+// It returns a rejection as an error that carries the *connect.Error. The
+// rejection is recorded, so a retry gets it again: the event waits for an
+// operator, or an optional handler skips it (WithOptionalProcessing). Use Send
+// to act on a rejection.
+func (c *Command[S, C]) SendAccepted(ctx context.Context, a ActionContext, effect string, cmd C) error {
+	_, rejected, err := c.Send(ctx, a, effect, cmd)
 	return accepted(c.name, rejected, err)
 }
 

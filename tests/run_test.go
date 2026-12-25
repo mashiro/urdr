@@ -8,24 +8,25 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 )
 
 // worker is an app on the fixture's database with the ledger observer and
-// a counting reactor, as another process would set them up.
+// a counting group, as another process would set them up.
 type worker struct {
 	app     *urdr.App
-	ledger  *urdr.Reactor
-	mail    *urdr.Reactor
+	ledger  *urdr.View
+	mail    *urdr.Action
 	reacted atomic.Int64
 }
 
 func newWorker(f *fixture) *worker {
 	w := &worker{app: urdr.New(f.another())}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](w.app, "account")
-	w.ledger = urdr.NewReactor(w.app, "ledger")
+	w.ledger = urdr.NewView(w.app, "ledger")
 	urdr.Observe(w.ledger, accounts, ledgerWriter(f.db))
-	w.mail = urdr.NewReactor(w.app, "mail")
-	urdr.React(w.mail, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	w.mail = urdr.NewAction(w.app, "mail")
+	reacting.OnEvery(w.mail, accounts, "mail", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		w.reacted.Add(1)
 		return nil
 	})
@@ -82,9 +83,9 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Another reactor's progress shows that time passed for the API's.
+	// Another group's progress shows that time passed for the API's.
 	other := urdr.New(f.another())
-	witness := urdr.NewReactor(other, "witness")
+	witness := reacting.NewRelay(other, "witness")
 	if err := other.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	worker := newWorker(f)
 	run(t, worker.app)
 	run(t, f.app)
-	// The API can wait for a reactor that only the worker runs.
+	// The API can wait for a group that only the worker runs.
 	if err := api.ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor runs", func() bool { return passed(t, f.cell, "mail", res.Token) })
+	eventually(t, "the group runs", func() bool { return passed(t, f.cell, "mail", res.Token) })
 	s, err := w.app.Status(ctx)
 	if err != nil {
 		t.Fatal(err)

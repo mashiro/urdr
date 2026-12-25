@@ -242,7 +242,7 @@ type pending[Tx any] struct {
 // View that the Cell accepts is the public one, which AppliedQuery reads. The
 // name of the group in the Cell, in metrics and in the console is
 // "name@generation".
-func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx], opts ...ReactorOption) *TrackedView[Tx] {
+func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx], opts ...GroupOption) *TrackedView[Tx] {
 	if db == nil {
 		panic("urdr: a tracked View needs the application's database")
 	}

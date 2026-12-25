@@ -23,6 +23,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -519,26 +520,11 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 	},
 	"Send": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
 		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
-		return senderEvents(t, until, func(source *fixture, r *urdr.Reactor) {
-			urdr.React(r, source.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-				_, rejected, err := remote.Send(ctx, re, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
-				if rejected != nil {
-					t.Errorf("rejected with %v", rejected)
-				}
-				if err != nil {
-					failed(err)
-				}
-				return err
-			})
-		})
-	},
-	"SendDelivery": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
-		return senderEvents(t, until, func(source *fixture, r *urdr.Reactor) {
-			urdr.Observe(r, source.accounts, func(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
-				_, rejected, err := remote.SendDelivery(ctx, e, "move", transferReq("a", "b", e.Event.GetDeposited().GetAmount()))
-				if rejected != nil {
-					t.Errorf("rejected with %v", rejected)
+		return senderEvents(t, until, func(source *fixture, r *urdr.Action) {
+			reacting.OnEvery(r, source.accounts, "r", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+				d, err := remote.Send(ctx, re.A, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
+				if d.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
+					t.Errorf("rejected with %v", d)
 				}
 				if err != nil {
 					failed(err)
@@ -549,11 +535,11 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 	},
 }
 
-// senderEvents runs an application whose reactor sends, and returns what
+// senderEvents runs an application whose Action sends, and returns what
 // stores an event for it and waits until it is sent.
-func senderEvents(t *testing.T, until []func(), register func(*fixture, *urdr.Reactor)) func(string, int64) {
+func senderEvents(t *testing.T, until []func(), register func(*fixture, *urdr.Action)) func(string, int64) {
 	source := newFixture(t)
-	register(source, urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)))
+	register(source, urdr.NewAction(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)))
 	source.migrate(t)
 	urdrtest.Run(t, source.app)
 	return func(event string, amount int64) {

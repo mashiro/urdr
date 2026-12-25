@@ -14,15 +14,16 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// reactorHandlers is what one release's handlers of a reactor take. Releases
-// that differ in it at one handler version pass each other's events.
+// reactorHandlers is what one release takes under a name. The contract of a View
+// or an Action keeps other releases out, but a relay has none: releases of it
+// that differ at one handler version pass each other's events.
 type reactorHandlers struct {
 	Version uint64
 	// Takes counts the handlers of each event, as "stream type/case".
 	Takes map[string]int
 }
 
-func (r *Reactor) recorded() reactorHandlers {
+func (r *reactor) recorded() reactorHandlers {
 	takes := map[string]int{}
 	for typ, handlers := range r.handlers {
 		for i := range handlers {
@@ -53,12 +54,12 @@ func (h reactorHandlers) more(other reactorHandlers) []string {
 }
 
 // warnMixedReleases logs a warning for each release recorded recently that
-// runs a reactor of this process with other handlers at the same handler
+// runs a relay of this process with other streams at the same handler
 // version. A release that has just stopped looks the same, so this only
 // warns. warned keeps the registry keys already reported.
 func (a *App) warnMixedReleases(ctx context.Context, c *runConfig, warned map[string]bool) error {
 	for _, r := range a.reactors {
-		if !c.has(r) {
+		if r.relay == nil || !c.has(r) {
 			continue
 		}
 		own := r.recorded()
@@ -80,10 +81,10 @@ func (a *App) warnMixedReleases(ctx context.Context, c *runConfig, warned map[st
 				return nil
 			}
 			warned[row.GetKey()] = true
-			slog.WarnContext(ctx, "urdr: another release of this reactor has different handlers",
+			slog.WarnContext(ctx, "urdr: another release of this relay publishes different events",
 				"reactor", r.name, "handler_version", own.Version,
-				"more_handlers_here", here, "more_handlers_there", there, "last_recorded", e.LastSeenAt,
-				"hint", "while both run, either can pass an event only the other handles; raise urdr.WithHandlerVersion or use a new reactor name")
+				"more_events_here", here, "more_events_there", there, "last_recorded", e.LastSeenAt,
+				"hint", "while both run, either can pass an event only the other publishes; raise urdr.WithHandlerVersion or use a new relay name")
 			return nil
 		})
 		if err != nil {

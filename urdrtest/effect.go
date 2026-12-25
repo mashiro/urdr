@@ -60,7 +60,7 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	return out, nil
 }
 
-// ApplyDelivery changes the steps of an event that a Reactor handles.
+// ApplyDelivery changes the steps of an event that a relay handles.
 func (c *Cluster) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

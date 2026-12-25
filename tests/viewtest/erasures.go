@@ -218,7 +218,7 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 	forgotten := restoreFirst()
 	isolateAndResume(t, forgotten, recovery.NewEpoch())
 	late := urdr.New(opened(forgotten), recorded)
-	mail, sent := urdr.NewReactor(late, "mail"), atomic.Int64{}
+	mail, sent := urdr.NewView(late, "mail"), atomic.Int64{}
 	urdr.Observe(mail, testv1.NewAccountStream[account](late), func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
 		sent.Add(1)
 		return nil

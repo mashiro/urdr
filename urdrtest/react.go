@@ -1,7 +1,6 @@
 package urdrtest
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -19,7 +18,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Reacted is what a reactor did reacting to one event (React).
+// Reacted is what a View or an Action did reacting to one event (React).
 type Reacted struct {
 	t testing.TB
 	// Err is the error the reaction failed with, which Run would retry,
@@ -40,33 +39,37 @@ type Reacted struct {
 	timers []engine.TimerChange
 }
 
-// React runs the group or reactor handlers of the stream's events on the event,
-// as Run would, without a database, in the test's context. Only what a
-// reaction does through the reaction is intercepted: the commands it sends
-// (Command.Send) are recorded instead of run, and accepted unless they could
-// not run (a stream id missing, which Send returns as its error), are denied
-// by WithAuthorization, or Rejecting says otherwise; Send's result for
-// an accepted command names the streams, with the ids WithNewID made, and its versions, position
-// and state are zero. The timers it sets or cancels (Command.Schedule and
-// Cancel) are recorded. Read them with Sent, Scheduled and Canceled. Its
-// steps (urdr.Step, urdr.StepResult) run their functions, and nothing is
-// recorded: Reacted.Steps names the ones that ran. Recorded and
-// RecordedResult give a step as recorded already, as it is when the
-// reaction runs again for the event, so that its function does not run. A
-// handler that reaches the App's store another way (Execute, a stream's
-// History or StateAt, ScheduleAt) needs an App with a store. For the state,
-// register it with urdr.ReactWithState and pass WithHistory.
+// React runs the handlers that a View or an Action has for the stream's events
+// on the event, as Run would, without a database, in the test's context. Only
+// what a handler does with its ActionContext is intercepted:
 //
-// The event's Type is the stream's; its ID, Version, Position and
-// Metadata are as given, as the handlers see them: Position derives the
-// ids of the commands sent, Metadata.RunID and Version the idempotency
-// keys, and Metadata.Actor is the actor the reaction acts as
-// (urdr.ActorFrom). An Action's Effect and ItemEffect panic without a
-// Position. React fails the test when the reactor has no handler
-// for the stream's events. Observe handlers receive the position as supplied.
+//   - Commands (Command.Send, SendItem, SendAccepted) are recorded instead of
+//     run. They are accepted unless they could not run (a stream id missing,
+//     which Send returns as its error), are denied by WithAuthorization, or
+//     Rejecting says otherwise. Send's result for an accepted command names the
+//     streams, with the ids WithNewID made. Its versions, position and state are
+//     zero.
+//   - Timers (Command.Schedule and Cancel) are recorded.
+//   - Steps (urdr.Step, urdr.StepResult) run their functions. Reacted.Steps
+//     names the ones that ran. Recorded and RecordedResult give a step as
+//     recorded already, as it is when the event is handled again.
+//   - Remote commands (RemoteCommand.Send) go to their destination without a
+//     record in the Cell. Give the test a fake CommandServiceClient.
+//
+// Read the commands and timers with Sent, Scheduled and Canceled. A handler
+// that reaches the App's store another way (Execute, a stream's History or
+// StateAt, ScheduleAt) needs an App with a store. For the state, register it
+// with urdr.OnWithState and pass WithHistory. The function of urdr.OnSend is
+// not supported, as fixed sends need a Cell.
+//
+// The event's Type is the stream's. Its ID, Version, Position and Metadata are
+// as given. Position is required for a send, a timer or an effect key, which
+// derive from it, and Metadata.Actor is who the handler acts as
+// (urdr.ActorFrom). React fails the test when nothing handles the stream's
+// events.
 func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTarget, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()
-	o := &reactSettings{steps: make(map[string]store.Step)}
+	o := &reactSettings{steps: map[stepID]stepValue{}}
 	for _, opt := range opts {
 		opt(o)
 	}
@@ -88,11 +91,11 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTar
 		}
 	}
 	m := e.Metadata
-	effects := &reactionEffects{rejections: o.rejections, history: history}
+	effects := &reactionEffects{rejections: o.rejections, history: history, recorded: o.steps}
 	res, err := engine.Runner(r)(t.Context(), stream, store.Record{
 		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
-	}, effects, o.steps)
+	}, effects)
 	if errors.Is(err, engine.ErrNoHandler) {
 		t.Fatal(err)
 	}
@@ -110,6 +113,7 @@ type reactionEffects struct {
 	history    [][]byte
 	mu         sync.Mutex
 	steps      []string
+	recorded   map[stepID]stepValue
 }
 
 func (e *reactionEffects) History() [][]byte { return e.history }
@@ -150,14 +154,47 @@ func recordedAs(command string, err *connect.Error) error {
 	return decision.Recorded(err, v.Decision_builder{Operation: command, Outcome: v.Decision_OUTCOME_REJECTED}.Build())
 }
 
-func (e *reactionEffects) StartStep(name string) {
+// Step runs a step unless the test recorded it, or it ran in this reaction.
+func (e *reactionEffects) Step(name string, item *string, typ string, run func() ([]byte, error)) ([]byte, error) {
+	key := stepID{name: name}
+	if item != nil {
+		key.item, key.hasItem = *item, true
+	}
+	e.mu.Lock()
+	recorded, ok := e.recorded[key]
+	if !ok {
+		e.steps = append(e.steps, name)
+	}
+	e.mu.Unlock()
+	if ok {
+		if recorded.typ != typ {
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "the step %q was recorded with a result of type %q, not %q", name, recorded.typ, typ)
+		}
+		return recorded.data, nil
+	}
+	data, err := run()
+	if err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.steps = append(e.steps, name)
+	if e.recorded == nil {
+		e.recorded = map[stepID]stepValue{}
+	}
+	e.recorded[key] = stepValue{typ, data}
+	return data, nil
 }
 
-func (*reactionEffects) RecordStep(_ context.Context, st store.Step) (store.Step, error) {
-	return st, nil
+// stepID tells the steps of one handler apart.
+type stepID struct {
+	name, item string
+	hasItem    bool
+}
+
+// stepValue is the result of a step, without a type for urdr.Step.
+type stepValue struct {
+	typ  string
+	data []byte
 }
 
 // ReactOption configures React.
@@ -167,14 +204,14 @@ type reactSettings struct {
 	// rejections are the codes the commands sent are rejected with, by
 	// their message's full name.
 	rejections map[string]connect.Code
-	// steps are the steps recorded for the event, by name.
-	steps map[string]store.Step
+	// steps are the steps recorded for the event.
+	steps map[stepID]stepValue
 	// history are the stream's events before the one reacted to.
 	history []proto.Message
 }
 
 // WithHistory gives the events of the stream before the one reacted to, oldest
-// first. A handler of urdr.ReactWithState or ReactToWithState gets the state
+// first. A handler of urdr.OnWithState gets the state
 // they build with that event. Without it, that event is the stream's first.
 // They change neither the event's Version nor what StateAt reads.
 func WithHistory[E proto.Message](events ...E) ReactOption {
@@ -186,12 +223,13 @@ func WithHistory[E proto.Message](events ...E) ReactOption {
 }
 
 // Recorded gives the step with the name as recorded for the event, as it
-// is when the reaction runs again after the step was done: urdr.Step
-// returns nil without running its function. The reaction fails when it
+// is when the handler runs again after the step was done: urdr.Step
+// returns nil without running its function. It is a step without
+// urdr.WithStepItem. The step fails when the handler
 // calls the step with urdr.StepResult, as it does on a step recorded with
 // another result.
 func Recorded(name string) ReactOption {
-	return func(o *reactSettings) { o.record(name, store.Step{}) }
+	return func(o *reactSettings) { o.steps[stepID{name: name}] = stepValue{} }
 }
 
 // RecordedResult is Recorded for a step with a result: urdr.StepResult
@@ -202,13 +240,7 @@ func RecordedResult[T proto.Message](name string, result T) ReactOption {
 	if err != nil {
 		panic(fmt.Sprintf("urdrtest: RecordedResult(%q): %v", name, err))
 	}
-	return func(o *reactSettings) { o.record(name, store.Step{Type: string(messageName[T]()), Data: data}) }
-}
-
-// record gives a step as recorded.
-func (o *reactSettings) record(name string, st store.Step) {
-	st.Name = name
-	o.steps[name] = st
+	return func(o *reactSettings) { o.steps[stepID{name: name}] = stepValue{string(messageName[T]()), data} }
 }
 
 // Rejecting makes the commands of type C that a reaction React runs sends
