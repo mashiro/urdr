@@ -261,6 +261,13 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+ListDecisions-half held
+ListDecisions-normal 249408 held reasoned undisturbed
+ListDecisions-phantom held
+ListDecisions-rejection reasoned
+ListDecisions-silent held
+ListDecisions-unmarked held
+ListDecisions-unready held
 ListReads-again ends
 ListReads-cleared exact
 ListReads-current returned
