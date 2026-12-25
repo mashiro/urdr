@@ -51,7 +51,7 @@ func RowsBy[C, R proto.Message, V ListValue](index *Index[R, V], value func(C) V
 		}
 		found, err := l.rows.decideOn(ctx, reads, index.name, key, index.order.descending)
 		if err != nil {
-			return nil, err
+			return nil, l.rows.refused(err)
 		}
 		rows, err := l.decode(found)
 		if err != nil {
@@ -236,11 +236,6 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 	return nil, connect.Errorf(connect.CodeUnavailable, "commands of another release leave rows of the list %q outdated: see how to change a list that commands decide on", l.name)
 }
 
-// listShape is a version without what the state of the stream comes from. Two
-// releases with the same one make the same rows of the same state
-// (WithListVersion).
-func listShape(version string) string { return version[:max(strings.LastIndexByte(version, '#'), 0)] }
-
 // declared is the list as this release makes it.
 func (l *listRows) declared() *v.ListVersion {
 	rules := l.rules()
@@ -249,17 +244,10 @@ func (l *listRows) declared() *v.ListVersion {
 		d.SetCases(append(d.GetCases(), c.GetNumber()))
 	}
 	for _, f := range l.formers {
-		d.SetFormers(append(d.GetFormers(), listShape(f.version())))
+		d.SetFormers(append(d.GetFormers(), emission.ListShape(f.version())))
 	}
 	slices.Sort(d.GetFormers())
 	return d
-}
-
-// functionsOf tells whether the release of a has the functions that make the
-// rows of b.
-func functionsOf(a, b *v.ListVersion) bool {
-	shape := listShape(b.GetVersion())
-	return listShape(a.GetVersion()) == shape || slices.Contains(a.GetFormers(), shape)
 }
 
 // makes tells whether commands of the release of a can store exactly the rows
@@ -267,7 +255,7 @@ func functionsOf(a, b *v.ListVersion) bool {
 // that of b another state than its own. The release of a leaves out the events
 // that the one of b does not know (stateFor), which takes all events.
 func makes(a, b *v.ListVersion) bool {
-	if !functionsOf(a, b) || a.GetConversion() != b.GetConversion() || a.GetSnapshots() != b.GetSnapshots() ||
+	if !emission.HasFunctions(a, b) || a.GetConversion() != b.GetConversion() || a.GetSnapshots() != b.GetSnapshots() ||
 		slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) }) {
 		return false
 	}
@@ -298,32 +286,32 @@ func (l *listRows) otherVersions(contract *v.EmissionContract, ready bool) []*v.
 // this one.
 func (l *listRows) finds(version, index string) bool {
 	for _, f := range append([]*listRows{l}, l.formers...) {
-		if listShape(f.version()) == listShape(version) {
+		if emission.ListShape(f.version()) == emission.ListShape(version) {
 			return f.kindOf(index) == l.kindOf(index)
 		}
 	}
 	return false
 }
 
-// unmade returns an error when commands of this release and of another one that
-// has run lately decide on the list and neither has the functions of both. The
-// two would refuse the decisions of each other again and again. With different
-// upcasters only one of them can store events.
+// unmade returns an error when a release that has run lately cannot run beside
+// this one (emission.Apart).
 func (l *listRows) unmade(contract *v.EmissionContract) error {
-	if !l.decides {
-		return nil
-	}
 	var problems []error
-	own, others := l.others(contract)
-	for _, o := range others {
-		if !o.GetDecides() || own.GetConversion() != o.GetConversion() || functionsOf(own, o) || functionsOf(o, own) {
-			continue
-		}
+	for _, o := range emission.Apart(contract, l.declared()) {
 		name, _, _ := strings.Cut(o.GetVersion(), "#")
 		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "commands decide on the list %q, and this release does not make the rows of its version %q, which another release has used in the last 24 hours: "+
 			"keep the former functions with urdr.WithFormerList, or call ops.RetireLists once that release has stopped", l.name, name))
 	}
 	return errors.Join(problems...)
+}
+
+// refused returns why the Cell does not have the list, if that is because of
+// another release.
+func (l *listRows) refused(err error) error {
+	if view := l.app.emitted.latest.Load(); emission.IsRefused(err) && view != nil && view.unmade != nil {
+		return view.unmade
+	}
+	return err
 }
 
 // decode returns the messages of rows.

@@ -46,6 +46,11 @@ type listRows struct {
 	formers []*listRows
 	// decides is set when commands decide on the list.
 	decides bool
+	// running is set once the Cell has had the list for this process. Commands and
+	// pages then go on with it, whatever other releases do.
+	running atomic.Bool
+	// failed limits what is logged about the rows for another release.
+	failed sync.Once
 	// repairing is set while rows are stored for the next reader.
 	repairing atomic.Bool
 	// row returns the row of a stream at a version, or the latest one, with the
@@ -432,6 +437,13 @@ func (a *App) useLists(ctx context.Context, view *emissionView) {
 }
 
 func (a *App) retireLists(ctx context.Context, declared *v.EmissionContract, unusedFor time.Duration) error {
+	if view := a.emitted.latest.Load(); view != nil && view.unmade != nil && unusedFor > 0 {
+		declared = proto.CloneOf(declared)
+		for _, l := range declared.GetLists() {
+			// A release that is refused makes no decisions.
+			l.SetDecides(l.GetDecides() && a.lists[l.GetList()].running.Load())
+		}
+	}
 	for {
 		out, err := a.cell.RetireLists(ctx, v.RetireListsRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: declared, UnusedFor: durationpb.New(unusedFor)}.Build())
 		if err != nil || !out.GetMore() {
@@ -548,6 +560,40 @@ func (s *Stream[S, E]) keptEvents(ref store.StreamRef, version uint64) ([]E, boo
 	return events, true
 }
 
+// runningLists returns the lists that this process has used.
+func (a *App) runningLists() []string {
+	var names []string
+	for name, l := range a.lists {
+		if l.running.Load() {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// admit returns why this release cannot run beside another one. A list that the
+// Cell has had for this process is never refused again.
+func (a *App) admit(contract *v.EmissionContract) error {
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(a.lists)) {
+		l := a.lists[name]
+		if l.running.Load() {
+			continue
+		}
+		if err := l.unmade(contract); err != nil {
+			problems = append(problems, err)
+		} else if own := l.version(); slices.ContainsFunc(contract.GetLists(), func(o *v.ListVersion) bool {
+			return o.GetStreamType() == l.typ && o.GetList() == l.name && o.GetVersion() == own
+		}) {
+			l.running.Store(true)
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return connect.NewError(connect.CodeFailedPrecondition, errors.Join(problems...).Error())
+}
+
 // rowFor returns the row that the release of another version makes. Its code is
 // not this one, and a panic in it must not fail the command.
 func (s *Stream[S, E]) rowFor(ctx context.Context, l streamList[S], ref store.StreamRef, before uint64, events []store.NewEvent, version *v.ListVersion, state S) (row *v.RowChange, err error) {
@@ -560,7 +606,7 @@ func (s *Stream[S, E]) rowFor(ctx context.Context, l streamList[S], ref store.St
 		return nil, err
 	}
 	for _, m := range append([]streamList[S]{l}, l.formers...) {
-		if listShape(m.rows.version()) == listShape(version.GetVersion()) {
+		if emission.ListShape(m.rows.version()) == emission.ListShape(version.GetVersion()) {
 			if row, err = m.row(state, ref.ID); err == nil {
 				row.SetVersion(version.GetVersion())
 			}
@@ -578,11 +624,6 @@ func (a *App) unmadeLists(ctx context.Context) error {
 		return err
 	}
 	if view.unmade != nil {
-		if view, err = a.readEmission(ctx, view); err != nil {
-			return err
-		}
-	}
-	if view.unmade != nil {
 		if err := a.retireLists(ctx, view.declared, listUnused); err != nil {
 			return err
 		}
@@ -597,12 +638,14 @@ func (a *App) unmadeLists(ctx context.Context) error {
 	if !emission.NewUse(view.contract, view.declared) {
 		return nil
 	}
-	_, err = a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared}.Build())
+	_, err = a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared, RunningLists: a.runningLists()}.Build())
 	if err != nil && !emission.IsClosed(err) {
 		return err // When it is closed, another process has recorded the same.
 	}
-	_, err = a.readEmission(ctx, view)
-	return err
+	if view, err = a.readEmission(ctx, view); err != nil {
+		return err
+	}
+	return view.unmade
 }
 
 // PrepareLists implements operator.App.
@@ -739,7 +782,11 @@ func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, befo
 		for _, version := range l.rows.otherVersions(view.contract, false) {
 			if row, err := s.rowFor(ctx, l, ref, before, events, version, state); err == nil {
 				changes = append(changes, row)
-			} // Otherwise the Cell records that it is outdated.
+			} else { // The Cell records that the row is outdated.
+				l.rows.failed.Do(func() {
+					slog.WarnContext(ctx, "urdr: commands leave rows for another release outdated", "err", err)
+				})
+			}
 		}
 	}
 	return changes, nil

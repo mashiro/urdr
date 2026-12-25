@@ -938,7 +938,7 @@ the list too, and neither has the functions of both: `urdr.Run` and
 `ops.PrepareLists` fail with `FailedPrecondition`. This is so when you leave
 `former` out too early or skip a release. Once no process of the other release
 runs, call `ops.RetireLists`. `ops.CheckEmission` reports it before you deploy.
-A refused release leaves nothing behind.
+A refused release leaves nothing that keeps the former one from starting.
 
 A process of the former release can start again at any time, and you can go back
 to that release as it was. Both decide on the version that both make.

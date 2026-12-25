@@ -96,7 +96,7 @@ type emissionView struct {
 	// this release makes.
 	unsettled map[string]bool
 	// unmade tells why commands of this release cannot decide beside another one.
-	// declared leaves out the lists then, so that the other one can start again.
+	// The contract does not have the lists then.
 	unmade error
 	read   time.Time
 }
@@ -140,10 +140,9 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 		return nil, err
 	}
 	epoch, state, contract := a.cell.Epoch(), current.GetState(), current.GetContract()
-	unmade := a.withoutUnmade(contract, declared)
 	refused := emission.Refusals(contract, declared)
 	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 {
-		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared}.Build())
+		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared, RunningLists: a.runningLists()}.Build())
 		switch {
 		case err == nil:
 			state, contract = out.GetState(), out.GetContract()
@@ -154,26 +153,9 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 	}
 	view := &emissionView{version: state.GetVersion(), contract: contract, declared: declared,
 		permits: emission.Permits(epoch, state, declared), refused: refused,
-		unsettled: emission.OtherLists(contract, declared), unmade: unmade, read: time.Now()}
+		unsettled: emission.OtherLists(contract, declared), unmade: a.admit(contract), read: time.Now()}
 	a.emitted.latest.Store(view)
 	return view, nil
-}
-
-// withoutUnmade takes the lists out of declared that commands of this release and
-// of another one could not decide on side by side.
-func (a *App) withoutUnmade(contract, declared *v.EmissionContract) error {
-	var problems []error
-	declared.SetLists(slices.DeleteFunc(declared.GetLists(), func(l *v.ListVersion) bool {
-		err := a.lists[l.GetList()].unmade(contract)
-		if err != nil {
-			problems = append(problems, err)
-		}
-		return err != nil
-	}))
-	if len(problems) == 0 {
-		return nil
-	}
-	return connect.NewError(connect.CodeFailedPrecondition, errors.Join(problems...).Error())
 }
 
 // missing returns what this release cannot do before an operation, or nil.

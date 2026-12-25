@@ -349,6 +349,10 @@ message ExtendEmissionRequest {
   string source_epoch = 1;
   // What the App registers. It can be a part of the Cell's contract.
   EmissionContract declared = 2;
+  // The lists that the App has used already. They come back whatever has replaced
+  // them. Another list is left out when commands of this release and of another
+  // one decide on it and neither release has the functions of both.
+  repeated string running_lists = 3;
 }
 message ExtendEmissionResponse {
   EmissionState state = 1;

@@ -2183,11 +2183,12 @@ func (b0 ReadEmissionResponse_builder) Build() *ReadEmissionResponse {
 }
 
 type ExtendEmissionRequest struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
-	xxx_hidden_Declared    *EmissionContract      `protobuf:"bytes,2,opt,name=declared,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_SourceEpoch  string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
+	xxx_hidden_Declared     *EmissionContract      `protobuf:"bytes,2,opt,name=declared,proto3"`
+	xxx_hidden_RunningLists []string               `protobuf:"bytes,3,rep,name=running_lists,json=runningLists,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ExtendEmissionRequest) Reset() {
@@ -2229,12 +2230,23 @@ func (x *ExtendEmissionRequest) GetDeclared() *EmissionContract {
 	return nil
 }
 
+func (x *ExtendEmissionRequest) GetRunningLists() []string {
+	if x != nil {
+		return x.xxx_hidden_RunningLists
+	}
+	return nil
+}
+
 func (x *ExtendEmissionRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
 
 func (x *ExtendEmissionRequest) SetDeclared(v *EmissionContract) {
 	x.xxx_hidden_Declared = v
+}
+
+func (x *ExtendEmissionRequest) SetRunningLists(v []string) {
+	x.xxx_hidden_RunningLists = v
 }
 
 func (x *ExtendEmissionRequest) HasDeclared() bool {
@@ -2254,6 +2266,10 @@ type ExtendEmissionRequest_builder struct {
 	SourceEpoch string
 	// What the App registers. It can be a part of the Cell's contract.
 	Declared *EmissionContract
+	// The lists that the App has used already. They come back whatever has replaced
+	// them. Another list is left out when commands of this release and of another
+	// one decide on it and neither release has the functions of both.
+	RunningLists []string
 }
 
 func (b0 ExtendEmissionRequest_builder) Build() *ExtendEmissionRequest {
@@ -2262,6 +2278,7 @@ func (b0 ExtendEmissionRequest_builder) Build() *ExtendEmissionRequest {
 	_, _ = b, x
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_Declared = b.Declared
+	x.xxx_hidden_RunningLists = b.RunningLists
 	return m0
 }
 
@@ -7164,10 +7181,11 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\fsource_epoch\x18\x02 \x01(\tR\vsourceEpoch\x12,\n" +
 	"\x05state\x18\x03 \x01(\v2\x16.urdr.v1.EmissionStateR\x05state\x125\n" +
 	"\bcontract\x18\x04 \x01(\v2\x19.urdr.v1.EmissionContractR\bcontract\x128\n" +
-	"\toperation\x18\x05 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"q\n" +
+	"\toperation\x18\x05 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"\x96\x01\n" +
 	"\x15ExtendEmissionRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x125\n" +
-	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\"}\n" +
+	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\x12#\n" +
+	"\rrunning_lists\x18\x03 \x03(\tR\frunningLists\"}\n" +
 	"\x16ExtendEmissionResponse\x12,\n" +
 	"\x05state\x18\x01 \x01(\v2\x16.urdr.v1.EmissionStateR\x05state\x125\n" +
 	"\bcontract\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bcontract\"\x8d\x02\n" +

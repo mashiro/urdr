@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -974,4 +975,118 @@ func TestARuleThatHasGone(t *testing.T) {
 	if err := ops.PrepareLists(ctx, newLimiter(another(), withoutFormer).app); err != nil {
 		t.Error("nobody else decides on the list:", err)
 	}
+}
+
+// The other release retires the lists too early. A process of the former one goes on.
+func TestRetiringTheListOfARunningRelease(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := t.Context()
+		var index *urdr.Index[*accountRow, string]
+		one := newLimiter(open(nil).cell, func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			index = firstRelease(a)
+			return index
+		})
+		if err := ops.PrepareLists(ctx, one.app); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := one.open.Execute(ctx, openWith("a", "", "ada")); err != nil {
+			t.Fatal(err)
+		}
+		two := newLimiter(open(nil).cell, withoutFormer)
+		if err := ops.RetireLists(ctx, two.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, two.app); err != nil {
+			t.Fatal(err)
+		}
+		run, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); one.app.Run(run) }()
+		defer func() { stop(); <-done }()
+		var err, page error
+		began := time.Now()
+		for range 90 {
+			_, err = one.open.Execute(ctx, openWith("b", "", "ada"))
+			_, page = index.Page(ctx, "ada", "", 10)
+			if err == nil && page == nil {
+				t.Log("back after", time.Since(began))
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		t.Error("after 45 s: command:", err, "\npage:", page)
+	})
+}
+
+// A process that does not call PrepareLists, until the obstacle has gone.
+func TestARefusedReleaseGoesOnLater(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		one := newLimiter(open(nil).cell, firstRelease)
+		if err := ops.PrepareLists(ctx, one.app); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := one.open.Execute(ctx, openWith("a", "", "ada")); err != nil {
+			t.Fatal(err)
+		}
+		two := newLimiter(open(nil).cell, withoutFormer)
+		_, err := two.open.Execute(ctx, openWith("b", "", "ada"))
+		wantCode(t, err, connect.CodeFailedPrecondition)
+		if !strings.Contains(err.Error(), "WithFormerList") {
+			t.Error("the reason is missing:", err)
+		}
+		if _, err := two.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
+			t.Error("a command that decides on no list:", err)
+		}
+		run, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); two.app.Run(run) }()
+		defer func() { stop(); <-done }()
+		// Another job of the new release retires the former one.
+		if err := ops.RetireLists(ctx, newLimiter(open(nil).cell, withoutFormer).app); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now()
+		for range 20 {
+			if _, err = two.open.Execute(ctx, openWith("b", "", "ada")); err == nil {
+				t.Log("works after", time.Since(at))
+				return
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		t.Error("never comes back:", err)
+	})
+}
+
+type during struct {
+	urdr.Cell
+	do func()
+}
+
+func (c *during) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
+	if do := c.do; do != nil {
+		c.do = nil
+		do()
+	}
+	return c.Cell.ExtendEmission(ctx, r)
+}
+
+// Two releases that cannot run side by side start at the same moment.
+func TestTwoReleasesStartTogether(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		one := newLimiter(open(nil).cell, firstRelease)
+		m := &during{do: func() {
+			if err := ops.PrepareLists(ctx, one.app); err != nil {
+				t.Error("first:", err)
+			}
+		}}
+		two := newLimiter(open(func(c urdr.Cell) urdr.Cell { m.Cell = c; return m }).cell, withoutFormer)
+		if err := ops.PrepareLists(ctx, two.app); err == nil {
+			t.Error("both releases have started")
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, firstRelease).app); err != nil {
+			t.Error("another process of the first:", err)
+		}
+	})
 }

@@ -152,10 +152,39 @@ func (d *Definition) Reads(r *v.CommitAtomicRequest) ([]*v.RowsRead, error) {
 	return reads, nil
 }
 
+// ListShape is a version without what the state of the stream comes from. Two
+// releases with the same one make the same rows of the same state.
+func ListShape(version string) string { return version[:max(strings.LastIndexByte(version, '#'), 0)] }
+
+// HasFunctions tells whether the release of a has the functions that make the
+// rows of b.
+func HasFunctions(a, b *v.ListVersion) bool {
+	shape := ListShape(b.GetVersion())
+	return ListShape(a.GetVersion()) == shape || slices.Contains(a.GetFormers(), shape)
+}
+
+// Apart returns the versions of a list whose release cannot run beside that of
+// l: commands of both decide on the list and neither has the functions of both.
+// They would refuse the decisions of each other again and again. With different
+// upcasters only one of them can store events.
+func Apart(c *v.EmissionContract, l *v.ListVersion) []*v.ListVersion {
+	var apart []*v.ListVersion
+	for _, o := range c.GetLists() {
+		if l.GetDecides() && o.GetDecides() && o.GetStreamType() == l.GetStreamType() && o.GetList() == l.GetList() && o.GetVersion() != l.GetVersion() &&
+			o.GetConversion() == l.GetConversion() && !HasFunctions(l, o) && !HasFunctions(o, l) {
+			apart = append(apart, o)
+		}
+	}
+	return apart
+}
+
 // addLists adds the declared lists that the contract does not have. A list of a
 // stream type without events is ready.
-func addLists(next, declared *v.EmissionContract, has written) error {
+func addLists(next, declared *v.EmissionContract, running []string, has written) error {
 	for _, l := range declared.GetLists() {
+		if !slices.Contains(running, l.GetList()) && len(Apart(next, l)) > 0 {
+			continue
+		}
 		same := func(o *v.ListVersion) bool {
 			return o.GetStreamType() == l.GetStreamType() && o.GetList() == l.GetList()
 		}
@@ -199,7 +228,7 @@ func adoptUse(c *v.EmissionContract, known, declared *v.ListVersion) {
 	formers := slices.Clone(declared.GetFormers())
 	for _, f := range known.GetFormers() {
 		if !slices.Contains(formers, f) && slices.ContainsFunc(c.GetLists(), func(o *v.ListVersion) bool {
-			return o.GetStreamType() == known.GetStreamType() && o.GetList() == known.GetList() && strings.HasPrefix(o.GetVersion(), f+"#")
+			return o.GetStreamType() == known.GetStreamType() && o.GetList() == known.GetList() && ListShape(o.GetVersion()) == f
 		}) {
 			formers = append(formers, f)
 		}

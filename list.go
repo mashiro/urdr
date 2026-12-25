@@ -315,7 +315,7 @@ func (l *List[R]) page(ctx context.Context, index, value string, descending bool
 	for {
 		out, made, err := l.rows.read(ctx, req)
 		if err != nil {
-			return Page[R]{}, undecided(err)
+			return Page[R]{}, undecided(l.rows.refused(err))
 		}
 		if rows, next = overlay(req, out, made); len(rows) > 0 || next == nil {
 			break
