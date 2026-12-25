@@ -36,5 +36,10 @@
 		"tw-animate-css": "1.5.0",
 		"typescript": "7.1.2",
 		"vite": "8.4.4"
+	},
+	"overrides": {
+		"runed": {
+			"@sveltejs/kit": ">=3.1.1"
+		}
 	}
 }
