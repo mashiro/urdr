@@ -196,23 +196,33 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		}
 		return out.GetRows(), reads.add(v.RowsRead_builder{List: l.name, Version: version, Index: index, Value: value, Digest: cellatomic.RowsDigest(out.GetRows())}.Build())
 	}
-	versions := []string{own}
-	for i, o := range l.otherVersions(view.contract, true) {
-		versions = slices.Insert(versions, i, o.GetVersion())
-	}
-	for _, version := range versions {
-		if reads.avoids(l.name, version) || !l.finds(version, index) {
-			continue
+	for again := false; ; again = true {
+		versions := []string{own}
+		for i, o := range l.otherVersions(view.contract, true) {
+			versions = slices.Insert(versions, i, o.GetVersion())
 		}
-		out, err := read(version)
-		if version != own && (emission.IsRefused(err) || connect.CodeOf(err) == connect.CodeUnavailable) {
-			continue
+		for _, version := range versions {
+			if reads.avoids(l.name, version) || !l.finds(version, index) {
+				continue
+			}
+			out, err := read(version)
+			if version != own && (emission.IsRefused(err) || connect.CodeOf(err) == connect.CodeUnavailable) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if len(out.GetOutdated()) == 0 {
+				return accept(version, out)
+			}
 		}
-		if err != nil {
+		if again {
+			break
+		}
+		// Another release can have come since the last read, with a version that
+		// both make.
+		if view, err = l.app.readEmission(ctx, view); err != nil {
 			return nil, err
-		}
-		if len(out.GetOutdated()) == 0 {
-			return accept(version, out)
 		}
 	}
 	// Every version has outdated rows. Make the ones of this release. Commands of

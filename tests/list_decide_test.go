@@ -314,7 +314,14 @@ func TestDecidingBesideAReleaseWithoutTheList(t *testing.T) {
 					if _, err := former.open.Execute(ctx, openReq(id, id)); err != nil {
 						t.Error(err)
 					}
-				} else if _, err := l.open.Execute(ctx, openWith(id, "", id)); err != nil {
+					return
+				}
+				// Under load it can fail, and is then sent again.
+				_, err := l.open.Execute(ctx, openWith(id, "open-"+id, id))
+				for connect.CodeOf(err) == connect.CodeUnavailable || connect.CodeOf(err) == connect.CodeAborted {
+					_, err = l.open.Execute(ctx, openWith(id, "open-"+id, id))
+				}
+				if err != nil {
 					t.Error(err)
 				}
 			})
@@ -365,7 +372,7 @@ func TestDecidingWhileAListChanges(t *testing.T) {
 					if err == nil && i%2 == 1 {
 						opened.Add(1)
 					} else if err != nil && (connect.CodeOf(err) != connect.CodeFailedPrecondition || i%2 == 0) {
-						t.Error(err)
+						t.Error(email, i%len(apps), err)
 					}
 				})
 			}
@@ -962,7 +969,12 @@ func TestARuleThatHasGone(t *testing.T) {
 	if err := c.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := ops.PrepareLists(ctx, newLimiter(c, firstRelease).app); err != nil {
+	first := newLimiter(c, firstRelease).app
+	if err := ops.PrepareLists(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	// While it runs, it can record that its commands decide.
+	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
 	app := urdr.New(another())
