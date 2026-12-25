@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -158,7 +159,10 @@ func addLists(next, declared *v.EmissionContract, has written) error {
 		same := func(o *v.ListVersion) bool {
 			return o.GetStreamType() == l.GetStreamType() && o.GetList() == l.GetList()
 		}
-		if findList(next.GetLists(), l) != nil || find(next, l.GetStreamType()) == nil {
+		if known := findList(next.GetLists(), l); known != nil || find(next, l.GetStreamType()) == nil {
+			if known != nil {
+				adoptUse(next, known, l)
+			}
 			continue
 		}
 		var oldest *v.ListVersion
@@ -186,6 +190,38 @@ func addLists(next, declared *v.EmissionContract, has written) error {
 		slices.SortFunc(next.GetLists(), compareLists)
 	}
 	return nil
+}
+
+// adoptUse records how a release uses a version that is there. Releases with the
+// same version can keep up different former ones, so none that is still in the
+// contract is taken away.
+func adoptUse(c *v.EmissionContract, known, declared *v.ListVersion) {
+	formers := slices.Clone(declared.GetFormers())
+	for _, f := range known.GetFormers() {
+		if !slices.Contains(formers, f) && slices.ContainsFunc(c.GetLists(), func(o *v.ListVersion) bool {
+			return o.GetStreamType() == known.GetStreamType() && o.GetList() == known.GetList() && strings.HasPrefix(o.GetVersion(), f+"#")
+		}) {
+			formers = append(formers, f)
+		}
+	}
+	slices.Sort(formers)
+	if !slices.Equal(formers, known.GetFormers()) {
+		known.SetFormers(formers)
+	}
+	if declared.GetDecides() {
+		known.SetDecides(true)
+	}
+}
+
+// NewUse tells whether the contract does not say yet how declared uses its lists.
+func NewUse(active, declared *v.EmissionContract) bool {
+	next := proto.CloneOf(active)
+	for _, l := range declared.GetLists() {
+		if known := findList(next.GetLists(), l); known != nil {
+			adoptUse(next, known, l)
+		}
+	}
+	return !proto.Equal(next, active)
 }
 
 func listKey(l *v.ListVersion) string { return fmt.Sprint("list/", l.GetNumber()) }
@@ -262,6 +298,10 @@ func (s *Service) dropRetired(ctx context.Context) (more bool, err error) {
 		}
 	}
 	return len(done) < len(gone.GetLists()), s.store.Update(ctx, func(tx Tx) error {
+		// Every change locks the state first.
+		if _, err := load(tx.Get, stateKey, new(v.EmissionState)); err != nil {
+			return err
+		}
 		left := new(v.EmissionContract)
 		if _, err := load(tx.Get, retiredKey, left); err != nil {
 			return err

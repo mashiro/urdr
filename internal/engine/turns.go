@@ -152,13 +152,13 @@ func (t *turns) leave(ref store.StreamRef, s *turn) {
 // now. Ask before work that is only worth doing for a command that can run.
 func (e *Engine) QueueFull(ctx context.Context, refs []store.StreamRef) error {
 	if e.turns.full(ctx, refs) {
-		return overloaded()
+		return overloaded("the stream")
 	}
 	return nil
 }
 
-func overloaded() error {
-	return cellatomic.WithReason(connect.NewError(connect.CodeResourceExhausted, "too many commands wait for the stream; try again later"), cellatomic.OverloadedReason)
+func overloaded(what string) error {
+	return cellatomic.WithReason(connect.NewError(connect.CodeResourceExhausted, "too many commands wait for "+what+"; try again later"), cellatomic.OverloadedReason)
 }
 
 // TakeRowTurns takes turns on values of lists that commands decide on, for a
@@ -168,7 +168,7 @@ func overloaded() error {
 func (e *Engine) TakeRowTurns(outside context.Context, values []store.StreamRef) (give func(), err error) {
 	_, give, _, err = e.turns.take(outside, values)
 	if errors.Is(err, errQueueFull) {
-		err = overloaded()
+		err = overloaded("the rows that it decides on")
 	}
 	return give, err
 }
@@ -180,7 +180,7 @@ func (e *Engine) TakeRowTurns(outside context.Context, values []store.StreamRef)
 func (e *Engine) TakeTurns(ctx context.Context, refs []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {
 	in, give, waited, err = e.turns.take(ctx, refs)
 	if errors.Is(err, errQueueFull) {
-		err = overloaded()
+		err = overloaded("the stream")
 	}
 	return in, give, waited, err
 }

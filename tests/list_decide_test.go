@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -432,68 +433,6 @@ func (a formerAccount) Apply(e *testv1.AccountEvent) formerAccount {
 	return a
 }
 
-// later declares that the lists of a release come from an event that the release
-// before it does not know.
-type later struct{ urdr.Cell }
-
-func (c later) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
-	r = proto.CloneOf(r)
-	for _, l := range r.GetDeclared().GetLists() {
-		l.SetCases(append(l.GetCases(), 99))
-	}
-	return c.Cell.ExtendEmission(ctx, r)
-}
-
-// A release that does not know an event of a stream makes another row of it. It
-// must not leave that for the release that does.
-func TestDecidingAfterAReleaseThatMissedAnEvent(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		app := urdr.New(open(nil).cell)
-		accounts := urdr.NewStream[formerAccount, *testv1.AccountEvent](app, "account")
-		byEmail(urdr.NewList(accounts, "empty", formerAccount.Empty))
-		touch := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, func(formerAccount, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
-			return urdr.Events(testv1.AccountEvent_builder{Deposited: &testv1.Deposited{}}.Build()), nil
-		})
-		if err := ops.PrepareLists(ctx, app); err != nil {
-			t.Fatal(err)
-		}
-		var accountsNow *urdr.Stream[Account, *testv1.AccountEvent]
-		l := newLimiter(open(func(c urdr.Cell) urdr.Cell { return later{c} }).cell, func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
-			accountsNow = accounts
-			accounts.SnapshotEvery(100, "2")
-			return emptyAccounts(accounts)
-		})
-		withdraw := urdr.NewCommand(accountsNow, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
-		if err := ops.PrepareLists(ctx, l.app); err != nil {
-			t.Fatal(err)
-		}
-		for i := range places {
-			id := fmt.Sprint("a", i)
-			if _, err := l.open.Execute(ctx, openWith(id, "", "ada")); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := l.deposit.Execute(ctx, depositReq(id, 5)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := withdraw.Execute(ctx, withdrawReq(id, 5)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := ops.CheckEmission(ctx, app); err != nil { // It reads what the lists are now.
-			t.Fatal(err)
-		}
-		if _, err := touch.Execute(ctx, depositReq("a0", 0)); err != nil {
-			t.Fatal(err)
-		}
-		if err := ops.RetireLists(ctx, l.app); err != nil {
-			t.Fatal(err)
-		}
-		_, err := l.open.Execute(ctx, openWith("more", "", "ada"))
-		wantCode(t, err, connect.CodeFailedPrecondition)
-	})
-}
-
 func TestRowsByRefusesMistakes(t *testing.T) {
 	for want, wire := range map[string]func(*urdr.Stream[Account, *testv1.AccountEvent]){
 		"needs an index": func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) {
@@ -513,11 +452,6 @@ func TestRowsByRefusesMistakes(t *testing.T) {
 			former := urdr.NewList(accounts, "before", Account.emptyBefore)
 			urdr.NewList(accounts, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(former))
 		},
-		"which the former list does not have": func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) {
-			former := urdr.NewList(accounts, "empty", Account.emptyBefore)
-			index := byEmail(urdr.NewList(accounts, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(former)))
-			urdr.RowsBy(index, (*testv1.OpenRequest).GetEmail)
-		},
 	} {
 		func() {
 			defer func() {
@@ -528,4 +462,303 @@ func TestRowsByRefusesMistakes(t *testing.T) {
 			wire(urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(urdrtest.NewCluster()), "account"))
 		}()
 	}
+}
+
+// earlier declares the lists of a release that does not know withdrawals. Its
+// snapshots only give them another version.
+type earlier struct{ urdr.Cell }
+
+func (c earlier) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
+	r = proto.CloneOf(r)
+	for _, l := range r.GetDeclared().GetLists() {
+		l.SetSnapshots("")
+		l.SetCases(slices.DeleteFunc(l.GetCases(), func(c int32) bool {
+			return c == int32((&testv1.AccountEvent{}).ProtoReflect().Descriptor().Fields().ByName("withdrawn").Number())
+		}))
+	}
+	return c.Cell.ExtendEmission(ctx, r)
+}
+
+// A release that does not know an event makes other rows of its streams. The one
+// that knows it makes the same for that release, and nobody waits.
+func TestDecidingBesideAReleaseThatMissesAnEvent(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		must := func(_ any, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := func() (*urdr.App, *urdr.Command[formerAccount, *testv1.DepositRequest]) {
+			app := urdr.New(open(func(c urdr.Cell) urdr.Cell { return earlier{c} }).cell)
+			accounts := urdr.NewStream[formerAccount, *testv1.AccountEvent](app, "account")
+			accounts.SnapshotEvery(100, "1")
+			byEmail(urdr.NewList(accounts, "empty", formerAccount.Empty))
+			touch := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, func(formerAccount, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+				return urdr.Events(testv1.AccountEvent_builder{Deposited: &testv1.Deposited{}}.Build()), nil
+			})
+			must(nil, ops.PrepareLists(ctx, app))
+			return app, touch
+		}
+		former, touch := start()
+		var now *urdr.Stream[Account, *testv1.AccountEvent]
+		var outdated atomic.Int64
+		l := newLimiter(open(func(c urdr.Cell) urdr.Cell { return &meddler{Cell: c, outdated: &outdated} }).cell, func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			now = a
+			return emptyAccounts(a)
+		})
+		withdraw := urdr.NewCommand(now, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
+		must(nil, ops.PrepareLists(ctx, l.app))
+		must(nil, ops.CheckEmission(ctx, former)) // It reads which lists there are now.
+		for i := range places {
+			id := fmt.Sprint("a", i)
+			must(l.open.Execute(ctx, openWith(id, "", "ada")))
+			must(l.deposit.Execute(ctx, depositReq(id, 5)))
+			must(withdraw.Execute(ctx, withdrawReq(id, 5)))
+			must(touch.Execute(ctx, depositReq(id, 0)))
+			must(l.deposit.Execute(ctx, depositReq(id, 5)))
+			must(withdraw.Execute(ctx, withdrawReq(id, 5)))
+		}
+		// For the former release none of them is empty.
+		must(nil, ops.CheckLists(ctx, former))
+		again, _ := start()
+		must(nil, ops.CheckLists(ctx, again))
+		must(l.open.Execute(ctx, openWith("more", "", "ada")))
+		if n := outdated.Load(); n > 0 {
+			t.Errorf("%d decisions on outdated rows", n)
+		}
+		// Without it, the rows are the ones of the release that knows the event.
+		must(nil, ops.RetireLists(ctx, l.app))
+		must(nil, ops.PrepareLists(ctx, l.app))
+		must(nil, ops.CheckLists(ctx, l.app))
+		_, err := l.open.Execute(ctx, openWith("last", "", "ada"))
+		wantCode(t, err, connect.CodeFailedPrecondition)
+	})
+}
+
+// The former release has another Apply. Its rows must not stay in the list of the
+// release that comes after it.
+func TestDecidingAfterAReleaseWithAnotherApply(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		app := urdr.New(open(nil).cell)
+		accounts := urdr.NewStream[formerAccount, *testv1.AccountEvent](app, "account")
+		accounts.SnapshotEvery(100, "1")
+		byEmail(urdr.NewList(accounts, "empty", formerAccount.Empty))
+		touch := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, func(formerAccount, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			return urdr.Events(testv1.AccountEvent_builder{Deposited: &testv1.Deposited{}}.Build()), nil
+		})
+		if err := ops.PrepareLists(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		var now *urdr.Stream[Account, *testv1.AccountEvent]
+		l := newLimiter(open(nil).cell, func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			now = a
+			a.SnapshotEvery(100, "2")
+			return emptyAccounts(a)
+		})
+		withdraw := urdr.NewCommand(now, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
+		if err := ops.PrepareLists(ctx, l.app); err != nil {
+			t.Fatal(err)
+		}
+		for i := range places {
+			id := fmt.Sprint("a", i)
+			if _, err := l.open.Execute(ctx, openWith(id, "", "ada")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.deposit.Execute(ctx, depositReq(id, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := withdraw.Execute(ctx, withdrawReq(id, 5)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ops.CheckEmission(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := touch.Execute(ctx, depositReq("a0", 0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.RetireLists(ctx, l.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, l.app); err != nil {
+			t.Error("PrepareLists:", err)
+		}
+		_, err := l.open.Execute(ctx, openWith("more", "", "ada"))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition || err == nil {
+			t.Error("a fourth empty account was opened:", err)
+		}
+	})
+}
+
+// A release that was refused is started again with the former list.
+func TestAddingTheFormerListLater(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		first := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			return byEmail(urdr.NewList(a, "empty", Account.emptyBefore))
+		}
+		without := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2")))
+		}
+		with := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			former := urdr.NewList(a, "empty", Account.emptyBefore)
+			byEmail(former)
+			return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(former)))
+		}
+		prepare := func(l listOf) error { return ops.PrepareLists(ctx, newLimiter(open(nil).cell, l).app) }
+		if err := prepare(first); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, prepare(without), connect.CodeFailedPrecondition)
+		if err := prepare(with); err != nil {
+			t.Fatal("corrected:", err)
+		}
+		if err := prepare(first); err != nil {
+			t.Error("a process of the former release starts again:", err)
+		}
+	})
+}
+
+// Nobody makes the rows of both releases any more.
+func TestAReleaseComesBackTooLate(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		first := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			return byEmail(urdr.NewList(a, "empty", Account.emptyBefore))
+		}
+		without := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2")))
+		}
+		with := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			former := urdr.NewList(a, "empty", Account.emptyBefore)
+			byEmail(former)
+			return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(former)))
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, with).app); err != nil {
+			t.Fatal(err)
+		}
+		three := newLimiter(open(nil).cell, without).app
+		if err := ops.RetireLists(ctx, three); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, three); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, ops.PrepareLists(ctx, newLimiter(open(nil).cell, first).app), connect.CodeFailedPrecondition)
+	})
+}
+
+// The order of the index changes with the release.
+func TestRowsHaveTheOrderOfTheRelease(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		row := func(a Account, id string) *accountRow { return a.Row(id) }
+		deposits := map[*urdr.App]*urdr.Command[Account, *testv1.DepositRequest]{}
+		wire := func(cell urdr.Cell, second bool) (*urdr.App, *urdr.Command[Account, *testv1.OpenRequest], *[]string) {
+			app := urdr.New(cell)
+			s := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+			one := func(*accountRow) string { return "x" }
+			list := urdr.NewList(s, "all", row, urdr.Ascending((*accountRow).GetEmail))
+			index := urdr.By(list, "one", one)
+			if second {
+				list = urdr.NewList(s, "all", row, urdr.Ascending((*accountRow).GetBalance), urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(list))
+				index = urdr.By(list, "one", one)
+			}
+			deposits[app] = urdr.NewCommand(s, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+			seen := new([]string)
+			return app, urdr.NewCommandWith(s, (*testv1.OpenRequest).GetAccountId, urdr.RowsBy(index, func(*testv1.OpenRequest) string { return "x" }),
+				func(a Account, ctx context.Context, cmd *testv1.OpenRequest, rows []*accountRow) ([]*testv1.AccountEvent, error) {
+					*seen = nil
+					for _, r := range rows {
+						*seen = append(*seen, fmt.Sprint(r.GetEmail(), r.GetBalance()))
+					}
+					return a.OpenAccount(ctx, cmd)
+				}), seen
+		}
+		r := open(nil)
+		first, opens, _ := wire(r.cell, false)
+		if err := ops.PrepareLists(ctx, first); err != nil {
+			t.Fatal(err)
+		}
+		app, cmd, seen := wire(open(nil).cell, true)
+		if err := ops.PrepareLists(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		for i, mail := range []string{"a", "b"} {
+			if _, err := opens.Execute(ctx, openWith(mail, "", mail)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := deposits[first].Execute(ctx, depositReq(mail, int64(10-i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := cmd.Execute(ctx, openWith("c", "", "c")); err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(*seen) != "[b9 a10]" {
+			t.Errorf("not in the order of the index: %v", *seen)
+		}
+	})
+}
+
+// The release before has the list without the index, and does not decide on it.
+func TestDecidingOnANewIndex(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		app := urdr.New(open(nil).cell)
+		urdr.NewList(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), "empty", Account.Empty)
+		if err := ops.PrepareLists(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		for i, list := range []listOf{emptyAccounts, func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+			former := urdr.NewList(accounts, "empty", Account.Empty)
+			return byEmail(urdr.NewList(accounts, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(former)))
+		}} {
+			l := newLimiter(open(nil).cell, list)
+			if err := ops.PrepareLists(ctx, l.app); err != nil {
+				t.Fatal(err)
+			}
+			email := fmt.Sprint("ada", i)
+			for j := range places {
+				if _, err := l.open.Execute(ctx, openWith(fmt.Sprint(email, j), "", email)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := l.open.Execute(ctx, openWith(email, "", email))
+			wantCode(t, err, connect.CodeFailedPrecondition)
+			if err := ops.RetireLists(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A command reads the rows under a value as often as it likes, but not under any
+// number of them.
+func TestDecidingOnManyValues(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		r := open(nil)
+		rows := urdr.RowsBy(emptyAccounts(r.accounts), (*testv1.TransferRequest).GetToId)
+		values := 1
+		many := urdr.NewCommandWith(r.accounts, (*testv1.TransferRequest).GetFromId, func(ctx context.Context, _ *testv1.TransferRequest) (int, error) {
+			for i := range 17 {
+				if _, err := rows(ctx, testv1.TransferRequest_builder{ToId: fmt.Sprint(i % values)}.Build()); err != nil {
+					return 0, err
+				}
+			}
+			return 0, nil
+		}, func(Account, context.Context, *testv1.TransferRequest, int) ([]*testv1.AccountEvent, error) {
+			return nil, nil
+		})
+		if _, err := many.Execute(ctx, testv1.TransferRequest_builder{FromId: "a"}.Build()); err != nil {
+			t.Error(err)
+		}
+		values = 17
+		_, err := many.Execute(ctx, testv1.TransferRequest_builder{FromId: "a"}.Build())
+		wantCode(t, err, connect.CodeResourceExhausted)
+	})
 }

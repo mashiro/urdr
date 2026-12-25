@@ -39,11 +39,6 @@ func RowsBy[C, R proto.Message, V ListValue](index *Index[R, V], value func(C) V
 	}
 	l := index.list
 	l.rows.app.register(fmt.Sprintf("deciding on the index %q of the list %q", index.name, l.name))
-	for former := l.former; former != nil; former = former.former {
-		if !former.has(index.name) {
-			panic(fmt.Sprintf("urdr: commands decide on the index %q of the list %q, which the former list does not have", index.name, l.name))
-		}
-	}
 	l.rows.decides = true
 	return func(ctx context.Context, cmd C) ([]R, error) {
 		reads, _ := ctx.Value(rowReadsKey{}).(*rowReads)
@@ -58,7 +53,33 @@ func RowsBy[C, R proto.Message, V ListValue](index *Index[R, V], value func(C) V
 		if err != nil {
 			return nil, err
 		}
-		return l.decode(found)
+		rows, err := l.decode(found)
+		if err != nil {
+			return nil, err
+		}
+		// A former version can have had another order.
+		type entry struct {
+			sort, id string
+			row      R
+		}
+		entries := make([]entry, len(rows))
+		for i, row := range rows {
+			entries[i] = entry{id: found[i].GetStreamId(), row: row}
+			if index.order.value != nil {
+				entries[i].sort = index.order.value(row)
+			}
+		}
+		slices.SortFunc(entries, func(a, b entry) int {
+			by := cmp.Or(cmp.Compare(a.sort, b.sort), cmp.Compare(a.id, b.id))
+			if index.order.descending {
+				return -by
+			}
+			return by
+		})
+		for i, e := range entries {
+			rows[i] = e.row
+		}
+		return rows, nil
 	}
 }
 
@@ -104,10 +125,17 @@ func (r *rowReads) begin(ctx context.Context) context.Context {
 	return context.WithValue(ctx, rowReadsKey{}, r)
 }
 
-func (r *rowReads) add(read *v.RowsRead) {
+func (r *rowReads) add(read *v.RowsRead) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if slices.ContainsFunc(r.all, func(o *v.RowsRead) bool { return proto.Equal(o, read) }) {
+		return nil
+	}
+	if len(r.all) == cellatomic.MaxReads {
+		return connect.Errorf(connect.CodeResourceExhausted, "a command can decide on the rows under at most %d values", cellatomic.MaxReads)
+	}
 	r.all = append(r.all, read)
+	return nil
 }
 
 // refused tells whether another Load can make the command commit.
@@ -166,11 +194,14 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		if out.GetMore() {
 			return nil, connect.Errorf(connect.CodeResourceExhausted, "the list %q has too many rows under one value to decide on: at most %d with %d bytes", l.name, cellatomic.MaxRowPage, cellatomic.MaxRowBytes)
 		}
-		reads.add(v.RowsRead_builder{List: l.name, Version: version, Index: index, Value: value, Digest: cellatomic.RowsDigest(out.GetRows())}.Build())
-		return out.GetRows(), nil
+		return out.GetRows(), reads.add(v.RowsRead_builder{List: l.name, Version: version, Index: index, Value: value, Digest: cellatomic.RowsDigest(out.GetRows())}.Build())
 	}
-	for _, version := range append(l.otherVersions(view.contract, true), own) {
-		if reads.avoids(l.name, version) {
+	versions := []string{own}
+	for i, o := range l.otherVersions(view.contract, true) {
+		versions = slices.Insert(versions, i, o.GetVersion())
+	}
+	for _, version := range versions {
+		if reads.avoids(l.name, version) || !l.finds(version, index) {
 			continue
 		}
 		out, err := read(version)
@@ -213,13 +244,14 @@ func listShape(version string) string { return version[:max(strings.LastIndexByt
 // declared is the list as this release makes it.
 func (l *listRows) declared() *v.ListVersion {
 	rules := l.rules()
-	d := v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version(), Conversion: rules.GetConversion()}.Build()
+	d := v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version(), Conversion: rules.GetConversion(), Snapshots: l.snapshots(), Decides: l.decides}.Build()
 	for _, c := range rules.GetCases() {
 		d.SetCases(append(d.GetCases(), c.GetNumber()))
 	}
 	for _, f := range l.formers {
 		d.SetFormers(append(d.GetFormers(), listShape(f.version())))
 	}
+	slices.Sort(d.GetFormers())
 	return d
 }
 
@@ -230,12 +262,16 @@ func functionsOf(a, b *v.ListVersion) bool {
 	return listShape(a.GetVersion()) == shape || slices.Contains(a.GetFormers(), shape)
 }
 
-// makes tells whether commands of the release of a store right rows of b. They
-// do not when they leave out an event that the release of b knows. The rows
-// would stay wrong after the release of a has gone.
+// makes tells whether commands of the release of a can store exactly the rows
+// of b. Everything else would stay wrong when the release of a has gone, or give
+// that of b another state than its own. The release of a leaves out the events
+// that the one of b does not know (stateFor), which takes all events.
 func makes(a, b *v.ListVersion) bool {
-	return functionsOf(a, b) && a.GetConversion() == b.GetConversion() &&
-		!slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) })
+	if !functionsOf(a, b) || a.GetConversion() != b.GetConversion() || a.GetSnapshots() != b.GetSnapshots() ||
+		slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) }) {
+		return false
+	}
+	return len(a.GetCases()) == len(b.GetCases()) || a.GetConversion() == "" && a.GetSnapshots() == ""
 }
 
 // others returns the other versions of the list in the contract.
@@ -251,20 +287,27 @@ func (l *listRows) others(contract *v.EmissionContract) (own *v.ListVersion, oth
 
 // otherVersions returns the versions of the list in the contract, except the one
 // of this release, that it makes the rows of as well, the oldest first.
-func (l *listRows) otherVersions(contract *v.EmissionContract, ready bool) []string {
+func (l *listRows) otherVersions(contract *v.EmissionContract, ready bool) []*v.ListVersion {
 	own, found := l.others(contract)
 	found = slices.DeleteFunc(found, func(o *v.ListVersion) bool { return ready && !o.GetReady() || !makes(own, o) })
 	slices.SortFunc(found, func(a, b *v.ListVersion) int { return cmp.Compare(a.GetNumber(), b.GetNumber()) })
-	versions := make([]string, len(found))
-	for i, o := range found {
-		versions[i] = o.GetVersion()
-	}
-	return versions
+	return found
 }
 
-// unmade returns an error when commands decide on the list and neither this
-// release nor another one that has run lately has the functions of both. The two
-// would refuse the decisions of each other again and again. With different
+// finds tells whether a version has the rows under the values of an index of
+// this one.
+func (l *listRows) finds(version, index string) bool {
+	for _, f := range append([]*listRows{l}, l.formers...) {
+		if listShape(f.version()) == listShape(version) {
+			return f.kindOf(index) == l.kindOf(index)
+		}
+	}
+	return false
+}
+
+// unmade returns an error when commands of this release and of another one that
+// has run lately decide on the list and neither has the functions of both. The
+// two would refuse the decisions of each other again and again. With different
 // upcasters only one of them can store events.
 func (l *listRows) unmade(contract *v.EmissionContract) error {
 	if !l.decides {
@@ -273,7 +316,7 @@ func (l *listRows) unmade(contract *v.EmissionContract) error {
 	var problems []error
 	own, others := l.others(contract)
 	for _, o := range others {
-		if own.GetConversion() != o.GetConversion() || functionsOf(own, o) || functionsOf(o, own) {
+		if !o.GetDecides() || own.GetConversion() != o.GetConversion() || functionsOf(own, o) || functionsOf(o, own) {
 			continue
 		}
 		name, _, _ := strings.Cut(o.GetVersion(), "#")
@@ -281,10 +324,6 @@ func (l *listRows) unmade(contract *v.EmissionContract) error {
 			"keep the former functions with urdr.WithFormerList, or call ops.RetireLists once that release has stopped", l.name, name))
 	}
 	return errors.Join(problems...)
-}
-
-func (l *List[R]) has(name string) bool {
-	return slices.ContainsFunc(l.indexes, func(i index[R]) bool { return i.name == name })
 }
 
 // decode returns the messages of rows.

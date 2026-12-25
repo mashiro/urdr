@@ -37,8 +37,6 @@ type List[R proto.Message] struct {
 	rules   func() string
 	order   order[R]
 	indexes []index[R]
-	// former is the list whose rows are kept up as well (WithFormerList).
-	former *List[R]
 }
 
 // Index is a List by a value of its rows (By).
@@ -111,6 +109,10 @@ const maxListVersion = maxVersionName - 2*17
 // Register the former list as that release does, with the same version and
 // indexes. The new one takes its place, so do not read the former one. Leave it
 // out of the release after that.
+//
+// While the former release runs, RowsBy finds the rows of the former list. If
+// commands now look for something else than the former function of By returns,
+// such as an address in lower case, give the index another name.
 func WithFormerList[R proto.Message](former *List[R]) ListOption[R] {
 	if former == nil {
 		panic("urdr: WithFormerList needs the former list")
@@ -175,11 +177,12 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 		panic(fmt.Sprintf("urdr: list %q is already registered", name))
 	}
 	descriptorOf[R]() // It panics unless R is a message.
-	l := &List[R]{name: name, version: o.version, rules: stream.listRules, former: o.former}
+	l := &List[R]{name: name, version: o.version, rules: stream.listRules}
 	if o.order != nil {
 		l.order = *o.order
 	}
-	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf, rules: stream.declared,
+	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf, rules: stream.declared, snapshots: stream.snapshotStateVersion,
+		kindOf:     l.kindOf,
 		mostOfPage: func() int { return cellatomic.MaxClaims / (len(l.indexes) + 1) },
 		row: func(ctx context.Context, id string, version uint64) (*v.RowChange, uint64, error) {
 			switch version {
@@ -343,6 +346,14 @@ func (l *List[R]) versionOf() string {
 	}
 	rules := sha256.Sum256([]byte(l.rules()))
 	return l.version + "#" + hex.EncodeToString(h.Sum(nil)[:8]) + "#" + hex.EncodeToString(rules[:8])
+}
+
+func (l *List[R]) kindOf(name string) string {
+	i := slices.IndexFunc(l.indexes, func(i index[R]) bool { return i.name == name })
+	if i < 0 {
+		return ""
+	}
+	return l.indexes[i].kind
 }
 
 // none is the change that takes a stream out of the list.

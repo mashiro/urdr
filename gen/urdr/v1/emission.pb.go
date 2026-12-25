@@ -424,7 +424,7 @@ func (b0 EmissionContract_builder) Build() *EmissionContract {
 }
 
 // ListVersion is a list of a stream type as one or more releases make it. A
-// command stores the rows of the versions that its release knows. For all others
+// command stores the rows of the versions that its release can make. For all others
 // the Cell records that the stream's row is outdated.
 type ListVersion struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
@@ -435,7 +435,9 @@ type ListVersion struct {
 	xxx_hidden_Ready      bool                   `protobuf:"varint,5,opt,name=ready,proto3"`
 	xxx_hidden_Cases      []int32                `protobuf:"varint,6,rep,packed,name=cases,proto3"`
 	xxx_hidden_Conversion string                 `protobuf:"bytes,7,opt,name=conversion,proto3"`
-	xxx_hidden_Formers    []string               `protobuf:"bytes,8,rep,name=formers,proto3"`
+	xxx_hidden_Snapshots  string                 `protobuf:"bytes,8,opt,name=snapshots,proto3"`
+	xxx_hidden_Formers    []string               `protobuf:"bytes,9,rep,name=formers,proto3"`
+	xxx_hidden_Decides    bool                   `protobuf:"varint,10,opt,name=decides,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -514,11 +516,25 @@ func (x *ListVersion) GetConversion() string {
 	return ""
 }
 
+func (x *ListVersion) GetSnapshots() string {
+	if x != nil {
+		return x.xxx_hidden_Snapshots
+	}
+	return ""
+}
+
 func (x *ListVersion) GetFormers() []string {
 	if x != nil {
 		return x.xxx_hidden_Formers
 	}
 	return nil
+}
+
+func (x *ListVersion) GetDecides() bool {
+	if x != nil {
+		return x.xxx_hidden_Decides
+	}
+	return false
 }
 
 func (x *ListVersion) SetStreamType(v string) {
@@ -549,8 +565,16 @@ func (x *ListVersion) SetConversion(v string) {
 	x.xxx_hidden_Conversion = v
 }
 
+func (x *ListVersion) SetSnapshots(v string) {
+	x.xxx_hidden_Snapshots = v
+}
+
 func (x *ListVersion) SetFormers(v []string) {
 	x.xxx_hidden_Formers = v
+}
+
+func (x *ListVersion) SetDecides(v bool) {
+	x.xxx_hidden_Decides = v
 }
 
 type ListVersion_builder struct {
@@ -564,14 +588,17 @@ type ListVersion_builder struct {
 	Number uint64
 	// The rows of all events that were stored before are there.
 	Ready bool
-	// The field numbers of the event cases that the release knows. A release that
-	// knows fewer of them cannot make these rows.
-	Cases []int32
-	// The version of the upcaster that the rows come from.
+	// What the state of a stream comes from in the release: the field numbers of the
+	// event cases that it knows, its upcaster and its snapshots. Another release
+	// makes these rows only if it can make exactly the same ones.
+	Cases      []int32
 	Conversion string
+	Snapshots  string
 	// The versions of a former release that the release makes as well, without the
-	// mark of what the state of a stream comes from.
+	// mark of what the state comes from. It changes while the version stays.
 	Formers []string
+	// Commands of a release with this version decide on the rows.
+	Decides bool
 }
 
 func (b0 ListVersion_builder) Build() *ListVersion {
@@ -585,7 +612,9 @@ func (b0 ListVersion_builder) Build() *ListVersion {
 	x.xxx_hidden_Ready = b.Ready
 	x.xxx_hidden_Cases = b.Cases
 	x.xxx_hidden_Conversion = b.Conversion
+	x.xxx_hidden_Snapshots = b.Snapshots
 	x.xxx_hidden_Formers = b.Formers
+	x.xxx_hidden_Decides = b.Decides
 	return m0
 }
 
@@ -7003,7 +7032,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\vgenerations\x18\x03 \x03(\v2\x18.urdr.v1.ClaimGenerationR\vgenerations\x12*\n" +
 	"\x05lists\x18\x04 \x03(\v2\x14.urdr.v1.ListVersionR\x05lists\x12\x1f\n" +
 	"\vlist_number\x18\x05 \x01(\x04R\n" +
-	"listNumber\"\xda\x01\n" +
+	"listNumber\"\x92\x02\n" +
 	"\vListVersion\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x12\n" +
@@ -7014,8 +7043,11 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\x05cases\x18\x06 \x03(\x05R\x05cases\x12\x1e\n" +
 	"\n" +
 	"conversion\x18\a \x01(\tR\n" +
-	"conversion\x12\x18\n" +
-	"\aformers\x18\b \x03(\tR\aformers\"\xe4\x01\n" +
+	"conversion\x12\x1c\n" +
+	"\tsnapshots\x18\b \x01(\tR\tsnapshots\x12\x18\n" +
+	"\aformers\x18\t \x03(\tR\aformers\x12\x18\n" +
+	"\adecides\x18\n" +
+	" \x01(\bR\adecides\"\xe4\x01\n" +
 	"\fEmissionType\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +

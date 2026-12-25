@@ -412,7 +412,7 @@ release wait in the same way before activation.
   A list has versions. The emission contract names the ones that the Cell keeps,
   at most four of each list. Registering one closes nothing: a release makes the
   rows of the stored events while all commands go on. A command stores the rows of
-  the versions that its release has. For the others the Cell marks the stream
+  the versions that its release can make. For the others the Cell marks the stream
   in the same transaction. A reader gets the marked streams with their versions
   at the moment of the page, makes their rows from the events and leaves out the
   stored ones. A row that arrives after the stream has changed again leaves the
@@ -436,8 +436,10 @@ release wait in the same way before activation.
   While releases with different versions of the list run, each decides on the
   oldest complete version without outdated rows that it makes. A release that
   makes the former one as well (`WithFormerList`) shares it with the release
-  before. Each version in the contract names the event cases that its release
-  knows, and a release stores no rows of a version that knows more of them. In any other combination the decisions stay correct, but can be made
+  before. Each version in the contract names what its rows come from: the event
+  cases, the upcaster and the snapshots. A release stores a row of another version
+  only if it is exactly the one that the release of that version makes. For a
+  release that knows fewer events it leaves these events out. In any other combination the decisions stay correct, but can be made
   again and fail in the end with `Aborted` or `Unavailable`.
   This holds for the rows that a release reads and the rule that it has.
   While a release with another rule or another row function runs, each command

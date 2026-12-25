@@ -865,8 +865,9 @@ the rows of both releases side by side, and each release reads its own.
    type. To do it ahead of the deployment, call `App.Migrate` and then
    `ops.PrepareLists` in a job. Several processes can do it at once, and one
    that stops loses nothing.
-2. While both releases run, a command stores the rows of its own release and
-   records that the stream's row in the other version is outdated. Each process
+2. While both releases run, a command stores the rows of its own release. It
+   also stores the row of the other version if it can make the same one, and
+   otherwise records that this row is outdated. Each process
    that runs its App makes such rows from the events about once a second. A
    reader makes those that are left when it asks, so its page still has every
    command that has returned. This costs it time in proportion to them, but it
@@ -902,7 +903,7 @@ of the new release have to make the rows first, and under load they can fail
 with `Aborted` or `Unavailable`. So let the releases that run side by side make
 the same rows:
 
-- **A new rule on a new list.** Release the list first and the command that
+- **A new rule.** Release the list or its index first, and the command that
   decides on it next. If few commands run, one release does both.
 - **Another row, index or order.** Keep the former functions for one release:
 
@@ -915,18 +916,25 @@ the same rows:
 
   Its commands store the rows of both versions and decide on the former one
   while the release before runs. Remove `former` in the release after that.
-- **A new event.** The new release makes the rows of the former one as well, and
-  you change nothing. The former release does not know the event, so its state
-  and its rows leave it out until it stops. If a rule depends on the event,
-  release the code that knows it first and the command that stores it next.
-- **An upcaster** needs [an operation](API.md#emission-contract), and only one
-  of the releases can store events at a time. **Snapshots** with another version
-  need nothing.
+  Commands of the new release look for their value in the former rows. If they
+  now look for something else than the former function of `By` returns, such as
+  an address in lower case, give the index another name.
+- **A new event.** You change nothing. For the former release, the new one makes
+  the rows without that event, as the former one does, and both decide on them. If
+  the rule depends on the event, release the code that knows it first and the
+  command that stores it next. With snapshots or an upcaster, the new release
+  cannot make these rows, and the next point holds.
+- **Another version of the snapshots.** Neither release can make the rows of the
+  other, because the states differ. Decisions stay correct, but can fail as above
+  until the former release has gone. Deploy when few commands run.
+- **An upcaster** needs [an operation](API.md#emission-contract). Only one of the
+  releases can store events at a time.
 
-A release does not start when neither it nor a release of the last 24 hours has
-the functions of both: `urdr.Run` and `ops.PrepareLists` fail with
-`FailedPrecondition`. This is so when you leave `former` out too early or skip a
-release. Once no process of the other release runs, call `ops.RetireLists`.
+A release does not start if commands of a release of the last 24 hours decide on
+the list too, and neither has the functions of both: `urdr.Run` and
+`ops.PrepareLists` fail with `FailedPrecondition`. This is so when you leave
+`former` out too early or skip a release. Once no process of the other release
+runs, call `ops.RetireLists`.
 
 A process of the former release can start again at any time, and you can go back
 to that release as it was. Both decide on the version that both make.

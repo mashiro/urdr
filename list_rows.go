@@ -17,6 +17,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -36,8 +37,11 @@ type listRows struct {
 	typ, name  string
 	version    func() string
 	mostOfPage func() int
-	// rules is what the state of the stream comes from.
-	rules func() *v.EmissionType
+	// rules and snapshots are what the state of the stream comes from.
+	rules     func() *v.EmissionType
+	snapshots func() string
+	// kindOf returns what the rows are found by in an index, or "" without it.
+	kindOf func(index string) string
 	// formers have the versions that this release keeps up for a former one.
 	formers []*listRows
 	// decides is set when commands decide on the list.
@@ -476,14 +480,92 @@ func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
 	return errors.Join(problems...), nil
 }
 
+// stateFor returns the state after events as a release has it that knows only
+// some cases. It gets an event without a case for each of the others.
+func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before uint64, events []store.NewEvent, cases []int32, state S) (S, error) {
+	fields := s.oneof.Fields()
+	missed := map[protoreflect.FieldNumber]bool{}
+	for i := range fields.Len() {
+		if n := fields.Get(i).Number(); !slices.Contains(cases, int32(n)) {
+			missed[n] = true
+		}
+	}
+	if len(missed) == 0 {
+		return state, nil
+	}
+	var all []E
+	if kept, ok := s.keptEvents(ref, before); ok {
+		all = kept
+	} else {
+		page, err := s.History(ctx, ref.ID, 0, 0)
+		if err != nil {
+			return state, err
+		}
+		for _, e := range page.Events {
+			if e.Version <= before {
+				all = append(all, e.Event)
+			}
+		}
+	}
+	if uint64(len(all)) != before {
+		return state, connect.Errorf(connect.CodeAborted, "the history of %s has changed", ref)
+	}
+	for _, e := range events {
+		decoded, err := s.decode(store.Record{Stream: ref, Data: e.Data, Decoded: e.Decoded})
+		if err != nil {
+			return state, err
+		}
+		all = append(all, decoded)
+	}
+	var was S
+	for _, e := range all {
+		if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil && missed[f.Number()] {
+			e = e.ProtoReflect().Type().New().Interface().(E)
+		}
+		was = was.Apply(e)
+	}
+	return was, nil
+}
+
+// keptEvents returns the events up to a version if the process keeps them all.
+func (s *Stream[S, E]) keptEvents(ref store.StreamRef, version uint64) ([]E, bool) {
+	if version == 0 {
+		return nil, true
+	}
+	if !s.cacheable() {
+		return nil, false
+	}
+	kept, ok := s.app.cache.get(ref)
+	if !ok || kept.base > 0 || kept.version() < version {
+		return nil, false
+	}
+	events := make([]E, version)
+	for i := range events {
+		var err error
+		if events[i], err = s.decode(store.Record{Stream: ref, Version: uint64(i) + 1, Data: kept.events[i].data, Decoded: kept.events[i].decoded}); err != nil {
+			return nil, false
+		}
+	}
+	return events, true
+}
+
 // unmadeLists refuses a release that commands of another one could not decide
 // beside. A version counts for as long as its rows stay without use.
 func (a *App) unmadeLists(ctx context.Context) error {
-	for last := false; ; last = true {
-		view, err := a.emissionNow(ctx)
-		if err != nil {
+	view, err := a.emissionNow(ctx)
+	if err != nil {
+		return err
+	}
+	// Other processes decide with this whether they can run beside this release.
+	if emission.NewUse(view.contract, view.declared) {
+		if _, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared}.Build()); err != nil {
 			return err
 		}
+		if view, err = a.readEmission(ctx, view); err != nil {
+			return err
+		}
+	}
+	for last := false; ; last = true {
 		var problems []error
 		for _, name := range slices.Sorted(maps.Keys(a.lists)) {
 			problems = append(problems, a.lists[name].unmade(view.contract))
@@ -496,7 +578,7 @@ func (a *App) unmadeLists(ctx context.Context) error {
 		if err := a.retireLists(ctx, view.declared, listUnused); err != nil {
 			return err
 		}
-		if _, err := a.readEmission(ctx, view); err != nil {
+		if view, err = a.readEmission(ctx, view); err != nil {
 			return err
 		}
 	}
@@ -617,7 +699,7 @@ type streamList[S any] struct {
 // Cell knows only the lists of this release, it leaves out a row that stays as
 // it is. Otherwise it also has the rows of the other versions that this release
 // can make.
-func (s *Stream[S, E]) rowChanges(ref store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, before uint64, events []store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error) {
 	view := s.app.emitted.latest.Load()
 	all := view == nil || view.unsettled[s.typ]
 	var changes []*v.RowChange
@@ -634,15 +716,19 @@ func (s *Stream[S, E]) rowChanges(ref store.StreamRef, former []*v.RowChange, st
 			continue
 		}
 		for _, version := range l.rows.otherVersions(view.contract, false) {
+			was, err := s.stateFor(ctx, ref, before, events, version.GetCases(), state)
+			if err != nil {
+				continue // The Cell records that the row is outdated.
+			}
 			for _, m := range append([]streamList[S]{l}, l.formers...) {
-				if listShape(m.rows.version()) != listShape(version) {
+				if listShape(m.rows.version()) != listShape(version.GetVersion()) {
 					continue
 				}
-				row, err := m.row(state, ref.ID)
+				row, err := m.row(was, ref.ID)
 				if err != nil {
 					return nil, err
 				}
-				row.SetVersion(version)
+				row.SetVersion(version.GetVersion())
 				changes = append(changes, row)
 				break
 			}

@@ -39,6 +39,8 @@ module ListDecisions {
   // since the last time that all of them were made.
   var lacking: Set[int]
 
+  // A release makes the rows of a version only if they are exactly the ones that
+  // the release of that version makes. Anything else is the fault "silent".
   pure def makes(release: int): Set[int] = if (release == 1) Set(1) else if (release == 2) Set(1, 2) else Set(2)
 
   pure def course(table: int -> Place, c: int): Set[int] = streams.filter(s => table.get(s).course == c)

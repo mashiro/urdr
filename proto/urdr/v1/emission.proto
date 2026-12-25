@@ -164,7 +164,7 @@ message EmissionContract {
 }
 
 // ListVersion is a list of a stream type as one or more releases make it. A
-// command stores the rows of the versions that its release knows. For all others
+// command stores the rows of the versions that its release can make. For all others
 // the Cell records that the stream's row is outdated.
 message ListVersion {
   string stream_type = 1;
@@ -175,14 +175,17 @@ message ListVersion {
   uint64 number = 4;
   // The rows of all events that were stored before are there.
   bool ready = 5;
-  // The field numbers of the event cases that the release knows. A release that
-  // knows fewer of them cannot make these rows.
+  // What the state of a stream comes from in the release: the field numbers of the
+  // event cases that it knows, its upcaster and its snapshots. Another release
+  // makes these rows only if it can make exactly the same ones.
   repeated int32 cases = 6;
-  // The version of the upcaster that the rows come from.
   string conversion = 7;
+  string snapshots = 8;
   // The versions of a former release that the release makes as well, without the
-  // mark of what the state of a stream comes from.
-  repeated string formers = 8;
+  // mark of what the state comes from. It changes while the version stays.
+  repeated string formers = 9;
+  // Commands of a release with this version decide on the rows.
+  bool decides = 10;
 }
 
 // EmissionType is what every writer of a stream type agrees on.

@@ -898,7 +898,9 @@ ship an order does not have to name the customer.
   a customer at once does not make either wait. But if one is placed at the same
   time, it is decided again, because its rows have changed. After five
   attempts (`urdr.WithMaxAttempts`) the command fails with `Aborted` and can be
-  sent again.
+  sent again. Like commands on one stream, those of a process that get in each
+  other's way take turns, and too many at once are refused with
+  `ResourceExhausted` and `ReasonOverloaded`.
 - **The rows** have the order of the index. The row of the command's own stream
   is one of them, if it has one.
 - **At most 1000 rows** with 1 MiB in all. Beyond that the command fails with
@@ -907,7 +909,7 @@ ship an order does not have to name the customer.
 - **Two values**, or rows and something else: `urdr.LoadBoth(a, b)` gives the
   handler a `urdr.Loaded` with the fields `A` and `B`. For more, or for names of
   your own, write a `Load` that calls them and returns your struct. All rows that
-  it reads are checked, under at most 16 values:
+  it reads are checked, under at most 16 different values:
 
   ```go
   func(ctx context.Context, cmd *schoolv1.EnrollRequest) (in enrollment, err error) {
