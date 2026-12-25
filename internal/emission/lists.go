@@ -218,33 +218,40 @@ func retire(tx Tx, active, next *v.EmissionContract) error {
 	return save(tx, retiredKey, gone)
 }
 
+// dropTime limits one call. The caller goes on with another one.
+const dropTime = 2 * time.Second
+
 // dropRetired removes the rows of retired lists. Their numbers never come back,
 // so it can go on where another call stopped.
-func (s *Service) dropRetired(ctx context.Context) error {
+func (s *Service) dropRetired(ctx context.Context) (more bool, err error) {
 	gone := new(v.EmissionContract)
 	if err := s.store.Read(ctx, func(get Get) error {
 		proto.Reset(gone)
 		_, err := load(get, retiredKey, gone)
 		return err
 	}); err != nil || len(gone.GetLists()) == 0 {
-		return err
+		return false, err
 	}
-	for _, l := range gone.GetLists() {
-		for more := true; more; {
-			var err error
-			if more, err = s.store.DropRows(ctx, storedList(l)); err != nil {
-				return err
-			}
+	done := map[uint64]bool{}
+	for deadline := time.Now().Add(dropTime); len(done) < len(gone.GetLists()); {
+		l := gone.GetLists()[len(done)]
+		left, err := s.store.DropRows(ctx, storedList(l))
+		if err != nil {
+			return false, err
+		}
+		if !left {
+			done[l.GetNumber()] = true
+		}
+		if time.Now().After(deadline) {
+			break
 		}
 	}
-	return s.store.Update(ctx, func(tx Tx) error {
+	return len(done) < len(gone.GetLists()), s.store.Update(ctx, func(tx Tx) error {
 		left := new(v.EmissionContract)
 		if _, err := load(tx.Get, retiredKey, left); err != nil {
 			return err
 		}
-		left.SetLists(slices.DeleteFunc(left.GetLists(), func(l *v.ListVersion) bool {
-			return slices.ContainsFunc(gone.GetLists(), func(o *v.ListVersion) bool { return o.GetNumber() == l.GetNumber() })
-		}))
+		left.SetLists(slices.DeleteFunc(left.GetLists(), func(l *v.ListVersion) bool { return done[l.GetNumber()] }))
 		return save(tx, retiredKey, left)
 	})
 }
@@ -326,7 +333,7 @@ func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 			complete = fill.GetDone()
 		}
 		out.SetReady(l.GetReady())
-		return tx.StoreRows(r.GetStreamType(), storedRows(l, r.GetRows()), r.HasFill())
+		return tx.StoreRows(r.GetStreamType(), storedRows(l, r.GetRows()), r.HasFill(), r.GetLeaveOutdated())
 	})
 	if err != nil || !complete {
 		return out, err
@@ -343,9 +350,6 @@ func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 		return nil, err
 	}
 	out.SetReady(true)
-	// A new version can have replaced an old one. What is left of that only takes
-	// space, until the next call.
-	_ = s.dropRetired(ctx)
 	return out, nil
 }
 
@@ -456,8 +460,9 @@ func (s *Service) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.
 	if err != nil {
 		return nil, err
 	}
-	if err := s.dropRetired(ctx); err != nil {
+	more, err := s.dropRetired(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return new(v.RetireListsResponse), nil
+	return v.RetireListsResponse_builder{More: more}.Build(), nil
 }

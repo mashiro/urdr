@@ -40,6 +40,7 @@ type App interface {
 	Erasures(ctx context.Context) ([]Erasure, error)
 	ReapplyErasures(ctx context.Context) error
 	PrepareLists(ctx context.Context) error
+	CheckLists(ctx context.Context) error
 	RetireLists(ctx context.Context) error
 }
 

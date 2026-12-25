@@ -404,17 +404,18 @@ release wait in the same way before activation.
 - **Lists** (`List`): one row for each stream of a type, made by a function
   from its state. The Cell stores the changed rows in the transaction of the
   events, with a copy for each index, and commands on different streams do not
-  conflict over a list. A page has the rows of one moment, in the order of a
-  value and then of the stream ID, and includes every command that returned
-  before the read.
+  conflict over a list. A page includes every command that returned before the
+  read, in the order of a value and then of the stream ID. Its rows are of one
+  moment, unless another release has left more outdated rows than a response
+  tells.
   A list has versions. The emission contract names the ones that the Cell keeps,
   at most four of each list. Registering one closes nothing: a release makes the
   rows of the stored events while all commands go on. A command stores the rows of
   the versions that its release has. For the others the Cell marks the stream
   in the same transaction. A reader gets the marked streams with their versions
   at the moment of the page, makes their rows from the events and leaves out the
-  stored ones. A row that arrives after the stream has changed again is refused,
-  so a mark never goes too early.
+  stored ones. A row that arrives after the stream has changed again leaves the
+  mark there, so a mark never goes too early.
   When more rows are outdated than a response tells, a reader goes once through
   the marks there are at its call. The page then has every command that returned
   before the call, and rows of later ones may be there or not. Each stored row
@@ -423,6 +424,7 @@ release wait in the same way before activation.
   Processes record the versions they use, and one that nobody has used for 24
   hours goes. They also compare stored rows with what their code makes, because
   the version cannot tell that a function has changed.
+
 - **Application-owned read models**: a dedicated View may deliver
   ordered batches for one stream type within a shard. A successful handler
   acknowledges the entire batch. A failed attempt may repeat writes.

@@ -58,9 +58,10 @@ module ListReads {
     else if (fault == "current") { if (r.version == current) r.version else row }
     else if (r.version > row) r.version else row
 
-  action store(r: Store): bool = all {
+  // leave stores the row and lets the mark be, without a look at the commands.
+  action store(r: Store, leave: bool): bool = all {
     rows' = rows.set(r.stream, stored(r, now.get(r.stream), rows.get(r.stream))),
-    marks' = if (now.get(r.stream) == r.version or now.get(r.stream) < 0 or fault == "cleared") marks.exclude(Set(r.stream)) else marks,
+    marks' = if (leave and now.get(r.stream) >= 0) marks else if (now.get(r.stream) == r.version or now.get(r.stream) < 0 or fault == "cleared") marks.exclude(Set(r.stream)) else marks,
   }
 
   // Another process makes the row of a marked stream, and stores it later.
@@ -70,8 +71,8 @@ module ListReads {
     now' = now, rows' = rows, marks' = marks, phase' = phase, called' = called, cursor' = cursor, end' = end, rounds' = rounds, right' = right,
   }
 
-  action arrive(r: Store): bool = all {
-    store(r),
+  action arrive(r: Store, leave: bool): bool = all {
+    store(r, leave),
     late' = late.exclude(Set(r)),
     now' = now, phase' = if (r.walk) "walking" else phase, called' = called, cursor' = cursor, end' = end, rounds' = rounds, right' = right,
   }
@@ -110,7 +111,7 @@ module ListReads {
       { nondet knows = Set(true, false).oneOf() commit(s, knows) },
       delete(s), make(s),
     } },
-    all { late != Set(), { nondet r = late.oneOf() arrive(r) } },
+    all { late != Set(), { nondet r = late.oneOf() { nondet leave = Set(true, false).oneOf() arrive(r, leave) } } },
     all { now' = now, rows' = rows, marks' = marks, late' = late, phase' = phase, called' = called, cursor' = cursor, end' = end, rounds' = rounds, right' = right },
   }
 

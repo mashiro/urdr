@@ -48,7 +48,7 @@ func queueRow(batch *pgx.Batch, ref store.StreamRef, version uint64, row *v.RowC
 // StoreRows locks the streams, so that no command or deletion comes between
 // their versions and the rows. It takes them in one order, and asks which are
 // deleted once it has them.
-func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error {
+func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -83,8 +83,8 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error
 			continue
 		} else {
 			queueRow(batch, store.StreamRef{Type: typ, ID: id}, r.GetVersion(), row)
-			if r.GetVersion() < now {
-				if mark {
+			if leave || r.GetVersion() < now {
+				if fill {
 					batch.Queue(markRowSQL, row.GetList(), id)
 				}
 				continue
@@ -195,7 +195,7 @@ func (c *cell) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRowsR
    FROM (SELECT sort, stream_id, data FROM urdr_rows
     WHERE list=$1 AND idx=$2 AND value=$3` + rest + ` ORDER BY sort ` + order + `, stream_id ` + order + ` LIMIT $4) p) r
   WHERE coalesce(r.before, 0) <= $7) q
- ORDER BY kind, sort COLLATE "C" ` + order + `, stream_id COLLATE "C" ` + order
+ ORDER BY kind, CASE WHEN kind=1 THEN stream_id END COLLATE "C", sort COLLATE "C" ` + order + `, stream_id COLLATE "C" ` + order
 	var page cellatomic.RowPage
 	err = c.emission.current(ctx, func(d *emission.Definition) error {
 		page = cellatomic.RowPage{Limit: limit}

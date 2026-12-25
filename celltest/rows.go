@@ -532,14 +532,27 @@ func checkRowsBehind(t *testing.T, e *emissionCell) {
 	e.wantList("1", []string{"a/4"}, "a=4")
 	store("a=4")
 	e.wantList("1", []string{"a/4"})
-	// A stream that has left the list does not come back with an older row.
+	// Without a look at the stream the row is stored and stays outdated.
 	e.must(e.placeAs(listed(), "a", 4))
-	e.must(e.placeAs(listed("1"), "a", 5, orderRow(0, "", "")))
+	leave := v.StoreRowsRequest_builder{SourceEpoch: e.epoch, StreamType: "order", List: "orders", Version: "1", LeaveOutdated: true,
+		Rows: []*v.StreamRow{v.StreamRow_builder{StreamId: "a", Version: 5, Row: orderRow(0, "x@a", "a/5")}.Build()}}.Build()
+	if _, err := e.StoreRows(t.Context(), leave); err != nil {
+		t.Fatal(err)
+	}
+	e.wantList("1", []string{"a/5"}, "a=5")
 	store("a=5")
-	e.wantList("1", nil, "a=6")
-	e.must(e.placeAs(listed("1"), "a", 6, orderRow(0, "x@a", "a/7")))
-	e.wantList("1", []string{"a/7"}, "a=7")
+	e.wantList("1", []string{"a/5"})
+	// A stream that has left the list does not come back with an older row.
+	e.must(e.placeAs(listed(), "a", 5))
+	e.must(e.placeAs(listed("1"), "a", 6, orderRow(0, "", "")))
+	store("a=6")
+	e.wantList("1", nil, "a=7")
+	e.must(e.placeAs(listed("1"), "a", 7, orderRow(0, "x@a", "a/8")))
+	e.wantList("1", []string{"a/8"}, "a=8")
 	e.remove("a")
+	if _, err := e.StoreRows(t.Context(), leave); err != nil {
+		t.Fatal(err)
+	}
 	store("a=0")
 	e.wantList("1", nil)
 }
@@ -666,6 +679,11 @@ func checkManyOutdated(t *testing.T, e *emissionCell) {
 	out, err = e.page("1", "", "", 0)
 	if err != nil || out.GetMoreOutdated() || len(out.GetOutdated()) != n-len(rows) || len(out.GetRows()) != 100 {
 		t.Fatal(len(out.GetOutdated()), len(out.GetRows()), err)
+	}
+	// The outdated ones do not have the order of the page.
+	backwards, err := e.ListRows(t.Context(), v.ListRowsRequest_builder{List: "orders", Version: "1", Descending: true}.Build())
+	if err != nil || len(backwards.GetOutdated()) != n-len(rows) || backwards.GetOutdated()[0].GetStreamId() != fmt.Sprintf("%03d", len(rows)) {
+		t.Fatal(backwards.GetOutdated(), err)
 	}
 	// A reader goes on after the ones that it has, up to the last one of now.
 	after := v.ListRowsRequest_builder{List: "orders", Version: "1", OutdatedAfter: fmt.Sprintf("%03d", n-3)}.Build()

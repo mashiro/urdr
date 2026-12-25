@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -409,34 +410,58 @@ func TestAPageBehindManyCommands(t *testing.T) {
 	})
 }
 
-// A row that comes out differently without another version is found.
+// A row that comes out differently without another version is found, however
+// many others there are.
 func TestAListOfOtherCode(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		newAccountList(old.fixture)
-		if _, err := old.open.Execute(ctx, openReq("a", "x@a")); err != nil {
+		const n = 300
+		for i := range n {
+			urdrtest.Given(t, old.app, testv1.AccountStreamType, fmt.Sprintf("%03d", i), testv1.Opened_builder{Email: "x@a"}.AccountEvent())
+		}
+		if err := errors.Join(ops.PrepareLists(ctx, old.app), ops.CheckLists(ctx, old.app)); err != nil {
 			t.Fatal(err)
 		}
-		if err := ops.PrepareLists(ctx, old.app); err != nil {
-			t.Fatal(err)
-		}
-		prepare := func(opts ...urdr.ListOption[*accountRow]) error {
+		check := func(opts ...urdr.ListOption[*accountRow]) error {
 			next := open(nil)
 			list := urdr.NewList(next.accounts, "accounts", func(a Account, id string) *accountRow {
 				row := a.Row(id)
-				row.SetBalance(-1)
+				if id == "271" {
+					row.SetBalance(-1)
+				}
 				return row
 			}, opts...)
 			urdr.By(list, "email", (*accountRow).GetEmail, urdr.Descending((*accountRow).GetBalance))
-			return ops.PrepareLists(ctx, next.app)
+			if len(opts) > 0 {
+				if err := ops.PrepareLists(ctx, next.app); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return ops.CheckLists(ctx, next.app)
 		}
-		err := prepare()
+		err := check()
 		wantCode(t, err, connect.CodeFailedPrecondition)
-		if !strings.Contains(err.Error(), "WithListVersion") {
+		if !strings.Contains(err.Error(), "WithListVersion") || !strings.Contains(err.Error(), `"271"`) {
 			t.Fatal(err)
 		}
-		if err := prepare(urdr.WithListVersion[*accountRow]("2")); err != nil {
+		if err := check(urdr.WithListVersion[*accountRow]("2")); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// The panic of a row ends neither the process nor its start.
+func TestARowThatPanics(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old, r := open(nil), open(nil)
+		urdrtest.Given(t, old.app, testv1.AccountStreamType, "a", testv1.Opened_builder{Email: "x@a"}.AccountEvent())
+		urdr.NewList(r.accounts, "accounts", func(Account, string) *accountRow { panic("no row") })
+		err := ops.PrepareLists(ctx, r.app)
+		wantCode(t, err, connect.CodeFailedPrecondition)
+		if !strings.Contains(err.Error(), "no row") {
 			t.Fatal(err)
 		}
 	})

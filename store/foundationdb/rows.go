@@ -3,6 +3,8 @@ package foundationdb
 import (
 	"bytes"
 	"context"
+	"sync"
+	"sync/atomic"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -199,12 +201,23 @@ func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 }
 
 // StoreRows conflicts with every command on the streams and with their deletion.
-// It starts all reads together, so that this time is short.
-func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error {
+// It starts all reads together, so that this time is short. With leave it
+// conflicts only with a deletion and with a command that stores the row itself,
+// and then that one is newer.
+func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool) error {
 	heads, writes := make([]fdb.FutureByteSlice, len(rows)), make([]rowWrite, len(rows))
 	for i, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
-		heads[i], writes[i] = t.tx.Get(t.g.streamKey("head", ref)), t.g.readRow(t.tx, ref, r.GetVersion(), r.GetRow())
+		head := t.g.streamKey("head", ref)
+		if leave {
+			heads[i] = t.tx.Snapshot().Get(head)
+			if err := t.tx.AddReadConflictKey(t.g.markChanged(ref)); err != nil {
+				return err
+			}
+		} else {
+			heads[i] = t.tx.Get(head)
+		}
+		writes[i] = t.g.readRow(t.tx, ref, r.GetVersion(), r.GetRow())
 	}
 	for i := range rows {
 		raw, w := heads[i].MustGet(), writes[i]
@@ -219,9 +232,9 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error
 			t.tx.Clear(key)
 		case w.version == 0 || w.version > now:
 			continue
-		case w.version == now:
+		case w.version == now && !leave:
 			t.tx.Clear(key)
-		case mark:
+		case fill:
 			t.tx.Set(key, nil)
 		}
 		if err := t.g.writeRow(t.tx, w); err != nil {
@@ -289,19 +302,33 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string
 }
 
 func (e emissionStore) DropRows(ctx context.Context, list string) (bool, error) {
-	more := false
+	// The rows are read to find the keys of their streams, so that a page takes
+	// a while. The shards do not depend on each other.
+	const atOnce = 16
+	var more atomic.Bool
+	var wg sync.WaitGroup
+	errs, free := make([]error, e.g.shards), make(chan struct{}, atOnce)
 	for j := range e.g.shards {
-		page, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
-			if err := e.g.checkRunning(tx, j)(); err != nil {
-				return nil, err
+		free <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-free }()
+			page, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
+				if err := e.g.checkRunning(tx, j)(); err != nil {
+					return nil, err
+				}
+				more, err := e.g.dropRows(tx, j, list)
+				return &more, err
+			})
+			if errs[j] = err; err == nil && *page {
+				more.Store(true)
 			}
-			more, err := e.g.dropRows(tx, j, list)
-			return &more, err
 		})
+	}
+	wg.Wait()
+	for _, err := range errs {
 		if err != nil {
 			return false, err
 		}
-		more = more || *page
 	}
 	_, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
 		if err := e.g.checkRunning(tx, 0)(); err != nil {
@@ -310,7 +337,7 @@ func (e emissionStore) DropRows(ctx context.Context, list string) (bool, error) 
 		tx.ClearRange(tupleChildren(e.g.markPrefix(list)))
 		return new(struct{}), nil
 	})
-	return more, err
+	return more.Load(), err
 }
 
 // clearRows removes a deleted stream from every list.

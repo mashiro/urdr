@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,12 @@ func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.S
 		free <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-free }()
+			defer func() {
+				// The panic of one row must not end the process, as it would here.
+				if p := recover(); p != nil {
+					cancel(connect.Errorf(connect.CodeInternal, "the row of %q in the list %q: panic: %v\n%s", s.GetStreamId(), l.name, p, debug.Stack()))
+				}
+			}()
 			row, version, err := l.row(ctx, s.GetStreamId(), s.GetVersion())
 			if err != nil {
 				cancel(err)
@@ -74,31 +81,17 @@ func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.S
 	return rows, nil
 }
 
-// batch limits the rows that one transaction takes. It has fewer of them while
-// other transactions get in its way.
-type batch struct{ most int }
-
-// of returns how many of the first rows go into the next transaction.
-func (b *batch) of(rows []*v.StreamRow) int {
+// fitting returns how many of the first rows go into one transaction.
+func fitting(rows []*v.StreamRow) int {
 	values, copies := 0, 0
 	for i, r := range rows {
 		values += len(r.GetRow().GetIndexes())
 		copies += cellatomic.RowCopies(r.GetRow())
-		if i > 0 && (i == b.most || values > cellatomic.MaxClaims || copies > cellatomic.MaxRowCopies) {
+		if i > 0 && (values > cellatomic.MaxClaims || copies > cellatomic.MaxRowCopies) {
 			return i
 		}
 	}
 	return len(rows)
-}
-
-// smaller tells whether the n rows that failed with err can go in more than one
-// transaction.
-func (b *batch) smaller(n int, err error) bool {
-	if !busy(err) || n < 2 {
-		return false
-	}
-	b.most = max(1, n/4)
-	return true
 }
 
 // busy tells whether another attempt can succeed.
@@ -107,12 +100,21 @@ func busy(err error) bool {
 	return (code == connect.CodeUnavailable || code == connect.CodeAborted) && !emission.IsRefused(err)
 }
 
+// store stores rows. When commands on the streams get in the way, the rows stay
+// outdated and are as new as the ones given here.
 func (l *listRows) store(ctx context.Context, rows []*v.StreamRow, fill *v.RowFill) (*v.StoreRowsResponse, error) {
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
-	return underContract(ctx, l.app, nil, func() (*v.StoreRowsResponse, error) {
-		return l.app.cell.StoreRows(ctx, v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Fill: fill}.Build())
-	})
+	req := v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Fill: fill}.Build()
+	send := func() (*v.StoreRowsResponse, error) {
+		return underContract(ctx, l.app, nil, func() (*v.StoreRowsResponse, error) { return l.app.cell.StoreRows(ctx, req) })
+	}
+	out, err := send()
+	if busy(err) && len(rows) > 0 && ctx.Err() == nil {
+		req.SetLeaveOutdated(true)
+		out, err = send()
+	}
+	return out, err
 }
 
 // fill makes the rows of all stored events, or waits for the processes that do.
@@ -120,7 +122,6 @@ func (l *listRows) store(ctx context.Context, rows []*v.StreamRow, fill *v.RowFi
 // goes on there.
 func (l *listRows) fill(ctx context.Context) error {
 	const attempts = 10
-	size := &batch{l.mostOfPage()}
 	cursor, failures := "", 0
 	for {
 		at, err := l.store(ctx, nil, nil)
@@ -128,7 +129,7 @@ func (l *listRows) fill(ctx context.Context) error {
 			cursor, failures = at.GetCursor(), 0
 		}
 		for err == nil && !at.GetReady() {
-			if at, err = l.fillPage(ctx, size, at.GetCursor()); err == nil {
+			if at, err = l.fillPage(ctx, at.GetCursor()); err == nil {
 				cursor, failures = at.GetCursor(), 0
 			}
 		}
@@ -158,38 +159,31 @@ func (l *listRows) stored(ctx context.Context, cursor string) ([]*v.StreamRow, s
 }
 
 // fillPage stores the rows of the streams after cursor.
-func (l *listRows) fillPage(ctx context.Context, size *batch, cursor string) (*v.StoreRowsResponse, error) {
+func (l *listRows) fillPage(ctx context.Context, cursor string) (*v.StoreRowsResponse, error) {
 	rows, next, err := l.stored(ctx, cursor)
 	if err != nil {
 		return nil, err
 	}
 	for {
-		n := size.of(rows)
+		n := fitting(rows)
 		fill := v.RowFill_builder{Cursor: cursor, NextCursor: next, Done: next == ""}.Build()
 		if n < len(rows) {
 			fill = v.RowFill_builder{Cursor: cursor, NextCursor: rows[n-1].GetStreamId()}.Build()
 		}
 		out, err := l.store(ctx, rows[:n], fill)
-		if size.smaller(n, err) {
-			continue
-		}
 		if err != nil || out.GetReady() || n == len(rows) || out.GetCursor() != fill.GetNextCursor() {
 			return out, err // The page is done, or another process is ahead.
 		}
 		cursor, rows = fill.GetNextCursor(), rows[n:]
-		size.most = min(size.most*2, l.mostOfPage())
 	}
 }
 
 // repair stores rows that are outdated. A stream that has changed since stays so,
 // but its row is then as new as the one given here.
 func (l *listRows) repair(ctx context.Context, rows []*v.StreamRow) error {
-	size := &batch{l.mostOfPage()}
 	for len(rows) > 0 {
-		n := size.of(rows)
-		if _, err := l.store(ctx, rows[:n], nil); size.smaller(n, err) {
-			continue
-		} else if err != nil {
+		n := fitting(rows)
+		if _, err := l.store(ctx, rows[:n], nil); err != nil {
 			return err
 		}
 		rows = rows[n:]
@@ -293,40 +287,65 @@ func (l *listRows) keep(ctx context.Context) error {
 // where the last process stopped, so that all of them get their turn. Unless
 // now is set, it leaves out a check soon after another one.
 func (l *listRows) check(ctx context.Context, now bool) error {
-	ask := func(rows []*v.StreamRow, page *v.RowFill) (*v.CheckRowsResponse, error) {
-		slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
-		return underContract(ctx, l.app, nil, func() (*v.CheckRowsResponse, error) {
-			return l.app.cell.CheckRows(ctx, v.CheckRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Page: page}.Build())
-		})
-	}
-	at, err := ask(nil, nil)
+	at, err := l.compare(ctx, nil, nil)
 	if err != nil || !now && time.Since(at.GetCheck().GetCheckedAt().AsTime()) < listCheck {
 		return err
 	}
-	cursor := at.GetCheck().GetCursor()
-	rows, next, err := l.stored(ctx, cursor)
+	_, different, err := l.checkPage(ctx, at.GetCheck().GetCursor())
 	if err != nil {
 		return err
 	}
-	size := &batch{l.mostOfPage()}
+	return l.otherCode(different)
+}
+
+// checkAll compares every row.
+func (l *listRows) checkAll(ctx context.Context) error {
 	var different []string
+	for cursor := ""; ; {
+		next, found, err := l.checkPage(ctx, cursor)
+		if err != nil {
+			return err
+		}
+		different = append(different, found...)
+		if cursor = next; cursor == "" {
+			return l.otherCode(different)
+		}
+	}
+}
+
+func (l *listRows) compare(ctx context.Context, rows []*v.StreamRow, page *v.RowFill) (*v.CheckRowsResponse, error) {
+	rows = slices.Clone(rows)
+	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
+	return underContract(ctx, l.app, nil, func() (*v.CheckRowsResponse, error) {
+		return l.app.cell.CheckRows(ctx, v.CheckRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Page: page}.Build())
+	})
+}
+
+// checkPage compares the rows of the streams after cursor.
+func (l *listRows) checkPage(ctx context.Context, cursor string) (next string, different []string, err error) {
+	rows, next, err := l.stored(ctx, cursor)
+	if err != nil {
+		return "", nil, err
+	}
 	for {
-		n := size.of(rows)
+		n := fitting(rows)
 		page := v.RowFill_builder{Cursor: cursor, NextCursor: next, Done: next == ""}.Build()
 		if n < len(rows) {
 			page = v.RowFill_builder{Cursor: cursor, NextCursor: rows[n-1].GetStreamId()}.Build()
 		}
-		// ask sorts the rows, and the cursor is in their order here.
-		out, err := ask(slices.Clone(rows[:n]), page)
+		out, err := l.compare(ctx, rows[:n], page)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		different = append(different, out.GetDifferent()...)
 		if n == len(rows) {
-			break
+			return next, different, nil
 		}
 		cursor, rows = page.GetNextCursor(), rows[n:]
 	}
+}
+
+func (l *listRows) otherCode(different []string) error {
 	if len(different) == 0 {
 		return nil
 	}
@@ -398,8 +417,6 @@ func (a *App) useLists(ctx context.Context, view *emissionView) {
 	}
 	go func() {
 		defer done()
-		ctx, cancel := context.WithTimeout(ctx, repairTime)
-		defer cancel()
 		if err := a.retireLists(ctx, view.declared, listUnused); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "urdr: recording the use of the lists", "err", err)
 		}
@@ -407,8 +424,12 @@ func (a *App) useLists(ctx context.Context, view *emissionView) {
 }
 
 func (a *App) retireLists(ctx context.Context, declared *v.EmissionContract, unusedFor time.Duration) error {
-	_, err := a.cell.RetireLists(ctx, v.RetireListsRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: declared, UnusedFor: durationpb.New(unusedFor)}.Build())
-	return err
+	for {
+		out, err := a.cell.RetireLists(ctx, v.RetireListsRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: declared, UnusedFor: durationpb.New(unusedFor)}.Build())
+		if err != nil || !out.GetMore() {
+			return err
+		}
+	}
 }
 
 // prepareLists returns once the lists have the rows of the stored events.
@@ -434,6 +455,11 @@ func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
 			}
 			continue
 		}
+		if connect.CodeOf(err) == connect.CodeInternal {
+			// No attempt can make these rows, and commands need none of them.
+			problems = append(problems, fmt.Errorf("making the rows of the list %q: %w", name, err))
+			continue
+		}
 		if !emission.IsRefused(err) {
 			return nil, fmt.Errorf("making the rows of the list %q: %w", name, err)
 		}
@@ -451,6 +477,23 @@ func (a appOperator) PrepareLists(ctx context.Context) error {
 	}
 	if wrong != nil {
 		return connect.NewError(connect.CodeFailedPrecondition, wrong.Error())
+	}
+	return nil
+}
+
+// CheckLists implements operator.App.
+func (a appOperator) CheckLists(ctx context.Context) error {
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(a.lists)) {
+		err := a.lists[name].checkAll(ctx)
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			problems = append(problems, err)
+		} else if err != nil {
+			return undecided(err)
+		}
+	}
+	if len(problems) > 0 {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.Join(problems...).Error())
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ type listOptions[R proto.Message] struct {
 // WithListVersion names what the rows are. Change it whenever the function of
 // NewList, a function of By or of the order, or Apply gives something else for
 // the stored events. If you forget it, the list keeps former rows until their
-// streams change, and ops.PrepareLists and a running App report that.
+// streams change, and ops.CheckLists and a running App report that.
 // An index that is added or removed, a new event of the stream, and another
 // version of its upcaster or snapshots are a new version by themselves.
 func WithListVersion[R proto.Message](version string) ListOption[R] {
