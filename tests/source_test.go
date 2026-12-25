@@ -7,12 +7,13 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 )
 
 func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	a, b := newFixture(t), newFixture(t)
-	reactor := urdr.NewReactor(b.app, "other")
+	reactor := reacting.NewRelay(b.app, "other")
 	a.migrate(t)
 	b.migrate(t)
 	first, err := a.deposit.Execute(t.Context(), depositReq("1", 1))

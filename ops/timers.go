@@ -1,8 +1,9 @@
-package urdr
+package ops
 
 import (
 	"context"
 
+	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/recovery"
@@ -13,22 +14,22 @@ import (
 // the evidence tells which commands can be rebooked: the Cell forgot what fired
 // or was canceled since the backup. Without a ledger they can only be canceled.
 //
-// Migrate tells the Cell about the ledger. From then on the Cell refuses to
+// App.Migrate tells the Cell about the ledger. From then on the Cell refuses to
 // schedule, cancel or fire a command without it, so pass the same ledger
 // wherever the Cell is opened, including admin.Standalone. No command is
 // scheduled or fired while the ledger is unavailable.
-func RecordTimers(c Cell, ledger recovery.TimerLedger) Cell {
+func RecordTimers(c urdr.Cell, ledger recovery.TimerLedger) urdr.Cell {
 	if c == nil || ledger == nil {
-		panic("urdr: RecordTimers needs a Cell and a ledger")
+		panic("ops: RecordTimers needs a Cell and a ledger")
 	}
 	if _, ok := c.(*recordedCell); ok {
-		panic("urdr: the Cell already has a ledger of its timers")
+		panic("ops: the Cell already has a ledger of its timers")
 	}
 	return &recordedCell{Cell: c, recorder: cellstate.Recorder{Source: c.PositionInfo().GetSource(), Ledger: ledger}}
 }
 
 type recordedCell struct {
-	Cell
+	urdr.Cell
 	recorder cellstate.Recorder
 }
 

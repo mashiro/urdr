@@ -516,7 +516,7 @@ func TestInspectChecksContracts(t *testing.T) {
 		{name: "lost", damage: `DELETE FROM urdr_cell_state WHERE ` + view, want: []string{`"view" is missing`}, listed: "view"},
 		{name: "another one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='view' AND shard=1`, want: []string{`"view" does not belong to every lane`}, listed: "view"},
 		{name: "lanes without one", damage: `UPDATE urdr_grants SET contract_id='' WHERE name='view'`, want: []string{`"view" does not belong to every lane`}, listed: "view"},
-		{name: "a Reactor with one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='list'`, want: []string{`"list" is missing`}, listed: "list"},
+		{name: "a relay with one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='list'`, want: []string{`"list" is missing`}, listed: "list"},
 		{name: "two", damage: `DELETE FROM urdr_cell_state WHERE ` + view + ` OR ` + action, want: []string{`"action" is missing`, `"view" is missing`}, listed: "action"},
 		{name: "damaged, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
 		{name: "lost, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) DELETE FROM urdr_cell_state WHERE ` + action, want: []string{`"action" is missing`}},

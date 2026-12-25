@@ -245,7 +245,7 @@ func subscriber(cluster string, db *pgxpool.Pool, claimants int) (*urdr.App, err
 	}
 	a := urdr.New(client)
 	stream := cartStream(a, claimants)
-	reactor := urdr.NewReactor(a, projection, urdr.WithWorkers(4))
+	reactor := urdr.NewView(a, projection, urdr.WithWorkers(4))
 	urdr.ObserveBatch(reactor, stream, func(ctx context.Context, b deliveries) error {
 		err := project(ctx, db, b)
 		if err != nil {

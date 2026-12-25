@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/cluster"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -176,7 +177,7 @@ func TestARestoreClosesATrackedView(t *testing.T) {
 		err := next.app.Migrate(ctx)
 		wantCode(t, err, connect.CodeFailedPrecondition)
 		wantBefore(t, "Migrate", err)
-		if err := next.view.Resume(ctx); err != nil {
+		if err := ops.Resume(ctx, next.view); err != nil {
 			t.Fatal(err)
 		}
 		stop = run(t, next.app)
@@ -186,7 +187,7 @@ func TestARestoreClosesATrackedView(t *testing.T) {
 		next.wantClosed(t, "a new process that ran", first, second)
 
 		again := rebuilt(b, restored).migrated(t)
-		if err := again.view.Resume(ctx); err != nil {
+		if err := ops.Resume(ctx, again.view); err != nil {
 			t.Fatal(err)
 		}
 		run(t, again.app)
@@ -422,7 +423,7 @@ func TestARestoreClosesACandidate(t *testing.T) {
 		// one stays closed and in its place.
 		b.exec(t, `TRUNCATE ledger_v2`)
 		fresh := processOn(b, b, restored, "ledger", "v3", applyTo("v2")).migrated(t)
-		if err := fresh.view.Resume(t.Context()); err != nil {
+		if err := ops.Resume(t.Context(), fresh.view); err != nil {
 			t.Fatal(err)
 		}
 		run(t, fresh.app)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -20,7 +21,7 @@ func TestAnOperatorRebooksFromTheLedger(t *testing.T) {
 	ctx := awaitCtx(t)
 	ledger := recovery.TimerDirectory(t.TempDir())
 	storage := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 4})
-	before := newFixtureFor(nil, func() urdr.Cell { return urdr.RecordTimers(storage, ledger) })
+	before := newFixtureFor(nil, func() urdr.Cell { return ops.RecordTimers(storage, ledger) })
 	if err := before.app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +68,7 @@ func TestAnOperatorRebooksFromTheLedger(t *testing.T) {
 	_, err = operatorClient(t, newFixtureFor(nil, func() urdr.Cell { return cell }).app).ReviewScheduledCommands(ctx, &urdrv1.ReviewScheduledCommandsRequest{})
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
-	after := newFixtureFor(nil, func() urdr.Cell { return urdr.RecordTimers(cell, ledger) })
+	after := newFixtureFor(nil, func() urdr.Cell { return ops.RecordTimers(cell, ledger) })
 	ops := operatorClient(t, after.app)
 	keys, verdicts := map[string]string{}, map[string]string{}
 	for page, last := 0, ""; ; page++ {

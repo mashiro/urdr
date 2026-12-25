@@ -88,7 +88,7 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 // Failing is the key of the failure that stops this subscriber on a shard.
 func Failing(name string) string { return "failing/" + Component(name) }
 
-// StepRoot groups the steps a reactor may need to recover on restart.
+// StepRoot groups the steps a group may need to recover on restart.
 func StepRoot(name string) string { return "step/" + Component(name) + "/" }
 
 // StepPrefix groups completed effects of one event.
@@ -286,7 +286,7 @@ func ForgetSteps(ctx context.Context, c Storage, name, pos string) error {
 }
 
 // StepPosition extracts the scoped event position from a recorded step.
-// A retired reactor may have left effects behind after acknowledging.
+// A retired group may have left effects behind after acknowledging.
 func StepPosition(key string) string {
 	rest, ok := strings.CutPrefix(key, "step/")
 	if !ok {

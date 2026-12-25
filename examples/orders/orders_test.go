@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr/examples/orders"
 	shopv1 "github.com/mashiro/urdr/examples/orders/gen/shop/v1"
 	"github.com/mashiro/urdr/examples/orders/gen/shop/v1/shopv1connect"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -55,7 +56,8 @@ func TestOrders(t *testing.T) {
 	urdrtest.Run(t, app)
 	srv := httptest.NewServer(app.Handler(server.Services...))
 	defer srv.Close()
-	c := shopv1connect.NewOrderServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	conn := connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))
+	c := shopv1connect.NewOrderServiceClient(conn)
 
 	list := func(after string) []*shopv1.Order {
 		t.Helper()
@@ -93,6 +95,20 @@ func TestOrders(t *testing.T) {
 	_, err = c.ListOrders(ctx, shopv1.ListOrdersRequest_builder{Email: "a@example.com", After: "x"}.Build())
 	if connect.CodeOf(err) != connect.CodeInvalidArgument || urdr.AppliedStatusOf(err) != urdr.AppliedUnknown {
 		t.Error("a made-up token:", err)
+	}
+
+	// The generated client sends an order again after it lost the answer.
+	place := shopv1.NewOrderServicePlaceOrderClient(urdrv1connect.NewCommandServiceClient(conn))
+	prepared, err := place.Prepare(ctx, shopv1.PlaceOrderRequest_builder{Email: "b@example.com", TotalCents: 500}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := place.Execute(ctx, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := place.Execute(ctx, prepared); err != nil || again.GetOrderId() != first.GetOrderId() {
+		t.Errorf("placing again: %v, %v, want order %s", again, err, first.GetOrderId())
 	}
 
 	urdrtest.Settle(t, app)

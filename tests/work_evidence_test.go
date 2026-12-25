@@ -15,6 +15,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -43,16 +44,16 @@ func TestEvidenceBeforeUsingActionWork(t *testing.T) {
 			calls.calls.Store(1)
 			ledger := unavailableWork{recovery.WorkDirectory(t.TempDir()), at}
 			a := urdr.NewAction(src.app, "payments")
-			if err := a.RecordWork(ctx, ledger); err != nil {
+			if err := ops.RecordWork(ctx, a, ledger); err != nil {
 				t.Fatal(err)
 			}
 			var chose atomic.Bool
 			result := make(chan error, 1)
 			urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-				target, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) { return depositReq("target", e.GetAmount()), nil })
+				target, err := urdr.StepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) { return depositReq("target", e.GetAmount()), nil })
 				if err == nil {
 					chose.Store(true)
-					_, err = trackedDeposit(calls).SendAction(ctx, a, "credit", target)
+					_, err = trackedDeposit(calls).Send(ctx, a, "credit", target)
 				}
 				result <- err
 				<-ctx.Done()
@@ -124,18 +125,18 @@ func restoreActionWork(t *testing.T, moved bool) {
 			name = "credits"
 		}
 		a := urdr.NewAction(src.app, name)
-		if err := a.RecordWork(ctx, ledger); err != nil {
+		if err := ops.RecordWork(ctx, a, ledger); err != nil {
 			t.Fatal(err)
 		}
 		urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-			target, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
+			target, err := urdr.StepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
 				if choices.Add(1) != 1 {
 					return depositReq("other", e.GetAmount()), nil
 				}
 				return depositReq("target", e.GetAmount()), nil
 			})
 			if err == nil {
-				_, err = trackedDeposit(calls).SendAction(ctx, a, "credit", target)
+				_, err = trackedDeposit(calls).Send(ctx, a, "credit", target)
 			}
 			answers <- err
 			return err
@@ -144,13 +145,13 @@ func restoreActionWork(t *testing.T, moved bool) {
 			old := a
 			if split {
 				old = urdr.NewAction(src.app, "payments")
-				if err := old.RecordWork(ctx, ledger); err != nil {
+				if err := ops.RecordWork(ctx, old, ledger); err != nil {
 					t.Fatal(err)
 				}
 			}
 			urdr.On(old, src.accounts, (*testv1.AccountEvent).GetMoneyIn, "notes", func(context.Context, urdr.ActionContext, *testv1.MoneyIn) error { return nil })
 			if split {
-				changeEmission(t, src.app, "split", urdr.WithSplit(old, a))
+				changeEmission(t, src.app, "split", ops.WithSplit(old, a))
 			}
 		}
 		src.migrate(t)
@@ -208,7 +209,7 @@ func restoreActionWork(t *testing.T, moved bool) {
 		t.Fatal(err)
 	}
 	after, a := owner(current, false)
-	if err := a.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	stop = run(t, after.app)
@@ -247,11 +248,11 @@ func TestConfirmActionWork(t *testing.T) {
 	failed := make(chan error, 1)
 	src := newFixtureFor(nil, func() urdr.Cell { return cell })
 	action := urdr.NewAction(src.app, "payments")
-	if err := action.RecordWork(ctx, ledger); err != nil {
+	if err := ops.RecordWork(ctx, action, ledger); err != nil {
 		t.Fatal(err)
 	}
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		_, err := remote.SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		_, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		failed <- err
 		<-ctx.Done()
 		return ctx.Err()
@@ -297,10 +298,10 @@ func TestConfirmActionWork(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := remote.ConfirmWork(ctx, partial, attempt.Source, attempt.Key); connect.CodeOf(err) != connect.CodeDataLoss || calls.lookups.Load() != 0 {
+		if _, err := ops.ConfirmWork(ctx, remote, partial, attempt.Source, attempt.Key); connect.CodeOf(err) != connect.CodeDataLoss || calls.lookups.Load() != 0 {
 			t.Fatalf("gap in attempt history: %v, %d lookups", err, calls.lookups.Load())
 		}
-		if _, err := remote.ConfirmWork(ctx, ledger, attempt.Source, attempt.Key); err != nil {
+		if _, err := ops.ConfirmWork(ctx, remote, ledger, attempt.Source, attempt.Key); err != nil {
 			t.Fatal(err)
 		}
 		if w, err := recovery.FindWork(ctx, movedAttempt{ledger}, attempt.Source, attempt.Key); err != nil || w.Subscriber != "former" || !w.Effect.HasDecision() {
@@ -372,11 +373,11 @@ func TestRestoreWorkWithGaps(t *testing.T) {
 				var actions []*urdr.Action
 				add := func(name string) {
 					a := urdr.NewAction(src.app, name)
-					if err := a.RecordWork(ctx, ledger); err != nil {
+					if err := ops.RecordWork(ctx, a, ledger); err != nil {
 						t.Fatal(err)
 					}
 					urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay-"+name, func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-						_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+						_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 						answers <- err
 						return err
 					})
@@ -388,7 +389,7 @@ func TestRestoreWorkWithGaps(t *testing.T) {
 				}
 				if next {
 					urdr.On(actions[0], src.accounts, (*testv1.AccountEvent).GetMoneyIn, "notes", func(context.Context, urdr.ActionContext, *testv1.MoneyIn) error { return nil })
-					changeEmission(t, src.app, "next", urdr.WithReplace(actions[0]))
+					changeEmission(t, src.app, "next", ops.WithReplace(actions[0]))
 				}
 				src.migrate(t)
 				return src, actions
@@ -466,7 +467,7 @@ func TestRestoreWorkWithGaps(t *testing.T) {
 			}
 			after, actions := release(current, tc.action, false)
 			for _, a := range actions {
-				if err := a.Resume(ctx); err != nil {
+				if err := ops.Resume(ctx, a); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -508,12 +509,12 @@ func TestRecordWorkAfterRetries(t *testing.T) {
 		src := newFixtureFor(nil, func() urdr.Cell { return c })
 		a := urdr.NewAction(src.app, "payments")
 		if records {
-			if err := a.RecordWork(ctx, ledger); err != nil {
+			if err := ops.RecordWork(ctx, a, ledger); err != nil {
 				t.Fatal(err)
 			}
 		}
 		urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-			_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+			_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 			answers <- err
 			if finish.Load() {
 				return err
@@ -538,7 +539,7 @@ func TestRecordWorkAfterRetries(t *testing.T) {
 	}
 
 	next, action := release(cell, true)
-	change, err := next.app.BeginEmissionChange(ctx, "early", urdr.WithReplace(action))
+	change, err := ops.BeginEmissionChange(ctx, next.app, "early", ops.WithReplace(action))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +548,7 @@ func TestRecordWorkAfterRetries(t *testing.T) {
 	if err := change.Complete(short); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "without a known outcome") {
 		t.Fatalf("began to record with an open send: %v", err)
 	}
-	if err := next.app.AbortEmissionChange(ctx, "early"); err != nil {
+	if err := ops.AbortEmissionChange(ctx, next.app, "early"); err != nil {
 		t.Fatal(err)
 	}
 	old, _ = release(cell, false)
@@ -558,7 +559,7 @@ func TestRecordWorkAfterRetries(t *testing.T) {
 
 	older := cell.Backup()
 	next, action = release(cell, true)
-	changeEmission(t, next.app, "record", urdr.WithReplace(action))
+	changeEmission(t, next.app, "record", ops.WithReplace(action))
 	next.migrate(t)
 	backup := cell.Backup()
 	finish.Store(true)
@@ -614,7 +615,7 @@ func TestRecordWorkAfterRetries(t *testing.T) {
 	}
 	after, action := release(current, true)
 	after.migrate(t)
-	if err := action.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, action); err != nil {
 		t.Fatal(err)
 	}
 	stop = run(t, after.app)

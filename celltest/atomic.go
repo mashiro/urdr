@@ -17,6 +17,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/permit"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -61,8 +62,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 			right := load.ItemAdded_builder{Sku: "right", Quantity: m.GetQuantity()}.CartEvent()
 			return urdr.Events(left), urdr.Events(right), nil
 		}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId), urdr.WithTargetRules[*load.AddItemRequest]("test"))
-	r := urdr.NewReactor(app, "shipping")
-	urdr.Observe(r, cart, func(context.Context, urdr.Delivery[*load.CartEvent]) error { return nil })
+	r := reacting.NewRelay(app, "shipping")
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/operator"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -55,7 +56,7 @@ type eraseOptions struct{ rebuild bool }
 // of OnErase then empties the tables. The erasure leaves the View without a
 // public generation: AppliedQuery fails with AppliedNotPublic, and an Action with
 // WithPublicView waits. Build a new generation and make it public with
-// TrackedView.BeginRebuild.
+// ops.BeginRebuild.
 //
 // Before such an erasure is decided it holds back the commands that store events
 // for these Actions, and waits until they have handled the earlier ones, also of
@@ -84,7 +85,7 @@ type eraserKey struct{ view, streamType string }
 
 // OnErase registers how a tracked View erases one stream. It covers every
 // generation of the View, also those that this App no longer has, so register it
-// once per View and stream type, with any of them. Stream.BeginErasure needs it
+// once per View and stream type, with any of them. ops.BeginErasure needs it
 // for each View that applies the stream.
 //
 // Erase gets the name of a generation as in NewTrackedView, and is called for
@@ -164,7 +165,7 @@ func (t *TrackedView[Tx]) erase(ctx context.Context, db ViewErasureStore[Tx], op
 		generations = slices.DeleteFunc(generations, func(g ViewGeneration) bool { return g.Source != t.log().source })
 		if trial && !slices.ContainsFunc(generations, func(g ViewGeneration) bool { return t.name+"@"+g.Name == serving }) {
 			refused = connect.Errorf(connect.CodeFailedPrecondition,
-				"the application's database does not hold %s, which the Cell serves: abort the erasure and rebuild the View (TrackedView.BeginRebuild) first", serving)
+				"the application's database does not hold %s, which the Cell serves: abort the erasure and rebuild the View (ops.BeginRebuild) first", serving)
 			return refused
 		}
 		for _, g := range generations {
@@ -214,10 +215,9 @@ func (a ViewAuthority) void(op *v.StreamErasure, view string, generations []View
 	return a
 }
 
-// Erasure is an operation that erases one stream from the Cell and from every
-// tracked View that applies it. Stream.BeginErasure starts one and App.Erasure
-// finds it again. Complete or Abort ends it.
-type Erasure struct {
+// streamErasure is an operation that erases one stream from the Cell and from
+// every tracked View that applies it.
+type streamErasure struct {
 	app   *App
 	epoch string
 	op    *v.StreamErasure
@@ -225,47 +225,18 @@ type Erasure struct {
 	recorded recovery.ErasureResult
 }
 
-// OperationID returns the ID that BeginErasure was given.
-func (e *Erasure) OperationID() string { return e.op.GetOperationId() }
+func (e *streamErasure) OperationID() string { return e.op.GetOperationId() }
 
-// StreamType returns the type of the stream.
-func (e *Erasure) StreamType() string { return e.op.GetStreamType() }
+func (e *streamErasure) StreamType() string { return e.op.GetStreamType() }
 
-// StreamID returns the ID of the stream.
-func (e *Erasure) StreamID() string { return e.op.GetStreamId() }
+func (e *streamErasure) StreamID() string { return e.op.GetStreamId() }
 
-// Decided tells whether the operation was past the point of no return when this
-// process last asked. Then Abort fails, and only Complete ends it.
-func (e *Erasure) Decided() bool {
+func (e *streamErasure) Decided() bool {
 	return e.op.GetStage() == v.StreamErasure_STAGE_DECIDED || e.op.GetStage() == v.StreamErasure_STAGE_ERASED
 }
 
-// BeginErasure starts to erase a stream for good: its events, snapshots, unique
-// claims and steps in the Cell, and what the tracked Views keep of it. It fixes
-// the Views that take part, with all of their generations. Each needs OnErase
-// for the stream type in the App that has it.
-//
-// From then on commands on the stream fail with Unavailable. The operation
-// waits, as Delete does, until every started subscriber and every reactor of this
-// App has passed the last event, subject to WithIgnoredSubscribers. It also keeps
-// out new subscribers that would still get events of this stream type and
-// switches of these Views, until it ends.
-//
-// An event that such a subscriber still has to handle can need a command on this
-// same stream, for example from an Action. That command waits for the end of the
-// operation, and the operation waits for the event. Then Abort, let the
-// subscriber finish and begin again, or name it with WithIgnoredSubscribers.
-//
-// It waits for every scheduled command, too, that targets the stream or that one
-// of its events scheduled. Cancel these or let them run before. While the stream
-// is closed, Schedule for it fails with Unavailable.
-//
-// operationID names the erasure for good. Calling again with it, from any
-// process, returns the same operation, also when it has ended.
-//
-// A handler without a tracked View has to erase what it keeps by itself, for
-// example when it observes an event that says so.
-func (s *Stream[S, E]) BeginErasure(ctx context.Context, id, operationID string, opts ...DeleteOption) (_ *Erasure, err error) {
+// BeginErasure implements operator.Stream.
+func (s streamOperator[S, E]) BeginErasure(ctx context.Context, id, operationID string, opts ...DeleteOption) (_ operator.Erasure, err error) {
 	var o deleteOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -296,12 +267,19 @@ func (s *Stream[S, E]) BeginErasure(ctx context.Context, id, operationID string,
 	if err != nil {
 		return nil, err
 	}
-	return &Erasure{app: s.app, epoch: now.GetSourceEpoch(), op: out.GetErasure()}, nil
+	return &streamErasure{app: s.app, epoch: now.GetSourceEpoch(), op: out.GetErasure()}, nil
 }
 
-// Erasure finds the operation that BeginErasure began with this ID, in any
-// process and also after its end. It fails with NotFound when there is none.
-func (a *App) Erasure(ctx context.Context, operationID string) (*Erasure, error) {
+// Erasure implements operator.App.
+func (a appOperator) Erasure(ctx context.Context, operationID string) (operator.Erasure, error) {
+	e, err := a.erasure(ctx, operationID)
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (a *App) erasure(ctx context.Context, operationID string) (*streamErasure, error) {
 	out, err := a.cell.ReadErasure(ctx, v.ReadErasureRequest_builder{OperationId: operationID}.Build())
 	if err != nil {
 		return nil, undecided(err)
@@ -309,36 +287,24 @@ func (a *App) Erasure(ctx context.Context, operationID string) (*Erasure, error)
 	if !out.HasErasure() {
 		return nil, connect.Errorf(connect.CodeNotFound, "there is no erasure %q", operationID)
 	}
-	return &Erasure{app: a, epoch: out.GetSourceEpoch(), op: out.GetErasure()}, nil
+	return &streamErasure{app: a, epoch: out.GetSourceEpoch(), op: out.GetErasure()}, nil
 }
 
-// Erasures returns the operations that have not ended. After a crash, call
-// Complete or Abort on each of them.
-func (a *App) Erasures(ctx context.Context) ([]*Erasure, error) {
+// Erasures implements operator.App.
+func (a appOperator) Erasures(ctx context.Context) ([]operator.Erasure, error) {
 	out, err := a.cell.ListErasures(ctx, new(v.ListErasuresRequest))
 	if err != nil {
 		return nil, undecided(err)
 	}
-	var all []*Erasure
+	var all []operator.Erasure
 	for _, op := range out.GetErasures() {
-		all = append(all, &Erasure{app: a, epoch: out.GetSourceEpoch(), op: op})
+		all = append(all, &streamErasure{app: a.App, epoch: out.GetSourceEpoch(), op: op})
 	}
 	return all, nil
 }
 
-// Complete waits until everything has handled the stream, tries the erasure in
-// each View of this App, decides the operation, and then erases from these Views
-// and from the Cell. It returns nil when the stream is gone everywhere, also when
-// that happened before.
-//
-// Views of another App are its own business: Complete waits until that App has
-// called it for the same operation. Keep the workers of all subscribers running.
-//
-// When ctx ends first or a function of OnErase fails, the operation stays: call
-// Complete again, from any process, or Abort. The stream takes no command until
-// then. Once the operation is decided, only Complete can end it. The error is
-// like that of EmissionChange.Complete.
-func (e *Erasure) Complete(ctx context.Context) (err error) {
+// Complete implements operator.Erasure.
+func (e *streamErasure) Complete(ctx context.Context) (err error) {
 	ctx, end := e.app.telemetry.start(ctx, "urdr.erasure_complete", attribute.String("urdr.operation", e.OperationID()))
 	defer func() {
 		err = undecided(err)
@@ -391,7 +357,7 @@ func (e *Erasure) Complete(ctx context.Context) (err error) {
 
 // refresh asks how far the operation is. Another process can have gone on, or a
 // call whose answer got lost. A Cell that is away tells it later.
-func (e *Erasure) refresh(ctx context.Context) error {
+func (e *streamErasure) refresh(ctx context.Context) error {
 	now, err := e.app.cell.ReadErasure(ctx, v.ReadErasureRequest_builder{OperationId: e.OperationID()}.Build())
 	if now.HasErasure() {
 		e.op = now.GetErasure()
@@ -402,12 +368,12 @@ func (e *Erasure) refresh(ctx context.Context) error {
 	return err
 }
 
-func (e *Erasure) ref() store.StreamRef {
+func (e *streamErasure) ref() store.StreamRef {
 	return store.StreamRef{Type: e.StreamType(), ID: e.StreamID()}
 }
 
 // advance does all that this process can do in the stage of the operation.
-func (e *Erasure) advance(ctx context.Context) error {
+func (e *streamErasure) advance(ctx context.Context) error {
 	cell := e.app.cell
 	if err := e.needsLedger(); err != nil {
 		return err
@@ -460,7 +426,7 @@ func (e *Erasure) advance(ctx context.Context) error {
 }
 
 // needsLedger refuses to go on without the ledger that the Cell says there is.
-func (e *Erasure) needsLedger() error {
+func (e *streamErasure) needsLedger() error {
 	if e.op.GetRecordedOutside() && e.app.ledger == nil {
 		return errNoLedger()
 	}
@@ -468,7 +434,7 @@ func (e *Erasure) needsLedger() error {
 }
 
 // record passes the entry of the operation to the ledger, once for each result.
-func (e *Erasure) record(ctx context.Context, result recovery.ErasureResult, write func(recovery.ErasureLedger, recovery.Erasure) error) error {
+func (e *streamErasure) record(ctx context.Context, result recovery.ErasureResult, write func(recovery.ErasureLedger, recovery.Erasure) error) error {
 	if !e.op.GetRecordedOutside() || e.recorded == result {
 		return nil
 	}
@@ -492,7 +458,7 @@ func errNoLedger() error {
 
 // prepare records the operation before anybody can decide it. It reports done
 // when another process has gone on meanwhile, so that the ledger has its end.
-func (e *Erasure) prepare(ctx context.Context) (done bool, err error) {
+func (e *streamErasure) prepare(ctx context.Context) (done bool, err error) {
 	err = e.record(ctx, recovery.ErasurePreparing, func(l recovery.ErasureLedger, entry recovery.Erasure) error { return l.PrepareErasure(ctx, entry) })
 	if connect.CodeOf(err) != connect.CodeAlreadyExists {
 		return false, err
@@ -505,7 +471,7 @@ func (e *Erasure) prepare(ctx context.Context) (done bool, err error) {
 
 // each calls do for the participants in the state that this App has a function
 // for. The Cell names the others when it refuses to go on.
-func (e *Erasure) each(ctx context.Context, state v.ErasureParticipant_State, do func(view string, r *viewEraser, positions []string) (*v.StreamErasure, error)) error {
+func (e *streamErasure) each(ctx context.Context, state v.ErasureParticipant_State, do func(view string, r *viewEraser, positions []string) (*v.StreamErasure, error)) error {
 	var positions []string
 	read := false
 	for _, p := range e.op.GetParticipants() {
@@ -531,7 +497,7 @@ func (e *Erasure) each(ctx context.Context, state v.ErasureParticipant_State, do
 
 // positions reads the positions of all events of the stream. The Cell keeps them
 // until every View has confirmed.
-func (e *Erasure) positions(ctx context.Context) (all []string, err error) {
+func (e *streamErasure) positions(ctx context.Context) (all []string, err error) {
 	for after := uint64(0); ; {
 		page, err := e.app.cell.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: e.StreamType(), StreamId: e.StreamID(), AfterVersion: after}.Build())
 		if err != nil || len(page.GetRecords()) == 0 {
@@ -543,10 +509,8 @@ func (e *Erasure) positions(ctx context.Context) (all []string, err error) {
 	}
 }
 
-// Abort ends the operation without erasing anything, and the stream takes
-// commands again. It returns nil when the operation was aborted before, and fails
-// with FailedPrecondition once it is decided.
-func (e *Erasure) Abort(ctx context.Context) (err error) {
+// Abort implements operator.Erasure.
+func (e *streamErasure) Abort(ctx context.Context) (err error) {
 	ctx, end := e.app.telemetry.start(ctx, "urdr.erasure_abort", attribute.String("urdr.operation", e.OperationID()))
 	defer func() {
 		err = undecided(err)
@@ -589,7 +553,7 @@ func (e *Erasure) Abort(ctx context.Context) (err error) {
 // FailedPrecondition on a Cell that was restored to before an erasure without
 // Reconcile, and Run starts no worker there. An App that erases or has tracked
 // Views needs it.
-// The first erasure with a ledger makes it a rule for the Cell: BeginErasure
+// The first erasure with a ledger makes it a rule for the Cell: ops.BeginErasure
 // without one and Stream.Delete fail with FailedPrecondition from then on.
 func WithErasureLedger(ledger recovery.ErasureLedger) Option {
 	if ledger == nil {
@@ -598,11 +562,8 @@ func WithErasureLedger(ledger recovery.ErasureLedger) Option {
 	return func(a *App) { a.ledger = ledger }
 }
 
-// ReapplyErasures erases from the tracked Views of this App everything that the
-// ledger says was erased. Call it after the application's database was restored
-// and the Cell was not, before any process uses the database. A View whose Cell
-// was restored does the same by itself when it registers.
-func (a *App) ReapplyErasures(ctx context.Context) error {
+// ReapplyErasures implements operator.App.
+func (a appOperator) ReapplyErasures(ctx context.Context) error {
 	if a.ledger == nil {
 		return errNoLedger()
 	}
@@ -652,8 +613,8 @@ func (a *App) checkErased(ctx context.Context) error {
 }
 
 // erased returns the operation of an entry that the ledger has as decided.
-func (a *App) erased(ctx context.Context, e recovery.Erasure) (*Erasure, error) {
-	op, err := a.Erasure(ctx, e.Operation)
+func (a *App) erased(ctx context.Context, e recovery.Erasure) (*streamErasure, error) {
+	op, err := a.erasure(ctx, e.Operation)
 	if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
 		return nil, err
 	}
@@ -664,8 +625,8 @@ func (a *App) erased(ctx context.Context, e recovery.Erasure) (*Erasure, error) 
 	return op, nil
 }
 
-// awaitErased waits until checkErased lets the workers of the reactors start.
-func (a *App) awaitErased(ctx context.Context, reactors []*Reactor) bool {
+// awaitErased waits until checkErased lets the workers of the groups start.
+func (a *App) awaitErased(ctx context.Context, reactors []*reactor) bool {
 	starting := func(err error) {
 		for _, r := range reactors {
 			r.setStarting(err)

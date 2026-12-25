@@ -244,7 +244,7 @@ type AdminServiceClient interface {
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Tracked sends that still need a decision, ordered by shard and key.
 	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
-	// The erasures that have not ended (Stream.BeginErasure). Each names the
+	// The erasures that have not ended (ops.BeginErasure). Each names the
 	// tracked Views that it erases from besides the Cell. One without any erases
 	// in the Cell alone, whatever handlers keep elsewhere.
 	ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error)
@@ -331,7 +331,7 @@ type AdminServiceHandler interface {
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Tracked sends that still need a decision, ordered by shard and key.
 	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
-	// The erasures that have not ended (Stream.BeginErasure). Each names the
+	// The erasures that have not ended (ops.BeginErasure). Each names the
 	// tracked Views that it erases from besides the Cell. One without any erases
 	// in the Cell alone, whatever handlers keep elsewhere.
 	ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error)

@@ -23,11 +23,13 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/gauges"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
@@ -224,8 +226,8 @@ func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
 			for range 2 { // A process that has read the contract, and a new one.
 				must(newTask())
 				want(connect.CodeUnavailable, archive())
-				want(connect.CodeFailedPrecondition, first.CheckEmission(ctx))
-				_, err = first.BeginEmissionChange(ctx, "receipts")
+				want(connect.CodeFailedPrecondition, ops.CheckEmission(ctx, first))
+				_, err = ops.BeginEmissionChange(ctx, first, "receipts")
 				want(connect.CodeDataLoss, err)
 				must(oldTask())
 				first, newTask, archive = open(cell, "receipts", "mails")
@@ -235,12 +237,12 @@ func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
 			// A lane can also be damaged during the change. It stays closed until
 			// someone ends it.
 			other, otherTask, _ := open(cell, "other-receipts", "")
-			change, err := other.BeginEmissionChange(ctx, "other")
+			change, err := ops.BeginEmissionChange(ctx, other, "other")
 			must(err)
 			damage("other-receipts")
 			want(connect.CodeDataLoss, change.Complete(ctx))
 			want(connect.CodeUnavailable, otherTask())
-			must(old.AbortEmissionChange(ctx, "other"))
+			must(ops.AbortEmissionChange(ctx, old, "other"))
 			must(errors.Join(oldTask(), otherTask()))
 		})
 	}
@@ -332,11 +334,11 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 			// this process.
 			stopped := func(when string, want map[string]int64) {
 				t.Helper()
-				st, err := app.Status(ctx)
+				st, err := ops.ReadStatus(ctx, app)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, p := range st.Reactors {
+				for _, p := range st.Groups {
 					if p.Stopped != (want[p.Name] == 1) {
 						t.Errorf("%s: status = %+v", when, p)
 					}
@@ -429,8 +431,8 @@ func TestRunningViewGoesOnBesideAClearedLane(t *testing.T) {
 			}
 			stopped := func(when string, want bool) {
 				t.Helper()
-				st, err := app.Status(ctx)
-				if err != nil || st.Reactors[0].Stopped != want || (gauges.ByReactor(t, reader, "urdr.stopped")["list"] == 1) != want {
+				st, err := ops.ReadStatus(ctx, app)
+				if err != nil || st.Groups[0].Stopped != want || (gauges.ByReactor(t, reader, "urdr.stopped")["list"] == 1) != want {
 					t.Errorf("%s: status = %+v, %v, want stopped %t", when, st, err, want)
 				}
 			}
@@ -603,8 +605,8 @@ func TestClearedLaneRetriesFailures(t *testing.T) {
 				if n := failures.Load(); n >= 0 {
 					t.Error("the handler did not fail after the recovery")
 				}
-				st, err := second.Status(ctx)
-				if err != nil || st.Reactors[0].Parked != 0 || st.Reactors[0].Behind != 0 || st.Reactors[0].Stopped {
+				st, err := ops.ReadStatus(ctx, second)
+				if err != nil || st.Groups[0].Parked != 0 || st.Groups[0].Behind != 0 || st.Groups[0].Stopped {
 					t.Errorf("status = %+v, %v", st, err)
 				}
 			})
@@ -612,8 +614,8 @@ func TestClearedLaneRetriesFailures(t *testing.T) {
 	}
 }
 
-// An operator clears the lanes of a reactor without stopping its worker, against
-// the runbook. Events from before the reactor must still not reach it.
+// An operator clears the lanes of a group without stopping its worker, against
+// the runbook. Events from before the group must still not reach it.
 func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
@@ -640,10 +642,10 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 			}
 			reader := sdkmetric.NewManualReader()
 			got := make(chan string, 16)
-			release := func(opts ...urdr.Option) (*urdr.App, *urdr.Reactor, func() string) {
+			release := func(opts ...urdr.Option) (*urdr.App, *urdr.View, func() string) {
 				app := urdr.New(cell, opts...)
 				s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-				mail := urdr.NewReactor(app, "mail", urdr.WithStart(urdr.FromNow()))
+				mail := urdr.NewView(app, "mail", urdr.WithStart(urdr.FromNow()))
 				urdr.Observe(mail, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
 					got <- d.Position
 					return nil
@@ -661,7 +663,7 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 			app, mail, write := release(urdr.WithExtensions(func(x *urdr.Extender) {
 				x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
 			}))
-			write() // Before the reactor starts.
+			write() // Before the group starts.
 			if err := app.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -677,14 +679,18 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 				t.Fatal(err)
 			}
 			write()
-			st, err := app.Status(ctx)
-			if err != nil || !st.Reactors[0].Stopped || gauges.ByReactor(t, reader, "urdr.stopped")["mail"] != 1 {
+			st, err := ops.ReadStatus(ctx, app)
+			if err != nil || !st.Groups[0].Stopped || gauges.ByReactor(t, reader, "urdr.stopped")["mail"] != 1 {
 				t.Errorf("status without a lane = %+v, %v", st, err)
 			}
 			// Ask as the worker does, so that it had its chance.
+			contracts, err := cellstate.Contracts(ctx, cell, []string{"mail"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			for range 3 {
-				d, err := cell.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail"}.Build())
-				if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				d, err := cell.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail", ContractId: cellstate.ContractID(contracts[0])}.Build())
+				if err != nil || !d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
 					t.Fatalf("a pull = %v, %v", d, err)
 				}
 			}
@@ -697,9 +703,9 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 				t.Fatal(err)
 			}
 			if a, b := <-got, <-got; len(got) != 0 || a != tokens.End(t, first) || b != tokens.End(t, last) {
-				t.Errorf("the reactor got %s, %s and %d more", a, b, len(got))
+				t.Errorf("the group got %s, %s and %d more", a, b, len(got))
 			}
-			if st, err := app.Status(ctx); err != nil || st.Reactors[0].Stopped {
+			if st, err := ops.ReadStatus(ctx, app); err != nil || st.Groups[0].Stopped {
 				t.Errorf("status after the start = %+v, %v", st, err)
 			}
 		})
@@ -753,7 +759,7 @@ func TestTasks(t *testing.T) {
 	if err != nil || replay.Token != result.Token {
 		t.Fatal(replay, err)
 	}
-	r := urdr.NewReactor(coldApp, "titles")
+	r := urdr.NewView(coldApp, "titles")
 	positions := make(chan string, 3)
 	urdr.Observe(r, cold, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent]) error {
 		select {
@@ -763,7 +769,7 @@ func TestTasks(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	renames := urdr.NewReactor(coldApp, "renames")
+	renames := urdr.NewView(coldApp, "renames")
 	renamed := make(chan string, 2)
 	urdr.ObserveTo(renames, cold, (*task.TaskEvent).GetRenamed, func(ctx context.Context, _ urdr.Delivery[*task.TaskEvent], ev *task.Renamed) error {
 		select {
@@ -778,8 +784,8 @@ func TestTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, coldApp)
-	st, err := coldApp.Status(ctx)
-	if err != nil || len(st.Reactors) != 2 || st.Reactors[0].Behind != 0 || st.Reactors[1].Behind != 0 {
+	st, err := ops.ReadStatus(ctx, coldApp)
+	if err != nil || len(st.Groups) != 2 || st.Groups[0].Behind != 0 || st.Groups[1].Behind != 0 {
 		t.Fatalf("Status = %+v, %v", st, err)
 	}
 	if err := foundationdb.Audit(ctx, probe.Cell); err != nil {
@@ -842,7 +848,7 @@ func TestDomain(t *testing.T) {
 			if e != nil || yy.Token != y.Token || yy.State.Lines["tea"] != 2 {
 				t.Fatal(yy, e)
 			}
-			r := urdr.NewReactor(cold, "both")
+			r := urdr.NewView(cold, "both")
 			tasksSeen, cartsSeen := make(chan string, 2), make(chan string, 2)
 			urdr.Observe(r, ta, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error { tasksSeen <- d.Position; return nil })
 			urdr.Observe(r, ca, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { cartsSeen <- d.Position; return nil })
@@ -887,13 +893,13 @@ func TestRelayAndSaga(t *testing.T) {
 	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
 	rename := task.NewTaskServiceRenameTaskCommand(stream, tasks.Task.Rename)
 
-	// Pre-create "mirror-taken" so SendDelivery receives AlreadyExists and triggers compensation.
+	// Pre-create "mirror-taken" so Send receives AlreadyExists and triggers compensation.
 	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "mirror-taken", Title: "existing"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 
-	saga := urdr.NewReactor(app, "saga")
-	urdr.ObserveTo(saga, stream, (*task.TaskEvent).GetCreated, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Created) error {
+	saga := urdr.NewAction(app, "saga")
+	urdr.On(saga, stream, (*task.TaskEvent).GetCreated, "mirror", func(ctx context.Context, d urdr.ActionContext, ev *task.Created) error {
 		if d.ID != "src-ok" && d.ID != "src-taken" {
 			return nil
 		}
@@ -901,17 +907,17 @@ func TestRelayAndSaga(t *testing.T) {
 		if d.ID == "src-taken" {
 			targetID = "mirror-taken"
 		}
-		if key := d.EffectKey("mirror"); key == "" || key != d.EffectKey("mirror") {
-			t.Errorf("non-deterministic EffectKey")
+		if key := d.Effect("mirror"); key == "" || key != d.Effect("mirror") {
+			t.Errorf("non-deterministic Effect")
 		}
-		_, rej, err := create.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{
+		_, rej, err := create.Send(ctx, d, "mirror", task.CreateTaskRequest_builder{
 			TaskId: targetID, Title: "copy:" + ev.GetTitle(),
 		}.Build())
 		if err != nil {
 			return err
 		}
 		if rej != nil {
-			_, compRej, compErr := rename.SendDelivery(ctx, d, "compensate", task.RenameTaskRequest_builder{
+			_, compRej, compErr := rename.Send(ctx, d, "compensate", task.RenameTaskRequest_builder{
 				TaskId: d.ID, Title: "compensated",
 			}.Build())
 			if compErr != nil {

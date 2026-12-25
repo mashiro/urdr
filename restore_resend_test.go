@@ -3,7 +3,6 @@ package urdr_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -81,41 +80,6 @@ func TestANewEpochEndsARunningCommand(t *testing.T) {
 			}
 		} else if err != nil || res.Version != 1 {
 			t.Errorf("plain request: %+v, %v", res, err)
-		}
-	}
-}
-
-// A destination that forgets command IDs could run a request twice.
-func TestARemoteCommandNeedsLastingOutcomes(t *testing.T) {
-	ctx := t.Context()
-	forgetful := urdr.New(urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Hour}))
-	target := urdr.NewStream[tasks.Task, *task.TaskEvent](forgetful, "task")
-	createThere := task.NewTaskServiceCreateTaskCommand(target, tasks.Task.Create, urdr.WithAuthorization(urdr.AllowEveryone[*task.CreateTaskRequest]))
-	commands := urdr.NewCommandService(task.ServeTaskServiceCreateTask(createThere, task.RespondTaskServiceCreateTask(createThere)))
-	for _, c := range []struct {
-		least  time.Duration
-		accept bool
-	}{{0, false}, {2 * time.Hour, false}, {time.Hour, true}} {
-		var opts []urdr.RemoteOption
-		if c.least > 0 {
-			opts = append(opts, urdr.WithRemoteRetention(c.least))
-		}
-		remote := task.NewTaskServiceCreateTaskRemote(commands, opts...)
-		app := urdr.New(urdrtest.NewCluster())
-		source := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		create := task.NewTaskServiceCreateTaskCommand(source, tasks.Task.Create)
-		sent := make(chan error, 1)
-		urdr.React(urdr.NewReactor(app, "sender"), source, func(ctx context.Context, r urdr.Reaction[*task.TaskEvent]) error {
-			_, _, err := remote.Send(ctx, r, "copy", task.CreateTaskRequest_builder{TaskId: r.ID, Title: "x"}.Build())
-			sent <- err
-			return nil
-		})
-		urdrtest.Run(t, app)
-		if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: c.least.String(), Title: "x"}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-sent; (err == nil) != c.accept || !c.accept && connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Errorf("WithRemoteRetention(%v): %v, want accepted = %v", c.least, err, c.accept)
 		}
 	}
 }

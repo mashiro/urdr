@@ -41,7 +41,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 		case p.GetError() != "":
 			state = "retrying"
 		}
-		row(w, "reactor", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
+		row(w, "group", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
 			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
 	}
 	if err := w.Flush(); err != nil {
@@ -72,7 +72,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	return err
 }
 
-// unresolved prints the reactors that have more to tell than their lag.
+// unresolved prints the groups that have more to tell than their lag.
 func (c *cli) unresolved(reactors []*urdrv1.Progress) error {
 	reactors = slices.DeleteFunc(slices.Clone(reactors), func(p *urdrv1.Progress) bool {
 		return p.GetOldest() == "" && p.GetFullShards() == 0 && p.GetWaiting() == 0 && p.GetUnknownSends() == 0 && p.GetOperatorSkips() == 0
@@ -132,7 +132,7 @@ func enumName(value fmt.Stringer, prefix string) string {
 }
 
 func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: cmd.StringArg("reactor")}.Build())
+	_, err := c.admin().PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: cmd.StringArg("name")}.Build())
 	return err
 }
 
@@ -146,7 +146,7 @@ func (c *cli) handlerVersion(ctx context.Context, cmd *ucli.Command) error {
 	if err != nil {
 		return fmt.Errorf("version %q: want a number from 0", cmd.StringArg("version"))
 	}
-	_, err = c.admin().SetReactorHandlerVersion(ctx, urdrv1.SetReactorHandlerVersionRequest_builder{Name: cmd.StringArg("reactor"), HandlerVersion: version}.Build())
+	_, err = c.admin().SetReactorHandlerVersion(ctx, urdrv1.SetReactorHandlerVersionRequest_builder{Name: cmd.StringArg("name"), HandlerVersion: version}.Build())
 	return err
 }
 

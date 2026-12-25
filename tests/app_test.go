@@ -21,7 +21,7 @@ func panics(fn func()) (v any) {
 func TestRegisteringAfterRunPanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
@@ -30,7 +30,7 @@ func TestRegisteringAfterRunPanics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for what, fn := range map[string]func(){
-		"a reactor": func() { urdr.NewReactor(f.app, "late") },
+		"a group":   func() { urdr.NewAction(f.app, "late") },
 		"a handler": func() { urdr.Observe(ledger, f.accounts, ledgerWriter(f.db)) },
 		"an upcast": func() { f.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }) },
 		"a stream":  func() { urdr.NewStream[Account, *testv1.AccountEvent](f.app, "late") },
@@ -58,24 +58,24 @@ func TestAPointerStatePanics(t *testing.T) {
 	}
 }
 
-// A reactor's partitions record under its name followed by "#", so a
-// reactor whose name holds one could be taken for a
-// partition of another reactor: pausing that one would forget its
+// A group's partitions record under its name followed by "#", so a
+// group whose name holds one could be taken for a
+// partition of another group: pausing that one would forget its
 // failure.
 func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	app := f.app
 	for what, register := range map[string]func(){
-		"a reactor": func() { urdr.NewReactor(app, "mail#") },
+		"a group": func() { urdr.NewAction(app, "mail#") },
 	} {
 		if v := panics(register); v == nil || !strings.Contains(fmt.Sprint(v), "reserved character") {
 			t.Errorf("registering %s whose name holds a #: panic = %v, want one saying so", what, v)
 		}
 	}
 	// What was refused registered nothing: the names are free.
-	if v := panics(func() { urdr.NewReactor(app, "mail") }); v != nil {
-		t.Errorf("registering a reactor named for what is before the #: panic = %v", v)
+	if v := panics(func() { urdr.NewAction(app, "mail") }); v != nil {
+		t.Errorf("registering a group named for what is before the #: panic = %v", v)
 	}
 }
 

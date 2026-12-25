@@ -235,7 +235,7 @@ type CreateTaskResponse_builder struct {
 	// The task's version after the command, to send as the next one's
 	// expected_version.
 	Version uint64
-	// Names the command's event, for a query that waits until a reactor has
+	// Names the command's event, for a query that waits until a View has
 	// handled it (urdr.v1.after). No query here needs to: all read the events
 	// themselves.
 	Token string

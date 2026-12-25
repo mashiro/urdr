@@ -8,7 +8,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
-// ByReactor collects the values of an integer gauge by reactor name.
+// ByReactor collects the values of an integer gauge by group name.
 func ByReactor(t testing.TB, reader *metric.ManualReader, gauge string) map[string]int64 {
 	t.Helper()
 	var rm metricdata.ResourceMetrics

@@ -1,6 +1,6 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
-// reactors are, pauses and resumes reactors, skips the events reactors fail
+// groups are, pauses and resumes groups, skips the events groups fail
 // on, lists what operators did, lists and cancels scheduled commands, reads
 // streams, events and a stream's state, and watches the events appended, which
 // the service decodes. urdr proto writes the protos an application imports, so that its buf workspace needs no Buf Schema
@@ -14,10 +14,10 @@
 //
 // The commands are:
 //
-//	status                          how far each reactor is
-//	pause <reactor>                 pauses a reactor in every process, until it is resumed: its events wait
-//	resume <name>                   resumes a paused reactor
-//	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
+//	status                          how far each group is
+//	pause <name>                    pauses a group in every process, until it is resumed: its events wait
+//	resume <name>                   resumes a paused group
+//	skip <name>                     gives up on the event a group fails on (at --event, if given), and goes on after it
 //	parked <name>                   lists the streams that wait for a failed event of theirs
 //	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit; --operation, --since and --until select among them
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit; STATE is firing once the firing is committed, and held for one from before a restore, which does not run
@@ -118,15 +118,15 @@ func (c *cli) command() *ucli.Command {
 				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
 		Commands: []*ucli.Command{
-			{Name: "status", Usage: "how far each reactor is", Action: c.status},
-			{Name: "pause", Usage: "pauses a reactor in every process, until it is resumed: its events wait", Arguments: args("reactor"), Action: c.pause},
-			{Name: "resume", Usage: "resumes a paused reactor", Arguments: args("name"), Action: c.resume},
+			{Name: "status", Usage: "how far each group is", Action: c.status},
+			{Name: "pause", Usage: "pauses a group in every process, until it is resumed: its events wait", Arguments: args("name"), Action: c.pause},
+			{Name: "resume", Usage: "resumes a paused group", Arguments: args("name"), Action: c.resume},
 			{
-				Name: "handler-version", Usage: "hands a reactor to the processes registering this version of its handlers, as after a rollback", Action: c.handlerVersion,
-				Arguments: args("reactor", "version"),
+				Name: "handler-version", Usage: "hands a group to the processes registering this version of its handlers, as after a rollback", Action: c.handlerVersion,
+				Arguments: args("name", "version"),
 			},
 			{
-				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
+				Name: "skip", Usage: "gives up on the event a group fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
 					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `position`, as status shows it (FAILING)"},
 				},

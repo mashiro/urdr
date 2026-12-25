@@ -105,6 +105,6 @@ func TestLoadMetricShutdown(t *testing.T) {
 		t.Fatalf("shutdown: %+v", err)
 	}
 	if !final.Load() {
-		t.Fatal("missing final reactor status metrics")
+		t.Fatal("missing final group status metrics")
 	}
 }

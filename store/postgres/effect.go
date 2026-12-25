@@ -67,7 +67,7 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 	return result, nil
 }
 
-// ApplyDelivery changes the steps of an event that a Reactor handles.
+// ApplyDelivery changes the steps of an event that a relay handles.
 func (c *cell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
 	steps, err := cellstate.DeliveredSteps(c, r)
 	if err != nil {

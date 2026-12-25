@@ -46,10 +46,10 @@ func TestRemoteWorkers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered := make(chan string, 16)
 		a := New(blockedPulls{entered: entered})
-		first := NewReactor(a, "first")
-		second := NewReactor(a, "second", WithWorkers(2))
-		skipped := NewReactor(a, "skipped")
-		for _, r := range []*Reactor{first, second, skipped} {
+		first := newReactor(a, "first")
+		second := newReactor(a, "second", WithWorkers(2))
+		skipped := newReactor(a, "skipped")
+		for _, r := range []*reactor{first, second, skipped} {
 			r.handlers["cart"] = nil
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -96,7 +96,7 @@ func TestRemoteBatchRetry(t *testing.T) {
 	t.Parallel()
 	client := new(batchPullClient)
 	app := New(client)
-	r := NewReactor(app, "batch")
+	r := NewView(app, "batch").r
 	var count int
 	var failure error
 	r.batch = func(_ context.Context, records []store.Record) (int, error) {

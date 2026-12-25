@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -175,11 +176,11 @@ func TestARetriedReactionGetsTheFirstAuthorizationDenial(t *testing.T) {
 			return nil
 		}))
 	var attempts, rejections atomic.Int32
-	urdr.React(urdr.NewReactor(app, "bonus"), accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(app, "bonus"), accounts, "bonus", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		_, rejected, err := deposit.Send(ctx, re, depositReq(re.ID, 100))
+		_, rejected, err := deposit.Send(ctx, re.A, "deposit", depositReq(re.ID, 100))
 		if err != nil {
 			return err
 		}

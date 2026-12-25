@@ -601,7 +601,7 @@ as proof of compatibility.
 | --- | --- | --- |
 | Process past orders too | A new Group from Beginning | Starts at the head of the retained history. Erased events do not come back |
 | Process only future orders | A new Group from Tail | Starts after each shard's end as of the first consistent read. A restart does not move it |
-| Start different processing based on existing progress | FromReactor | Copies the progress, parked streams and unconsumed skip marks once. Ownership of the existing processing does not move |
+| Start different processing based on existing progress | FromRelay | Only for relays. Copies the progress, parked streams and unconsumed skip marks once |
 | Share the same order and failures | Replace | Does not go back over what has already passed. Unfinished work can run on the new version |
 | Make some of the processing independent | Split | Carries the progress over and changes the owner. Mutual ordering and failure propagation are lost after the split |
 | Add, remove or separate processes | Change what each process starts under the same contract | Does not recreate progress or permanent IDs |
@@ -616,9 +616,9 @@ acknowledged. It is distinct from the freeze used for deployment.
 
 **What a wait can cover.** Beginning covers everything from the retained head.
 Tail covers what follows each fixed end and excludes the end itself.
-`FromReactor` records, for each shard at one consistent point, the committed
+`FromRelay` records, for each shard at one consistent point, the committed
 progress P of the source and the first unhandled version of each parked stream.
-The new Group covers only what follows P and, for each parked stream, the
+The new relay covers only what follows P and, for each parked stream, the
 section of that stream from its first unhandled version through P. This starting
 information remains after the park is resolved. An event B1 at or before P that
 the source has already finished is out of range. For a parked A1 that was taken

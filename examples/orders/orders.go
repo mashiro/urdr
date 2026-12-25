@@ -103,8 +103,8 @@ func App(db *OrderDB, mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urd
 		orders := shopv1.NewOrderStream[Order](app)
 
 		// To change what the list holds, add a generation with a table of its own
-		// and move the queries and the Action to it with BeginSwitch. After a
-		// restore of the event database, use BeginRebuild.
+		// and move the queries and the Action to it with ops.BeginSwitch. After a
+		// restore of the event database, use ops.BeginRebuild.
 		list := urdr.NewTrackedView(app, "order-list", "v1", db)
 		urdr.ProjectBatch(list, orders, updateList)
 
@@ -120,10 +120,11 @@ func App(db *OrderDB, mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urd
 			shopv1.OrderServiceCommands
 			shopv1.OrderServiceQueries
 		}{
+			// Everyone may change every order here. Put your own check in its place.
 			shopv1.BindOrderServiceCommands(
-				shopv1.NewOrderServicePlaceOrderCommand(orders, Order.Place),
-				shopv1.NewOrderServiceConfirmOrderCommand(orders, Order.Confirm),
-				shopv1.NewOrderServiceCancelOrderCommand(orders, Order.Cancel),
+				shopv1.NewOrderServicePlaceOrderCommand(orders, Order.Place, urdr.WithoutAuthorization),
+				shopv1.NewOrderServiceConfirmOrderCommand(orders, Order.Confirm, urdr.WithoutAuthorization),
+				shopv1.NewOrderServiceCancelOrderCommand(orders, Order.Cancel, urdr.WithoutAuthorization),
 			),
 			shopv1.BindOrderServiceQueries(
 				shopv1.NewOrderServiceGetOrderQuery(orders, Order.Get),
@@ -131,7 +132,7 @@ func App(db *OrderDB, mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urd
 			),
 		}
 		return app, urdr.Server{
-			Services: []urdr.ServeOption{shopv1connect.ServeOrderService(server)},
+			Services: []urdr.ServeOption{shopv1connect.ServeOrderServiceWithResend(server)},
 			Admin:    []urdr.AdminOption{urdr.AdminStreams(orders), urdr.ServeReflection(), admin.Console("/")},
 		}
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -1221,7 +1222,7 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	ctx := t.Context()
 	r := restored{s, t}
 	ledger := recovery.TimerDirectory(t.TempDir())
-	w := timerCaller{urdr.RecordTimers(r.open().Cell, ledger)}
+	w := timerCaller{ops.RecordTimers(r.open().Cell, ledger)}
 	if err := w.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1248,7 +1249,7 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	if report.Schedules != 4 {
 		t.Fatalf("report %+v", report)
 	}
-	w = timerCaller{urdr.RecordTimers(r.open().Cell, ledger)}
+	w = timerCaller{ops.RecordTimers(r.open().Cell, ledger)}
 	fired := func() []string {
 		t.Helper()
 		keys := w.fire(t, true)

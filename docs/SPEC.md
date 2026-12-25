@@ -30,7 +30,7 @@ Opening an App does not move data or change ownership.
 
 - **Easy**: an application developer writes domain logic and typed read
   models in plain Go; the framework handles storage, sharding, batching,
-  pagination, event delivery, reactions, timers and operations.
+  pagination, event delivery, Actions, timers and operations.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment. Multiple stateless Go processes
   can share one Cell. An App uses a single log. No mandatory sidecar.
@@ -54,14 +54,14 @@ Opening an App does not move data or change ownership.
 ## 2. What a developer writes
 
 Commands, events and queries in `.proto`. State, command handlers,
-uniqueness rules (`Unique`), observers and reactors in Go using the
+uniqueness rules (`Unique`), Views and Actions in Go using the
 generated types. The developer API is in [API.md](API.md).
 
 **Testing**: handlers are tested as given events, a command, and the
-events decided (or the rejection), without a database, and a reactor's
-reaction as an event, and the commands it sends and the timers it sets
+events decided (or the rejection), without a database. An Action is tested as
+an event, the commands it sends and the timers it sets
 or cancels, with the commands' outcomes as the test says. Test
-reactors and queries against each Cell, waiting until background work
+Views, Actions and queries against each Cell, waiting until background work
 has caught up. The integration suite uses a fresh PostgreSQL database
 for application data in all three configurations.
 
@@ -91,7 +91,7 @@ it commits. Ordinary calls retain their lookup order.
   loads the state at the versions recorded in the outcome.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
-  re-decision safe. Side effects belong in reactors (§6).
+  re-decision safe. Side effects belong in Actions (§6).
 - **Inputs from outside the stream**: what a decision needs from elsewhere
   (another service, another database, an index, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
@@ -127,8 +127,8 @@ it commits. Ordinary calls retain their lookup order.
   commands in the same context skip the wait. The queue only avoids lost
   races. The Cell always checks the versions. A command may also name the version the client
   expects the stream at (`WithExpectedVersion`): at another version a
-  client's command fails with `Aborted` without being decided; a command a
-  reaction sends or a scheduled one is rejected with `FailedPrecondition`
+  client's command fails with `Aborted` without being decided; a command an
+  Action sends or a scheduled one is rejected with `FailedPrecondition`
   and recorded as its outcome.
 - **Commands on a new or an existing stream**: a command may require its
   stream to have events or to have none. Otherwise it is rejected with
@@ -195,8 +195,8 @@ it commits. Ordinary calls retain their lookup order.
   not recorded under the command id.
 - **Authentication / authorization** is the application's, through Connect
   interceptors or `WithAuthorization`. For requests it runs on every
-  attempt, including replays, and a denial records no outcome. For a
-  reaction or timer, a denial is recorded and a retry gets the saved decision.
+  attempt, including replays, and a denial records no outcome. For an
+  Action or a timer, a denial is recorded and a retry gets the saved decision.
 
 ## 4. Events and Sharded Log
 
@@ -236,7 +236,7 @@ it commits. Ordinary calls retain their lookup order.
   event's position (`caused_by`), correlation id, and actor.
 - **Deleting a stream**: a stream's events, snapshots, unique claims, and
   steps can be deleted once every subscriber started in the Cell and
-  every reactor registered in the deleting App has passed its last event
+  every subscriber registered in the deleting App has passed its last event
   on that shard. A caller may explicitly exempt names for one deletion,
   accepting that those subscribers can lose unread events. The storage
   transaction checks progress and marks the stream deleted together.
@@ -291,7 +291,7 @@ restore.
 
 A handler can go on after a restore because of a former event and use an App
 that was opened later. The source and epoch of that event travel in the context
-of the handler and in the `Reaction` or `Delivery`. The App compares them, and
+of the handler and in the `ActionContext` or `Delivery`. The App compares them, and
 refuses the commands, timers and steps that come from another epoch. It cannot
 refuse what it cannot recognize: input without either of them, and values that
 were read before the restore. The Cell carries that out like new work. Stop
@@ -400,7 +400,7 @@ release wait in the same way before activation.
 
 ## 5. Read Models, Uniqueness, and Queries
 
-- **Application-owned read models**: a dedicated reactor may deliver
+- **Application-owned read models**: a dedicated View may deliver
   ordered batches for one stream type within a shard. A successful handler
   acknowledges the entire batch. A failed attempt may repeat writes.
   Receipts and effects belong in the same destination transaction.
@@ -526,7 +526,7 @@ release wait in the same way before activation.
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
 - **Queries** read stream state or call application handlers. Generated
-  queries with `after` can wait on the reactor that feeds the index. Queries
+  queries with `after` can wait on the View that feeds the index. Queries
   with `applied` need evidence from a tracked View for every event of the
   command that the View applies, on both streams. They ask the Cell about the
   public generation alone. They then check the evidence, check that the
@@ -550,7 +550,7 @@ release wait in the same way before activation.
   give-up deadline only if every matching handler is optional and no send
   at that position awaits a decision. One transaction records the skip
   and revokes the grant. A later grant cannot reserve another send at
-  that position. With `RecordSkips`, the Action records intent outside
+  that position. With `ops.RecordSkips`, the Action records intent outside
   the backup first and confirms it after the Cell commits. The contract
   fixes the identity of that ledger. The Cell checks that the skip still
   belongs to the registered contract and ledger when it revokes the grant.
@@ -576,7 +576,7 @@ release wait in the same way before activation.
   registration, naming the difference, and a pull with the wrong contract
   receives no grant. A stored contract that is lost, or that contradicts the
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
-  group or reactor out and runs the others. A group with another contract
+  group out and runs the others. A group with another contract
   stands by until an operation gives it to that process. These checks assume trusted
   workers and a Cell server that supports fixed groups.
 - **Required processing**. `WithRequiredProcessing` makes the required handlers of a
@@ -601,7 +601,7 @@ release wait in the same way before activation.
   item differs from none. Keys survive worker changes and retries. The
   destination must deduplicate them. An application that uses the key
   directly supplies its own evidence of delivery.
-- **Tracked Action sends** to urdr use `SendAction` or `SendActionItem`.
+- **Remote sends** of an Action use `RemoteCommand.Send` or `SendItem`.
   The source Cell checks the grant, event and processing ID and records
   the prepared request and attempt together. Only the winner sends.
   A second transaction records the decision under the current grant and
@@ -613,7 +613,7 @@ release wait in the same way before activation.
   subscriber's undecided send blocks deletion of its source stream. A source
   restore blocks new attempts for events from an earlier epoch. While the
   subscriber is paused or frozen and no worker holds a grant on its lane,
-  `ReconcileSend` records
+  `ops.ReconcileSend` records
   the destination's decision for the last attempt. One transaction checks the
   epoch, the stop generation, the send, the attempt and that no other decision
   exists. It starts no attempt and does not move the subscriber. After
@@ -623,7 +623,7 @@ release wait in the same way before activation.
   leaves the send unresolved. There is no
   atomic commit across the two Cells.
 
-  With `Action.RecordWork`, the external ledger must confirm each choice
+  With `ops.RecordWork`, the external ledger must confirm each choice
   before use, each attempt before transmission and each outcome before
   returning it. During isolation, a recovery operation binds the epoch and
   ledger to a digest of the evidence. Resume requires a complete import for
@@ -661,17 +661,16 @@ release wait in the same way before activation.
   restored, each lane that started therefore counts every event that the last
   restore kept as delivered, unless the lane has passed it. This also holds for
   subscribers that the backup does not know until they start. Such an event is
-  never sent again. Its handler and `ReconcileFixedSends` only look up the
+  never sent again. Its handler and `ops.ReconcileFixedSends` only look up the
   decisions under the original command IDs. Without a decision the event stays
   unresolved, and a request that arrives late settles it. Sends of events that
   the restore removed need evidence from outside the Cell.
 
-- **Reactors** run across shards. Each subscriber advances by acknowledging
-  a grant or its completed prefix. The Cell reads the current generation,
-  failure and skips in the transaction that grants the work. HTTP
-  workers require the server to advertise support for parked streams. A
-  crash before Ack can repeat the entire grant. Named effect keys derive
-  from the run ID, stream, version and effect name.
+- **Delivery**. Views, Actions and relays run across shards. Each subscriber
+  advances by acknowledging a grant or its completed prefix. The Cell reads the
+  current generation, failure and skips in the transaction that grants the work.
+  HTTP workers require the server to advertise support for parked streams. A
+  crash before Ack can repeat the entire grant.
 - **Parked streams**. A failed event parks its stream on that shard. The Ack
   that moves the checkpoint past the event also records the first unread
   version of the stream, in one transaction. Grants of the shard leave the
@@ -682,7 +681,7 @@ release wait in the same way before activation.
   parked per shard. At the bound the checkpoint stops before the next failed
   event of another stream. A pause and resume, or another handler version,
   makes every parked stream due.
-- **State in a reaction**. A handler can take the stream's state as of the
+- **State in an Action**. A handler can take the stream's state as of the
   event. It is folded from the events up to that version, so later events are
   never in it and a redelivery gets the same state while the handlers' code
   is the same. The state comes from the stream, not from a read model.
@@ -691,53 +690,58 @@ release wait in the same way before activation.
   Retries reuse that result and must ask for the same protobuf type.
   A worker cannot compute a missing result for an event from a past epoch.
   The owner can collect the result once it has passed the event.
-- **Reactor steps**. A named step records its result under the reactor, source-scoped
-  event position and step name. Concurrent attempts can run an effect twice.
-  The first recorded result wins. A worker can record a step or change a timer
-  because of an event only while its grant is valid and holds the event. The
-  same transaction checks both, also for a timer on another shard. Step cleanup
-  follows Ack, for a handled event and for a skipped one.
-  The Cell does not store a step of an event that is already deleted.
+  Concurrent attempts can run an effect twice, and the first recorded result
+  wins. A worker can record a step or change a timer because of an event only
+  while its grant is valid and holds the event. The same transaction checks both,
+  also for a timer on another shard. Step cleanup follows Ack, for a handled event
+  and for a skipped one. The Cell does not store a step of an event that is
+  already deleted.
+- **Commands from an Action**. The command ID derives from the event position,
+  the processing ID, the effect and the optional item. A command of the same Cell
+  runs under it, and its recorded outcome answers every later attempt. Another
+  request under the same ID is refused.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
   Skips of failed events are refused while paused.
-- **Skipping on mutable reactors**. An operator, or `WithGiveUpAfter`, skips a failed event. The
+- **Skipping**. An operator, or `WithGiveUpAfter`, skips a failed event. In an
+  Action every handler of the event's case has to be optional. The
   mark, the operator record and the retry commit together. The mark holds in
   every generation and handler version until the subscriber has passed the
-  event, and then goes. A handler that returns `urdr.Skip` finishes the event
-  as a success does: nothing is stored for it, and a crash before Ack
-  repeats the reaction.
-- **Handler versions**. A subscriber has one handler version, zero until a
+  event, and then goes. An optional handler that returns `urdr.Skip` finishes the
+  event as a success does: nothing is stored for it, and a crash before Ack
+  repeats the handler.
+- **Handler versions**. The version of a View or an Action is part of its
+  contract. The version of a relay is zero until a
   release raises it with `WithHandlerVersion`. Only workers at that version
   receive grants. Raising it revokes outstanding grants in the same
   transaction, so an older worker cannot acknowledge, give up on an event or
   record a failure afterwards. The lease of a revoked grant still delays its
-  redelivery. An old handler that ignores its context can overlap the new
+  redelivery. An old relay that ignores its context can overlap the new
   one, as after any lost lease. Seeding never lowers the version. An
-  operator can, and the change is recorded. Handlers that change without a
+  operator can, and the change is recorded. Relays that change without a
   new version share the position with no such protection.
-- **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
-  reactor has handled every event of the token on this database, whether its
-  reaction succeeded or the event was skipped. An event of a parked stream
+- **Awaiting**: `Await(ctx, token)` of a View, an Action or a relay returns once
+  it has handled every event of the token on this database, whether its
+  handler succeeded or the event was skipped. An event of a parked stream
   is not handled, even though the checkpoint has passed it. It is a wait, not a
-  guarantee of success: a failing or paused reaction keeps it waiting until
-  the context ends. A reactor that started after any event of the command
+  guarantee of success: a failing or paused subscriber keeps it waiting until
+  the context ends. A subscriber that started after any event of the command
   returns `OutOfRange`, except for events of parked streams it took over. A
   command without events needs no wait. A deleted stream returns
   `FailedPrecondition`.
-- **New reactors** start at the beginning of each shard. `WithStart` can
-  choose the ends captured by migration or the first Run, or the positions
-  another reactor has acknowledged. Copied positions come from one snapshot.
-  Copying fails if a shard has events and the other reactor has not started.
-  A reactor cannot start at an arbitrary event or time. A pause before the
-  first start survives seeding and leaves the starting positions undecided
+- **New subscribers** start at the beginning of each shard. `WithStart` can
+  choose the ends captured by migration or the first Run, or, for a relay, the
+  positions another relay has acknowledged. Copied positions come from one
+  snapshot. Copying fails if a shard has events and the other relay has not
+  started. A subscriber cannot start at an arbitrary event or time. A pause before
+  the first start survives seeding and leaves the starting positions undecided
   until then.
-- **Process managers and timers**. Reactions send deduplicated commands
+- **Process managers and timers**. Actions send deduplicated commands
   and change named timers before Ack. A command that was not decided, such as
   one with a conflict over a unique value, is tried again.
-  The name of a timer is its owner, the command and an ID. The owner is a
-  Reactor or the processing ID of an Action's handler, which other handlers of
+  The name of a timer is its owner, the command and an ID. The owner is
+  the processing ID of an Action's handler, which other handlers of
   the Action can share. Only the events of one stream change a timer, in the
   order of their versions. A cancellation counts also when it is stored before
   the event that schedules. The same event with other content is refused.
@@ -775,7 +779,7 @@ release wait in the same way before activation.
   on that shard until the failure is resolved or skipped. This orders
   attempts within a grant. It cannot recall a send after a grant expires.
 
-- **Destination failures**. A relay or a reactor with `WithDestination`
+- **Destination failures**. A relay, View or Action with `WithDestination`
   shares its attempt budget with all users of the same `Destination` in
   that process. Connection failures and overload pause pulls and reduce
   concurrency. A worker returns untouched work or commits the finished
@@ -797,10 +801,10 @@ upcaster changes.
 ## 8. Telemetry and Operations
 
 - OpenTelemetry spans and metrics via the `otel` extension (trace context
-  propagates from commands into reactions, timers, and
+  propagates from commands into Actions, timers, and
   subscriptions).
 - The in-app and standalone consoles use the Cell registry for stream
-  types, event unions, reactors and commands. The registry and
+  types, event unions, groups and commands. The registry and
   the record of what operators did use versioned state. They read failures through
   `ReadFailure` and `ListParked`.
 - Progress reads use shard counters, subscriber checkpoints and parked
@@ -858,7 +862,7 @@ come back. See
   migration).
 - Exactly-once publishing to an external broker (two-phase commit with the
   broker).
-- Durable multi-event workflow coroutines (use events, reactors, steps, and
+- Durable multi-event workflow coroutines (use events, Actions, steps, and
   timers).
 - Tag-based dynamic consistency boundaries (DCB).
 - Archiving tiers and crypto-shredding.
@@ -913,7 +917,7 @@ acknowledges the completed prefix. This releases the rest
 for the next grant in shard order. A stale grant cannot advance progress. A
 skipped event is marked in the grant, and the worker leaves it out. A step
 result or timer change commits before Ack under a deterministic key. The standalone console discovers stream, command and
-reactor descriptions through the Cell registry on shard zero.
+group descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after
 the same shard cuts. External subscribers go through the replay audit
@@ -928,9 +932,9 @@ This layout is opt-in and does not change PostgreSQL delivery.
 
 Each Cell is authoritative for its own log. Events
 are the source of truth; events and uniqueness share the local transaction.
-Remote commands run from durable reactors, with named effects, a command id the
-destination binds to the request's payload, destination deduplication, and request
-and response checkpoints for reactions that do not finish. The recorded request
+Remote commands run from Actions, with named effects, a command id the
+destination binds to the request's payload, destination deduplication, and a
+record of the request before it is sent and of its decision. The recorded request
 names the destination's source, epoch and target rules, and the retries of a
 restored or changed destination are refused. Delivery is at least
 once. A rejection counts only with its recorded decision. Business rejections require explicit transitions/compensation; transport
@@ -940,7 +944,7 @@ Applications route requests between independent shops. Tokens and
 subscription cursors identify their source database and reject a different source.
 Application storage is independent of the Cell. An application
 can consume committed events without accepting a database transaction.
-`Observe` delivers typed events at least once on a reactor. The application
+`Observe` delivers typed events at least once on a View. The application
 owns its writes and deduplicates by source-scoped position. `Stream.Replay`
 can reconstruct an index without rewinding live consumers.
 
@@ -948,5 +952,5 @@ can reconstruct an index without rewinding live consumers.
 
 A typed forwarding helper lets an application explicitly adopt a trusted
 remote service's Connect code, message and details. This does not automatically
-expose every downstream error or supply retries. Reactor effects continue to
+expose every downstream error or supply retries. Effects of an Action continue to
 use durable remote commands.

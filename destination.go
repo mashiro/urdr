@@ -37,11 +37,11 @@ func NewDestination(parallel, perSecond int) *Destination {
 // Only use it for handlers that access the same destination. Report
 // destination outages with Unavailable or ResourceExhausted. Return other
 // errors for problems with a particular event.
-func WithDestination(d *Destination) ReactorOption {
+func WithDestination(d *Destination) GroupOption {
 	if d == nil || d.parallel <= 0 {
 		panic("urdr: WithDestination needs a destination from NewDestination")
 	}
-	return func(r *Reactor) { r.destination = d }
+	return func(r *reactor) { r.destination = d }
 }
 
 // probing reports whether the destination has yet to answer after an outage.

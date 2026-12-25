@@ -5,10 +5,24 @@ package loadv1connect
 
 import (
 	urdr "github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 )
 
 // ServeLoadService serves LoadService with the implementation, for urdr's
 // App.Serve and App.Handler, or its admin server.
 func ServeLoadService(svc LoadServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterLoadServiceHandler, svc)
+}
+
+// ServeLoadServiceWithResend is ServeLoadService that also lets the generated clients
+// send a command again after they lost the response (urdr.ServeCommands). The
+// implementation embeds LoadServiceCommands from BindLoadServiceCommands. Every command
+// with a command id needs urdr.WithAuthorization, or this panics: requests
+// arrive on the path of urdr's CommandService, so a check of the path in HTTP
+// middleware does not protect them.
+func ServeLoadServiceWithResend(svc interface {
+	LoadServiceHandler
+	LoadServiceCommandRPCs(urdr.Handler[*v1.CreateCartRequest, *v1.CreateCartResponse], urdr.Handler[*v1.AddItemRequest, *v1.AddItemResponse]) []urdr.CommandRPC
+}) urdr.HandlerOption {
+	return urdr.Service[LoadServiceHandler](RegisterLoadServiceHandler, svc, svc.LoadServiceCommandRPCs(svc.CreateCart, svc.AddItem)...)
 }

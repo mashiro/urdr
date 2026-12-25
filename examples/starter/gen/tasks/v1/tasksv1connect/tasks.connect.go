@@ -95,7 +95,7 @@ type TaskServiceClient interface {
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
 	// Lists tasks, a page at a time, in task ID order. This RPC and the next
 	// read many tasks, so the application writes them itself, unmarked: a
-	// query reads one stream or waits for a reactor.
+	// query reads one stream or waits for a View.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	// Reads tasks by ID, omitting missing tasks.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
@@ -119,7 +119,7 @@ type TaskServiceHandler interface {
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
 	// Lists tasks, a page at a time, in task ID order. This RPC and the next
 	// read many tasks, so the application writes them itself, unmarked: a
-	// query reads one stream or waits for a reactor.
+	// query reads one stream or waits for a View.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	// Reads tasks by ID, omitting missing tasks.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)

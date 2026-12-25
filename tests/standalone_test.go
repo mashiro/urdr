@@ -14,11 +14,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -51,7 +51,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := f.unluckyLedger(t)
+	ledger := f.skippableLedger(t)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
 
@@ -60,7 +60,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Errorf("stream types = %v", app.GetStreamTypes())
 	}
 	if len(app.GetReactors()) != 1 || app.GetReactors()[0].GetName() != "ledger" {
-		t.Fatalf("reactors = %v", app.GetReactors())
+		t.Fatalf("groups = %v", app.GetReactors())
 	}
 	// Give the first deposit its own grant. A failed grant is replayed in full.
 	if err := ledger.Await(ctx, deposits(t, f, 1).Token); err != nil {
@@ -129,7 +129,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.NewReactor(f.app, "ledger")
+	reacting.NewRelay(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithReadOnly())
@@ -242,7 +242,7 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.NewReactor(f.app, "ledger")
+	reacting.NewRelay(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	client := standaloneClient(t, f)
@@ -281,7 +281,7 @@ func TestStandaloneKeepsTheFirstRegistrationAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.NewReactor(f.app, "ledger")
+	reacting.NewRelay(f.app, "ledger")
 	f.migrate(t)
 	client := standaloneClient(t, f)
 	stop := run(t, f.app)

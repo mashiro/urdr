@@ -12,6 +12,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -252,11 +253,11 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 			}
 			return limit{Max: 100}, nil
 		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.LimitedDepositRequest]("test"))
-	urdr.React(urdr.NewReactor(f.app, "copier"), f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "copier"), f.accounts, "copier", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.ID != "source" {
 			return nil
 		}
-		_, rejected, err := deposit.Send(ctx, r, limitedReq("sent", 3))
+		_, rejected, err := deposit.Send(ctx, r.A, "deposit", limitedReq("sent", 3))
 		if rejected != nil {
 			return urdr.Skip(rejected)
 		}

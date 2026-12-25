@@ -52,7 +52,7 @@ func (t *timerNotes) check(e *v.StateEntry) error {
 	case mark.Ledger == "":
 		return refused("the Cell does not know the timer ledger yet: run App.Migrate")
 	case t.ledger == "":
-		return refused("the Cell records its timers in the ledger %q: open it with urdr.RecordTimers", mark.Ledger)
+		return refused("the Cell records its timers in the ledger %q: open it with ops.RecordTimers", mark.Ledger)
 	}
 	return refused("the Cell records its timers in the ledger %q and not in %q", mark.Ledger, t.ledger)
 }

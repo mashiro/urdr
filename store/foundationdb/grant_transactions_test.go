@@ -53,7 +53,7 @@ func TestGrantTransactionCount(t *testing.T) {
 			app := urdr.New(c)
 			stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 			add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-			reactor := urdr.NewReactor(app, "items")
+			reactor := urdr.NewView(app, "items")
 			counter := &pollCounter{Transactor: c.reads.db}
 			first := make(chan int64, 1)
 			urdr.ObserveBatch(reactor, stream, func(_ context.Context, batch []urdr.Delivery[*load.CartEvent]) error {

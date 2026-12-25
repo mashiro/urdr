@@ -178,6 +178,11 @@ Never edit generated files. Change the source and run the task:
 
 ## API conventions
 
+- Before changing the public API, write the application code that will use it.
+  Do this before the Quint model, which checks the protocol and not whether the
+  API is easy to use.
+- Keep protocol state and recovery out of the API for handlers. Operations for
+  whoever runs the application go in package `ops`.
 - Applications pass typed functions and messages, never `reflect` values
   or a bare `proto.Message` or `any`.
 - Name messages by pointer type (`*cartv1.AddItemRequest`) and fields by

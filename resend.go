@@ -561,7 +561,7 @@ func (c *Command[S, C]) ask(ctx context.Context, cmd C, answer func(ctx context.
 }
 
 // unprepared refuses a request with a Resend where urdr gives the command its
-// ID, such as in a reaction.
+// ID, such as in an Action.
 func unprepared(cmd proto.Message) error {
 	if decision.Resend(cmd) != nil {
 		return connect.NewError(connect.CodeInvalidArgument, "a prepared request is for Execute, not for a command that urdr names")

@@ -68,7 +68,7 @@ func ReviewWork(ctx context.Context, s Storage, ledger WorkLedger) ([]WorkFindin
 // then proceeds. It still installs every decision and Step whose event the
 // backup has, so that an Action registered later finds them.
 //
-// An open send of an unregistered Action needs RemoteCommand.ConfirmWork
+// An open send of an unregistered Action needs ops.ConfirmWork
 // first. Only for a lost event can a verdict stand for the outcome. Check the
 // destination, because a delayed request can still arrive.
 //

@@ -5,10 +5,24 @@ package cartv1connect
 
 import (
 	urdr "github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 )
 
 // ServeCartService serves CartService with the implementation, for urdr's
 // App.Serve and App.Handler, or its admin server.
 func ServeCartService(svc CartServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterCartServiceHandler, svc)
+}
+
+// ServeCartServiceWithResend is ServeCartService that also lets the generated clients
+// send a command again after they lost the response (urdr.ServeCommands). The
+// implementation embeds CartServiceCommands from BindCartServiceCommands. Every command
+// with a command id needs urdr.WithAuthorization, or this panics: requests
+// arrive on the path of urdr's CommandService, so a check of the path in HTTP
+// middleware does not protect them.
+func ServeCartServiceWithResend(svc interface {
+	CartServiceHandler
+	CartServiceCommandRPCs(urdr.Handler[*v1.CreateCartRequest, *v1.CreateCartResponse], urdr.Handler[*v1.AddItemRequest, *v1.AddItemResponse], urdr.Handler[*v1.RemoveItemRequest, *v1.RemoveItemResponse]) []urdr.CommandRPC
+}) urdr.HandlerOption {
+	return urdr.Service[CartServiceHandler](RegisterCartServiceHandler, svc, svc.CartServiceCommandRPCs(svc.CreateCart, svc.AddItem, svc.RemoveItem)...)
 }

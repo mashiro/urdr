@@ -21,6 +21,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -222,18 +223,18 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	// The mailer reacts to one event at a time and is far behind after
 	// the rounds: wait for it longer than Settle does.
 	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		s, err := a.app.Status(ctx)
+		s, err := ops.ReadStatus(ctx, a.app)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var behind uint64
-		for _, r := range s.Reactors {
+		for _, r := range s.Groups {
 			behind += uint64(r.Behind)
 		}
 		if behind == 0 {
 			break
 		} else if time.Now().After(deadline) {
-			t.Fatalf("the reactors are still %d events behind", behind)
+			t.Fatalf("the groups are still %d events behind", behind)
 		}
 	}
 	urdrtest.Settle(t, a.app)
@@ -282,8 +283,8 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 					t.Errorf("the deposit at %s was not mailed", e.Position)
 
 				}
-				if !audits[e.IdempotencyKey("audit")] {
-					t.Errorf("the deposit at %s was passed by the reactor that takes the deposits alone", e.Position)
+				if !audits[e.Position] {
+					t.Errorf("the deposit at %s was passed by the group that takes the deposits alone", e.Position)
 				}
 				if !notices[e.IdempotencyKey("notice")] {
 					t.Errorf("the step of the deposit at %s was not done", e.Position)

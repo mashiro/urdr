@@ -121,7 +121,7 @@ func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(f.db))
@@ -336,7 +336,7 @@ func TestQueryErrors(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {

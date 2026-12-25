@@ -17,8 +17,8 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// clearedCell has the events a1, a2 and b1 on shard zero. The reactor "source"
-// has passed them and parked a2. The reactor "copy" started from it, failed on
+// clearedCell has the events a1, a2 and b1 on shard zero. The group "source"
+// has passed them and parked a2. The group "copy" started from it, failed on
 // a2 as well and then lost its lane there.
 type clearedCell struct {
 	*haltCell

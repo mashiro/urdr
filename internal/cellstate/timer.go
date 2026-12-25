@@ -737,7 +737,7 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		return v.ChangeTimerResponse_builder{OperationId: b.Successor}.Build(), nil, nil
 	}
 	if d.GetKind() == v.TimerDecision_KIND_REBOOK && !tx.notes.on() {
-		return nil, nil, refused("only a ledger can show that the command neither ran nor was canceled since the backup: open the Cell with urdr.RecordTimers, or cancel the command and schedule it as a new one")
+		return nil, nil, refused("only a ledger can show that the command neither ran nor was canceled since the backup: open the Cell with ops.RecordTimers, or cancel the command and schedule it as a new one")
 	}
 	if !waits && !firing && d.GetKind() == v.TimerDecision_KIND_REBOOK && d.HasLost() {
 		changes, successor, err := tx.revive(n, &state, operation, d.GetLost())

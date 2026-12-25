@@ -623,10 +623,10 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	if !a.awaitErased(ctx, slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return !c.runs(r.asFollower()) })) {
+	if !a.awaitErased(ctx, slices.DeleteFunc(slices.Clone(a.reactors), func(r *reactor) bool { return !c.runs(r.asFollower()) })) {
 		return
 	}
-	var reactors []*Reactor
+	var reactors []*reactor
 	for _, r := range a.reactors {
 		switch {
 		case !c.runs(r.asFollower()):
@@ -634,7 +634,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 			// It also needs the application's database, or a View that does. The
 			// others do not wait for that one.
 			wg.Go(func() {
-				if a.seedForRun(ctx, []*Reactor{r}) && (c.has(r) || r.standsBy(r.refusal()) && r.standBy(ctx)) {
+				if a.seedForRun(ctx, []*reactor{r}) && (c.has(r) || r.standsBy(r.refusal()) && r.standBy(ctx)) {
 					r.startWorkers(ctx, &wg)
 					a.recoverActionSteps(ctx, r)
 				}
@@ -648,7 +648,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 
 	wg.Go(func() { a.record(ctx, c) })
-	running := slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return !c.has(r) })
+	running := slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return !c.has(r) })
 	wg.Go(func() { a.recoverActionSteps(ctx, running...) })
 
 	if len(a.uniques) > 0 {
@@ -669,19 +669,12 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 			}
 			continue
 		}
-		if r.contract == nil && len(r.handlers) != 0 && r.batch == nil && r.relay == nil {
-			wg.Go(func() {
-				if err := r.recoverSteps(ctx); err != nil && ctx.Err() == nil {
-					slog.WarnContext(ctx, "urdr: recovering acknowledged steps", "reactor", r.name, "err", err)
-				}
-			})
-		}
 		r.startWorkers(ctx, &wg)
 	}
 	<-ctx.Done()
 }
 
-func (r *Reactor) startWorkers(ctx context.Context, wg *sync.WaitGroup) {
+func (r *reactor) startWorkers(ctx context.Context, wg *sync.WaitGroup) {
 	for range r.workers {
 		wg.Go(func() {
 			var lastWarn time.Time
@@ -896,7 +889,7 @@ var (
 	errGrantTooLong = errors.New("urdr: delivery grant exceeded maximum duration")
 )
 
-func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex, grantID *string, cancelBatch context.CancelFunc, onFatal func(error)) func() {
+func (r *reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex, grantID *string, cancelBatch context.CancelFunc, onFatal func(error)) func() {
 	interval := remoteGrantRenewInterval
 	if interval <= 0 {
 		return func() {}
@@ -1039,7 +1032,7 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 	}
 }
 
-func (r *Reactor) pull(ctx context.Context) error {
+func (r *reactor) pull(ctx context.Context) error {
 	if r.destination != nil {
 		if wait := r.destination.wait(time.Now()); wait > 0 {
 			engine.Sleep(ctx, wait)
@@ -1051,7 +1044,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	view, permit, err := r.permitWork(ctx)
 	if emission.IsRefused(err) {
 		if r.setRefused(err) {
-			slog.WarnContext(ctx, "urdr: this process receives no events of a reactor until the emission contract follows its release", "reactor", r.name, "err", err)
+			slog.WarnContext(ctx, "urdr: this process receives no events of a group until the emission contract follows its release", "reactor", r.name, "err", err)
 		}
 		engine.Sleep(ctx, emissionRetry)
 		return nil
@@ -1091,14 +1084,14 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
-			slog.WarnContext(ctx, "urdr: the reactor belongs to another release or handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
+			slog.WarnContext(ctx, "urdr: the group belongs to another release or handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
 		}
 		// Keep asking: it can return to this one.
 		engine.Sleep(ctx, time.Second)
 		return nil
 	}
 	if r.superseded.Swap(false) {
-		slog.InfoContext(ctx, "urdr: the reactor is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
+		slog.InfoContext(ctx, "urdr: the group is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
 		r.app.recoverActionSteps(ctx, r)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
@@ -1164,10 +1157,10 @@ func (r *Reactor) pull(ctx context.Context) error {
 		if err := grant.collect(ctx, r); err != nil {
 			return err
 		}
-	}
-	for _, pos := range progress.forget {
-		if err := cellstate.ForgetSteps(ctx, epochState{c, c.Epoch()}, r.name, pos); err != nil {
-			return err
+		for _, i := range delivery.GetSkipped() {
+			if err := r.collectSkipped(ctx, records[i].Position); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1175,7 +1168,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 
 // handedOver tells whether an operation gave the group to another release, whose
 // contract is not the one with this ID.
-func (r *Reactor) handedOver(ctx context.Context, id string) (bool, error) {
+func (r *reactor) handedOver(ctx context.Context, id string) (bool, error) {
 	out, err := r.app.cell.GetState(ctx, v1.GetStateRequest_builder{Keys: []string{cellstate.ContractKey(r.name)}}.Build())
 	if err != nil {
 		return false, err
@@ -1186,7 +1179,7 @@ func (r *Reactor) handedOver(ctx context.Context, id string) (bool, error) {
 	return cellstate.HandedOver(r.name, id, out.GetEntries()[0])
 }
 
-func (r *Reactor) ack(grant string, p cellProgress) *v1.AckRequest {
+func (r *reactor) ack(grant string, p cellProgress) *v1.AckRequest {
 	ack := v1.AckRequest_builder{Subscriber: r.name, GrantId: grant, ThroughPosition: p.through, Park: p.park, Blocked: p.blocked}
 	if len(p.park) > 0 || p.blocked != nil {
 		ack.MaxBackoffMillis = r.maxBackoff.Milliseconds()
@@ -1197,7 +1190,7 @@ func (r *Reactor) ack(grant string, p cellProgress) *v1.AckRequest {
 	return ack.Build()
 }
 
-func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (int, error) {
+func (r *reactor) runRemoteBatch(ctx context.Context, records []store.Record) (int, error) {
 	var n int
 	var err error
 	var incomplete string
@@ -1218,7 +1211,7 @@ func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (i
 	return n, err
 }
 
-func (r *Reactor) pauseRemote(ctx context.Context, paused bool) error {
+func (r *reactor) pauseRemote(ctx context.Context, paused bool) error {
 	_, err := r.app.cell.PauseSubscriber(ctx, v1.PauseSubscriberRequest_builder{Subscriber: r.name, Paused: paused, Actor: ActorFrom(ctx)}.Build())
 	return undecided(err)
 }

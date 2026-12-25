@@ -11,6 +11,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -23,14 +24,14 @@ func depositOf(amount int64) *testv1.AccountEvent {
 }
 
 // Given events are those of a stream like any other: commands go on from them,
-// also ones the stream has already, and reactors handle them.
+// also ones the stream has already, and groups handle them.
 func TestGivenStartsFromEvents(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
 	var mu sync.Mutex
 	var handled []uint64
-	urdr.React(urdr.NewReactor(f.app, "seen"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "seen"), f.accounts, "seen", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		handled = append(handled, r.Version)

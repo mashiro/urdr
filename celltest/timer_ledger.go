@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -126,7 +127,7 @@ func checkTimerLedger(t *testing.T, c urdr.Cell) {
 	plain, src, due := timerCaller{c}, source(t, c), time.Now().Add(-time.Minute)
 	ledger := &interrupted{TimerLedger: recovery.TimerDirectory(t.TempDir())}
 	network := &unanswered{Cell: c}
-	w := timerCaller{urdr.RecordTimers(network, ledger)}
+	w := timerCaller{ops.RecordTimers(network, ledger)}
 	_, err := w.schedule(ctx, "a", "A", 0, due)
 	wantCode(t, "a ledger that the Cell does not know", err, connect.CodeFailedPrecondition)
 	for range 2 {
@@ -134,7 +135,7 @@ func checkTimerLedger(t *testing.T, c urdr.Cell) {
 			t.Fatal(err)
 		}
 	}
-	other := timerCaller{urdr.RecordTimers(c, recovery.TimerDirectory(t.TempDir()))}
+	other := timerCaller{ops.RecordTimers(c, recovery.TimerDirectory(t.TempDir()))}
 	wantCode(t, "migrate with another ledger", other.Migrate(ctx), connect.CodeFailedPrecondition)
 	for what, caller := range map[string]timerCaller{"no ledger": plain, "another ledger": other} {
 		_, err := caller.schedule(ctx, "a", "A", 0, due)
@@ -270,7 +271,7 @@ func checkRestoredEvidence(t *testing.T, s Storage) {
 			t.Fatal(err)
 		}
 		if l != nil {
-			c = urdr.RecordTimers(c, l)
+			c = ops.RecordTimers(c, l)
 		}
 		return timerCaller{c}
 	}
@@ -294,17 +295,17 @@ func checkRestoredEvidence(t *testing.T, s Storage) {
 	src, one := source(t, w), w.Epoch()
 	op := func(name string) string { return cellstate.ReservationOperation(src, one, directTimer(name), "A") }
 	schedule(w, "unknown")
-	w = timerCaller{urdr.RecordTimers(w.Cell, ledger)}
+	w = timerCaller{ops.RecordTimers(w.Cell, ledger)}
 	must(w.Migrate(ctx))
 	schedule(w, "waits", "carried", "canceled", "claimed", "ran", "firing", "unrun", "canceled first", "rebooked first")
 	_, err := w.claim(ctx, "firing", op("firing"))
 	must(err)
-	_, err = timerCaller{urdr.RecordTimers(open(s, nil).Cell, &interrupted{TimerLedger: ledger, step: recovery.TimerFired})}.claim(ctx, "unrun", op("unrun"))
+	_, err = timerCaller{ops.RecordTimers(open(s, nil).Cell, &interrupted{TimerLedger: ledger, step: recovery.TimerFired})}.claim(ctx, "unrun", op("unrun"))
 	wantCode(t, "a firing without evidence", err, connect.CodeUnavailable)
 	restore := s.Backup(t)
 	w = open(s, ledger)
 	schedule(w, "later", "later canceled")
-	lost := timerCaller{urdr.RecordTimers(&unanswered{Cell: open(s, nil).Cell, lose: true}, ledger)}
+	lost := timerCaller{ops.RecordTimers(&unanswered{Cell: open(s, nil).Cell, lose: true}, ledger)}
 	_, err = lost.schedule(ctx, "never", "A", 0, due)
 	wantCode(t, "a lost reservation", err, connect.CodeUnavailable)
 	for _, name := range []string{"canceled", "later canceled"} {
@@ -415,13 +416,13 @@ func checkRestoredEvidence(t *testing.T, s Storage) {
 	// The former storage still takes cancellations. One and a rebooking at the
 	// same time do not both succeed.
 	former := open(s, ledger)
-	late := timerCaller{urdr.RecordTimers(open(copied, nil).Cell, &interrupted{TimerLedger: ledger, step: recovery.TimerRebooked, first: func() {
+	late := timerCaller{ops.RecordTimers(open(copied, nil).Cell, &interrupted{TimerLedger: ledger, step: recovery.TimerRebooked, first: func() {
 		_, err := former.cancel(ctx, "canceled first", one, "A")
 		must(err)
 	}})}
 	_, err = late.rebook(ctx, op("canceled first"))
 	wantCode(t, "a rebooking after the cancellation", err, connect.CodeFailedPrecondition)
-	late = timerCaller{urdr.RecordTimers(open(s, nil).Cell, &interrupted{TimerLedger: ledger, step: recovery.TimerCanceled, first: func() { rebook(two, "rebooked first") }})}
+	late = timerCaller{ops.RecordTimers(open(s, nil).Cell, &interrupted{TimerLedger: ledger, step: recovery.TimerCanceled, first: func() { rebook(two, "rebooked first") }})}
 	_, err = late.cancel(ctx, "rebooked first", one, "A")
 	wantCode(t, "a cancellation after the rebooking", err, connect.CodeFailedPrecondition)
 	if b, err := former.cancel(ctx, "rebooked first", one, "A"); err == nil {
@@ -498,8 +499,8 @@ func checkLostLedger(t *testing.T, restore func() Storage, ledger recovery.Timer
 	if _, err := w.schedule(ctx, "after", "A", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, "a dropped ledger", urdr.RecordTimers(w.Cell, ledger).Migrate(ctx), connect.CodeFailedPrecondition)
-	next := urdr.RecordTimers(w.Cell, recovery.TimerDirectory(t.TempDir()))
+	wantCode(t, "a dropped ledger", ops.RecordTimers(w.Cell, ledger).Migrate(ctx), connect.CodeFailedPrecondition)
+	next := ops.RecordTimers(w.Cell, recovery.TimerDirectory(t.TempDir()))
 	if err := next.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

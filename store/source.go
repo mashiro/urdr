@@ -48,7 +48,7 @@ const (
 	// MaxSource it keeps the text of a position near a thousand characters.
 	// That text becomes part of other keys, whose length a database limits: a
 	// receipt is one position, and the state key of a step has one between the
-	// names of the reactor and the step.
+	// names of the group and the step.
 	MaxKey = 255
 )
 

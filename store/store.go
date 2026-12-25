@@ -10,7 +10,7 @@ import (
 // RecordTimeout bounds persistence of a completed step.
 const RecordTimeout = 5 * time.Second
 
-// Failure is a reactor failing on an event on a shard.
+// Failure is a group failing on an event on a shard.
 type Failure struct {
 	Name      string
 	Error     string
@@ -27,7 +27,7 @@ const (
 	KindUnion      Kind = "union"
 	KindReactor    Kind = "reactor"
 	KindCommand    Kind = "command"
-	// KindHandlers is what the handlers of a reactor take, recorded by the
+	// KindHandlers is what the handlers of a group take, recorded by the
 	// processes that run it.
 	KindHandlers Kind = "handlers"
 )
@@ -58,7 +58,7 @@ type Step struct {
 type TimerKind string
 
 const (
-	// TimerOfReactor is a timer of the reactor with the owner's name.
+	// TimerOfReactor is a timer of the group with the owner's name.
 	TimerOfReactor TimerKind = "reactor"
 	// TimerOfAction is a timer of the processing ID with the owner's name.
 	TimerOfAction TimerKind = "action"

@@ -849,7 +849,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	}.Build(), nil
 }
 
-// SubscriberProgress reports aggregate progress across all shards for App.Status
+// SubscriberProgress reports aggregate progress across all shards for ops.ReadStatus
 // and urdrtest.Settle.
 func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) ([]urdr.Progress, error) {
 	if err := ctx.Err(); err != nil {

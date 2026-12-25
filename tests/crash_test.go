@@ -22,6 +22,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -97,40 +98,40 @@ func newCrashApp(s urdr.Cell, mails string, bonusAfter time.Duration, crash func
 		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId), urdr.WithTargetRules[*testv1.WithdrawRequest]("test"))
 	a.transfer = urdr.NewCommand2(a.accounts, (*testv1.TransferRequest).GetFromId, a.accounts, (*testv1.TransferRequest).GetToId, transfer,
 		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"))
-	urdr.React(urdr.NewReactor(app, "mailer"), a.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(app, "mailer"), a.accounts, "mailer", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if strings.Contains(r.ID, "-") {
 			return nil
 		}
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Deposited_case:
 			amount := r.Event.GetDeposited().GetAmount()
-			if _, _, err := a.deposit.Send(ctx, r, depositReq("copy-"+r.ID, amount)); err != nil {
+			if _, _, err := a.deposit.Send(ctx, r.A, "deposit", depositReq("copy-"+r.ID, amount)); err != nil {
 				return err
 			}
 			if err := mail(mails, r.IdempotencyKey("receipt")); err != nil {
 				return err
 			}
 			// The same as a step, which is recorded once it is done.
-			if err := urdr.Step(ctx, r, "notice", func(context.Context) error {
+			if err := urdr.Step(ctx, r.A, "notice", func(context.Context) error {
 				return mail(noticesPath(mails), r.IdempotencyKey("notice"))
 			}); err != nil {
 				return err
 			}
-			if err := a.deposit.Schedule(ctx, r, "bonus/"+r.ID, r.RecordedAt.Add(bonusAfter), depositReq("bonus-"+r.ID, 1)); err != nil {
+			if err := a.deposit.Schedule(ctx, r.A, "bonus/"+r.ID, r.RecordedAt.Add(bonusAfter), depositReq("bonus-"+r.ID, 1)); err != nil {
 				return err
 			}
 			crash(crashAfterReaction)
 		case testv1.AccountEvent_Withdrawn_case:
-			return a.deposit.Cancel(ctx, r, "bonus/"+r.ID)
+			return a.deposit.Cancel(ctx, r.A, "bonus/"+r.ID)
 		case testv1.AccountEvent_Opened_case, testv1.AccountEvent_MoneyIn_case:
 		}
 		return nil
 	})
 	// The auditor takes the deposits alone: the other events its process
 	// appended it passes without a round.
-	urdr.ReactTo(urdr.NewReactor(app, "auditor"), a.accounts, (*testv1.AccountEvent).GetDeposited,
-		func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Deposited) error {
-			return mail(auditsPath(mails), r.IdempotencyKey("audit"))
+	urdr.On(urdr.NewAction(app, "auditor"), a.accounts, (*testv1.AccountEvent).GetDeposited, "auditor/deposited",
+		func(_ context.Context, r urdr.ActionContext, _ *testv1.Deposited) error {
+			return mail(auditsPath(mails), r.Position())
 		})
 	urdr.Publish(urdr.NewRelay(app, "outbox", filePublisher{path: publishedPath(mails), crash: crash}), a.accounts)
 	return a

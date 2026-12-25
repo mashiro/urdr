@@ -23,7 +23,7 @@ type TimerRecord struct {
 	// Operation is the ID under which the command runs. No other schedule has
 	// it, also not one of a later epoch.
 	Operation string
-	// Kind is "reactor", "action" or "direct". Owner is the name of the Reactor
+	// Kind is "reactor", "action" or "direct". Owner is the name of the Group
 	// or the processing ID of the Action, and empty for a direct reservation.
 	Kind, Owner string
 	// Command is the full name of the command message, and Name what the

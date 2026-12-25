@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -109,9 +110,9 @@ func sameTotals(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (r *ledgerRelease) begin(t *testing.T, id, to string) *urdr.ViewSwitch[pgx.Tx] {
+func (r *ledgerRelease) begin(t *testing.T, id, to string) ops.ViewSwitch[pgx.Tx] {
 	t.Helper()
-	op, err := r.views[to].BeginSwitch(awaitCtx(t), id)
+	op, err := ops.BeginSwitch(awaitCtx(t), r.views[to], id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 		eventually(t, "every account has a notice", func() bool { return len(r.sent.all()) > 10 })
 		for i, to := range []string{"v2", "v1", "v2"} { // There, back and there again.
 			id := fmt.Sprint("switch-", i)
-			op, err := r.views[to].BeginSwitch(ctx, id)
+			op, err := ops.BeginSwitch(ctx, r.views[to], id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +214,7 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 			if err := r.begin(t, id, to).Complete(ctx, func(context.Context, pgx.Tx) error { return errors.New("compared again") }); err != nil {
 				t.Error("the finished switch:", err)
 			}
-			wantCode(t, r.views[to].AbortSwitch(ctx, id), connect.CodeFailedPrecondition)
+			wantCode(t, ops.AbortSwitch(ctx, r.views[to], id), connect.CodeFailedPrecondition)
 			wantHistory(t, r.app, urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH, id, "ledger", urdrv1.RunningOperation_STAGE_ACTIVATED,
 				urdrv1.RunningOperation_STAGE_PREPARED, urdrv1.RunningOperation_STAGE_CUT, urdrv1.RunningOperation_STAGE_CLOSING)
 		}
@@ -247,12 +248,12 @@ func TestASwitchToAnotherResultIsAborted(t *testing.T) {
 			t.Error("Complete =", err)
 		}
 		r.wantServing(t, "v1")
-		for _, again := range []*urdr.ViewSwitch[pgx.Tx]{op, r.begin(t, "first", "v2")} {
+		for _, again := range []ops.ViewSwitch[pgx.Tx]{op, r.begin(t, "first", "v2")} {
 			if err := again.Complete(ctx, sameTotals); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "aborted") {
 				t.Error("the aborted switch:", err)
 			}
 		}
-		if err := r.views["v1"].AbortSwitch(ctx, "first"); err != nil {
+		if err := ops.AbortSwitch(ctx, r.views["v1"], "first"); err != nil {
 			t.Error(err)
 		}
 		// Everything goes on, and another operation can follow.
@@ -342,7 +343,7 @@ func TestASwitchGoesOnAfterEveryInterruption(t *testing.T) {
 					f.at.Store(at)
 					crashing := releaseOn(t, r.books, f, f, r.sent, serving, other)
 					id := fmt.Sprint("switch-", at)
-					op, err := crashing.views[other].BeginSwitch(ctx, id)
+					op, err := ops.BeginSwitch(ctx, crashing.views[other], id)
 					if err == nil {
 						err = op.Complete(ctx, sameTotals)
 					}
@@ -352,7 +353,7 @@ func TestASwitchGoesOnAfterEveryInterruption(t *testing.T) {
 					}
 					crash()
 					if then == "abort" {
-						err := r.views[serving].AbortSwitch(awaitCtx(t), id)
+						err := ops.AbortSwitch(awaitCtx(t), r.views[serving], id)
 						if err == nil {
 							aborted++
 							r.wantServing(t, serving)
@@ -405,13 +406,13 @@ func TestWhatHappensDuringTheComparison(t *testing.T) {
 			}
 		}, "erased"},
 		"another process aborts": {func(t *testing.T, r *ledgerRelease) {
-			if err := r.views["v1"].AbortSwitch(t.Context(), "first"); err != nil {
+			if err := ops.AbortSwitch(t.Context(), r.views["v1"], "first"); err != nil {
 				t.Error(err)
 			}
 		}, "aborted"},
 		// The late process then belongs to an operation of the past.
 		"another operation follows": {func(t *testing.T, r *ledgerRelease) {
-			if err := r.views["v1"].AbortSwitch(t.Context(), "first"); err != nil {
+			if err := ops.AbortSwitch(t.Context(), r.views["v1"], "first"); err != nil {
 				t.Error(err)
 			}
 			if err := r.begin(t, "second", "v2").Complete(awaitCtx(t), sameTotals); err != nil {
@@ -483,21 +484,21 @@ func TestAFrozenGenerationRefusesALateWorker(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.views["v2"].Retire(t.Context(), "v2"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if err := ops.Retire(t.Context(), r.views["v2"], "v2"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Error("the public generation was retired:", err)
 	}
-	if err := r.views["v2"].Retire(t.Context(), "v01"); connect.CodeOf(err) != connect.CodeNotFound {
+	if err := ops.Retire(t.Context(), r.views["v2"], "v01"); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Error("a generation that never was is retired:", err)
 	}
 	for range 2 {
-		if err := r.views["v2"].Retire(t.Context(), "v1"); err != nil {
+		if err := ops.Retire(t.Context(), r.views["v2"], "v1"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := claim("v1", "late"); err == nil {
 		t.Error("a late worker wrote to a retired generation")
 	}
-	if _, err := r.views["v1"].BeginSwitch(t.Context(), "back"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err := ops.BeginSwitch(t.Context(), r.views["v1"], "back"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Error("a retired generation came back:", err)
 	}
 	// The next release goes on without it.
@@ -585,7 +586,7 @@ func TestASwitchSaysWhatItWaitsFor(t *testing.T) {
 	r := newLedger(t, open(), "v1", "v2")
 	run(t, r.app)
 	r.awaitNotice(t, r.put(t, "1", 7))
-	if err := r.notices.Pause(t.Context()); err != nil {
+	if err := ops.Pause(t.Context(), r.notices); err != nil {
 		t.Fatal(err)
 	}
 	token := r.put(t, "1", 5)
@@ -608,7 +609,7 @@ func TestASwitchSaysWhatItWaitsFor(t *testing.T) {
 		t.Error(err)
 	}
 	r.wantServing(t, "v1")
-	if err := r.notices.Resume(t.Context()); err != nil {
+	if err := ops.Resume(t.Context(), r.notices); err != nil {
 		t.Fatal(err)
 	}
 	if err := op.Complete(awaitCtx(t), sameTotals); err != nil {
@@ -641,23 +642,23 @@ func TestARebuildReplacesALostLedger(t *testing.T) {
 		// The new generation is complete, but nobody has said that it is right.
 		next.wantNotPublic(t, waits)
 		next.wantSent(t, 1)
-		if _, err := next.view.BeginSwitch(ctx, "switch"); err != nil {
+		if _, err := ops.BeginSwitch(ctx, next.view, "switch"); err != nil {
 			t.Fatal(err)
 		}
 		// An ordinary switch would wait for the lost tables for ever.
 		short, cancel := context.WithCancel(ctx)
 		cancel()
-		op, err := next.view.BeginSwitch(ctx, "switch")
+		op, err := ops.BeginSwitch(ctx, next.view, "switch")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := op.Complete(short, sameTotals); !errors.Is(err, context.Canceled) {
 			t.Error(err)
 		}
-		if err := next.view.AbortSwitch(ctx, "switch"); err != nil {
+		if err := ops.AbortSwitch(ctx, next.view, "switch"); err != nil {
 			t.Fatal(err)
 		}
-		rebuild, err := next.view.BeginRebuild(ctx, "rebuild")
+		rebuild, err := ops.BeginRebuild(ctx, next.view, "rebuild")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -694,7 +695,7 @@ func TestARebuildFollowsAnUpcaster(t *testing.T) {
 		next := releaseOn(t, old.books, old.books, cell, old.sent, "v2")
 		next.accounts.Upcast("same", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }, urdr.WithSameCases)
 		next.migrated(t)
-		change, err := next.app.BeginEmissionChange(ctx, "upcaster")
+		change, err := ops.BeginEmissionChange(ctx, next.app, "upcaster")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -703,7 +704,7 @@ func TestARebuildFollowsAnUpcaster(t *testing.T) {
 		}
 		run(t, next.app)
 		waits := next.put(t, "1", 5)
-		op, err := next.view.BeginSwitch(ctx, "switch")
+		op, err := ops.BeginSwitch(ctx, next.view, "switch")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -711,7 +712,7 @@ func TestARebuildFollowsAnUpcaster(t *testing.T) {
 			t.Error("a switch from a generation that gets no events:", err)
 		}
 		next.wantServing(t, "v1")
-		if op, err = next.view.BeginRebuild(ctx, "rebuild"); err != nil {
+		if op, err = ops.BeginRebuild(ctx, next.view, "rebuild"); err != nil {
 			t.Fatal(err)
 		}
 		if err := op.Complete(ctx, func(context.Context, pgx.Tx) error { return nil }); err != nil {
@@ -744,20 +745,20 @@ func TestARebuildFollowsARestore(t *testing.T) {
 		wantBefore(t, "the interrupted switch", frozen.Complete(ctx, sameTotals))
 		next := releaseOn(t, old.books, old.books, restored, old.sent, "v3")
 		next.migrated(t)
-		if _, err := next.view.BeginRebuild(ctx, "rebuild"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, err := ops.BeginRebuild(ctx, next.view, "rebuild"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Error("two operations at once:", err)
 		}
-		if err := next.view.AbortSwitch(ctx, "frozen"); err != nil {
+		if err := ops.AbortSwitch(ctx, next.view, "frozen"); err != nil {
 			t.Fatal(err)
 		}
-		for _, resume := range []func(context.Context) error{next.view.Resume, next.notices.Resume} {
-			if err := resume(ctx); err != nil {
+		for _, paused := range []ops.Group{next.view, next.notices} {
+			if err := ops.Resume(ctx, paused); err != nil {
 				t.Fatal(err)
 			}
 		}
 		run(t, next.app)
 		token := next.put(t, "1", 5)
-		op, err := next.view.BeginRebuild(ctx, "rebuild")
+		op, err := ops.BeginRebuild(ctx, next.view, "rebuild")
 		if err != nil {
 			t.Fatal(err)
 		}

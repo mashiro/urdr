@@ -5,11 +5,13 @@ import (
 	"log"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -24,7 +26,7 @@ type warnings struct {
 func (w *warnings) Enabled(context.Context, slog.Level) bool { return true }
 
 func (w *warnings) Handle(_ context.Context, r slog.Record) error {
-	if r.Message != "urdr: another release of this reactor has different handlers" {
+	if r.Message != "urdr: another release of this relay publishes different events" {
 		return nil
 	}
 	attrs := map[string]any{}
@@ -43,28 +45,23 @@ func (w *warnings) WithGroup(string) slog.Handler      { return w }
 
 // Not parallel: it replaces slog's default logger.
 func TestReleasesWithDifferentHandlersAreReported(t *testing.T) {
-	type register = func(*urdr.Reactor, *urdr.Stream[Account, *testv1.AccountEvent])
-	opened := func(r *urdr.Reactor, s *urdr.Stream[Account, *testv1.AccountEvent]) {
-		urdr.ReactTo(r, s, (*testv1.AccountEvent).GetOpened, func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Opened) error { return nil })
-	}
-	deposited := func(r *urdr.Reactor, s *urdr.Stream[Account, *testv1.AccountEvent]) {
-		urdr.ReactTo(r, s, (*testv1.AccountEvent).GetDeposited, func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error { return nil })
-	}
+	account, audit := []string{"account"}, []string{"audit"}
+	both := []string{"account", "audit"}
 	v1, v2 := urdr.WithHandlerVersion(1), urdr.WithHandlerVersion(2)
 	for name, c := range map[string]struct {
-		old, next         []register
-		oldOpts, nextOpts []urdr.ReactorOption
-		// except leaves the reactor out of what the old process runs.
+		// old and next are the stream types that the releases publish.
+		old, next         []string
+		oldOpts, nextOpts []urdr.GroupOption
+		// except leaves the relay out of what the old process runs.
 		except      bool
 		here, there []string
 	}{
-		"an added event":    {old: []register{opened}, next: []register{opened, deposited}, here: []string{"account/deposited"}},
-		"a removed event":   {old: []register{opened, deposited}, next: []register{opened}, there: []string{"account/deposited"}},
-		"a second handler":  {old: []register{opened}, next: []register{opened, opened}, here: []string{"account/opened"}},
-		"the same version":  {old: []register{opened}, next: []register{deposited}, oldOpts: []urdr.ReactorOption{v1}, nextOpts: []urdr.ReactorOption{v1}, here: []string{"account/deposited"}, there: []string{"account/opened"}},
-		"another version":   {old: []register{opened}, next: []register{deposited}, oldOpts: []urdr.ReactorOption{v1}, nextOpts: []urdr.ReactorOption{v2}},
-		"the same handlers": {old: []register{opened, deposited}, next: []register{deposited, opened}, nextOpts: []urdr.ReactorOption{urdr.WithWorkers(2)}},
-		"not run there":     {old: []register{opened}, next: []register{deposited}, except: true},
+		"an added stream":  {old: account, next: both, here: audit},
+		"a removed stream": {old: both, next: account, there: audit},
+		"the same version": {old: account, next: audit, oldOpts: []urdr.GroupOption{v1}, nextOpts: []urdr.GroupOption{v1}, here: audit, there: account},
+		"another version":  {old: account, next: audit, oldOpts: []urdr.GroupOption{v1}, nextOpts: []urdr.GroupOption{v2}},
+		"the same streams": {old: both, next: []string{"audit", "account"}, nextOpts: []urdr.GroupOption{urdr.WithWorkers(2)}},
+		"not run there":    {old: account, next: audit, except: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
@@ -79,16 +76,19 @@ func TestReleasesWithDifferentHandlersAreReported(t *testing.T) {
 			f.migrate(t)
 			// The witness always differs and is checked last, so that its
 			// warning ends the check of the mailer.
-			start := func(handlers, witness []register, except bool, opts []urdr.ReactorOption) {
+			start := func(published, witness []string, except bool, opts []urdr.GroupOption) {
 				app := urdr.New(f.another())
-				accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-				mailer := urdr.NewReactor(app, "mailer", opts...)
-				for _, h := range handlers {
-					h(mailer, accounts)
+				streams := map[string]urdr.Exposed{}
+				for _, typ := range both {
+					streams[typ] = urdr.NewStream[Account, *testv1.AccountEvent](app, typ)
 				}
-				last := urdr.NewReactor(app, "witness")
-				for _, h := range witness {
-					h(last, accounts)
+				mailer := reacting.NewRelay(app, "mailer", opts...)
+				for _, typ := range published {
+					urdr.Publish(mailer, streams[typ])
+				}
+				last := reacting.NewRelay(app, "witness")
+				for _, typ := range witness {
+					urdr.Publish(last, streams[typ])
 				}
 				if err := app.Migrate(awaitCtx(t)); err != nil {
 					t.Fatal(err)
@@ -109,7 +109,7 @@ func TestReleasesWithDifferentHandlersAreReported(t *testing.T) {
 					return e.Kind == store.KindHandlers && e.Name == "witness"
 				})
 			})
-			start(c.next, []register{opened}, false, c.nextOpts)
+			start(c.next, account, false, c.nextOpts)
 			eventually(t, "the new process reports the old one", func() bool {
 				w.mu.Lock()
 				defer w.mu.Unlock()
@@ -127,11 +127,21 @@ func TestReleasesWithDifferentHandlersAreReported(t *testing.T) {
 			if want == 1 {
 				return
 			}
-			here, _ := w.got[0]["more_handlers_here"].([]string)
-			there, _ := w.got[0]["more_handlers_there"].([]string)
-			if w.got[0]["reactor"] != "mailer" || !slices.Equal(here, c.here) || !slices.Equal(there, c.there) {
+			here, _ := w.got[0]["more_events_here"].([]string)
+			there, _ := w.got[0]["more_events_there"].([]string)
+			if w.got[0]["reactor"] != "mailer" || !slices.Equal(types(here), c.here) || !slices.Equal(types(there), c.there) {
 				t.Errorf("warning = %v, want mailer, %v here and %v there", w.got[0], c.here, c.there)
 			}
 		})
 	}
+}
+
+// types returns the stream types of the sorted events.
+func types(events []string) []string {
+	var all []string
+	for _, e := range events {
+		typ, _, _ := strings.Cut(e, "/")
+		all = append(all, typ)
+	}
+	return slices.Compact(all)
 }

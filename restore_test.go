@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -27,7 +28,7 @@ func TestAwaitEndsWithTheTokensQueryPeriod(t *testing.T) {
 			app := urdr.New(c)
 			stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 			add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-			reactor := urdr.NewReactor(app, "never-runs")
+			reactor := reacting.NewRelay(app, "never-runs")
 			if err := app.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}

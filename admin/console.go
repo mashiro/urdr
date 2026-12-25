@@ -127,7 +127,7 @@ func consoleHandler(prefix, mode string) http.Handler {
 		if !ok {
 			// One of the console's pages, as many directories below the
 			// prefix as the browser counts: an escaped "/" (%2F) in a
-			// reactor's name is not one. None is under _app/ or deeper
+			// group's name is not one. None is under _app/ or deeper
 			// than maxPageDepth.
 			up := strings.Count(cmp.Or(r.URL.RawPath, r.URL.Path), "/") - 1
 			if name == "_app" || strings.HasPrefix(name, "_app/") || up > maxPageDepth {
