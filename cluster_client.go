@@ -377,8 +377,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			req.SetRejection(data)
 		}
 		var pair *v1.CommitAtomicRequest
-		if len(refs) == 2 || (len(c.app.uniques) > 0 && len(events) > 0) {
-			if pair, err = c.atomicRequest(req, refs, versions, events, next); err != nil {
+		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) {
+			if pair, err = c.atomicRequest(req, refs, versions, events, state, next); err != nil {
 				return zero, err
 			}
 		}

@@ -49,7 +49,10 @@ func (r eventRules) allows(from, to protoreflect.FieldDescriptor) bool {
 
 func (s *Stream[S, E]) declared() *v.EmissionType {
 	t := v.EmissionType_builder{StreamType: s.typ, EventUnion: string(s.oneof.Parent().FullName()),
-		Conversion: s.rules.conversion, AnyCase: s.rules.conversion != "" && s.rules.becomes == nil, Claims: s.rules.claims}
+		Conversion: s.rules.conversion, AnyCase: s.rules.conversion != "" && s.rules.becomes == nil, Claims: slices.Clone(s.rules.claims)}
+	for _, l := range s.lists {
+		t.Claims = append(t.Claims, l.rule())
+	}
 	fields := s.oneof.Fields()
 	for i := range fields.Len() {
 		n := int32(fields.Get(i).Number())

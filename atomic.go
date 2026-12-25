@@ -9,9 +9,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// atomicRequest keeps decisions without claims on the single-stream path.
-func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []store.StreamRef, before []uint64, events [][]store.NewEvent, next S) (*v.CommitAtomicRequest, error) {
+// atomicRequest keeps decisions without claims and rows on the single-stream path.
+func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []store.StreamRef, before []uint64, events [][]store.NewEvent, former, next S) (*v.CommitAtomicRequest, error) {
 	var changes []*v.UniqueChange
+	var rows []*v.RowChange
 	var snapshots []store.SnapshotWrite
 	if len(events) > 0 {
 		after := slices.Clone(before)
@@ -22,7 +23,10 @@ func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []sto
 		if err != nil {
 			return nil, err
 		}
-		if len(refs) == 1 && len(ops) == 0 {
+		if rows, err = c.rowChanges(refs, before, former, next); err != nil {
+			return nil, err
+		}
+		if len(refs) == 1 && len(ops)+len(rows) == 0 {
 			return nil, nil
 		}
 		for _, op := range ops {
@@ -50,5 +54,5 @@ func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []sto
 			}
 		}
 	}
-	return v.CommitAtomicRequest_builder{Decisions: ds, Uniques: changes}.Build(), nil
+	return v.CommitAtomicRequest_builder{Decisions: ds, Uniques: changes, Rows: rows}.Build(), nil
 }

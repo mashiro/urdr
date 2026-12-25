@@ -5,6 +5,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -90,6 +91,17 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 				return nil, err
 			}
 			return append(ua, ub...), nil
+		},
+		rowChanges: func(refs []store.StreamRef, before []uint64, former, state Both[A, B]) ([]*v.RowChange, error) {
+			ra, err := a.rowChanges(refs[0], before[0], former.A, state.A)
+			if err != nil {
+				return nil, err
+			}
+			rb, err := b.rowChanges(refs[1], before[1], former.B, state.B)
+			for _, r := range rb {
+				r.SetStreamIndex(1)
+			}
+			return append(ra, rb...), err
 		},
 		snapshot: func(refs []store.StreamRef, before, after []uint64, state Both[A, B]) []store.SnapshotWrite {
 			return append(a.snapshot(refs[0], before[0], after[0], state.A), b.snapshot(refs[1], before[1], after[1], state.B)...)
