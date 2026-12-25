@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -228,6 +230,12 @@ func (c *unreached) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandReque
 func payingAction(t *testing.T, src *fixture, commands urdrv1connect.CommandServiceClient, answers chan<- error, leave <-chan struct{}) *urdr.Action {
 	t.Helper()
 	action := urdr.NewAction(src.app, "payments")
+	payOnDeposit(src, action, commands, answers, leave)
+	src.migrate(t)
+	return action
+}
+
+func payOnDeposit(src *fixture, action *urdr.Action, commands urdrv1connect.CommandServiceClient, answers chan<- error, leave <-chan struct{}) {
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		d, err := trackedDeposit(commands).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		if err == nil && d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
@@ -242,8 +250,6 @@ func payingAction(t *testing.T, src *fixture, commands urdrv1connect.CommandServ
 		}
 		return err
 	})
-	src.migrate(t)
-	return action
 }
 
 func answer(ctx context.Context, answers <-chan error) error {
@@ -377,7 +383,13 @@ func TestReconcileArchivedDecision(t *testing.T) {
 	bank := &archivedBank{CommandServiceClient: depositEndpoint(t, dst)}
 	answers := make(chan error, 1)
 	leave := make(chan struct{})
-	a := payingAction(t, src, bank, answers, leave)
+	ledger := recovery.WorkDirectory(t.TempDir())
+	a := urdr.NewAction(src.app, "payments")
+	if err := a.RecordWork(ctx, ledger); err != nil {
+		t.Fatal(err)
+	}
+	payOnDeposit(src, a, bank, answers, leave)
+	src.migrate(t)
 	cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
 	if err != nil {
 		t.Fatal(err)
@@ -414,7 +426,20 @@ func TestReconcileArchivedDecision(t *testing.T) {
 	if _, err := c.ReconcileSend(ops, a, send); err == nil {
 		t.Fatal("used a decision on a different input")
 	}
+	// A recovery lookup must never seal a decision the Cell cannot import.
+	var row recovery.ActionWork
+	if err := ledger.VisitWork(ctx, func(w recovery.ActionWork) error { row = w; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	proof = proto.CloneOf(bank.decision)
+	proof.SetStreamId(strings.Repeat("a", 1<<20))
+	if _, err := c.ConfirmWork(ops, ledger, row.Source, row.Key); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("oversized evidence: %v", err)
+	}
 	proof = bank.decision
+	if got, err := c.ConfirmWork(ops, ledger, row.Source, row.Key); err != nil || !proto.Equal(got, proof) {
+		t.Fatal("confirming the archived decision", err)
+	}
 	close(leave)
 	var d *v.Decision
 	eventually(t, "the worker releases its grant", func() bool {

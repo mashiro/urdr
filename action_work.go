@@ -58,7 +58,8 @@ func (c *RemoteCommand[C, R]) ConfirmWork(ctx context.Context, ledger recovery.W
 		return nil, err
 	}
 	send := last.Effect.GetSend()
-	if send == nil || cellstate.EffectKey(send) != key || cellstate.CheckEffect(v.RecordEffectRequest_builder{Subscriber: last.Subscriber, SourceEpoch: "recovery", GrantId: "recovery", Send: send, Decision: last.Effect.GetDecision()}.Build()) != nil {
+	req := v.RecordEffectRequest_builder{Subscriber: last.Subscriber, SourceEpoch: "recovery", GrantId: "recovery", Send: send, Decision: last.Effect.GetDecision()}.Build()
+	if send == nil || cellstate.EffectKey(send) != key || cellstate.CheckEffect(req) != nil {
 		return nil, connect.NewError(connect.CodeDataLoss, "inconsistent send history")
 	}
 	if send.GetDestination() != c.name || send.GetProcedure() != c.client.procedure {
@@ -69,6 +70,12 @@ func (c *RemoteCommand[C, R]) ConfirmWork(ctx context.Context, ledger recovery.W
 	}
 	d, err := c.lookupWork(ctx, last.Effect.GetSend())
 	if err != nil {
+		return nil, err
+	}
+	// A decision in the ledger is immutable. Check the same limits as
+	// RestoreWork before committing it, including an archived reply.
+	req.SetDecision(d)
+	if err := cellstate.CheckEffect(req); err != nil {
 		return nil, err
 	}
 	last.Effect = proto.CloneOf(last.Effect)
