@@ -20,7 +20,7 @@ func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream
 }
 
 // NewUserServiceCreateCommandWith is NewUserServiceCreateCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*UserServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
 	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString), urdr.WithTargetRules[*UserServiceCreateRequest]("field 1")}, urdrOpts...)...)
 }
@@ -110,7 +110,7 @@ func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStrea
 }
 
 // NewOrderServiceCreateCommandWith is NewOrderServiceCreateCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*OrderServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *OrderServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
 	return urdr.NewCommandWith(urdrStream, (*OrderServiceCreateRequest).GetOrderId, urdrLoad, urdrDecide, urdrOpts...)
 }

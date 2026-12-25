@@ -27,7 +27,10 @@ import (
 // such as FailedPrecondition, rejects it.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
-// Load loads external read-only input once before deciding a command.
+// Load loads external read-only input before deciding a command. It runs once,
+// also when the command is decided again because its stream has changed. Only when
+// rows that it has read with RowsBy have changed, all of it runs again, with
+// whatever else it calls.
 type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 
 // DecideWith is Decide receiving external input I loaded by Load.

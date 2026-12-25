@@ -433,6 +433,9 @@ type ListVersion struct {
 	xxx_hidden_Version    string                 `protobuf:"bytes,3,opt,name=version,proto3"`
 	xxx_hidden_Number     uint64                 `protobuf:"varint,4,opt,name=number,proto3"`
 	xxx_hidden_Ready      bool                   `protobuf:"varint,5,opt,name=ready,proto3"`
+	xxx_hidden_Cases      []int32                `protobuf:"varint,6,rep,packed,name=cases,proto3"`
+	xxx_hidden_Conversion string                 `protobuf:"bytes,7,opt,name=conversion,proto3"`
+	xxx_hidden_Formers    []string               `protobuf:"bytes,8,rep,name=formers,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -497,6 +500,27 @@ func (x *ListVersion) GetReady() bool {
 	return false
 }
 
+func (x *ListVersion) GetCases() []int32 {
+	if x != nil {
+		return x.xxx_hidden_Cases
+	}
+	return nil
+}
+
+func (x *ListVersion) GetConversion() string {
+	if x != nil {
+		return x.xxx_hidden_Conversion
+	}
+	return ""
+}
+
+func (x *ListVersion) GetFormers() []string {
+	if x != nil {
+		return x.xxx_hidden_Formers
+	}
+	return nil
+}
+
 func (x *ListVersion) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -517,6 +541,18 @@ func (x *ListVersion) SetReady(v bool) {
 	x.xxx_hidden_Ready = v
 }
 
+func (x *ListVersion) SetCases(v []int32) {
+	x.xxx_hidden_Cases = v
+}
+
+func (x *ListVersion) SetConversion(v string) {
+	x.xxx_hidden_Conversion = v
+}
+
+func (x *ListVersion) SetFormers(v []string) {
+	x.xxx_hidden_Formers = v
+}
+
 type ListVersion_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -528,6 +564,14 @@ type ListVersion_builder struct {
 	Number uint64
 	// The rows of all events that were stored before are there.
 	Ready bool
+	// The field numbers of the event cases that the release knows. A release that
+	// knows fewer of them cannot make these rows.
+	Cases []int32
+	// The version of the upcaster that the rows come from.
+	Conversion string
+	// The versions of a former release that the release makes as well, without the
+	// mark of what the state of a stream comes from.
+	Formers []string
 }
 
 func (b0 ListVersion_builder) Build() *ListVersion {
@@ -539,6 +583,9 @@ func (b0 ListVersion_builder) Build() *ListVersion {
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Number = b.Number
 	x.xxx_hidden_Ready = b.Ready
+	x.xxx_hidden_Cases = b.Cases
+	x.xxx_hidden_Conversion = b.Conversion
+	x.xxx_hidden_Formers = b.Formers
 	return m0
 }
 
@@ -6956,14 +7003,19 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\vgenerations\x18\x03 \x03(\v2\x18.urdr.v1.ClaimGenerationR\vgenerations\x12*\n" +
 	"\x05lists\x18\x04 \x03(\v2\x14.urdr.v1.ListVersionR\x05lists\x12\x1f\n" +
 	"\vlist_number\x18\x05 \x01(\x04R\n" +
-	"listNumber\"\x8a\x01\n" +
+	"listNumber\"\xda\x01\n" +
 	"\vListVersion\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x12\n" +
 	"\x04list\x18\x02 \x01(\tR\x04list\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x16\n" +
 	"\x06number\x18\x04 \x01(\x04R\x06number\x12\x14\n" +
-	"\x05ready\x18\x05 \x01(\bR\x05ready\"\xe4\x01\n" +
+	"\x05ready\x18\x05 \x01(\bR\x05ready\x12\x14\n" +
+	"\x05cases\x18\x06 \x03(\x05R\x05cases\x12\x1e\n" +
+	"\n" +
+	"conversion\x18\a \x01(\tR\n" +
+	"conversion\x12\x18\n" +
+	"\aformers\x18\b \x03(\tR\aformers\"\xe4\x01\n" +
 	"\fEmissionType\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +

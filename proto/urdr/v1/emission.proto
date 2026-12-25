@@ -175,6 +175,14 @@ message ListVersion {
   uint64 number = 4;
   // The rows of all events that were stored before are there.
   bool ready = 5;
+  // The field numbers of the event cases that the release knows. A release that
+  // knows fewer of them cannot make these rows.
+  repeated int32 cases = 6;
+  // The version of the upcaster that the rows come from.
+  string conversion = 7;
+  // The versions of a former release that the release makes as well, without the
+  // mark of what the state of a stream comes from.
+  repeated string formers = 8;
 }
 
 // EmissionType is what every writer of a stream type agrees on.

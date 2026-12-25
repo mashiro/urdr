@@ -20,7 +20,7 @@ func NewLoadServiceCreateCartCommand[S urdr.State[S, E], E proto.Message](urdrSt
 }
 
 // NewLoadServiceCreateCartCommandWith is NewLoadServiceCreateCartCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewLoadServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CreateCartRequest, I], urdrDecide urdr.DecideWith[S, E, *CreateCartRequest, I], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
 	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithTargetRules[*CreateCartRequest]("field 1"), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
 }
@@ -73,7 +73,7 @@ func NewLoadServiceAddItemCommand[S urdr.State[S, E], E proto.Message](urdrStrea
 }
 
 // NewLoadServiceAddItemCommandWith is NewLoadServiceAddItemCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewLoadServiceAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*AddItemRequest, I], urdrDecide urdr.DecideWith[S, E, *AddItemRequest, I], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
 	return urdr.NewCommandWith(urdrStream, (*AddItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId), urdr.WithTargetRules[*AddItemRequest]("field 1")}, urdrOpts...)...)
 }

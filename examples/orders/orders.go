@@ -1,4 +1,5 @@
-// Package orders demonstrates a list of orders by customer and a receipt mail.
+// Package orders demonstrates a list of orders by customer, a limit on a customer's
+// open orders and a receipt mail.
 package orders
 
 import (
@@ -32,7 +33,14 @@ func (o Order) Apply(e *shopv1.OrderEvent) Order {
 	return o
 }
 
-func (o Order) Place(_ context.Context, cmd *shopv1.PlaceOrderRequest) ([]*shopv1.OrderEvent, error) {
+// maxOpen is how many orders a customer can have that are not confirmed.
+const maxOpen = 3
+
+// Place gets the open orders of the customer.
+func (o Order) Place(_ context.Context, cmd *shopv1.PlaceOrderRequest, open []*shopv1.Order) ([]*shopv1.OrderEvent, error) {
+	if len(open) >= maxOpen {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "confirm or cancel one of your %d open orders first", len(open))
+	}
 	return urdr.Events(shopv1.Placed_builder{Email: cmd.GetEmail(), TotalCents: cmd.GetTotalCents()}.OrderEvent()), nil
 }
 
@@ -63,6 +71,14 @@ func (o Order) Row(id string) *shopv1.Order {
 	return o.message(id)
 }
 
+// OpenRow is the order in the list that Place decides on.
+func (o Order) OpenRow(id string) *shopv1.Order {
+	if o.Status != shopv1.OrderStatus_ORDER_STATUS_OPEN {
+		return nil
+	}
+	return o.message(id)
+}
+
 func (o Order) message(id string) *shopv1.Order {
 	return shopv1.Order_builder{OrderId: id, Email: o.Email, TotalCents: o.TotalCents, Status: o.Status}.Build()
 }
@@ -84,6 +100,10 @@ func App(mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) {
 		list := urdr.NewList(orders, "orders", Order.Row)
 		byEmail := urdr.By(list, "email", (*shopv1.Order).GetEmail)
 
+		// The order commits only if these are still the customer's open ones.
+		open := urdr.By(urdr.NewList(orders, "open", Order.OpenRow), "email", (*shopv1.Order).GetEmail)
+		openOrders := urdr.RowsBy(open, (*shopv1.PlaceOrderRequest).GetEmail)
+
 		notify := urdr.NewAction(app, "notifications")
 		urdr.On(notify, orders, (*shopv1.OrderEvent).GetConfirmed, "confirmation",
 			func(ctx context.Context, a urdr.ActionContext, e *shopv1.Confirmed) error {
@@ -96,7 +116,7 @@ func App(mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) {
 		}{
 			// Everyone may change every order here. Put your own check in its place.
 			shopv1.BindOrderServiceCommands(
-				shopv1.NewOrderServicePlaceOrderCommand(orders, Order.Place, urdr.WithoutAuthorization),
+				shopv1.NewOrderServicePlaceOrderCommandWith(orders, openOrders, Order.Place, urdr.WithoutAuthorization),
 				shopv1.NewOrderServiceConfirmOrderCommand(orders, Order.Confirm, urdr.WithoutAuthorization),
 				shopv1.NewOrderServiceCancelOrderCommand(orders, Order.Cancel, urdr.WithoutAuthorization),
 			),

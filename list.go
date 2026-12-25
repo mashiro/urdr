@@ -37,6 +37,8 @@ type List[R proto.Message] struct {
 	rules   func() string
 	order   order[R]
 	indexes []index[R]
+	// former is the list whose rows are kept up as well (WithFormerList).
+	former *List[R]
 }
 
 // Index is a List by a value of its rows (By).
@@ -77,6 +79,7 @@ type ListOption[R proto.Message] func(*listOptions[R])
 type listOptions[R proto.Message] struct {
 	version string
 	order   *order[R]
+	former  *List[R]
 }
 
 // WithListVersion names what the rows are. Change it whenever the function of
@@ -92,9 +95,28 @@ func WithListVersion[R proto.Message](version string) ListOption[R] {
 	return func(o *listOptions[R]) { o.version = version }
 }
 
-// maxListVersion leaves room for a mark and the 16 digits of what versionOf
-// adds.
-const maxListVersion = maxVersionName - 17
+// maxListVersion leaves room for two marks, each with the 16 digits of what
+// versionOf adds.
+const maxListVersion = maxVersionName - 2*17
+
+// WithFormerList has the commands of this release make the rows of a former
+// version of the list, too. Commands that decide on the list (RowsBy) need it
+// when a release changes what its rows are while the former one still runs:
+//
+//	former := urdr.NewList(orders, "open", Order.OpenBefore)
+//	urdr.By(former, "customer", (*shopv1.OpenOrder).GetCustomerId)
+//	open := urdr.NewList(orders, "open", Order.Open,
+//		urdr.WithListVersion[*shopv1.OpenOrder]("2"), urdr.WithFormerList(former))
+//
+// Register the former list as that release does, with the same version and
+// indexes. The new one takes its place, so do not read the former one. Leave it
+// out of the release after that.
+func WithFormerList[R proto.Message](former *List[R]) ListOption[R] {
+	if former == nil {
+		panic("urdr: WithFormerList needs the former list")
+	}
+	return func(o *listOptions[R]) { o.former = former }
+}
 
 // Ascending sorts the rows by a value of theirs, the lowest first. Rows with the
 // same value are in the order of their stream IDs.
@@ -142,16 +164,22 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 		panic(fmt.Sprintf("urdr: invalid list name %q", name))
 	case row == nil:
 		panic(fmt.Sprintf("urdr: the list %q needs a function that returns the row of a stream", name))
-	case app.lists[name] != nil:
+	}
+	o := optionsOf(opts)
+	switch {
+	case o.former != nil && (app.lists[name] != o.former.rows || o.former.rows.typ != stream.typ):
+		panic(fmt.Sprintf("urdr: the former list of %q has another name or stream", name))
+	case o.former != nil && o.former.version == o.version:
+		panic(fmt.Sprintf("urdr: the list %q needs another version than the former one: pass WithListVersion", name))
+	case o.former == nil && app.lists[name] != nil:
 		panic(fmt.Sprintf("urdr: list %q is already registered", name))
 	}
 	descriptorOf[R]() // It panics unless R is a message.
-	o := optionsOf(opts)
-	l := &List[R]{name: name, version: o.version, rules: stream.listRules}
+	l := &List[R]{name: name, version: o.version, rules: stream.listRules, former: o.former}
 	if o.order != nil {
 		l.order = *o.order
 	}
-	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf,
+	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf, rules: stream.declared,
 		mostOfPage: func() int { return cellatomic.MaxClaims / (len(l.indexes) + 1) },
 		row: func(ctx context.Context, id string, version uint64) (*v.RowChange, uint64, error) {
 			switch version {
@@ -176,7 +204,15 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 			return change, at, nil
 		}}
 	app.lists[name] = l.rows
-	stream.lists = append(stream.lists, func(state S, id string) (*v.RowChange, error) { return l.change(row(state, id), id) })
+	entry := streamList[S]{rows: l.rows, row: func(state S, id string) (*v.RowChange, error) { return l.change(row(state, id), id) }}
+	if o.former == nil {
+		stream.lists = append(stream.lists, entry)
+		return l
+	}
+	l.rows.formers = append([]*listRows{o.former.rows}, o.former.rows.formers...)
+	i := slices.IndexFunc(stream.lists, func(f streamList[S]) bool { return f.rows == o.former.rows })
+	entry.formers = append([]streamList[S]{stream.lists[i]}, stream.lists[i].formers...)
+	stream.lists[i] = entry
 	return l
 }
 
@@ -219,8 +255,8 @@ func By[R proto.Message, V ListValue](list *List[R], name string, value func(R) 
 		panic(fmt.Sprintf("urdr: the list %q already has the index %q", list.name, name))
 	case len(list.indexes)+1 == cellatomic.MaxIndexes:
 		panic(fmt.Sprintf("urdr: the list %q has more than %d indexes", list.name, cellatomic.MaxIndexes-1))
-	case o.version != "":
-		panic(fmt.Sprintf("urdr: the index %q has no version of its own: pass WithListVersion to NewList", name))
+	case o.version != "" || o.former != nil:
+		panic(fmt.Sprintf("urdr: the index %q has no version of its own: pass WithListVersion and WithFormerList to NewList", name))
 	}
 	sort := list.order
 	if o.order != nil {
@@ -279,14 +315,11 @@ func (l *List[R]) page(ctx context.Context, index, value string, descending bool
 		}
 		req.SetAfter(next)
 	}
-	page := Page[R]{Items: make([]R, len(rows))}
-	var none R
-	for i, r := range rows {
-		page.Items[i] = none.ProtoReflect().New().Interface().(R)
-		if err := proto.Unmarshal(r.GetData(), page.Items[i]); err != nil {
-			return Page[R]{}, engine.Failure(fmt.Errorf("the row of %q in the list %q: %w", r.GetStreamId(), l.name, err))
-		}
+	items, err := l.decode(rows)
+	if err != nil {
+		return Page[R]{}, err
 	}
+	page := Page[R]{Items: items}
 	if next != nil {
 		if page.Next, err = encodeToken(place{next.GetSort(), next.GetStreamId()}); err != nil {
 			return Page[R]{}, engine.Failure(err)
@@ -296,10 +329,11 @@ func (l *List[R]) page(ctx context.Context, index, value string, descending bool
 }
 
 // versionOf returns the version of the rows. It has what changes them as far as
-// urdr can tell. The application names the rest (WithListVersion).
+// urdr can tell: first the shape of a row, and then what the state of the stream
+// comes from. The application names the rest (WithListVersion).
 func (l *List[R]) versionOf() string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%q %q %q", l.rules(), descriptorOf[R]().FullName(), l.order.kind)
+	_, _ = fmt.Fprintf(h, "%q %q", descriptorOf[R]().FullName(), l.order.kind)
 	indexes := map[string]index[R]{}
 	for _, i := range l.indexes {
 		indexes[i.name] = i
@@ -307,7 +341,8 @@ func (l *List[R]) versionOf() string {
 	for _, name := range slices.Sorted(maps.Keys(indexes)) {
 		_, _ = fmt.Fprintf(h, " %q %q %q", name, indexes[name].kind, indexes[name].order.kind)
 	}
-	return l.version + "#" + hex.EncodeToString(h.Sum(nil)[:8])
+	rules := sha256.Sum256([]byte(l.rules()))
+	return l.version + "#" + hex.EncodeToString(h.Sum(nil)[:8]) + "#" + hex.EncodeToString(rules[:8])
 }
 
 // none is the change that takes a stream out of the list.

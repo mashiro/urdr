@@ -95,8 +95,9 @@ it commits. Ordinary calls retain their lookup order.
   re-decision safe. Side effects belong in Actions (§6).
 - **Inputs from outside the stream**: what a decision needs from elsewhere
   (another service, another database, an index, another stream's state) is
-  loaded once per run of the command, before the handler, and passed to it;
-  a re-decision reuses it. Loading only reads. A failure to load is no
+  loaded before the handler, once per run of the command, and passed to it;
+  a re-decision reuses it, unless it comes from rows of a list that have
+  changed (§5). Loading only reads. A failure to load is no
   decision, whatever its code is.
 - **The time and stream id of a decision**: `Now` is one time for the whole
   run of a command, in its authorization, loader and handler, also when it
@@ -424,6 +425,24 @@ release wait in the same way before activation.
   Processes record the versions they use, and one that nobody has used for 24
   hours goes. They also compare stored rows with what their code makes, because
   the version cannot tell that a function has changed.
+
+- **Decisions on lists** (`RowsBy`): the Cell stores the events or the rejection
+  of a command only if the rows under a value are the ones that it was decided
+  on and no row of that version of the list is outdated. It checks this in
+  the transaction of the decision, so a row that another command adds at the
+  same time counts too. A command that is refused loads the rows and is decided
+  again. Commands under other values do not conflict. Several values are checked
+  together, at most 16.
+  While releases with different versions of the list run, each decides on the
+  oldest complete version without outdated rows that it makes. A release that
+  makes the former one as well (`WithFormerList`) shares it with the release
+  before. Each version in the contract names the event cases that its release
+  knows, and a release stores no rows of a version that knows more of them. In any other combination the decisions stay correct, but can be made
+  again and fail in the end with `Aborted` or `Unavailable`.
+  This holds for the rows that a release reads and the rule that it has.
+  While a release with another rule or another row function runs, each command
+  obeys the rule of the release that decides it. The rows can then break the
+  rule of the other one.
 
 - **Application-owned read models**: a dedicated View may deliver
   ordered batches for one stream type within a shard. A successful handler
@@ -891,7 +910,10 @@ come back. See
   timers).
 - Full-text search, ranges of values and totals in lists (use a View). A list
   answers one value in one order, which every Cell can do at the same cost.
-- Tag-based dynamic consistency boundaries (DCB).
+- Decisions on events found by arbitrary tags. A command decides on the state of
+  one or two streams and on the rows of lists under values (`RowsBy`). A list
+  has the current rows only, so the cost of a decision does not grow with the
+  number of events, and each stream keeps its typed state.
 - Archiving tiers and crypto-shredding.
 - Moving a log between databases (export and import it offline, outside
   urdr).

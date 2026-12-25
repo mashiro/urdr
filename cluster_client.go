@@ -222,7 +222,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		run.key = "generated/" + NewID()
 	}
 	var input any
-	prepared, turned := false, false
+	// inLine is set once the command has the turns of the rows that it reads.
+	prepared, turned, inLine := false, false, false
 	// Another run of this request in the process may decide it while this one
 	// waits for its turn. looked is how many had their turn before the last
 	// lookup of the outcome.
@@ -233,6 +234,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		defer copies.Leave()
 	}
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
+	reads := &rowReads{app: c.app}
+	if ctx.Value(rowReadsKey{}) != nil {
+		ctx = context.WithValue(ctx, rowReadsKey{}, nil) // The Load of another command sends this one.
+	}
+	outside := ctx
 	var last error
 	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
 		observation.attempts = tries + 1
@@ -272,7 +278,17 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			if err != nil {
 				return zero, err
 			}
-			input, err = c.load(ctx, cmd)
+			if values := reads.values(); turned && !inLine && len(values) > 0 {
+				// Another command has changed the rows. In this process, the ones
+				// that decide on them now do it one after another.
+				give, err := c.app.engine.TakeRowTurns(outside, values)
+				if err != nil {
+					return zero, err
+				}
+				defer give()
+				inLine = true
+			}
+			input, err = c.load(reads.begin(ctx), cmd)
 			if err != nil {
 				return zero, err
 			}
@@ -379,8 +395,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			req.SetRejection(data)
 		}
 		var pair *v1.CommitAtomicRequest
-		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) {
-			if pair, err = c.atomicRequest(req, refs, versions, events, former, next); err != nil {
+		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) || len(reads.all) > 0 {
+			if pair, err = c.atomicRequest(req, refs, versions, events, former, next, reads.all); err != nil {
 				return zero, err
 			}
 		}
@@ -412,6 +428,9 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				run.uncertain = true
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
+				if reads.refused(err) {
+					prepared = false
+				}
 				continue
 			}
 			return zero, c.cellError(err)

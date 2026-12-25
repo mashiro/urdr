@@ -36,6 +36,12 @@ type listRows struct {
 	typ, name  string
 	version    func() string
 	mostOfPage func() int
+	// rules is what the state of the stream comes from.
+	rules func() *v.EmissionType
+	// formers have the versions that this release keeps up for a former one.
+	formers []*listRows
+	// decides is set when commands decide on the list.
+	decides bool
 	// repairing is set while rows are stored for the next reader.
 	repairing atomic.Bool
 	// row returns the row of a stream at a version, or the latest one, with the
@@ -464,7 +470,36 @@ func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
 		told := fmt.Errorf("making the rows of the list %q: %w: call App.Migrate before, and ops.CheckEmission tells what else is missing", name, err)
 		problems = append(problems, told)
 	}
+	if err := a.unmadeLists(ctx); err != nil {
+		return nil, err
+	}
 	return errors.Join(problems...), nil
+}
+
+// unmadeLists refuses a release that commands of another one could not decide
+// beside. A version counts for as long as its rows stay without use.
+func (a *App) unmadeLists(ctx context.Context) error {
+	for last := false; ; last = true {
+		view, err := a.emissionNow(ctx)
+		if err != nil {
+			return err
+		}
+		var problems []error
+		for _, name := range slices.Sorted(maps.Keys(a.lists)) {
+			problems = append(problems, a.lists[name].unmade(view.contract))
+		}
+		if err := errors.Join(problems...); err == nil {
+			return nil
+		} else if last {
+			return connect.NewError(connect.CodeFailedPrecondition, err.Error())
+		}
+		if err := a.retireLists(ctx, view.declared, listUnused); err != nil {
+			return err
+		}
+		if _, err := a.readEmission(ctx, view); err != nil {
+			return err
+		}
+	}
 }
 
 // PrepareLists implements operator.App.
@@ -564,28 +599,53 @@ func (s *Stream[S, E]) formerRows(ref store.StreamRef, version uint64, state S) 
 			break
 		}
 		// A row that would be refused today is not there.
-		if row, err := l(state, ref.ID); err == nil && len(row.GetKeys()) > 0 {
+		if row, err := l.row(state, ref.ID); err == nil && len(row.GetKeys()) > 0 {
 			rows[i] = row
 		}
 	}
 	return rows
 }
 
+// streamList makes the row of a stream in a List, and in its former versions.
+type streamList[S any] struct {
+	rows    *listRows
+	row     func(state S, id string) (*v.RowChange, error)
+	formers []streamList[S]
+}
+
 // rowChanges returns the rows of a command for the lists of a stream. While the
 // Cell knows only the lists of this release, it leaves out a row that stays as
-// it is.
+// it is. Otherwise it also has the rows of the other versions that this release
+// can make.
 func (s *Stream[S, E]) rowChanges(ref store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
 	view := s.app.emitted.latest.Load()
 	all := view == nil || view.unsettled[s.typ]
 	var changes []*v.RowChange
 	for i, l := range s.lists {
-		now, err := l(state, ref.ID)
+		now, err := l.row(state, ref.ID)
 		if err != nil {
 			return nil, err
 		}
 		same := proto.Equal(former[i], now) || former[i] == nil && len(now.GetKeys()) == 0
 		if all || !same {
 			changes = append(changes, now)
+		}
+		if view == nil || !all {
+			continue
+		}
+		for _, version := range l.rows.otherVersions(view.contract, false) {
+			for _, m := range append([]streamList[S]{l}, l.formers...) {
+				if listShape(m.rows.version()) != listShape(version) {
+					continue
+				}
+				row, err := m.row(state, ref.ID)
+				if err != nil {
+					return nil, err
+				}
+				row.SetVersion(version)
+				changes = append(changes, row)
+				break
+			}
 		}
 	}
 	return changes, nil

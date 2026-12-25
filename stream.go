@@ -47,8 +47,7 @@ type Stream[S State[S, E], E proto.Message] struct {
 	unmarshal       func([]byte) (S, error)
 
 	uniques []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
-	// lists return the row of a stream in each List.
-	lists []func(state S, id string) (*v.RowChange, error)
+	lists   []streamList[S]
 }
 
 // NewStream registers a stream type. typ is part of every stored event, so

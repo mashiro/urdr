@@ -893,6 +893,49 @@ more than the state, such as the time.
 The Cell keeps at most four versions of a list. A fifth one replaces the
 oldest.
 
+#### Changing a list that commands decide on
+
+A command with [`urdr.RowsBy`](API.md#deciding-on-a-list) commits only while no
+row of the list is outdated. Commands of a release that does not make these
+rows leave them outdated. No decision is wrong because of that, but commands
+of the new release have to make the rows first, and under load they can fail
+with `Aborted` or `Unavailable`. So let the releases that run side by side make
+the same rows:
+
+- **A new rule on a new list.** Release the list first and the command that
+  decides on it next. If few commands run, one release does both.
+- **Another row, index or order.** Keep the former functions for one release:
+
+  ```go
+  former := urdr.NewList(orders, "open", Order.OpenRowBefore)
+  urdr.By(former, "email", (*shopv1.Order).GetEmail)
+  list := urdr.NewList(orders, "open", Order.OpenRow,
+  	urdr.WithListVersion[*shopv1.Order]("2"), urdr.WithFormerList(former))
+  ```
+
+  Its commands store the rows of both versions and decide on the former one
+  while the release before runs. Remove `former` in the release after that.
+- **A new event.** The new release makes the rows of the former one as well, and
+  you change nothing. The former release does not know the event, so its state
+  and its rows leave it out until it stops. If a rule depends on the event,
+  release the code that knows it first and the command that stores it next.
+- **An upcaster** needs [an operation](API.md#emission-contract), and only one
+  of the releases can store events at a time. **Snapshots** with another version
+  need nothing.
+
+A release does not start when neither it nor a release of the last 24 hours has
+the functions of both: `urdr.Run` and `ops.PrepareLists` fail with
+`FailedPrecondition`. This is so when you leave `former` out too early or skip a
+release. Once no process of the other release runs, call `ops.RetireLists`.
+
+A process of the former release can start again at any time, and you can go back
+to that release as it was. Both decide on the version that both make.
+
+**A changed rule.** Each release obeys its own while both run. After you lower a
+limit from five to three, the former release still accepts a fourth. If that
+must not happen, stop the former release first. Rows that already break a new
+rule stay. Only the next command is refused.
+
 #### Handing a View or an Action over
 
 A release that registers a View or an Action in another way takes it over with

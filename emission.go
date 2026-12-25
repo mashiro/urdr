@@ -65,7 +65,7 @@ func (a *App) declared() (*v.EmissionContract, error) {
 		c.SetTypes(append(c.GetTypes(), declare()))
 	}
 	for _, l := range a.lists {
-		c.SetLists(append(c.GetLists(), v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version()}.Build()))
+		c.SetLists(append(c.GetLists(), l.declared()))
 	}
 	for _, r := range a.reactors {
 		if !r.required {

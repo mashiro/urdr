@@ -161,6 +161,18 @@ func overloaded() error {
 	return cellatomic.WithReason(connect.NewError(connect.CodeResourceExhausted, "too many commands wait for the stream; try again later"), cellatomic.OverloadedReason)
 }
 
+// TakeRowTurns takes turns on values of lists that commands decide on, for a
+// command that has the turns of its streams already. No command waits for a
+// stream while it has the turn of a value. outside is the context from before
+// TakeTurns: a command that another one sends takes none here either.
+func (e *Engine) TakeRowTurns(outside context.Context, values []store.StreamRef) (give func(), err error) {
+	_, give, _, err = e.turns.take(outside, values)
+	if errors.Is(err, errQueueFull) {
+		err = overloaded()
+	}
+	return give, err
+}
+
 // TakeTurns waits until the App runs no other command on the streams. The
 // Cell still validates the heads against other processes. waited is how long
 // it took. A stream with a full queue is ResourceExhausted, which is not
