@@ -36,11 +36,13 @@ service CellEmissionService {
   rpc RebuildClaims(RebuildClaimsRequest) returns (RebuildClaimsResponse);
   // StoreRows stores rows of a list that no command has made, unless a newer one
   // is there. The row of a stream that has another version by now stays
-  // outdated. A command never waits for rows to be made. On PostgreSQL one on
+  // outdated, and one of a stream that commands change meanwhile can stay so. A
+  // command never waits for rows to be made. On PostgreSQL one on
   // the same stream waits for this transaction.
   rpc StoreRows(StoreRowsRequest) returns (StoreRowsResponse);
   // CheckRows compares rows with the stored ones. The processes of a release go
-  // through a list together, a page at a time.
+  // through a list together, a page at a time. Unavailable for a page while the
+  // list does not have the rows of all stored events.
   rpc CheckRows(CheckRowsRequest) returns (CheckRowsResponse);
   // RetireLists records that the caller uses its lists. It forgets the others of
   // the same stream types that nobody has used for some time. A release that
@@ -423,9 +425,6 @@ message StoreRowsRequest {
   repeated StreamRow rows = 5;
   // Set when the rows are the next ones of the stored events.
   RowFill fill = 6;
-  // Leaves outdated rows outdated, so that the commands on their streams cannot
-  // get in the way. With fill every row is outdated then.
-  bool leave_outdated = 7;
 }
 message RowFill {
   // The cursor of the last response. The Cell stores nothing for another one.

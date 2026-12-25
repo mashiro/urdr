@@ -3232,16 +3232,15 @@ func (b0 StreamRow_builder) Build() *StreamRow {
 }
 
 type StoreRowsRequest struct {
-	state                    protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_SourceEpoch   string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
-	xxx_hidden_StreamType    string                 `protobuf:"bytes,2,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_List          string                 `protobuf:"bytes,3,opt,name=list,proto3"`
-	xxx_hidden_Version       string                 `protobuf:"bytes,4,opt,name=version,proto3"`
-	xxx_hidden_Rows          *[]*StreamRow          `protobuf:"bytes,5,rep,name=rows,proto3"`
-	xxx_hidden_Fill          *RowFill               `protobuf:"bytes,6,opt,name=fill,proto3"`
-	xxx_hidden_LeaveOutdated bool                   `protobuf:"varint,7,opt,name=leave_outdated,json=leaveOutdated,proto3"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
+	xxx_hidden_StreamType  string                 `protobuf:"bytes,2,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_List        string                 `protobuf:"bytes,3,opt,name=list,proto3"`
+	xxx_hidden_Version     string                 `protobuf:"bytes,4,opt,name=version,proto3"`
+	xxx_hidden_Rows        *[]*StreamRow          `protobuf:"bytes,5,rep,name=rows,proto3"`
+	xxx_hidden_Fill        *RowFill               `protobuf:"bytes,6,opt,name=fill,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *StoreRowsRequest) Reset() {
@@ -3313,13 +3312,6 @@ func (x *StoreRowsRequest) GetFill() *RowFill {
 	return nil
 }
 
-func (x *StoreRowsRequest) GetLeaveOutdated() bool {
-	if x != nil {
-		return x.xxx_hidden_LeaveOutdated
-	}
-	return false
-}
-
 func (x *StoreRowsRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -3344,10 +3336,6 @@ func (x *StoreRowsRequest) SetFill(v *RowFill) {
 	x.xxx_hidden_Fill = v
 }
 
-func (x *StoreRowsRequest) SetLeaveOutdated(v bool) {
-	x.xxx_hidden_LeaveOutdated = v
-}
-
 func (x *StoreRowsRequest) HasFill() bool {
 	if x == nil {
 		return false
@@ -3370,9 +3358,6 @@ type StoreRowsRequest_builder struct {
 	Rows []*StreamRow
 	// Set when the rows are the next ones of the stored events.
 	Fill *RowFill
-	// Leaves outdated rows outdated, so that the commands on their streams cannot
-	// get in the way. With fill every row is outdated then.
-	LeaveOutdated bool
 }
 
 func (b0 StoreRowsRequest_builder) Build() *StoreRowsRequest {
@@ -3385,7 +3370,6 @@ func (b0 StoreRowsRequest_builder) Build() *StoreRowsRequest {
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Rows = &b.Rows
 	x.xxx_hidden_Fill = b.Fill
-	x.xxx_hidden_LeaveOutdated = b.LeaveOutdated
 	return m0
 }
 
@@ -7136,7 +7120,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\tStreamRow\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12$\n" +
-	"\x03row\x18\x03 \x01(\v2\x12.urdr.v1.RowChangeR\x03row\"\xf9\x01\n" +
+	"\x03row\x18\x03 \x01(\v2\x12.urdr.v1.RowChangeR\x03row\"\xd2\x01\n" +
 	"\x10StoreRowsRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12\x1f\n" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +
@@ -7144,8 +7128,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\x04list\x18\x03 \x01(\tR\x04list\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\tR\aversion\x12&\n" +
 	"\x04rows\x18\x05 \x03(\v2\x12.urdr.v1.StreamRowR\x04rows\x12$\n" +
-	"\x04fill\x18\x06 \x01(\v2\x10.urdr.v1.RowFillR\x04fill\x12%\n" +
-	"\x0eleave_outdated\x18\a \x01(\bR\rleaveOutdated\"V\n" +
+	"\x04fill\x18\x06 \x01(\v2\x10.urdr.v1.RowFillR\x04fill\"V\n" +
 	"\aRowFill\x12\x16\n" +
 	"\x06cursor\x18\x01 \x01(\tR\x06cursor\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +

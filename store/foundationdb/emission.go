@@ -114,11 +114,13 @@ func (e emissionStore) Read(ctx context.Context, fn func(emission.Get) error) er
 }
 
 func (e emissionStore) Update(ctx context.Context, fn func(emission.Tx) error) error {
+	attempts := 0
 	_, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		attempts++
 		if err := e.g.checkRunning(tx, 0)(); err != nil {
 			return nil, err
 		}
-		return new(struct{}), fn(&emissionTx{g: e.g, tx: tx})
+		return new(struct{}), fn(&emissionTx{g: e.g, tx: tx, again: attempts > 1})
 	})
 	return err
 }
@@ -162,8 +164,10 @@ func (e emissionStore) DropClaims(ctx context.Context, namespace string) (bool, 
 }
 
 type emissionTx struct {
-	g  *gateway
-	tx fdb.Transaction
+	// again says that an earlier attempt has had a conflict.
+	again bool
+	g     *gateway
+	tx    fdb.Transaction
 }
 
 func (t *emissionTx) Get(key string) ([]byte, error) { return t.g.emissionRecord(t.tx)(key) }

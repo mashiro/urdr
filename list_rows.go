@@ -63,7 +63,8 @@ func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.S
 			defer func() {
 				// The panic of one row must not end the process, as it would here.
 				if p := recover(); p != nil {
-					cancel(connect.Errorf(connect.CodeInternal, "the row of %q in the list %q: panic: %v\n%s", s.GetStreamId(), l.name, p, debug.Stack()))
+					slog.ErrorContext(ctx, "urdr: the function of a list panicked", "list", l.name, "stream", s.GetStreamId(), "panic", p, "stack", string(debug.Stack()))
+					cancel(connect.Errorf(connect.CodeInternal, "the function of the list %q panicked for the stream %q", l.name, s.GetStreamId()))
 				}
 			}()
 			row, version, err := l.row(ctx, s.GetStreamId(), s.GetVersion())
@@ -100,21 +101,13 @@ func busy(err error) bool {
 	return (code == connect.CodeUnavailable || code == connect.CodeAborted) && !emission.IsRefused(err)
 }
 
-// store stores rows. When commands on the streams get in the way, the rows stay
-// outdated and are as new as the ones given here.
+// store stores rows that are newer than the ones that are there.
 func (l *listRows) store(ctx context.Context, rows []*v.StreamRow, fill *v.RowFill) (*v.StoreRowsResponse, error) {
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
-	req := v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Fill: fill}.Build()
-	send := func() (*v.StoreRowsResponse, error) {
-		return underContract(ctx, l.app, nil, func() (*v.StoreRowsResponse, error) { return l.app.cell.StoreRows(ctx, req) })
-	}
-	out, err := send()
-	if busy(err) && len(rows) > 0 && ctx.Err() == nil {
-		req.SetLeaveOutdated(true)
-		out, err = send()
-	}
-	return out, err
+	return underContract(ctx, l.app, nil, func() (*v.StoreRowsResponse, error) {
+		return l.app.cell.StoreRows(ctx, v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Fill: fill}.Build())
+	})
 }
 
 // fill makes the rows of all stored events, or waits for the processes that do.
@@ -408,7 +401,8 @@ const (
 // anything to the Cell, because its commands pay for the lists of others.
 func (a *App) useLists(ctx context.Context, view *emissionView) {
 	last := a.listsUsed.Load()
-	if len(view.contract.GetLists()) == 0 || time.Since(time.Unix(0, last)) < listUse || !a.listsUsed.CompareAndSwap(last, time.Now().UnixNano()) {
+	// Rows can be left of the last list, so it counts whether there ever was one.
+	if view.contract.GetListNumber() == 0 || time.Since(time.Unix(0, last)) < listUse || !a.listsUsed.CompareAndSwap(last, time.Now().UnixNano()) {
 		return
 	}
 	ctx, done, ok := a.enter(context.WithoutCancel(ctx))
@@ -419,6 +413,7 @@ func (a *App) useLists(ctx context.Context, view *emissionView) {
 		defer done()
 		if err := a.retireLists(ctx, view.declared, listUnused); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "urdr: recording the use of the lists", "err", err)
+			a.listsUsed.Store(time.Now().Add(time.Minute - listUse).UnixNano())
 		}
 	}()
 }

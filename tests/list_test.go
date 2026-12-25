@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -410,6 +412,98 @@ func TestAPageBehindManyCommands(t *testing.T) {
 	})
 }
 
+// The commands of the reader's own release change the rows that it makes.
+func TestAPageBesideItsOwnRelease(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old, r := open(nil), open(nil)
+		list, _ := newAccountList(r.fixture)
+		wantPages(t, list.Page)
+		const n, writers = 600, 48
+		var wg sync.WaitGroup
+		for w := range writers {
+			wg.Go(func() {
+				for i := w; i < n; i += writers {
+					id := fmt.Sprintf("%03d", i)
+					if _, err := old.open.Execute(ctx, openReq(id, id+"@a")); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		busy, end := context.WithCancel(ctx)
+		for w := range writers {
+			wg.Go(func() {
+				for busy.Err() == nil {
+					if _, err := r.deposit.Execute(ctx, depositReq(fmt.Sprintf("%03d", w*n/writers), 1)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		began := time.Now()
+		page, err := list.Page(ctx, "", 1000)
+		took := time.Since(began)
+		end()
+		wg.Wait()
+		if err != nil || len(page.Items) != n || took > 5*time.Second {
+			t.Fatal(len(page.Items), took, err)
+		}
+	})
+}
+
+// retires counts the calls that remove former lists. The first ones leave some.
+type retires struct {
+	urdr.Cell
+	calls chan struct{}
+	left  *atomic.Int32
+}
+
+func (c retires) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.RetireListsResponse, error) {
+	out, err := c.Cell.RetireLists(ctx, r)
+	if c.calls != nil {
+		c.calls <- struct{}{}
+	}
+	if err == nil && c.left.Add(-1) >= 0 {
+		out.SetMore(true)
+	}
+	return out, err
+}
+
+// The rows of a list go to the end, also when it was the last one and the
+// process that began has stopped.
+func TestRemovingTheLastListGoesOn(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old := open(nil)
+		list, _ := newAccountList(old.fixture)
+		deposit(t, old.fixture, "a", 1)
+		wantPages(t, list.Page)
+		calls, left := make(chan struct{}, 8), new(atomic.Int32)
+		left.Store(2)
+		wrap := func(c urdr.Cell) urdr.Cell { return retires{c, calls, left} }
+		if err := ops.RetireLists(ctx, open(wrap).app); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(calls); n != 3 {
+			t.Fatalf("%d calls for rows that are left twice", n)
+		}
+		for range 3 {
+			<-calls
+		}
+		next := open(wrap)
+		deposit(t, next.fixture, "a", 1)
+		select {
+		case <-calls:
+		case <-ctx.Done():
+			t.Fatal("nobody goes on with the removal")
+		}
+	})
+}
+
 // A row that comes out differently without another version is found, however
 // many others there are.
 func TestAListOfOtherCode(t *testing.T) {
@@ -435,6 +529,7 @@ func TestAListOfOtherCode(t *testing.T) {
 			}, opts...)
 			urdr.By(list, "email", (*accountRow).GetEmail, urdr.Descending((*accountRow).GetBalance))
 			if len(opts) > 0 {
+				wantCode(t, ops.CheckLists(ctx, next.app), connect.CodeUnavailable) // It has no rows yet.
 				if err := ops.PrepareLists(ctx, next.app); err != nil {
 					t.Fatal(err)
 				}
@@ -458,10 +553,10 @@ func TestARowThatPanics(t *testing.T) {
 		ctx := awaitCtx(t)
 		old, r := open(nil), open(nil)
 		urdrtest.Given(t, old.app, testv1.AccountStreamType, "a", testv1.Opened_builder{Email: "x@a"}.AccountEvent())
-		urdr.NewList(r.accounts, "accounts", func(Account, string) *accountRow { panic("no row") })
+		urdr.NewList(r.accounts, "accounts", func(Account, string) *accountRow { panic("no row") }, urdr.WithListVersion[*accountRow]("panics"))
 		err := ops.PrepareLists(ctx, r.app)
 		wantCode(t, err, connect.CodeFailedPrecondition)
-		if !strings.Contains(err.Error(), "no row") {
+		if !strings.Contains(err.Error(), `"a"`) || strings.Contains(err.Error(), "goroutine") {
 			t.Fatal(err)
 		}
 	})

@@ -333,7 +333,7 @@ func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 			complete = fill.GetDone()
 		}
 		out.SetReady(l.GetReady())
-		return tx.StoreRows(r.GetStreamType(), storedRows(l, r.GetRows()), r.HasFill(), r.GetLeaveOutdated())
+		return tx.StoreRows(r.GetStreamType(), storedRows(l, r.GetRows()), r.HasFill())
 	})
 	if err != nil || !complete {
 		return out, err
@@ -382,8 +382,11 @@ func (s *Service) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Chec
 			return err
 		}
 		out = v.CheckRowsResponse_builder{Check: check}.Build()
-		if !r.HasPage() || !l.GetReady() {
+		if !r.HasPage() {
 			return nil
+		}
+		if !l.GetReady() {
+			return connect.Errorf(connect.CodeUnavailable, "the list %q does not have the rows of all stored events yet", r.GetList())
 		}
 		different, err := tx.Differ(r.GetStreamType(), storedRows(l, r.GetRows()))
 		if err != nil {

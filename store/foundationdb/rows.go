@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 
@@ -154,7 +155,7 @@ type rowWrite struct {
 	former []fdb.FutureByteSlice
 }
 
-func (g *gateway) readRow(tx fdb.Transaction, ref store.StreamRef, version uint64, row *v.RowChange) rowWrite {
+func (g *gateway) readRow(tx fdb.ReadTransaction, ref store.StreamRef, version uint64, row *v.RowChange) rowWrite {
 	w := rowWrite{ref: ref, version: version, row: row}
 	for _, index := range row.GetIndexes() {
 		of := g.streamKey("row-of", ref, row.GetList(), index)
@@ -163,8 +164,17 @@ func (g *gateway) readRow(tx fdb.Transaction, ref store.StreamRef, version uint6
 	return w
 }
 
-// writeRow leaves a row that was made from the same version or a later one. The
-// empty index is the first one.
+// newer tells whether the row replaces the stored one, which can be from the same
+// version or a later one. The empty index is the first one and has that.
+func (w rowWrite) newer() (bool, error) {
+	raw := w.former[0].MustGet()
+	if raw == nil || w.gone {
+		return true, nil
+	}
+	p, err := unpackPlace("", raw)
+	return p.version < w.version, err
+}
+
 func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 	list := w.row.GetList()
 	for i, index := range w.row.GetIndexes() {
@@ -174,9 +184,6 @@ func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 			p, err := unpackPlace(index, raw)
 			if err != nil {
 				return err
-			}
-			if index == "" && !w.gone && p.version >= w.version {
-				return nil
 			}
 			former = g.placeKey(list, index, p, w.ref)
 		}
@@ -200,24 +207,21 @@ func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 	return nil
 }
 
-// StoreRows conflicts with every command on the streams and with their deletion.
-// It starts all reads together, so that this time is short. With leave it
-// conflicts only with a deletion and with a command that stores the row itself,
-// and then that one is newer.
-func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool) error {
+// StoreRows starts all reads together. At first it conflicts with every command
+// on the streams. Commands that go on all the time could hold up a large batch
+// forever, so another attempt leaves the rows outdated and needs nothing from
+// the heads. It then conflicts only with a deletion, and with a command that
+// stores one of the rows that it writes. That one is newer, so the next attempt
+// does not write it again, and every stream conflicts at most once.
+func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error {
+	var from fdb.ReadTransaction = t.tx
+	if t.again {
+		from = t.tx.Snapshot()
+	}
 	heads, writes := make([]fdb.FutureByteSlice, len(rows)), make([]rowWrite, len(rows))
 	for i, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
-		head := t.g.streamKey("head", ref)
-		if leave {
-			heads[i] = t.tx.Snapshot().Get(head)
-			if err := t.tx.AddReadConflictKey(t.g.markChanged(ref)); err != nil {
-				return err
-			}
-		} else {
-			heads[i] = t.tx.Get(head)
-		}
-		writes[i] = t.g.readRow(t.tx, ref, r.GetVersion(), r.GetRow())
+		heads[i], writes[i] = from.Get(t.g.streamKey("head", ref)), t.g.readRow(from, ref, r.GetVersion(), r.GetRow())
 	}
 	for i := range rows {
 		raw, w := heads[i].MustGet(), writes[i]
@@ -225,20 +229,35 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool
 		if err != nil {
 			return err
 		}
-		key := t.g.markKey(w.row.GetList(), w.ref.ID)
-		switch {
-		case gone(raw) || now == 0:
-			w.gone = true
-			t.tx.Clear(key)
-		case w.version == 0 || w.version > now:
+		w.gone = gone(raw) || now == 0
+		if !w.gone && (w.version == 0 || w.version > now) {
 			continue
-		case w.version == now && !leave:
+		}
+		newer, err := w.newer()
+		if err != nil {
+			return err
+		}
+		if t.again {
+			// A deletion clears the row and the outdated one for good.
+			err := t.tx.AddReadConflictKey(t.g.markChanged(w.ref))
+			if newer {
+				// Every command that stores the row writes the first key.
+				err = errors.Join(err, t.tx.AddReadConflictKey(w.of[0]))
+			}
+			if err != nil {
+				return err
+			}
+		}
+		key := t.g.markKey(w.row.GetList(), w.ref.ID)
+		if w.gone || w.version == now && !t.again {
 			t.tx.Clear(key)
-		case fill:
+		} else if fill {
 			t.tx.Set(key, nil)
 		}
-		if err := t.g.writeRow(t.tx, w); err != nil {
-			return err
+		if newer {
+			if err := t.g.writeRow(t.tx, w); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -532,27 +532,14 @@ func checkRowsBehind(t *testing.T, e *emissionCell) {
 	e.wantList("1", []string{"a/4"}, "a=4")
 	store("a=4")
 	e.wantList("1", []string{"a/4"})
-	// Without a look at the stream the row is stored and stays outdated.
-	e.must(e.placeAs(listed(), "a", 4))
-	leave := v.StoreRowsRequest_builder{SourceEpoch: e.epoch, StreamType: "order", List: "orders", Version: "1", LeaveOutdated: true,
-		Rows: []*v.StreamRow{v.StreamRow_builder{StreamId: "a", Version: 5, Row: orderRow(0, "x@a", "a/5")}.Build()}}.Build()
-	if _, err := e.StoreRows(t.Context(), leave); err != nil {
-		t.Fatal(err)
-	}
-	e.wantList("1", []string{"a/5"}, "a=5")
-	store("a=5")
-	e.wantList("1", []string{"a/5"})
 	// A stream that has left the list does not come back with an older row.
-	e.must(e.placeAs(listed(), "a", 5))
-	e.must(e.placeAs(listed("1"), "a", 6, orderRow(0, "", "")))
-	store("a=6")
-	e.wantList("1", nil, "a=7")
-	e.must(e.placeAs(listed("1"), "a", 7, orderRow(0, "x@a", "a/8")))
-	e.wantList("1", []string{"a/8"}, "a=8")
+	e.must(e.placeAs(listed(), "a", 4))
+	e.must(e.placeAs(listed("1"), "a", 5, orderRow(0, "", "")))
+	store("a=5")
+	e.wantList("1", nil, "a=6")
+	e.must(e.placeAs(listed("1"), "a", 6, orderRow(0, "x@a", "a/7")))
+	e.wantList("1", []string{"a/7"}, "a=7")
 	e.remove("a")
-	if _, err := e.StoreRows(t.Context(), leave); err != nil {
-		t.Fatal(err)
-	}
 	store("a=0")
 	e.wantList("1", nil)
 }

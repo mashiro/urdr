@@ -335,11 +335,13 @@ type CellEmissionServiceClient interface {
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
 	// StoreRows stores rows of a list that no command has made, unless a newer one
 	// is there. The row of a stream that has another version by now stays
-	// outdated. A command never waits for rows to be made. On PostgreSQL one on
+	// outdated, and one of a stream that commands change meanwhile can stay so. A
+	// command never waits for rows to be made. On PostgreSQL one on
 	// the same stream waits for this transaction.
 	StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error)
 	// CheckRows compares rows with the stored ones. The processes of a release go
-	// through a list together, a page at a time.
+	// through a list together, a page at a time. Unavailable for a page while the
+	// list does not have the rows of all stored events.
 	CheckRows(context.Context, *v1.CheckRowsRequest) (*v1.CheckRowsResponse, error)
 	// RetireLists records that the caller uses its lists. It forgets the others of
 	// the same stream types that nobody has used for some time. A release that
@@ -438,11 +440,13 @@ type CellEmissionServiceHandler interface {
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
 	// StoreRows stores rows of a list that no command has made, unless a newer one
 	// is there. The row of a stream that has another version by now stays
-	// outdated. A command never waits for rows to be made. On PostgreSQL one on
+	// outdated, and one of a stream that commands change meanwhile can stay so. A
+	// command never waits for rows to be made. On PostgreSQL one on
 	// the same stream waits for this transaction.
 	StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error)
 	// CheckRows compares rows with the stored ones. The processes of a release go
-	// through a list together, a page at a time.
+	// through a list together, a page at a time. Unavailable for a page while the
+	// list does not have the rows of all stored events.
 	CheckRows(context.Context, *v1.CheckRowsRequest) (*v1.CheckRowsResponse, error)
 	// RetireLists records that the caller uses its lists. It forgets the others of
 	// the same stream types that nobody has used for some time. A release that

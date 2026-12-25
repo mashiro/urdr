@@ -42,7 +42,7 @@ func (c *Cluster) putRow(k rowKey, row madeRow) {
 	}
 }
 
-func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool) error {
+func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error {
 	for _, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
 		k, now := rowKey{r.GetRow().GetList(), ref}, uint64(len(tx.c.streams[ref]))
@@ -53,7 +53,7 @@ func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave boo
 				delete(tx.c.outdated, k)
 			case r.GetVersion() <= now:
 				tx.c.putRow(k, madeRow{r.GetRow(), r.GetVersion()})
-				if r.GetVersion() == now && !leave {
+				if r.GetVersion() == now {
 					delete(tx.c.outdated, k)
 				} else if fill {
 					tx.c.outdated[k] = true

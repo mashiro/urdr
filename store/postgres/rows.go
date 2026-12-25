@@ -48,7 +48,7 @@ func queueRow(batch *pgx.Batch, ref store.StreamRef, version uint64, row *v.RowC
 // StoreRows locks the streams, so that no command or deletion comes between
 // their versions and the rows. It takes them in one order, and asks which are
 // deleted once it has them.
-func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool) error {
+func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -83,7 +83,7 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill, leave bool
 			continue
 		} else {
 			queueRow(batch, store.StreamRef{Type: typ, ID: id}, r.GetVersion(), row)
-			if leave || r.GetVersion() < now {
+			if r.GetVersion() < now {
 				if fill {
 					batch.Queue(markRowSQL, row.GetList(), id)
 				}

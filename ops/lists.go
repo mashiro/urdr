@@ -22,7 +22,8 @@ func PrepareLists(ctx context.Context, app *urdr.App) error {
 // compares it with the stored one. FailedPrecondition when one comes out
 // differently: the code has changed and the version has not
 // (urdr.WithListVersion). Call it in a job before a deployment, after
-// PrepareLists. It takes as long as making a new list does, and changes nothing.
+// PrepareLists: a list without the rows of all stored events is Unavailable. It
+// takes as long as making a new list does, and changes nothing.
 func CheckLists(ctx context.Context, app *urdr.App) error {
 	return operator.Of[operator.App](app).CheckLists(ctx)
 }

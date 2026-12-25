@@ -883,7 +883,8 @@ for the same events. Processes therefore make some of the stored rows again and
 compare them: a page at the start and then one about every 15 seconds, together
 through the whole list. To be sure before a deployment, call `ops.CheckLists` in
 the job after `ops.PrepareLists`. It compares every row, which takes as long as
-making the list, and fails with `FailedPrecondition` when one differs. `urdr.Run` and `App.Run`
+making the list, and fails with `FailedPrecondition` when one differs. Before
+`ops.PrepareLists` is done it fails with `Unavailable`. `urdr.Run` and `App.Run`
 log the error `a list has rows of other code` or `a list cannot be used as it is`
 and go on, because a list must not stop the commands. Deploy the release with
 another `urdr.WithListVersion`. The same error comes from a row that depends on

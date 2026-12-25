@@ -71,12 +71,12 @@ type Tx interface {
 	Claim(*v.CommitAtomicRequest) error
 	// StoreRows replaces the row of each stream unless a newer one is there. The
 	// row is not outdated any more if the stream has its version. If it has a
-	// later one, fill records that the row is outdated. With leave a row that is
-	// outdated stays so and one of fill always is, and storage that detects
-	// conflicts has none with commands of other releases. A deleted stream has no
-	// row, also before its events are gone. The rows have the name of the stored
-	// list, and the streams are in the order of their IDs.
-	StoreRows(streamType string, rows []*v.StreamRow, fill, leave bool) error
+	// later one, fill records that the row is outdated. Storage that detects
+	// conflicts can leave the row outdated instead of waiting for a moment without
+	// commands. A deleted stream has no row, also before its events are gone. The
+	// rows have the name of the stored list, and the streams are in the order of
+	// their IDs.
+	StoreRows(streamType string, rows []*v.StreamRow, fill bool) error
 	// Differ returns the streams that have the version and another row, which is
 	// not outdated. It reads everything at one moment.
 	Differ(streamType string, rows []*v.StreamRow) ([]string, error)
