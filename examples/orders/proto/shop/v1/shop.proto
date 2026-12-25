@@ -6,7 +6,7 @@ import "buf/validate/validate.proto";
 import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
-// Orders of a shop, the example of a list in the application's own database.
+// Orders of a shop, the example of a list by customer.
 service OrderService {
   // Places an order: with the given id, or a new one when it is empty.
   rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse) {
@@ -24,8 +24,8 @@ service OrderService {
   rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
     option (urdr.v1.query) = true;
   }
-  // Lists a customer's orders, a page at a time, in order ID order. With the
-  // token of a command it answers once the list has applied that command.
+  // Lists a customer's orders, a page at a time, in order ID order. It has every
+  // command that returned.
   rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse) {
     option (urdr.v1.query) = true;
   }
@@ -83,15 +83,16 @@ message GetOrderResponse {
 }
 
 message ListOrdersRequest {
-  string email = 1 [(buf.validate.field).string.email = true];
-  // The token of the command whose changes the list must show, or empty.
-  string after = 2 [(urdr.v1.applied) = true];
-  string page_token = 3;
-  int32 page_size = 4 [(buf.validate.field).int32.gte = 0];
+  string email = 1 [
+    (urdr.v1.by) = true,
+    (buf.validate.field).string.email = true
+  ];
+  string page_token = 2;
+  int32 page_size = 3 [(buf.validate.field).int32.gte = 0];
 }
 
 message ListOrdersResponse {
-  repeated Order orders = 1;
+  repeated Order orders = 1 [(urdr.v1.rows) = true];
   string next_page_token = 2;
 }
 

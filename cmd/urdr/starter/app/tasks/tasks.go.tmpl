@@ -5,8 +5,6 @@ package tasks
 import (
 	"context"
 	"log/slog"
-	"maps"
-	"slices"
 
 	"connectrpc.com/connect/v2"
 
@@ -63,11 +61,13 @@ func (t Task) Complete(_ context.Context, _ *tasksv1.CompleteTaskRequest) ([]*ta
 
 // Get answers GetTask from the task's state.
 func (t Task) Get(_ context.Context, req *tasksv1.GetTaskRequest) (*tasksv1.GetTaskResponse, error) {
-	return tasksv1.GetTaskResponse_builder{Task: projectTask(req.GetTaskId(), t)}.Build(), nil
+	return tasksv1.GetTaskResponse_builder{Task: t.Row(req.GetTaskId())}.Build(), nil
 }
 
-// projectTask derives a task's response from its state.
-func projectTask(id string, t Task) *tasksv1.Task {
+// Row is the task as the queries answer with it, and as the list keeps it.
+// Change it, or Apply, together with the version of the list
+// (urdr.WithListVersion), once tasks are stored.
+func (t Task) Row(id string) *tasksv1.Task {
 	return tasksv1.Task_builder{TaskId: id, Title: t.Title, Done: t.Done}.Build()
 }
 
@@ -86,6 +86,8 @@ var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	tasks := tasksv1.NewTaskStream[Task](app)
+	// The list has a row for each task, which each command updates.
+	list := urdr.NewList(tasks, "tasks", Task.Row)
 	// An Action runs side effects in the background, at least once per
 	// event: here it only logs, where an application would send a mail or
 	// call another service, passing the key for it to drop repeats.
@@ -106,6 +108,7 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
+			tasksv1.NewTaskServiceListTasksQuery(list),
 		),
 		Tasks: tasks,
 	}
@@ -114,34 +117,6 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		Services: []urdr.ServeOption{tasksv1connect.ServeTaskServiceWithResend(server)},
 		Admin:    []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
 	}
-}
-
-// ListTasks lists tasks by id, a page at a time.
-func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (*tasksv1.ListTasksResponse, error) {
-	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(), func(ctx context.Context, after *string, limit int) ([]*tasksv1.Task, error) {
-		states := map[string]Task{}
-		err := s.Tasks.Replay(ctx, func(_ context.Context, d urdr.Delivery[*tasksv1.TaskEvent]) error {
-			if after == nil || d.ID > *after {
-				states[d.ID] = states[d.ID].Apply(d.Event)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		var rows []*tasksv1.Task
-		for _, id := range slices.Sorted(maps.Keys(states)) {
-			rows = append(rows, projectTask(id, states[id]))
-			if len(rows) == limit {
-				break
-			}
-		}
-		return rows, nil
-	}, (*tasksv1.Task).GetTaskId)
-	if err != nil {
-		return nil, err
-	}
-	return tasksv1.ListTasksResponse_builder{Tasks: page.Items, NextPageToken: page.Next}.Build(), nil
 }
 
 // GetTasks returns the requested tasks, omitting missing IDs.
@@ -153,7 +128,7 @@ func (s *Server) GetTasks(ctx context.Context, req *tasksv1.GetTasksRequest) (*t
 			return nil, err
 		}
 		if version > 0 {
-			tasks[id] = projectTask(id, state)
+			tasks[id] = state.Row(id)
 		}
 	}
 	return tasksv1.GetTasksResponse_builder{Tasks: tasks}.Build(), nil

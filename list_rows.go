@@ -1,0 +1,592 @@
+package urdr
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math/rand/v2"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
+)
+
+// A command stores the rows of the lists that its release has. The rows of
+// events from before, and of commands of other releases, are made here: by a
+// reader for its page, and by App.Run for all that are left.
+
+// listRows makes and stores the rows of a list without knowing their type.
+type listRows struct {
+	app        *App
+	typ, name  string
+	version    func() string
+	mostOfPage func() int
+	// repairing is set while rows are stored for the next reader.
+	repairing atomic.Bool
+	// row returns the row of a stream at a version, or the latest one, with the
+	// version that it has. A stream without events has none.
+	row func(ctx context.Context, id string, version uint64) (*v.RowChange, uint64, error)
+}
+
+// latest asks for the row of a stream as it is now.
+const latest = noVersion
+
+// rowsAtOnce limits the streams that one call reads at the same time.
+const rowsAtOnce = 32
+
+// rowsOf returns the rows of the streams.
+func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.StreamRow, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	rows := make([]*v.StreamRow, len(streams))
+	free := make(chan struct{}, rowsAtOnce)
+	var logged sync.Once // The same function can panic for every stream.
+	var wg sync.WaitGroup
+	for i, s := range streams {
+		free <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-free }()
+			defer func() {
+				// The panic of one row must not end the process, as it would here.
+				if p := recover(); p != nil {
+					logged.Do(func() {
+						slog.ErrorContext(ctx, "urdr: the function of a list panicked", "list", l.name, "stream", s.GetStreamId(), "panic", p, "stack", string(debug.Stack()))
+					})
+					cancel(connect.Errorf(connect.CodeInternal, "the function of the list %q panicked for the stream %q", l.name, s.GetStreamId()))
+				}
+			}()
+			row, version, err := l.row(ctx, s.GetStreamId(), s.GetVersion())
+			if err != nil {
+				cancel(err)
+				return
+			}
+			rows[i] = v.StreamRow_builder{StreamId: s.GetStreamId(), Version: version, Row: row}.Build()
+		})
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// fitting returns how many of the first rows go into one transaction.
+func fitting(rows []*v.StreamRow) int {
+	values, copies := 0, 0
+	for i, r := range rows {
+		values += len(r.GetRow().GetIndexes())
+		copies += cellatomic.RowCopies(r.GetRow())
+		if i > 0 && (values > cellatomic.MaxClaims || copies > cellatomic.MaxRowCopies) {
+			return i
+		}
+	}
+	return len(rows)
+}
+
+// busy tells whether another attempt can succeed.
+func busy(err error) bool {
+	code := connect.CodeOf(err)
+	return (code == connect.CodeUnavailable || code == connect.CodeAborted) && !emission.IsRefused(err)
+}
+
+// store stores rows that are newer than the ones that are there.
+func (l *listRows) store(ctx context.Context, rows []*v.StreamRow, fill *v.RowFill) (*v.StoreRowsResponse, error) {
+	rows = slices.Clone(rows)
+	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
+	return underContract(ctx, l.app, nil, func() (*v.StoreRowsResponse, error) {
+		return l.app.cell.StoreRows(ctx, v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Fill: fill}.Build())
+	})
+}
+
+// fill makes the rows of all stored events, or waits for the processes that do.
+// Commands go on meanwhile. The Cell keeps what is done, so that another call
+// goes on there.
+func (l *listRows) fill(ctx context.Context) error {
+	const attempts = 10
+	cursor, failures := "", 0
+	for {
+		at, err := l.store(ctx, nil, nil)
+		if err == nil && at.GetCursor() != cursor {
+			cursor, failures = at.GetCursor(), 0
+		}
+		for err == nil && !at.GetReady() {
+			if at, err = l.fillPage(ctx, at.GetCursor()); err == nil {
+				cursor, failures = at.GetCursor(), 0
+			}
+		}
+		if err == nil {
+			return nil
+		}
+		if failures++; !busy(err) || failures == attempts || !remoteRetry(ctx, failures) {
+			return err
+		}
+	}
+}
+
+// stored makes the rows of a page of streams after cursor, and returns the next
+// cursor or nothing. A Cell has its own order of streams, and the cursor is the
+// last one in that.
+func (l *listRows) stored(ctx context.Context, cursor string) ([]*v.StreamRow, string, error) {
+	page, err := l.app.cell.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: l.typ, AfterId: cursor, Limit: uint32(l.mostOfPage())}.Build())
+	if err != nil {
+		return nil, "", err
+	}
+	streams := make([]*v.OutdatedRow, len(page.GetStreams()))
+	for i, s := range page.GetStreams() {
+		streams[i] = v.OutdatedRow_builder{StreamId: s.GetStreamId(), Version: latest}.Build()
+	}
+	rows, err := l.rowsOf(ctx, streams)
+	return rows, page.GetNextId(), err
+}
+
+// fillPage stores the rows of the streams after cursor.
+func (l *listRows) fillPage(ctx context.Context, cursor string) (*v.StoreRowsResponse, error) {
+	rows, next, err := l.stored(ctx, cursor)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		n := fitting(rows)
+		fill := v.RowFill_builder{Cursor: cursor, NextCursor: next, Done: next == ""}.Build()
+		if n < len(rows) {
+			fill = v.RowFill_builder{Cursor: cursor, NextCursor: rows[n-1].GetStreamId()}.Build()
+		}
+		out, err := l.store(ctx, rows[:n], fill)
+		if err != nil || out.GetReady() || n == len(rows) || out.GetCursor() != fill.GetNextCursor() {
+			return out, err // The page is done, or another process is ahead.
+		}
+		cursor, rows = fill.GetNextCursor(), rows[n:]
+	}
+}
+
+// repair stores rows that are outdated. A stream that has changed since stays so,
+// but its row is then as new as the one given here.
+func (l *listRows) repair(ctx context.Context, rows []*v.StreamRow) error {
+	for len(rows) > 0 {
+		n := fitting(rows)
+		if _, err := l.store(ctx, rows[:n], nil); err != nil {
+			return err
+		}
+		rows = rows[n:]
+	}
+	return nil
+}
+
+// repairTime limits what a process does for the next reader.
+const repairTime = 5 * time.Second
+
+// repairLater stores rows without a wait. When it fails, or when others are
+// stored already, the next reader makes the rows again.
+func (l *listRows) repairLater(ctx context.Context, rows []*v.StreamRow) {
+	if len(rows) == 0 || !l.repairing.CompareAndSwap(false, true) {
+		return
+	}
+	ctx, done, ok := l.app.enter(context.WithoutCancel(ctx))
+	if !ok {
+		l.repairing.Store(false)
+		return
+	}
+	go func() {
+		defer done()
+		defer l.repairing.Store(false)
+		ctx, cancel := context.WithTimeout(ctx, repairTime)
+		defer cancel()
+		if err := l.repair(ctx, rows); err != nil {
+			slog.DebugContext(ctx, "urdr: storing rows for the next reader", "list", l.name, "err", err)
+		}
+	}()
+}
+
+// readOnce reads a page with the rows that the caller has to make for it.
+func (l *listRows) readOnce(ctx context.Context, req *v.ListRowsRequest) (*v.ListRowsResponse, []*v.StreamRow, error) {
+	out, err := underContract(ctx, l.app, nil, func() (*v.ListRowsResponse, error) { return l.app.cell.ListRows(ctx, req) })
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := l.rowsOf(ctx, out.GetOutdated())
+	return out, rows, err
+}
+
+// eachOutdated goes once through the outdated rows that there are now, and
+// stores them. A stream that a command changes meanwhile does not hold it up.
+func (l *listRows) eachOutdated(ctx context.Context, req *v.ListRowsRequest, out *v.ListRowsResponse, rows []*v.StreamRow) error {
+	last := out.GetLastOutdated()
+	for {
+		if err := l.repair(ctx, rows); err != nil {
+			return err
+		}
+		n := len(out.GetOutdated())
+		if n == 0 || !out.GetMoreOutdated() || out.GetOutdated()[n-1].GetStreamId() >= last {
+			return nil
+		}
+		next := proto.CloneOf(req)
+		next.SetOutdatedAfter(out.GetOutdated()[n-1].GetStreamId())
+		var err error
+		if out, rows, err = l.readOnce(ctx, next); err != nil {
+			return err
+		}
+	}
+}
+
+// read returns a page with the rows that the caller has to make for it. It
+// stores those for the next reader without a wait. When more rows are outdated
+// than a response tells, it first stores the ones of the time of the call. The
+// page then has every command that returned before, whatever came later.
+func (l *listRows) read(ctx context.Context, req *v.ListRowsRequest) (*v.ListRowsResponse, []*v.StreamRow, error) {
+	out, rows, err := l.readOnce(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	if out.GetMoreOutdated() {
+		if err := l.eachOutdated(ctx, req, out, rows); err != nil {
+			return nil, nil, err
+		}
+		settled := proto.CloneOf(req)
+		settled.SetSettled(true)
+		if out, rows, err = l.readOnce(ctx, settled); err != nil {
+			return nil, nil, err
+		}
+	}
+	l.repairLater(ctx, rows)
+	return out, rows, nil
+}
+
+// keep makes all rows that are missing or outdated.
+func (l *listRows) keep(ctx context.Context) error {
+	if err := l.fill(ctx); err != nil {
+		return err
+	}
+	req := v.ListRowsRequest_builder{List: l.name, Version: l.version(), Limit: 1}.Build()
+	out, rows, err := l.readOnce(ctx, req)
+	if err != nil {
+		return err
+	}
+	return l.eachOutdated(ctx, req, out, rows)
+}
+
+// check makes a page of the stored rows once more and compares them. It goes on
+// where the last process stopped, so that all of them get their turn. Unless
+// now is set, it leaves out a check soon after another one.
+func (l *listRows) check(ctx context.Context, now bool) error {
+	at, err := l.compare(ctx, nil, nil)
+	if err != nil || !now && time.Since(at.GetCheck().GetCheckedAt().AsTime()) < listCheck {
+		return err
+	}
+	_, different, err := l.checkPage(ctx, at.GetCheck().GetCursor())
+	if err != nil {
+		return err
+	}
+	return l.otherCode(different)
+}
+
+// checkAll compares every row.
+func (l *listRows) checkAll(ctx context.Context) error {
+	var different []string
+	for cursor := ""; ; {
+		next, found, err := l.checkPage(ctx, cursor)
+		if err != nil {
+			return err
+		}
+		different = append(different, found...)
+		if cursor = next; cursor == "" {
+			return l.otherCode(different)
+		}
+	}
+}
+
+func (l *listRows) compare(ctx context.Context, rows []*v.StreamRow, page *v.RowFill) (*v.CheckRowsResponse, error) {
+	rows = slices.Clone(rows)
+	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
+	return underContract(ctx, l.app, nil, func() (*v.CheckRowsResponse, error) {
+		return l.app.cell.CheckRows(ctx, v.CheckRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Page: page}.Build())
+	})
+}
+
+// checkPage compares the rows of the streams after cursor.
+func (l *listRows) checkPage(ctx context.Context, cursor string) (next string, different []string, err error) {
+	rows, next, err := l.stored(ctx, cursor)
+	if err != nil {
+		return "", nil, err
+	}
+	for {
+		n := fitting(rows)
+		page := v.RowFill_builder{Cursor: cursor, NextCursor: next, Done: next == ""}.Build()
+		if n < len(rows) {
+			page = v.RowFill_builder{Cursor: cursor, NextCursor: rows[n-1].GetStreamId()}.Build()
+		}
+		out, err := l.compare(ctx, rows[:n], page)
+		if err != nil {
+			return "", nil, err
+		}
+		different = append(different, out.GetDifferent()...)
+		if n == len(rows) {
+			return next, different, nil
+		}
+		cursor, rows = page.GetNextCursor(), rows[n:]
+	}
+}
+
+func (l *listRows) otherCode(different []string) error {
+	if len(different) == 0 {
+		return nil
+	}
+	return connect.Errorf(connect.CodeFailedPrecondition, "%d of the rows checked in the list %q are not the ones that this release makes, such as the one of %q: change the version with WithListVersion, or let the row depend only on the state", len(different), l.name, different[0])
+}
+
+// listCheck is how often a process looks for rows that no reader has asked for.
+// It does so more often while another release changes the streams.
+const (
+	listCheck      = 15 * time.Second
+	listCheckOther = time.Second
+)
+
+// keepLists runs until ctx ends. A version that was retired comes back.
+func (a *App) keepLists(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for _, l := range a.lists {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				wait := listCheck
+				if view := a.emitted.latest.Load(); view != nil && view.unsettled[l.typ] {
+					wait = listCheckOther
+				}
+				if err := l.keep(ctx); err != nil && ctx.Err() == nil {
+					slog.WarnContext(ctx, "urdr: making the rows of a list", "list", l.name, "err", err)
+					if !emission.IsRefused(err) {
+						wait = time.Second
+					}
+				} else if err := l.check(ctx, false); err != nil && ctx.Err() == nil {
+					l.told(ctx, err)
+				}
+				// Processes that started together do not stay together.
+				if !engine.Sleep(ctx, wait/2+rand.N(wait)) {
+					return
+				}
+			}
+		})
+	}
+}
+
+// told logs why a check failed.
+func (l *listRows) told(ctx context.Context, err error) {
+	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+		slog.ErrorContext(ctx, "urdr: a list has rows of other code", "list", l.name, "err", err)
+	} else {
+		slog.WarnContext(ctx, "urdr: checking the rows of a list", "list", l.name, "err", err)
+	}
+}
+
+const (
+	// listUse is how often a process records which lists it uses.
+	listUse = time.Hour
+	// listUnused is how long the rows of a former release stay without use.
+	listUnused = 24 * time.Hour
+)
+
+// useLists records that this release uses its lists, without a wait, and lets
+// those go that no release has used for long. Every App does it that sends
+// anything to the Cell, because its commands pay for the lists of others.
+func (a *App) useLists(ctx context.Context, view *emissionView) {
+	last := a.listsUsed.Load()
+	// Rows can be left of the last list, so it counts whether there ever was one.
+	if view.contract.GetListNumber() == 0 || time.Since(time.Unix(0, last)) < listUse || !a.listsUsed.CompareAndSwap(last, time.Now().UnixNano()) {
+		return
+	}
+	ctx, done, ok := a.enter(context.WithoutCancel(ctx))
+	if !ok {
+		return
+	}
+	go func() {
+		defer done()
+		if err := a.retireLists(ctx, view.declared, listUnused); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: recording the use of the lists", "err", err)
+			a.listsUsed.Store(time.Now().Add(time.Minute - listUse).UnixNano())
+		}
+	}()
+}
+
+func (a *App) retireLists(ctx context.Context, declared *v.EmissionContract, unusedFor time.Duration) error {
+	for {
+		out, err := a.cell.RetireLists(ctx, v.RetireListsRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: declared, UnusedFor: durationpb.New(unusedFor)}.Build())
+		if err != nil || !out.GetMore() {
+			return err
+		}
+	}
+}
+
+// prepareLists returns once the lists have the rows of the stored events.
+// wrong tells of those that the emission contract does not have, and of those
+// that have rows of other code. The rest of the App works without them.
+func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(a.lists)) {
+		l := a.lists[name]
+		err := l.fill(ctx)
+		if emission.IsRefused(err) {
+			// Another release can have replaced this version since the last read.
+			if _, err := a.readEmission(ctx, a.emitted.latest.Load()); err != nil {
+				return nil, err
+			}
+			err = l.fill(ctx)
+		}
+		if err == nil {
+			if err := l.check(ctx, true); connect.CodeOf(err) == connect.CodeFailedPrecondition {
+				problems = append(problems, err)
+			} else if err != nil {
+				l.told(ctx, err) // The list is right without that, as far as anybody knows.
+			}
+			continue
+		}
+		if connect.CodeOf(err) == connect.CodeInternal {
+			// No attempt can make these rows, and commands need none of them.
+			problems = append(problems, fmt.Errorf("making the rows of the list %q: %w", name, err))
+			continue
+		}
+		if !emission.IsRefused(err) {
+			return nil, fmt.Errorf("making the rows of the list %q: %w", name, err)
+		}
+		told := fmt.Errorf("making the rows of the list %q: %w: call App.Migrate before, and ops.CheckEmission tells what else is missing", name, err)
+		problems = append(problems, told)
+	}
+	return errors.Join(problems...), nil
+}
+
+// PrepareLists implements operator.App.
+func (a appOperator) PrepareLists(ctx context.Context) error {
+	wrong, err := a.prepareLists(ctx)
+	if err != nil {
+		return undecided(err)
+	}
+	if wrong != nil {
+		return connect.NewError(connect.CodeFailedPrecondition, wrong.Error())
+	}
+	return nil
+}
+
+// CheckLists implements operator.App.
+func (a appOperator) CheckLists(ctx context.Context) error {
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(a.lists)) {
+		err := a.lists[name].checkAll(ctx)
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			problems = append(problems, err)
+		} else if err != nil {
+			return undecided(err)
+		}
+	}
+	if len(problems) > 0 {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.Join(problems...).Error())
+	}
+	return nil
+}
+
+// RetireLists implements operator.App.
+func (a appOperator) RetireLists(ctx context.Context) error {
+	declared, err := a.declared()
+	if err != nil {
+		return err
+	}
+	if _, err := a.emissionNow(ctx); err != nil {
+		return undecided(err)
+	}
+	if err := a.retireLists(ctx, declared, 0); err != nil {
+		return undecided(err)
+	}
+	_, err = a.readEmission(ctx, a.emitted.latest.Load())
+	return undecided(err)
+}
+
+// overlay replaces the outdated rows of a page with the ones made for it. It
+// returns the first rows after the place of the request and, unless they are the
+// last ones, the place that the next page comes after.
+func overlay(req *v.ListRowsRequest, out *v.ListRowsResponse, made []*v.StreamRow) ([]*v.ListedRow, *v.RowPlace) {
+	placeOf := func(r *v.ListedRow) *v.RowPlace {
+		return v.RowPlace_builder{Sort: r.GetSort(), StreamId: r.GetStreamId()}.Build()
+	}
+	compare := func(a, b *v.RowPlace) int {
+		n := cmp.Or(strings.Compare(a.GetSort(), b.GetSort()), strings.Compare(a.GetStreamId(), b.GetStreamId()))
+		if req.GetDescending() {
+			return -n
+		}
+		return n
+	}
+	rows := out.GetRows()
+	// The Cell has more rows after this place, and the page knows nothing of them.
+	var end *v.RowPlace
+	if n := len(rows); out.GetMore() && n > 0 {
+		end = placeOf(rows[n-1])
+	}
+	outdated := map[string]bool{}
+	for _, m := range made {
+		outdated[m.GetStreamId()] = true
+	}
+	rows = slices.DeleteFunc(slices.Clone(rows), func(r *v.ListedRow) bool { return outdated[r.GetStreamId()] })
+	for _, m := range made {
+		k := cellatomic.RowKey(m.GetRow(), req.GetIndex())
+		if k == nil || k.GetValue() != req.GetValue() {
+			continue
+		}
+		r := v.ListedRow_builder{StreamId: m.GetStreamId(), Sort: k.GetSort(), Data: m.GetRow().GetData()}.Build()
+		if req.HasAfter() && compare(placeOf(r), req.GetAfter()) <= 0 || end != nil && compare(placeOf(r), end) > 0 {
+			continue
+		}
+		rows = append(rows, r)
+	}
+	slices.SortFunc(rows, func(a, b *v.ListedRow) int { return compare(placeOf(a), placeOf(b)) })
+	if n := int(req.GetLimit()); len(rows) > n {
+		return rows[:n], placeOf(rows[n-1])
+	}
+	return rows, end
+}
+
+// formerRows returns the row of a state in each list of the stream. It is nil
+// where there is none.
+func (s *Stream[S, E]) formerRows(ref store.StreamRef, version uint64, state S) []*v.RowChange {
+	rows := make([]*v.RowChange, len(s.lists))
+	for i, l := range s.lists {
+		if version == 0 {
+			break
+		}
+		// A row that would be refused today is not there.
+		if row, err := l(state, ref.ID); err == nil && len(row.GetKeys()) > 0 {
+			rows[i] = row
+		}
+	}
+	return rows
+}
+
+// rowChanges returns the rows of a command for the lists of a stream. While the
+// Cell knows only the lists of this release, it leaves out a row that stays as
+// it is.
+func (s *Stream[S, E]) rowChanges(ref store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+	view := s.app.emitted.latest.Load()
+	all := view == nil || view.unsettled[s.typ]
+	var changes []*v.RowChange
+	for i, l := range s.lists {
+		now, err := l(state, ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		same := proto.Equal(former[i], now) || former[i] == nil && len(now.GetKeys()) == 0
+		if all || !same {
+			changes = append(changes, now)
+		}
+	}
+	return changes, nil
+}

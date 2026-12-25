@@ -228,11 +228,19 @@ func NewOrderServiceGetOrderQuery[S urdr.State[S, E], E proto.Message](urdrStrea
 	return urdr.StateQuery(urdrStream, (*GetOrderRequest).GetOrderId, urdrRead, urdr.WithResponseVersion((*GetOrderResponse).SetVersion))
 }
 
-// NewOrderServiceListOrdersQuery answers ListOrders from the public generation of a tracked
-// View, once it has applied the command whose token is in its after
-// (urdr.AppliedQuery).
-func NewOrderServiceListOrdersQuery[Tx any](urdrView *urdr.TrackedView[Tx], urdrRead func(ctx context.Context, tx Tx, q *ListOrdersRequest) (*ListOrdersResponse, error), urdrOptions ...urdr.AppliedOption[Tx, *ListOrdersRequest, *ListOrdersResponse]) urdr.AppliedHandler[*ListOrdersRequest, *ListOrdersResponse] {
-	return urdr.AppliedQuery(urdrView, (*ListOrdersRequest).GetAfter, urdrRead, urdrOptions...)
+// NewOrderServiceListOrdersQuery answers ListOrders with a page of the rows
+// that have the request's email (urdr.Index.Page).
+func NewOrderServiceListOrdersQuery(urdrList *urdr.Index[*Order, string], urdrOptions ...urdr.PageOption) urdr.Handler[*ListOrdersRequest, *ListOrdersResponse] {
+	return func(ctx context.Context, q *ListOrdersRequest) (*ListOrdersResponse, error) {
+		page, err := urdrList.Page(ctx, q.GetEmail(), q.GetPageToken(), q.GetPageSize(), urdrOptions...)
+		if err != nil {
+			return nil, err
+		}
+		r := new(ListOrdersResponse)
+		r.SetOrders(page.Items)
+		r.SetNextPageToken(page.Next)
+		return r, nil
+	}
 }
 
 // OrderServiceQueries serves the query RPCs of OrderService marked (urdr.v1.query) with
@@ -240,11 +248,11 @@ func NewOrderServiceListOrdersQuery[Tx any](urdrView *urdr.TrackedView[Tx], urdr
 // implementation, which adds the other RPCs.
 type OrderServiceQueries struct {
 	GetOrderHandler   urdr.Handler[*GetOrderRequest, *GetOrderResponse]
-	ListOrdersHandler urdr.AppliedHandler[*ListOrdersRequest, *ListOrdersResponse]
+	ListOrdersHandler urdr.Handler[*ListOrdersRequest, *ListOrdersResponse]
 }
 
 // BindOrderServiceQueries serves the query RPCs of OrderService with the queries.
-func BindOrderServiceQueries(getOrderQuery urdr.Handler[*GetOrderRequest, *GetOrderResponse], listOrdersQuery urdr.AppliedHandler[*ListOrdersRequest, *ListOrdersResponse]) OrderServiceQueries {
+func BindOrderServiceQueries(getOrderQuery urdr.Handler[*GetOrderRequest, *GetOrderResponse], listOrdersQuery urdr.Handler[*ListOrdersRequest, *ListOrdersResponse]) OrderServiceQueries {
 	return OrderServiceQueries{
 		GetOrderHandler:   getOrderQuery,
 		ListOrdersHandler: listOrdersQuery,

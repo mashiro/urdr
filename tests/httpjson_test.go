@@ -55,6 +55,10 @@ func (accountRPCs) ListLedger(context.Context, *testv1.ListLedgerRequest) (*test
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }
 
+func (accountRPCs) ListAccounts(context.Context, *testv1.ListAccountsRequest) (*testv1.ListAccountsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
+}
+
 func TestHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

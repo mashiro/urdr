@@ -58,8 +58,12 @@ func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
 			c.closed[ref] = true
 		case emission.Erased:
 			c.deleted[ref] = true
+			maps.DeleteFunc(c.rows, func(k rowKey, _ madeRow) bool { return k.ref == ref })
 		case emission.Open:
 		}
+	}
+	for _, change := range tx.rows {
+		change()
 	}
 	c.emission = tx.version
 	maps.Copy(c.emissionRecords, tx.records)
@@ -98,6 +102,8 @@ type emissionTx struct {
 	version uint64
 	records map[string][]byte
 	marks   map[store.StreamRef]emission.Mark
+	// rows changes lists.
+	rows []func()
 	// before is what the subscribers had, if the transaction changed any.
 	before *deliveries
 }

@@ -69,13 +69,13 @@ curl -H 'Content-Type: application/json' \
 is at http://127.0.0.1:9090/. A web front end on another origin is let in
 with `CORS_ORIGINS=http://localhost:5173`.
 
-The example reads up to 100 task IDs individually and omits missing tasks.
-It folds history on demand for `ListTasks`. For larger workloads, maintain an
-application index with `urdr.ObserveBatch` and query it directly.
+`ListTasks` answers from a `urdr.List`: the database has a row for each task and
+changes it together with the task's events. When `Row` or `Apply` gives something else
+for the same events, pass `urdr.WithListVersion("2")` to `urdr.NewList`. The
+rows are then made again when the new release starts.
 
 ## Scaling storage
 
 This starter uses one event database. Multiple servers can share it.
 Keep the generated single-stream commands and state query. Supply stable
-task IDs on retryable creates. Replace the list scan with a shared index
-maintained by an observer and use an observer for completion notices.
+task IDs on retryable creates.

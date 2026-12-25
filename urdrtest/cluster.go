@@ -74,7 +74,10 @@ type database struct {
 	proofs    map[[32]byte][]byte
 	claims    map[cellatomic.Key]*claimGroup
 	groups    map[store.StreamRef]map[string]*claimGroup
-	stale     []map[string]*claimGroup
+	rows      map[rowKey]madeRow
+	// outdated has the rows that a command has not made.
+	outdated map[rowKey]bool
+	stale    []map[string]*claimGroup
 	deliveries
 	// emission is what the control record of every shard says, and the records
 	// of the emission contract.
@@ -212,20 +215,22 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		panic("urdrtest: the token lifetime must be positive")
 	}
 	db := &database{retention: d, now: time.Now, lifetime: lifetime,
-		source:  "test-" + rand.Text()[:8],
-		keys:    numberKeys,
-		key:     []byte(rand.Text()),
-		history: logposition.Started(store.NewEpoch()),
-		shards:  shards,
-		logs:    make([][]*v1.ClusterRecord, shards),
-		streams: map[store.StreamRef][]*v1.ClusterRecord{},
-		deleted: map[store.StreamRef]bool{},
-		closed:  map[store.StreamRef]bool{},
-		snaps:   map[snapKey]*v1.StreamSnapshot{},
-		outs:    map[outcomeKey]savedOutcome{},
-		proofs:  map[[32]byte][]byte{},
-		claims:  make(map[cellatomic.Key]*claimGroup),
-		groups:  make(map[store.StreamRef]map[string]*claimGroup),
+		source:   "test-" + rand.Text()[:8],
+		keys:     numberKeys,
+		key:      []byte(rand.Text()),
+		history:  logposition.Started(store.NewEpoch()),
+		shards:   shards,
+		logs:     make([][]*v1.ClusterRecord, shards),
+		streams:  map[store.StreamRef][]*v1.ClusterRecord{},
+		deleted:  map[store.StreamRef]bool{},
+		closed:   map[store.StreamRef]bool{},
+		snaps:    map[snapKey]*v1.StreamSnapshot{},
+		outs:     map[outcomeKey]savedOutcome{},
+		proofs:   map[[32]byte][]byte{},
+		claims:   make(map[cellatomic.Key]*claimGroup),
+		groups:   make(map[store.StreamRef]map[string]*claimGroup),
+		rows:     make(map[rowKey]madeRow),
+		outdated: map[rowKey]bool{},
 		deliveries: deliveries{lanes: map[laneKey]*testLane{}, grants: map[string]laneKey{}, processors: map[string]string{},
 			state: map[int32]map[string]*v1.StateEntry{}},
 

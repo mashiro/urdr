@@ -490,7 +490,7 @@ func TestGeneratesTheQueries(t *testing.T) {
 		"return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead, urdr.WithResponseVersion((*GetAccountResponse).SetVersion))",
 		"func NewAccountServiceListLedgerQuery(urdrAwaiter urdr.Awaiter,",
 		"return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)",
-		"func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {",
+		"func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse], listAccountsQuery urdr.Handler[*ListAccountsRequest, *ListAccountsResponse]) AccountServiceQueries {",
 		"func (q AccountServiceQueries) ListLedger(ctx context.Context, req *ListLedgerRequest) (*ListLedgerResponse, error) {",
 	} {
 		if !strings.Contains(code, want) {
@@ -512,8 +512,8 @@ func TestAQueryThatNeedsEvidenceTakesATrackedView(t *testing.T) {
 	for _, want := range []string{
 		"func NewAccountServiceListLedgerQuery[Tx any](urdrView *urdr.TrackedView[Tx], urdrRead func(ctx context.Context, tx Tx, q *ListLedgerRequest) (*ListLedgerResponse, error), urdrOptions ...urdr.AppliedOption[Tx, *ListLedgerRequest, *ListLedgerResponse]) urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse] {",
 		"return urdr.AppliedQuery(urdrView, (*ListLedgerRequest).GetAfter, urdrRead, urdrOptions...)",
-		"ListLedgerHandler urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]",
-		"listLedgerQuery urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {",
+		"ListLedgerHandler   urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]",
+		"listLedgerQuery urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse], ",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
@@ -598,6 +598,27 @@ func TestQueryOptionErrors(t *testing.T) {
 			response := message(f, "ListLedgerResponse")
 			response.Field = append(response.Field, version)
 		}, "(urdr.v1.version) is for a query on a stream"},
+		"a value without rows": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "account_id", urdrv1.E_By, proto.Bool(true))
+		}, "(urdr.v1.by) is for a query whose response marks (urdr.v1.rows)"},
+		"rows that are no messages": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerResponse", "amounts", urdrv1.E_Rows, proto.Bool(true))
+			flag(f, "ListLedgerRequest", "account_id", urdrv1.E_By, proto.Bool(true))
+			drop(f, "ListLedgerRequest", "after")
+		}, "the rows of a list are a repeated message"},
+		"a filter that nothing reads": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListAccountsRequest", "email", urdrv1.E_By, nil)
+		}, "ListAccountsRequest.email: the request for a page of a list has"},
+		"a list without a next page": {func(f *descriptorpb.FileDescriptorProto) {
+			drop(f, "ListAccountsResponse", "next_page_token")
+		}, "needs page_size and page_token in the request and next_page_token in the response"},
+		"a list with a token to await": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListAccountsRequest", "email", urdrv1.E_By, proto.Bool(true))
+			flag(f, "ListAccountsRequest", "email", urdrv1.E_After, proto.Bool(true))
+		}, "ListAccountsRequest.email has a mark that a query with (urdr.v1.rows) does not take"},
+		"rows of a command": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositResponse", "decision", urdrv1.E_Rows, proto.Bool(true))
+		}, "(urdr.v1.rows) is for a query's response"},
 		"a command and a query": {func(f *descriptorpb.FileDescriptorProto) {
 			markRPC(f, "Deposit", urdrv1.E_Query)
 		}, "a command or a query, not both"},
@@ -608,6 +629,38 @@ func TestQueryOptionErrors(t *testing.T) {
 				t.Errorf("err = %v, want one saying %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAListQueryTakesTheListOfItsRows(t *testing.T) {
+	enum := descriptorpb.FieldDescriptorProto_TYPE_INT64
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		want []string
+	}{
+		"by a string": {func(*descriptorpb.FileDescriptorProto) {}, []string{
+			"func NewAccountServiceListAccountsQuery(urdrList *urdr.Index[*ListedAccount, string], urdrOptions ...urdr.PageOption) urdr.Handler[*ListAccountsRequest, *ListAccountsResponse] {",
+			"page, err := urdrList.Page(ctx, q.GetEmail(), q.GetPageToken(), q.GetPageSize(), urdrOptions...)",
+			"r.SetAccounts(page.Items)",
+			"r.SetNextPageToken(page.Next)",
+		}},
+		"by a number": {func(f *descriptorpb.FileDescriptorProto) { field(f, "ListAccountsRequest", "email").Type = &enum }, []string{
+			"urdrList *urdr.Index[*ListedAccount, int64]",
+		}},
+		"the whole list": {func(f *descriptorpb.FileDescriptorProto) { drop(f, "ListAccountsRequest", "email") }, []string{
+			"func NewAccountServiceListAccountsQuery(urdrList *urdr.List[*ListedAccount], urdrOptions ...urdr.PageOption)",
+			"page, err := urdrList.Page(ctx, q.GetPageToken(), q.GetPageSize(), urdrOptions...)",
+		}},
+	} {
+		out, err := run(t, tc.edit)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out["internal/gen/urdrtest/v1/account.urdr.go"], want) {
+				t.Errorf("%s: the generated code has no %q", name, want)
+			}
+		}
 	}
 }
 

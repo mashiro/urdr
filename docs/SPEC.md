@@ -47,8 +47,9 @@ Opening an App does not move data or change ownership.
   `store/foundationdb` and `store/postgres`. An HTTP client and an in-memory
   implementation for tests implement the same contract.
 - **Read models belong to applications.** Current state is available
-  immediately. Applications own their connections and write read models
-  in observers outside the command transaction. An asynchronous index
+  immediately, and so are lists with one row for each stream (`List`), which the
+  Cell keeps. For everything else applications own their connections and write
+  read models in observers outside the command transaction. An asynchronous index
   can wait for delivery by token.
 
 ## 2. What a developer writes
@@ -399,6 +400,30 @@ type afterwards, nor receive work with them. Processes of the new
 release wait in the same way before activation.
 
 ## 5. Read Models, Uniqueness, and Queries
+
+- **Lists** (`List`): one row for each stream of a type, made by a function
+  from its state. The Cell stores the changed rows in the transaction of the
+  events, with a copy for each index, and commands on different streams do not
+  conflict over a list. A page includes every command that returned before the
+  read, in the order of a value and then of the stream ID. Its rows are of one
+  moment, unless another release has left more outdated rows than a response
+  tells.
+  A list has versions. The emission contract names the ones that the Cell keeps,
+  at most four of each list. Registering one closes nothing: a release makes the
+  rows of the stored events while all commands go on. A command stores the rows of
+  the versions that its release has. For the others the Cell marks the stream
+  in the same transaction. A reader gets the marked streams with their versions
+  at the moment of the page, makes their rows from the events and leaves out the
+  stored ones. A row that arrives after the stream has changed again leaves the
+  mark there, so a mark never goes too early.
+  When more rows are outdated than a response tells, a reader goes once through
+  the marks there are at its call. The page then has every command that returned
+  before the call, and rows of later ones may be there or not. Each stored row
+  has the version of the stream that it was made from, so an older one never
+  replaces a newer one, and reads end however many commands there are.
+  Processes record the versions they use, and one that nobody has used for 24
+  hours goes. They also compare stored rows with what their code makes, because
+  the version cannot tell that a function has changed.
 
 - **Application-owned read models**: a dedicated View may deliver
   ordered batches for one stream type within a shard. A successful handler
@@ -864,6 +889,8 @@ come back. See
   broker).
 - Durable multi-event workflow coroutines (use events, Actions, steps, and
   timers).
+- Full-text search, ranges of values and totals in lists (use a View). A list
+  answers one value in one order, which every Cell can do at the same cost.
 - Tag-based dynamic consistency boundaries (DCB).
 - Archiving tiers and crypto-shredding.
 - Moving a log between databases (export and import it offline, outside

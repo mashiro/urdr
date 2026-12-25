@@ -84,8 +84,8 @@ type OrderServiceClient interface {
 	CancelOrder(context.Context, *v1.CancelOrderRequest) (*v1.CancelOrderResponse, error)
 	// Reads an order's state: current once a command on it returned.
 	GetOrder(context.Context, *v1.GetOrderRequest) (*v1.GetOrderResponse, error)
-	// Lists a customer's orders, a page at a time, in order ID order. With the
-	// token of a command it answers once the list has applied that command.
+	// Lists a customer's orders, a page at a time, in order ID order. It has every
+	// command that returned.
 	ListOrders(context.Context, *v1.ListOrdersRequest) (*v1.ListOrdersResponse, error)
 }
 
@@ -105,8 +105,8 @@ type OrderServiceHandler interface {
 	CancelOrder(context.Context, *v1.CancelOrderRequest) (*v1.CancelOrderResponse, error)
 	// Reads an order's state: current once a command on it returned.
 	GetOrder(context.Context, *v1.GetOrderRequest) (*v1.GetOrderResponse, error)
-	// Lists a customer's orders, a page at a time, in order ID order. With the
-	// token of a command it answers once the list has applied that command.
+	// Lists a customer's orders, a page at a time, in order ID order. It has every
+	// command that returned.
 	ListOrders(context.Context, *v1.ListOrdersRequest) (*v1.ListOrdersResponse, error)
 }
 

@@ -61,10 +61,13 @@ Keep the code and these documents in agreement.
   decision atomically. Use `NewCommand2` for a command on two streams and
   `Unique` for cross-stream claims. Stay within the
   [scope of the specification](docs/SPEC.md#not-in-scope) unless asked.
-- **Applications own their read models.** A handler may use the same
-  database, a different one or none. The application owns the driver,
-  connections and schema. A crash after an external write but before
-  acknowledgement can cause redelivery. Keep deduplication in the handler.
+- **The Cell keeps lists, applications own other read models.** A `List`
+  has one row for each stream, stored with the events. Another version of it
+  must never make a command wait or fail. Totals and search belong to a View,
+  whose handler may use the same database, a different one or none. The
+  application owns the driver, connections and schema. A crash after an
+  external write but before acknowledgement can cause redelivery. Keep
+  deduplication in the handler.
 
 ## Who builds what
 

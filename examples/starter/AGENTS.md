@@ -69,8 +69,9 @@ go run ./cmd/server
   Give each handler a stable processing ID. Send the same request to
   a destination that deduplicates `r.Effect(name)` across retries.
   A crash before acknowledgement can repeat the call.
-- **Queries.** The example folds history for a list. For larger lists, maintain an index
-  with `urdr.ObserveBatch` and query that index.
+- **Queries.** `urdr.NewList` keeps a row for each stream, and `urdr.By` finds rows by
+  a value. Pass `urdr.WithListVersion` when `Row` or `Apply` gives something else
+  for stored events. Totals over many streams need a View.
 - **Application-owned read models.** Use `urdr.Observe` on a View to
   deliver typed events to your own handler. Keep storage inside the
   handler. Deduplicate by `Delivery.Position` and return success after

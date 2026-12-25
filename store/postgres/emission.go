@@ -475,6 +475,9 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	state := streamClosed
 	if m == emission.Erased {
 		state = streamErasing
+		if _, err := t.tx.Exec(t.ctx, "DELETE FROM urdr_rows WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID); err != nil {
+			return err
+		}
 	}
 	_, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_deleted(shard,stream_type,stream_id,state) VALUES($1,$2,$3,$4)
  ON CONFLICT(shard,stream_type,stream_id) DO UPDATE SET state=excluded.state,deleted_at=excluded.deleted_at WHERE urdr_deleted.state<>'deleted'`, shard, ref.Type, ref.ID, state)

@@ -208,6 +208,7 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		head := g.streamKey("head", ref)
 		stored := tx.Get(head)
 		claims := tx.GetRange(tupleChildren(g.streamKey("owner", ref)), fdb.RangeOptions{Limit: 1})
+		rows := tx.GetRange(tupleChildren(g.streamKey("row-of", ref)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 		if err := running(); err != nil {
 			return nil, err
 		}
@@ -227,6 +228,9 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		}
 		if n > 0 && len(claims.GetSliceOrPanic()) > 0 {
 			g.releaseClaims(tx, ref)
+		}
+		if err := g.clearRows(tx, ref, rows.GetSliceOrPanic()); err != nil {
+			return nil, err
 		}
 		if err := tx.AddWriteConflictKey(g.markChanged(ref)); err != nil {
 			return nil, err

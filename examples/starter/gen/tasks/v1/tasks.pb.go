@@ -1047,6 +1047,7 @@ func (x *ListTasksResponse) SetNextPageToken(v string) {
 type ListTasksResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// The rows of the list that New registers (urdr.NewList).
 	Tasks         []*Task
 	NextPageToken string
 }
@@ -1602,9 +1603,9 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\x10ListTasksRequest\x12$\n" +
 	"\tpage_size\x18\x01 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x02 \x01(\tR\tpageToken\"a\n" +
-	"\x11ListTasksResponse\x12$\n" +
-	"\x05tasks\x18\x01 \x03(\v2\x0e.tasks.v1.TaskR\x05tasks\x12&\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\"h\n" +
+	"\x11ListTasksResponse\x12+\n" +
+	"\x05tasks\x18\x01 \x03(\v2\x0e.tasks.v1.TaskB\x05\xd8˴\x01\x01R\x05tasks\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xb4\x01\n" +
 	"\tTaskEvent\x12-\n" +
 	"\acreated\x18\x01 \x01(\v2\x11.tasks.v1.CreatedH\x00R\acreated\x12-\n" +
@@ -1624,15 +1625,15 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
 	"TasksEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12$\n" +
-	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xd3\x03\n" +
+	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xda\x03\n" +
 	"\vTaskService\x12N\n" +
 	"\n" +
 	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x05\x80˴\x01\x01\x12N\n" +
 	"\n" +
 	"RenameTask\x12\x1b.tasks.v1.RenameTaskRequest\x1a\x1c.tasks.v1.RenameTaskResponse\"\x05\x80˴\x01\x01\x12T\n" +
 	"\fCompleteTask\x12\x1d.tasks.v1.CompleteTaskRequest\x1a\x1e.tasks.v1.CompleteTaskResponse\"\x05\x80˴\x01\x01\x12E\n" +
-	"\aGetTask\x12\x18.tasks.v1.GetTaskRequest\x1a\x19.tasks.v1.GetTaskResponse\"\x05\x88˴\x01\x01\x12D\n" +
-	"\tListTasks\x12\x1a.tasks.v1.ListTasksRequest\x1a\x1b.tasks.v1.ListTasksResponse\x12A\n" +
+	"\aGetTask\x12\x18.tasks.v1.GetTaskRequest\x1a\x19.tasks.v1.GetTaskResponse\"\x05\x88˴\x01\x01\x12K\n" +
+	"\tListTasks\x12\x1a.tasks.v1.ListTasksRequest\x1a\x1b.tasks.v1.ListTasksResponse\"\x05\x88˴\x01\x01\x12A\n" +
 	"\bGetTasks\x12\x19.tasks.v1.GetTasksRequest\x1a\x1a.tasks.v1.GetTasksResponseB\x9a\x01\n" +
 	"\fcom.tasks.v1B\n" +
 	"TasksProtoP\x01Z=github.com/mashiro/urdr/examples/starter/gen/tasks/v1;tasksv1\xa2\x02\x03TXX\xaa\x02\bTasks.V1\xca\x02\bTasks\\V1\xe2\x02\x14Tasks\\V1\\GPBMetadata\xea\x02\tTasks::V1b\x06proto3"

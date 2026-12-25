@@ -228,23 +228,45 @@ func NewTaskServiceGetTaskQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetTaskRequest).GetTaskId, urdrRead, urdr.WithResponseVersion((*GetTaskResponse).SetVersion))
 }
 
+// NewTaskServiceListTasksQuery answers ListTasks with a page of a list
+// (urdr.List.Page).
+func NewTaskServiceListTasksQuery(urdrList *urdr.List[*Task], urdrOptions ...urdr.PageOption) urdr.Handler[*ListTasksRequest, *ListTasksResponse] {
+	return func(ctx context.Context, q *ListTasksRequest) (*ListTasksResponse, error) {
+		page, err := urdrList.Page(ctx, q.GetPageToken(), q.GetPageSize(), urdrOptions...)
+		if err != nil {
+			return nil, err
+		}
+		r := new(ListTasksResponse)
+		r.SetTasks(page.Items)
+		r.SetNextPageToken(page.Next)
+		return r, nil
+	}
+}
+
 // TaskServiceQueries serves the query RPCs of TaskService marked (urdr.v1.query) with
 // their handlers (from New<Service><RPC>Query). Embed it in the service's
 // implementation, which adds the other RPCs.
 type TaskServiceQueries struct {
-	GetTaskHandler urdr.Handler[*GetTaskRequest, *GetTaskResponse]
+	GetTaskHandler   urdr.Handler[*GetTaskRequest, *GetTaskResponse]
+	ListTasksHandler urdr.Handler[*ListTasksRequest, *ListTasksResponse]
 }
 
 // BindTaskServiceQueries serves the query RPCs of TaskService with the queries.
-func BindTaskServiceQueries(getTaskQuery urdr.Handler[*GetTaskRequest, *GetTaskResponse]) TaskServiceQueries {
+func BindTaskServiceQueries(getTaskQuery urdr.Handler[*GetTaskRequest, *GetTaskResponse], listTasksQuery urdr.Handler[*ListTasksRequest, *ListTasksResponse]) TaskServiceQueries {
 	return TaskServiceQueries{
-		GetTaskHandler: getTaskQuery,
+		GetTaskHandler:   getTaskQuery,
+		ListTasksHandler: listTasksQuery,
 	}
 }
 
 // GetTask serves the GetTask RPC.
 func (q TaskServiceQueries) GetTask(ctx context.Context, req *GetTaskRequest) (*GetTaskResponse, error) {
 	return q.GetTaskHandler(ctx, req)
+}
+
+// ListTasks serves the ListTasks RPC.
+func (q TaskServiceQueries) ListTasks(ctx context.Context, req *ListTasksRequest) (*ListTasksResponse, error) {
+	return q.ListTasksHandler(ctx, req)
 }
 
 // TaskEvent wraps the event in a TaskEvent.

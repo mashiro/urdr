@@ -46,9 +46,12 @@ type App struct {
 	ledgers      adminsvc.LedgerProbe
 	processors   map[string]bool
 	uniques      map[string]bool
-	reactors     []*reactor
-	erasers      map[eraserKey]*viewEraser
-	ledger       recovery.ErasureLedger
+	lists        map[string]*listRows
+	// listsUsed is when this App recorded that it uses them.
+	listsUsed atomic.Int64
+	reactors  []*reactor
+	erasers   map[eraserKey]*viewEraser
+	ledger    recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
 	// claims read what a stream holds under the rules of this release.
@@ -120,6 +123,7 @@ func New(cell Cell, opts ...Option) *App {
 		reactorNames: map[string]bool{},
 		processors:   map[string]bool{},
 		uniques:      map[string]bool{},
+		lists:        map[string]*listRows{},
 		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},
 		cache:        newStateCache(defaultStateCache),
 		emitted:      emissionKnown{turn: make(chan struct{}, 1)},

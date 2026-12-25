@@ -143,7 +143,7 @@ func (g *gateway) headNumber(raw []byte) (uint64, error) {
 	return 0, nil
 }
 
-func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest, changes []*v.RowChange) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	j := g.shard(ref)
 	n := uint64(len(r.GetEvents()))
@@ -183,7 +183,11 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 			return nil, err
 		}
 		expires = g.tokenExpiry()
+		rows := g.readRows(tx, contract, changes, r)
 		out, err := g.stageStamped(tx, j, r, head, key, headData, 0, expires)
+		if err == nil {
+			err = g.writeRows(tx, rows)
+		}
 		t.staged = time.Now()
 		if err == nil && g.index != nil {
 			_, count, e := g.splitHead(headData)

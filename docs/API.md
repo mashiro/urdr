@@ -763,6 +763,8 @@ Every other field that urdr uses is marked too, whatever its name:
 | `(urdr.v1.expected_version) = true` | `uint64` in a command's request | Refuses a stale client (`WithExpectedVersion`) |
 | `(urdr.v1.after) = true` | `string` in the request of a query without a stream | Waits for a command's token (`AwaitQuery`) |
 | `(urdr.v1.applied) = true` | `string` in the request of a query without a stream | Waits for the evidence that a tracked View applied a command (`AppliedQuery`) |
+| `(urdr.v1.rows) = true` | `repeated` message in the response of a query without a stream | The rows of a page of a [list](#lists) |
+| `(urdr.v1.by) = true` | A value in the request of a query with `rows` | The value to find the rows by. The query then takes an index |
 | `(urdr.v1.version) = true` | `uint64` in the response of a command or of a query on a stream | The stream's version (the first stream's, of two) |
 | `(urdr.v1.token) = true` | `string` in a command's response | The [command token](#command-tokens) |
 | `(urdr.v1.stream) = {}` | `string` in a command's response | The stream's ID, such as a new one |
@@ -794,7 +796,8 @@ for a field that means something else.
 - `<Service>Commands` and `Bind<Service>Commands`
 - `New<Service><RPC>Query` (`urdr.StateQuery` for a query that marks a
   stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`;
-  `urdr.AppliedQuery` taking a tracked View for one that marks `applied`)
+  `urdr.AppliedQuery` taking a tracked View for one that marks `applied`; a page of a
+  `urdr.List` or `urdr.Index` for one whose response marks `rows`)
 - `<Service>Queries` and `Bind<Service>Queries`
 - `Serve<Service>` in `<pkg>connect`, and `Serve<Service>WithResend` when
   `Bind<Service>Commands` is there and a command marks its ID
@@ -813,8 +816,60 @@ The marked fields of a response must be distinct and outside the same
 
 ## 4. Read models and uniqueness
 
-See [Application-owned read models](#application-owned-read-models) for
-delivery, retries and replay.
+A `List` answers most queries over many streams. For totals, search or a
+database of your own, see
+[Application-owned read models](#application-owned-read-models).
+
+### Lists
+
+A list has one row for each stream. The Cell stores it in the transaction
+of the events, so a page has every command that has returned:
+
+```go
+list := urdr.NewList(orders, "orders", Order.Row,
+	urdr.Descending((*shopv1.Order).GetPlacedAt))
+byEmail := urdr.By(list, "email", (*shopv1.Order).GetEmail)
+
+page, err := byEmail.Page(ctx, "ada@example.com", req.GetPageToken(), req.GetPageSize())
+```
+
+`Order.Row` makes the row from the state: `func (o Order) Row(id string)
+*shopv1.Order`. Return nil for a stream that is not in the list, such as a
+hidden one.
+
+- **Find and sort by any value of the row.** `By` takes a string, a number, a
+  boolean or an enum. A stream is under one value of each index.
+  `Ascending` and `Descending` also take a timestamp. Without either, rows are
+  in the order of their stream IDs. An index can have another order than its list.
+- **Generate the query.** With `(urdr.v1.rows)` on the repeated field of the
+  response and `(urdr.v1.by)` on the field of the request to look for,
+  [`protoc-gen-urdr`](#generating-the-wiring-protoc-gen-urdr) makes a function
+  that takes the list or the index, and fills in the page.
+- **Pages** work as in `Paginate`, with `urdr.WithPageSize`. A page has at most
+  1000 rows and about 1 MiB, and can have fewer rows than asked for. A row that
+  moves between two reads can be on both pages or on none.
+- **Limits.** A row has at most 64 KiB and a value to look for 512 bytes. A
+  command fails with `ResourceExhausted` or `InvalidArgument` beyond that. A
+  list has at most 15 indexes, and each stores a copy of the row, so keep in it
+  what a list shows. Of a value to sort by, the first 512 bytes count.
+- **What a command pays.** One more write for each index whose row changes.
+  Commands on different streams do not wait for each other.
+- **Change a list** by changing its code. Another index, another type of the
+  row, a new event of the stream and another version of the upcaster or of
+  the snapshots make a new version by themselves. Pass
+  `urdr.WithListVersion("2")` when a function returns something else for the
+  same events. If you forget it, `ops.CheckLists` fails and a running App
+  logs an error once it finds a row that differs. Commands go on while the rows of the
+  stored events are made. `urdr.Run` waits for them before it serves. With
+  `App.Serve`, `App.Run` makes them in the background, and a page is
+  `Unavailable` until then. See
+  [Changing a list](OPERATIONS.md#changing-a-list) for a deployment and for
+  what happens to the rows of the old release.
+
+A list finds rows by one value and sorts them by one. It does not add up
+streams, search in text or look for a range of values. Use a View for that. For
+the rows since some time, sort by it with `Descending` and stop at the first row
+that is older.
 
 ### `Unique` (cross-stream uniqueness)
 
@@ -905,6 +960,8 @@ read the actor with `urdr.ActorFrom(ctx)`.
     urdr.WithResponseVersion((*cartv1.GetCartResponse).SetVersion))
   ```
 
+- **Lists**: `list.Page` and `index.Page`, or a generated query. See
+  [Lists](#lists).
 - **Application queries**: pass a View to
   `urdr.AwaitQuery(view, (*Req).GetAfter, handler)`. The handler
   reads the destination after the View reaches the supplied token.
@@ -1181,8 +1238,8 @@ A Cell keeps an [emission contract](SPEC.md#emission-contract): the event
 cases, upcaster versions, claim rules and required processing that all
 writers agree on. It refuses a write that does not follow the contract. urdr
 fills it from what your App registers, so most Apps need no code for it.
-`Migrate`, `Run` and the first command add new stream types and new event
-cases.
+`Migrate`, `Run` and the first command add new stream types, new event cases
+and [lists](#lists).
 
 The first four of these changes need an operation if the stream type has
 events, and the last one always does:
@@ -1640,11 +1697,11 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -1665,7 +1722,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/proto` | Embedded `.proto` files (`urdr/v1` and `buf/validate`) |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated Go protobuf and Connect bindings |
 | `github.com/mashiro/urdr/examples/cart` | Shopping-cart example application |
-| `github.com/mashiro/urdr/examples/orders` | Order list in a second database, with a tracked View and a receipt mail |
+| `github.com/mashiro/urdr/examples/orders` | Order list by customer, with a receipt mail |
 | `github.com/mashiro/urdr/examples/starter` | Generated `urdr new` starter application |
 | `github.com/mashiro/urdr/tests` | Integration suite across Cells, PostgreSQL crash tests and benchmarks |
 
@@ -3062,8 +3119,7 @@ View, call `Lock` in the transaction that does it, add one to `Erasures` and
 `Save`. A switch that has compared the tables before is then aborted.
 
 The evidence takes one record per event and generation. Keep it as long as the
-generation's tables. The [orders example](../examples/orders/orders.go) shows a
-complete application with two databases.
+generation's tables.
 
 #### Erasing a stream
 

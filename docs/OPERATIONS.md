@@ -854,6 +854,45 @@ plan it for a time when commands of these types may fail for a while.
    groups take no more events of a changed upcaster.
    [Rebuild](#rebuilding-a-lost-view) each tracked View of that stream type.
 
+#### Changing a list
+
+A new `urdr.List`, or another version of one, closes nothing. The Cell keeps
+the rows of both releases side by side, and each release reads its own.
+
+1. Deploy the new release next to the old one. `urdr.Run` makes the rows of the
+   stored events before it serves, so a load balancer that waits for `/readyz`
+   sends no request too early. The time depends on the number of streams of the
+   type. To do it ahead of the deployment, call `App.Migrate` and then
+   `ops.PrepareLists` in a job. Several processes can do it at once, and one
+   that stops loses nothing.
+2. While both releases run, a command stores the rows of its own release and
+   records that the stream's row in the other version is outdated. Each process
+   that runs its App makes such rows from the events about once a second. A
+   reader makes those that are left when it asks, so its page still has every
+   command that has returned. This costs it time in proportion to them, but it
+   does not fail because there are many or because commands go on.
+3. The rows of the old release go by themselves once none of its processes has
+   used them for 24 hours. Until then you can go back to it without a wait. Call
+   `ops.RetireLists` to remove them at once. It also takes the lists that the new
+   release no longer has. If an old process is still there, or you go back
+   later, its rows are made once more, and its pages are `Unavailable` until
+   then.
+
+**A forgotten version.** urdr cannot see that a function returns something else
+for the same events. Processes therefore make some of the stored rows again and
+compare them: a page at the start and then one about every 15 seconds, together
+through the whole list. To be sure before a deployment, call `ops.CheckLists` in
+the job after `ops.PrepareLists`. It compares every row, which takes as long as
+making the list, and fails with `FailedPrecondition` when one differs. Before
+`ops.PrepareLists` is done it fails with `Unavailable`. `urdr.Run` and `App.Run`
+log the error `a list has rows of other code` or `a list cannot be used as it is`
+and go on, because a list must not stop the commands. Deploy the release with
+another `urdr.WithListVersion`. The same error comes from a row that depends on
+more than the state, such as the time.
+
+The Cell keeps at most four versions of a list. A fifth one replaces the
+oldest.
+
 #### Handing a View or an Action over
 
 A release that registers a View or an Action in another way takes it over with
@@ -1151,7 +1190,7 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 37 requires a
+retention does not remove these records. PostgreSQL schema 39 requires a
 new database. FoundationDB layout 45 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
@@ -1264,7 +1303,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 37 and refuses a database of any other schema
+This version needs schema 39 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

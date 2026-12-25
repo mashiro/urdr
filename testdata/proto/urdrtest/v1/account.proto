@@ -27,6 +27,9 @@ service AccountService {
   rpc ListLedger(ListLedgerRequest) returns (ListLedgerResponse) {
     option (urdr.v1.query) = true;
   }
+  rpc ListAccounts(ListAccountsRequest) returns (ListAccountsResponse) {
+    option (urdr.v1.query) = true;
+  }
 }
 
 message OpenRequest {
@@ -96,6 +99,24 @@ message ListLedgerRequest {
 message ListLedgerResponse {
   repeated int64 amounts = 1;
   string next_page_token = 2;
+}
+
+// Lists the accounts with an email, a page at a time.
+message ListAccountsRequest {
+  string email = 1 [(urdr.v1.by) = true];
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListAccountsResponse {
+  repeated ListedAccount accounts = 1 [(urdr.v1.rows) = true];
+  string next_page_token = 2;
+}
+
+message ListedAccount {
+  string account_id = 1;
+  string email = 2;
+  int64 balance = 3;
 }
 
 // Commands only tests send.

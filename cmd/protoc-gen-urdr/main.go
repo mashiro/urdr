@@ -98,9 +98,22 @@
 // command's events, and one marked (urdr.v1.applied) until a tracked View has
 // the evidence that it applied them.
 //
+// A query that reads a page of a list marks the rows in its response, and the
+// value to find them by, if any, in its request:
+//
+//	message ListOrdersRequest {
+//	  string email = 1 [(urdr.v1.by) = true];
+//	  int32 page_size = 2;
+//	  string page_token = 3;
+//	}
+//	message ListOrdersResponse {
+//	  repeated Order orders = 1 [(urdr.v1.rows) = true];
+//	  string next_page_token = 2;
+//	}
+//
 // For each, it writes New<Service><RPC>Query (urdr.StateQuery, setting the
 // response's version field when it has one, urdr.AwaitQuery or
-// urdr.AppliedQuery), and for the service <Service>Queries, a struct of handlers whose methods serve
+// urdr.AppliedQuery, or the Page of a urdr.List or urdr.Index), and for the service <Service>Queries, a struct of handlers whose methods serve
 // the query RPCs, with Bind<Service>Queries filling it.
 //
 // Use it with buf as a local plugin, next to protoc-gen-go:
@@ -241,10 +254,10 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 			return nil, fmt.Errorf("%s: %s is the version of a stream that %s says is new, and a new one has none",
 				m.Desc.FullName(), c.expected.Desc.FullName(), c.streamID.Desc.Name())
 		}
-		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
+		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_By); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
+		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token, urdrv1.E_Rows); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if err := c.readResponse(); err != nil {
@@ -301,7 +314,10 @@ func onlyField(msg *protogen.Message, typ proto.Message) (bool, error) {
 // and perhaps its ids.
 func (c *command) readResponse() error {
 	msg := c.method.Output
-	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied); err != nil {
+	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_By); err != nil {
+		return err
+	}
+	if err := onlyFor(msg, "a query's response", urdrv1.E_Rows); err != nil {
 		return err
 	}
 	var err error
@@ -369,6 +385,10 @@ type query struct {
 	// version is the response's field for the stream's version, if it has
 	// one.
 	version *protogen.Field
+	// rows is the response's field for the rows of a list, and by the request's
+	// for the value to find them by, if it has one. The others make the page.
+	rows, by                  *protogen.Field
+	pageToken, size, nextPage *protogen.Field
 }
 
 func queriesOf(s *protogen.Service) ([]query, error) {
@@ -384,6 +404,16 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 			return nil, fmt.Errorf("%s: a query is a unary RPC", m.Desc.FullName())
 		}
 		q := query{service: s, method: m}
+		if slices.ContainsFunc(m.Output.Fields, func(f *protogen.Field) bool { return marked(f.Desc, urdrv1.E_Rows) }) {
+			if err := q.readList(); err != nil {
+				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+			}
+			queries = append(queries, q)
+			continue
+		}
+		if err := onlyFor(m.Input, "a query whose response marks (urdr.v1.rows)", urdrv1.E_By); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
 		streams, err := streamsOf(m.Input)
 		if err != nil {
 			return nil, fmt.Errorf("%s: (urdr.v1.stream): %w", m.Desc.FullName(), err)
@@ -399,13 +429,13 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		if err := onlyFor(m.Input, "a command's request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
+		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token, urdrv1.E_Rows); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if err := onlyFor(m.Output, "a command", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_Token); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
+		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_By); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if answered, err := streamsOf(m.Output); err != nil || len(answered) != 0 {
@@ -424,7 +454,7 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 			}
 		case q.after == nil:
-			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)", m.Desc.FullName())
+			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied), or its response the rows of a list (urdr.v1.rows)", m.Desc.FullName())
 		default:
 			if err := onlyFor(m.Output, "a query on a stream", urdrv1.E_Version); err != nil {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
@@ -433,6 +463,70 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		queries = append(queries, q)
 	}
 	return queries, nil
+}
+
+// readList finds the fields of a query that reads a page of a list. It refuses
+// all others, which nothing would read or set.
+func (q *query) readList() error {
+	in, out := q.method.Input, q.method.Output
+	for _, f := range in.Fields {
+		switch name := f.Desc.Name(); {
+		case marked(f.Desc, urdrv1.E_By):
+			if q.by != nil {
+				return fmt.Errorf("%s marks two fields %s: an index has one value", in.Desc.FullName(), markName(urdrv1.E_By))
+			}
+			if f.Desc.IsList() || f.Desc.IsMap() || f.Enum == nil && goKinds[f.Desc.Kind()] == "" {
+				return fmt.Errorf("%s: rows are found by a string, a bool, an integer or an enum", f.Desc.FullName())
+			}
+			q.by = f
+		case name == "page_size" && plain(f, protoreflect.Int32Kind):
+			q.size = f
+		case name == "page_token" && plain(f, protoreflect.StringKind):
+			q.pageToken = f
+		default:
+			return fmt.Errorf("%s: the request for a page of a list has page_size (int32), page_token (string) and at most one field %s", f.Desc.FullName(), markName(urdrv1.E_By))
+		}
+	}
+	for _, f := range out.Fields {
+		switch {
+		case marked(f.Desc, urdrv1.E_Rows):
+			if q.rows != nil {
+				return fmt.Errorf("%s marks two fields %s", out.Desc.FullName(), markName(urdrv1.E_Rows))
+			}
+			if !f.Desc.IsList() || f.Message == nil {
+				return fmt.Errorf("%s: the rows of a list are a repeated message", f.Desc.FullName())
+			}
+			q.rows = f
+		case f.Desc.Name() == "next_page_token" && plain(f, protoreflect.StringKind):
+			q.nextPage = f
+		default:
+			return fmt.Errorf("%s: a page of a list has its rows and next_page_token (string)", f.Desc.FullName())
+		}
+	}
+	if q.size == nil || q.pageToken == nil || q.nextPage == nil {
+		return fmt.Errorf("a query with %s needs page_size and page_token in the request and next_page_token in the response", markName(urdrv1.E_Rows))
+	}
+	for _, f := range slices.Concat(in.Fields, out.Fields) {
+		if proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream) || slices.ContainsFunc(fieldMarks, func(mark *protoimpl.ExtensionInfo) bool {
+			return mark != urdrv1.E_Rows && mark != urdrv1.E_By && marked(f.Desc, mark)
+		}) {
+			return fmt.Errorf("%s has a mark that a query with %s does not take", f.Desc.FullName(), markName(urdrv1.E_Rows))
+		}
+	}
+	return nil
+}
+
+// goKinds are the Go types of the kinds of a urdr.ListValue but enums.
+var goKinds = map[protoreflect.Kind]string{
+	protoreflect.StringKind: "string", protoreflect.BoolKind: "bool",
+	protoreflect.Int32Kind: "int32", protoreflect.Sint32Kind: "int32", protoreflect.Sfixed32Kind: "int32",
+	protoreflect.Int64Kind: "int64", protoreflect.Sint64Kind: "int64", protoreflect.Sfixed64Kind: "int64",
+	protoreflect.Uint32Kind: "uint32", protoreflect.Fixed32Kind: "uint32",
+	protoreflect.Uint64Kind: "uint64", protoreflect.Fixed64Kind: "uint64",
+}
+
+func plain(f *protogen.Field, kind protoreflect.Kind) bool {
+	return f.Desc.Kind() == kind && !f.Desc.IsList()
 }
 
 // tokenField returns the field for the token that a query waits for, or nil,
@@ -468,6 +562,7 @@ func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*p
 // fieldMarks are the field options that are plain marks.
 var fieldMarks = []*protoimpl.ExtensionInfo{
 	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_Version, urdrv1.E_Token,
+	urdrv1.E_Rows, urdrv1.E_By,
 }
 
 // markName is a field option as a proto writes it, e.g. (urdr.v1.after).
@@ -1216,6 +1311,42 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
 	handler := q.handler(g)
 	name := "New" + q.service.GoName + m.GoName + "Query"
+	if q.rows != nil {
+		row := "*" + g.QualifiedGoIdent(q.rows.Message.GoIdent)
+		list, value := g.QualifiedGoIdent(urdrPkg.Ident("List"))+"["+row+"]", ""
+		if q.by == nil {
+			g.P("// ", name, " answers ", m.GoName, " with a page of a list")
+			g.P("// (urdr.List.Page).")
+		} else {
+			getter, _ := q.by.MethodName("Get")
+			typ := goKinds[q.by.Desc.Kind()]
+			if q.by.Enum != nil {
+				typ = g.QualifiedGoIdent(q.by.Enum.GoIdent)
+			}
+			list = g.QualifiedGoIdent(urdrPkg.Ident("Index")) + "[" + row + ", " + typ + "]"
+			value = "q." + getter + "(), "
+			g.P("// ", name, " answers ", m.GoName, " with a page of the rows")
+			g.P("// that have the request's ", q.by.Desc.Name(), " (urdr.Index.Page).")
+		}
+		token, _ := q.pageToken.MethodName("Get")
+		size, _ := q.size.MethodName("Get")
+		g.P("func ", name, "(urdrList *", list, ", urdrOptions ...", urdrPkg.Ident("PageOption"), ") ", handler, " {")
+		g.P("return func(ctx ", contextPkg.Ident("Context"), ", q *", req, ") (*", resp, ", error) {")
+		g.P("page, err := urdrList.Page(ctx, ", value, "q.", token, "(), q.", size, "(), urdrOptions...)")
+		g.P("if err != nil {")
+		g.P("return nil, err")
+		g.P("}")
+		rows, _ := q.rows.MethodName("Set")
+		next, _ := q.nextPage.MethodName("Set")
+		g.P("r := new(", resp, ")")
+		g.P("r.", rows, "(page.Items)")
+		g.P("r.", next, "(page.Next)")
+		g.P("return r, nil")
+		g.P("}")
+		g.P("}")
+		g.P()
+		return
+	}
 	if q.applied {
 		getter, _ := q.after.MethodName("Get")
 		g.P("// ", name, " answers ", m.GoName, " from the public generation of a tracked")
