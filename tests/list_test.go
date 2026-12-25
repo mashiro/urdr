@@ -452,6 +452,14 @@ func TestAPageBesideItsOwnRelease(t *testing.T) {
 		if err != nil || len(page.Items) != n || took > 5*time.Second {
 			t.Fatal(len(page.Items), took, err)
 		}
+		if page, err = list.Page(ctx, "", 1000); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range page.Items {
+			if state, _, err := r.accounts.State(ctx, row.GetAccountId()); err != nil || state.Balance != row.GetBalance() {
+				t.Errorf("%s has %d in the list and %d by its events: %v", row.GetAccountId(), row.GetBalance(), state.Balance, err)
+			}
+		}
 	})
 }
 

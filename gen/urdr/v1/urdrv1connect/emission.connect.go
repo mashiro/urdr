@@ -335,7 +335,7 @@ type CellEmissionServiceClient interface {
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
 	// StoreRows stores rows of a list that no command has made, unless a newer one
 	// is there. The row of a stream that has another version by now stays
-	// outdated, and one of a stream that commands change meanwhile can stay so. A
+	// outdated. All can stay so while commands change many of the streams. A
 	// command never waits for rows to be made. On PostgreSQL one on
 	// the same stream waits for this transaction.
 	StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error)
@@ -440,7 +440,7 @@ type CellEmissionServiceHandler interface {
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
 	// StoreRows stores rows of a list that no command has made, unless a newer one
 	// is there. The row of a stream that has another version by now stays
-	// outdated, and one of a stream that commands change meanwhile can stay so. A
+	// outdated. All can stay so while commands change many of the streams. A
 	// command never waits for rows to be made. On PostgreSQL one on
 	// the same stream waits for this transaction.
 	StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error)

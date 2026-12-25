@@ -3,7 +3,6 @@ package foundationdb
 import (
 	"bytes"
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 
@@ -207,17 +206,14 @@ func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 	return nil
 }
 
-// StoreRows starts all reads together. At first it conflicts with every command
-// on the streams. Commands that go on all the time could hold up a large batch
-// forever, so another attempt leaves the rows outdated and needs nothing from
-// the heads. It then conflicts only with a deletion, and with a command that
-// stores one of the rows that it writes. That one is newer, so the next attempt
-// does not write it again, and every stream conflicts at most once.
+// StoreRows starts all reads together. A row that is the one of the stream's
+// latest event is no longer outdated, which conflicts with every command on the
+// stream. Another attempt finds that the row is not the latest one any more, so
+// a stream with commands all the time does not hold up the others. When they
+// come on ever more streams, a late attempt leaves the rows outdated. It then
+// conflicts only with a deletion, and with whoever stores a newer row.
 func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error {
-	var from fdb.ReadTransaction = t.tx
-	if t.again {
-		from = t.tx.Snapshot()
-	}
+	from := t.tx.Snapshot()
 	heads, writes := make([]fdb.FutureByteSlice, len(rows)), make([]rowWrite, len(rows))
 	for i, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
@@ -237,22 +233,23 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error
 		if err != nil {
 			return err
 		}
-		if t.again {
-			// A deletion clears the row and the outdated one for good.
-			err := t.tx.AddReadConflictKey(t.g.markChanged(w.ref))
-			if newer {
-				// Every command that stores the row writes the first key.
-				err = errors.Join(err, t.tx.AddReadConflictKey(w.of[0]))
-			}
-			if err != nil {
+		// A deletion clears the row and the mark for good.
+		relied := []fdb.Key{t.g.markChanged(w.ref)}
+		if newer {
+			// Whoever stores the row writes the first key.
+			relied = append(relied, w.of[0])
+		}
+		mark := t.g.markKey(w.row.GetList(), w.ref.ID)
+		if w.gone || w.version == now && !t.late {
+			relied = append(relied, t.g.streamKey("head", w.ref))
+			t.tx.Clear(mark)
+		} else if fill {
+			t.tx.Set(mark, nil)
+		}
+		for _, key := range relied {
+			if err := t.tx.AddReadConflictKey(key); err != nil {
 				return err
 			}
-		}
-		key := t.g.markKey(w.row.GetList(), w.ref.ID)
-		if w.gone || w.version == now && !t.again {
-			t.tx.Clear(key)
-		} else if fill {
-			t.tx.Set(key, nil)
 		}
 		if newer {
 			if err := t.g.writeRow(t.tx, w); err != nil {

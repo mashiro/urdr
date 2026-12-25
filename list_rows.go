@@ -55,6 +55,7 @@ func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.S
 	defer cancel(nil)
 	rows := make([]*v.StreamRow, len(streams))
 	free := make(chan struct{}, rowsAtOnce)
+	var logged sync.Once // The same function can panic for every stream.
 	var wg sync.WaitGroup
 	for i, s := range streams {
 		free <- struct{}{}
@@ -63,7 +64,9 @@ func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.S
 			defer func() {
 				// The panic of one row must not end the process, as it would here.
 				if p := recover(); p != nil {
-					slog.ErrorContext(ctx, "urdr: the function of a list panicked", "list", l.name, "stream", s.GetStreamId(), "panic", p, "stack", string(debug.Stack()))
+					logged.Do(func() {
+						slog.ErrorContext(ctx, "urdr: the function of a list panicked", "list", l.name, "stream", s.GetStreamId(), "panic", p, "stack", string(debug.Stack()))
+					})
 					cancel(connect.Errorf(connect.CodeInternal, "the function of the list %q panicked for the stream %q", l.name, s.GetStreamId()))
 				}
 			}()

@@ -2408,7 +2408,7 @@ export const CellEmissionService: GenService<{
   /**
    * StoreRows stores rows of a list that no command has made, unless a newer one
    * is there. The row of a stream that has another version by now stays
-   * outdated, and one of a stream that commands change meanwhile can stay so. A
+   * outdated. All can stay so while commands change many of the streams. A
    * command never waits for rows to be made. On PostgreSQL one on
    * the same stream waits for this transaction.
    *
