@@ -104,11 +104,11 @@ func TestAPausedReactorWaitsWithItsEventsUntilItIsResumed(t *testing.T) {
 	third := deposits(t, f, 3)
 	// Settle waits for the witness, and not for the paused reactor.
 	urdrtest.Settle(t, f.app)
-	if got, want := seen.to(), []string{first.Token, second.Token, third.Token}; !slices.Equal(got, want) {
+	if got, want := seen.to(), []string{endOf(t, first.Token), endOf(t, second.Token), endOf(t, third.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the witness reacted to %v when Settle returned, want %v", got, want)
 	}
-	if got := mails.to(); !slices.Equal(got, []string{first.Token}) {
-		t.Errorf("the paused reactor reacted to %v, want only the event before the pause, at %s", got, first.Token)
+	if got := mails.to(); !slices.Equal(got, []string{endOf(t, first.Token)}) {
+		t.Errorf("the paused reactor reacted to %v, want only the event before the pause, at %s", got, endOf(t, first.Token))
 	}
 	if p := reactor(t, f.app, "mailer"); !p.Paused || p.Behind != 2 || p.Err != nil {
 		t.Errorf("progress = %+v, want it paused, 2 events behind, with no failure", p)
@@ -128,7 +128,7 @@ func TestAPausedReactorWaitsWithItsEventsUntilItIsResumed(t *testing.T) {
 	}
 	wantCode(t, mailer.Resume(ctx), connect.CodeFailedPrecondition)
 	urdrtest.Settle(t, f.app)
-	if got, want := mails.to(), []string{first.Token, second.Token, third.Token}; !slices.Equal(got, want) {
+	if got, want := mails.to(), []string{endOf(t, first.Token), endOf(t, second.Token), endOf(t, third.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the resumed reactor reacted to %v, want each event once: %v", got, want)
 	}
 	if p := reactor(t, f.app, "mailer"); p.Paused || p.Behind != 0 {
@@ -159,7 +159,7 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 		return app, run(t, app)
 	}
 	app, stop := start()
-	seen.settled(t, app, first.Token)
+	seen.settled(t, app, endOf(t, first.Token))
 	if got := mails.to(); len(got) != 0 {
 		t.Errorf("the reactor paused before it first ran reacted to %v, want nothing", got)
 	}
@@ -171,7 +171,7 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 	// The next process finds it paused too.
 	app, _ = start()
 	second := deposits(t, f, 2)
-	seen.settled(t, app, second.Token)
+	seen.settled(t, app, endOf(t, second.Token))
 	if got := mails.to(); len(got) != 0 {
 		t.Errorf("the paused reactor reacted to %v, want nothing", got)
 	}
@@ -180,7 +180,7 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
-	if got, want := mails.to(), []string{first.Token, second.Token}; !slices.Equal(got, want) {
+	if got, want := mails.to(), []string{endOf(t, first.Token), endOf(t, second.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the resumed reactor reacted to %v, want each event once: %v", got, want)
 	}
 }
@@ -228,8 +228,8 @@ func TestAPauseAllowsTheGrantedBatchToFinish(t *testing.T) {
 	// A pause stops new grants. The grant in flight can still finish and ack.
 	eventually(t, "the grant is acknowledged", func() bool { return passed(t, f.cell, "mailer", third.Token) })
 	fourth := deposits(t, f, 4)
-	seen.settled(t, f.app, third.Token, fourth.Token)
-	if got := mails.to(); !slices.Equal(got, []string{first.Token, second.Token, third.Token}) {
+	seen.settled(t, f.app, endOf(t, third.Token), endOf(t, fourth.Token))
+	if got := mails.to(); !slices.Equal(got, []string{endOf(t, first.Token), endOf(t, second.Token), endOf(t, third.Token)}) {
 		t.Errorf("reactions while paused = %v", got)
 	}
 	if p := reactor(t, f.app, "mailer"); !p.Paused || p.Behind != 1 {
@@ -239,7 +239,7 @@ func TestAPauseAllowsTheGrantedBatchToFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	if got, want := mails.to(), []string{first.Token, second.Token, third.Token, fourth.Token}; !slices.Equal(got, want) {
+	if got, want := mails.to(), []string{endOf(t, first.Token), endOf(t, second.Token), endOf(t, third.Token), endOf(t, fourth.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the resumed reactor reacted to %v, want each event once: %v", got, want)
 	}
 }
@@ -263,7 +263,7 @@ func TestPausingForgetsTheFailureAReactorRetries(t *testing.T) {
 
 	failing := deposits(t, f, 13)
 	last := deposits(t, f, 2)
-	failingKey, lastKey := failing.Token, last.Token
+	failingKey, lastKey := endOf(t, failing.Token), endOf(t, last.Token)
 	eventually(t, "the failure is recorded", func() bool { return reactor(t, f.app, "mailer").Failing == failingKey })
 	// The process reports the error once it has recorded the failure:
 	// waited for, so that finding none below is the pause's doing.
@@ -293,7 +293,7 @@ func TestPausingForgetsTheFailureAReactorRetries(t *testing.T) {
 }
 
 // A reaction that is in progress when the reactor is paused and then
-// fails is a failure of the paused reactor: it is neither recorded nor
+// fails is a failure of the paused reactor: it is neither shown nor
 // retried, and the reaction is tried again once the reactor is resumed.
 func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 	t.Parallel()
@@ -329,42 +329,50 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	// The partition reports the failure, and is told that the reactor is
-	// paused: nothing is recorded.
-	tr.spanWhere(t, "urdr.report mailer", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == first.Token && s.Status().Code != codes.Error
-	})
 	second := deposits(t, tr.fixture, 2)
-	seen.settled(t, tr.app, first.Token, second.Token)
+	seen.settled(t, tr.app, endOf(t, first.Token), endOf(t, second.Token))
 	if p := reactor(t, tr.app, "mailer"); !p.Paused || p.Err != nil || p.Failing != "" || p.Behind != 2 {
-		t.Errorf("progress = %+v, want it paused before both events, with no failure recorded", p)
+		t.Errorf("progress = %+v, want it paused before both events, with no failure shown", p)
 	}
-	if err := mailer.Err(); err != nil {
-		t.Errorf("Err = %v, want none while paused", err)
-	}
+	eventually(t, "Err is nil while paused", func() bool { return mailer.Err() == nil })
 	if got := tries.Load(); got != 1 {
 		t.Errorf("the reaction was tried %d times, want only the one in progress when the reactor was paused", got)
-	}
-	if got := len(tr.named("urdr.backoff mailer")); got != 0 {
-		t.Errorf("the paused reactor waited to retry %d times, want it to wait for the resume alone", got)
 	}
 
 	if err := mailer.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, tr.app)
-	if got, want := mails.to(), []string{first.Token, second.Token}; !slices.Equal(got, want) {
+	if got, want := mails.to(), []string{endOf(t, first.Token), endOf(t, second.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the resumed reactor reacted to %v, want the reaction that failed tried again, and the next: %v", got, want)
 	}
+}
+
+// holdMailRetry lets the Cell record the failure but keeps the single mail
+// worker from retrying before the test has paused it.
+type holdMailRetry struct {
+	urdr.Cell
+	paused <-chan struct{}
+}
+
+func (c holdMailRetry) Ack(ctx context.Context, r *urdrv1.AckRequest) (*urdrv1.AckResponse, error) {
+	resp, err := c.Cell.Ack(ctx, r)
+	if err == nil && r.GetSubscriber() == "mail" && len(r.GetPark()) > 0 {
+		select {
+		case <-c.paused:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return resp, err
 }
 
 // WithGiveUpAfter counts from the first failure after the resume: the
 // time an event failed for before the pause, and the pause, do not count.
 func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
-	resumeGiveUp(t, newFixtureOn(t, partitioned))
-}
-
-func resumeGiveUp(t *testing.T, f *fixture) {
+	db, open := testStore(t, partitioned...)
+	paused := make(chan struct{})
+	f := newFixtureFor(db, func() urdr.Cell { return holdMailRetry{open(), paused} })
 	ctx := awaitCtx(t)
 	const after = 300 * time.Millisecond
 	down := func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -382,26 +390,23 @@ func resumeGiveUp(t *testing.T, f *fixture) {
 	urdr.React(clock, f.accounts, down)
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
-	skipped := func(r *urdr.Reactor) int {
+	skipped := func(name string) int {
 		t.Helper()
-		sk, _, err := r.Skipped(ctx, "", 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(sk)
+		return len(skips(t, f.cell, name))
 	}
 
 	stuck, err := f.deposit.Execute(ctx, depositReq("stuck", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	stuckKey := stuck.Token
+	stuckKey := endOf(t, stuck.Token)
 	eventually(t, "the failure is recorded", func() bool { return reactor(t, f.app, "mail").Failing == stuckKey })
 	if err := mail.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor that is not paused gives up on the event", func() bool { return skipped(clock) == 1 })
-	if n := skipped(mail); n != 0 {
+	close(paused)
+	eventually(t, "the reactor that is not paused gives up on the event", func() bool { return skipped("clock") == 1 })
+	if n := skipped("mail"); n != 0 {
 		t.Fatalf("the paused reactor gave up on %d events, want none while it is paused", n)
 	}
 
@@ -409,7 +414,7 @@ func resumeGiveUp(t *testing.T, f *fixture) {
 	if err := mail.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the resumed reactor gives up on the event", func() bool { return skipped(mail) == 1 })
+	eventually(t, "the resumed reactor gives up on the event", func() bool { return skipped("mail") == 1 })
 	if d := time.Since(resumed); d < after {
 		t.Errorf("gave up %v after it was resumed, want it to count %v from the first failure after the resume", d, after)
 	}
@@ -443,7 +448,7 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			keys = append(keys, res.Token)
+			keys = append(keys, endOf(t, res.Token))
 		}
 		return keys
 	}
@@ -503,8 +508,8 @@ func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := deposits(t, f, 2)
-	seen.settled(t, f.app, second.Token)
-	if got, want := ids(b.messages()), []string{first.Token}; !slices.Equal(got, want) {
+	seen.settled(t, f.app, endOf(t, second.Token))
+	if got, want := ids(b.messages()), []string{endOf(t, first.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the broker took %v from the paused relay, want only %v", got, want)
 	}
 	if p := reactor(t, f.app, "broker"); !p.Paused || p.Behind != 1 {
@@ -515,7 +520,7 @@ func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	want := []string{first.Token, second.Token}
+	want := []string{endOf(t, first.Token), endOf(t, second.Token)}
 	if got := ids(b.messages()); !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want each deposit once: %v", got, want)
 	}
@@ -576,8 +581,8 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	_, err = standalone.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "mailer"}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)
 	urdrtest.Settle(t, f.app)
-	if got := mails.to(); !slices.Equal(got, []string{deposited.Token}) {
-		t.Errorf("the resumed reactor reacted to %v, want the deposit at %s", got, deposited.Token)
+	if got := mails.to(); !slices.Equal(got, []string{endOf(t, deposited.Token)}) {
+		t.Errorf("the resumed reactor reacted to %v, want the deposit at %s", got, endOf(t, deposited.Token))
 	}
 
 	list, err := inApp.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "mailer"}.Build())
@@ -592,9 +597,8 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 		kind  urdrv1.RequestKind
 		actor string
 	}{{urdrv1.RequestKind_REQUEST_KIND_RESUME, ""}, {urdrv1.RequestKind_REQUEST_KIND_PAUSE, "ops"}} {
-		if r := rs[i]; r.GetKind() != want.kind || r.GetActor() != want.actor || r.GetEventKey() != "" ||
-			r.GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED || r.GetFinishedAt() == nil {
-			t.Errorf("request %d = %v, want a %v by %q, succeeded", i, r, want.kind, want.actor)
+		if r := rs[i]; r.GetKind() != want.kind || r.GetActor() != want.actor || r.GetPosition() != "" || r.GetRequestedAt() == nil {
+			t.Errorf("request %d = %v, want a %v by %q", i, r, want.kind, want.actor)
 		}
 	}
 }
@@ -660,7 +664,7 @@ func TestPausingAndResumingAReactorIsTracedAndAMetric(t *testing.T) {
 	tr.spanWhere(t, "urdr.pause mailer", func(s sdktrace.ReadOnlySpan) bool { return s.Status().Code == codes.Error })
 }
 
-func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) {
+func TestANewReactorFromNowStartsAfterTheEventsThereAre(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -677,7 +681,7 @@ func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) 
 		urdrtest.Settle(t, app)
 		return app
 	}
-	app := start("fresh", &fresh, urdr.WithNewEventsOnly())
+	app := start("fresh", &fresh, urdr.WithStart(urdr.FromNow()))
 	if p := reactor(t, app, "fresh"); p.Behind != 0 {
 		t.Errorf("progress = %+v, want the new reactor caught up", p)
 	}
@@ -689,12 +693,12 @@ func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) 
 
 	added := deposits(t, f, 3)
 	urdrtest.Settle(t, app)
-	if got := fresh.to(); !slices.Equal(got, []string{added.Token}) {
-		t.Errorf("the reactor reacted to %v, want only the event stored after it first ran, at %s", got, added.Token)
+	if got := fresh.to(); !slices.Equal(got, []string{endOf(t, added.Token)}) {
+		t.Errorf("the reactor reacted to %v, want only the event stored after it first ran, at %s", got, endOf(t, added.Token))
 	}
 }
 
-func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
+func TestWithStartDoesNothingForAReactorThatHasRun(t *testing.T) {
 	t.Parallel()
 	f := newFixtureOn(t, partitioned)
 	f.migrate(t)
@@ -716,9 +720,9 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 	third := deposits(t, f, 3)
 
 	// The next version adds the option, and workers.
-	app, _ = start(urdr.WithNewEventsOnly(), urdr.WithWorkers(2))
+	app, _ = start(urdr.WithStart(urdr.FromNow()), urdr.WithWorkers(2))
 	urdrtest.Settle(t, app)
-	if got, want := mails.to(), []string{first.Token, second.Token, third.Token}; !slices.Equal(got, want) {
+	if got, want := mails.to(), []string{endOf(t, first.Token), endOf(t, second.Token), endOf(t, third.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the reactor reacted to %v, want what was stored while it did not run too: %v", got, want)
 	}
 }
@@ -727,11 +731,11 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 // by Migrate: there is no event to record it after, and it is no longer
 // new, so that an event stored before Run first runs the reactor is
 // reacted to.
-func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
+func TestMigrateDecidesWhereANewReactorFromNowStarts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var fresh reacted
-	urdr.React(urdr.NewReactor(f.app, "fresh", urdr.WithNewEventsOnly()), f.accounts, fresh.react)
+	urdr.React(urdr.NewReactor(f.app, "fresh", urdr.WithStart(urdr.FromNow())), f.accounts, fresh.react)
 	f.migrate(t)
 	// Stored, and there to read, before Run starts: a reactor that Run
 	// placed would start after it.
@@ -740,12 +744,12 @@ func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
 	urdrtest.Run(t, f.app)
 	second := deposits(t, f, 2)
 	urdrtest.Settle(t, f.app)
-	if got, want := fresh.to(), []string{first.Token, second.Token}; !slices.Equal(got, want) {
+	if got, want := fresh.to(), []string{endOf(t, first.Token), endOf(t, second.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the reactor reacted to %v, want the events stored once the application had migrated: %v", got, want)
 	}
 }
 
-func TestANewReactorWithNewEventsOnlyReactsToWhatIsStoredAfterMigrate(t *testing.T) {
+func TestANewReactorFromNowReactsToWhatIsStoredAfterMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -756,7 +760,7 @@ func TestANewReactorWithNewEventsOnlyReactsToWhatIsStoredAfterMigrate(t *testing
 
 	app := urdr.New(f.another())
 	var fresh reacted
-	urdr.React(urdr.NewReactor(app, "fresh", urdr.WithNewEventsOnly()), urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), fresh.react)
+	urdr.React(urdr.NewReactor(app, "fresh", urdr.WithStart(urdr.FromNow())), urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), fresh.react)
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -774,7 +778,7 @@ func TestANewReactorWithNewEventsOnlyReactsToWhatIsStoredAfterMigrate(t *testing
 	urdrtest.Run(t, app)
 	after := deposits(t, f, 4)
 	urdrtest.Settle(t, app)
-	if got, want := fresh.to(), []string{between.Token, after.Token}; !slices.Equal(got, want) {
+	if got, want := fresh.to(), []string{endOf(t, between.Token), endOf(t, after.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the reactor reacted to %v, want the events stored after it migrated: %v", got, want)
 	}
 }
@@ -810,7 +814,7 @@ func TestMigrateLeavesAReactorWithOtherWorkersToRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored = append(stored, res.Token)
+			stored = append(stored, endOf(t, res.Token))
 		}
 		return stored[len(stored)-1]
 	}

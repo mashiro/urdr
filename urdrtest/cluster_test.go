@@ -2,6 +2,7 @@ package urdrtest_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -12,13 +13,34 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
+func TestInvalidStreamType(t *testing.T) {
+	ctx := t.Context()
+	c := urdrtest.NewCluster()
+	const typ = "bad\x00type"
+	check := func(err error) {
+		t.Helper()
+		if e, ok := errors.AsType[*connect.Error](err); !ok || e.Code() != connect.CodeInvalidArgument || e.Message() != "invalid stream type" {
+			t.Errorf("got %v, want InvalidArgument for an invalid stream type", err)
+		}
+	}
+	_, err := c.CaptureReplay(ctx, urdrv1.CaptureReplayRequest_builder{StreamType: typ}.Build())
+	check(err)
+	_, err = c.ReadReplay(ctx, urdrv1.ReadReplayRequest_builder{StreamType: typ}.Build())
+	check(err)
+	_, err = c.ReadLatest(ctx, urdrv1.ReadLatestRequest_builder{StreamType: typ}.Build())
+	check(err)
+	_, err = c.ListStreams(ctx, urdrv1.Inspection_ListStreamsRequest_builder{StreamType: typ}.Build())
+	check(err)
+}
+
 func TestClusterEndToEnd(t *testing.T) {
-	ctx := urdr.WithActor(t.Context(), "alice")
-	cl := urdrtest.NewCluster("task")
+	ctx := t.Context()
+	cl := urdrtest.NewCluster()
 	app := urdr.New(cl)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	stream.SnapshotEvery(2, "task-v1")
@@ -142,18 +164,24 @@ func (p *memPublisher) snapshot() []publish.Message {
 }
 
 func TestClusterCrossCellSagaAndRelay(t *testing.T) {
-	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "alice"), "corr-42")
+	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "source-actor"), "corr-42")
 
 	// Two independent cells: sourceCell drives targetCell via SendDelivery,
 	// and publishes outbox events through a broker relay.
-	sourceApp := urdr.New(urdrtest.NewCluster("task"))
+	sourceApp := urdr.New(urdrtest.NewCluster())
 	sourceTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](sourceApp, "task")
 	srcCreate := task.NewTaskServiceCreateTaskCommand(sourceTasks, tasks.Task.Create)
 	srcRename := task.NewTaskServiceRenameTaskCommand(sourceTasks, tasks.Task.Rename)
 
-	targetApp := urdr.New(urdrtest.NewCluster("task"))
+	targetApp := urdr.New(urdrtest.NewCluster())
 	targetTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](targetApp, "task")
-	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks, tasks.Task.Create)
+	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks,
+		func(state tasks.Task, ctx context.Context, req *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
+			if actor := urdr.ActorFrom(ctx); actor != "source-actor" {
+				t.Errorf("target command actor = %q", actor)
+			}
+			return state.Create(ctx, req)
+		})
 
 	// Pre-create "conflict" in targetCell so the saga hits AlreadyExists and compensates.
 	if _, err := tgtCreate.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "conflict", Title: "taken"}.Build()); err != nil {
@@ -162,14 +190,13 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	var remoteMu sync.Mutex
 	var remoteCmdIDs []string
-	remoteNotify := urdr.NewRemoteCommand("notifier.notify",
-		func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
+	remoteNotify := task.NewTaskServiceCreateTaskRemote(
+		urdrtest.Destination(func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
 			remoteMu.Lock()
 			remoteCmdIDs = append(remoteCmdIDs, req.GetCommandId())
 			remoteMu.Unlock()
 			return task.CreateTaskResponse_builder{TaskId: req.GetTaskId()}.Build(), nil
-		},
-		(*task.CreateTaskRequest).SetCommandId,
+		}),
 	)
 
 	var effectKeys []string
@@ -241,11 +268,11 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	// Verify mirror succeeded in targetCell with CorrelationID and Actor propagated.
 	mirrored, ver, err := targetTasks.State(ctx, "ok-1")
-	if err != nil || ver != 1 || mirrored.Title != "mirror:hello" || mirrored.Owner != "alice" {
+	if err != nil || ver != 1 || mirrored.Title != "mirror:hello" {
 		t.Fatalf("mirrored = %+v ver=%d err=%v", mirrored, ver, err)
 	}
 	hist, err := targetTasks.History(ctx, "ok-1", 0, 10)
-	if err != nil || len(hist.Events) != 1 || hist.Events[0].Metadata.CorrelationID != "corr-42" || hist.Events[0].Metadata.Actor != "alice" {
+	if err != nil || len(hist.Events) != 1 || hist.Events[0].Metadata.CorrelationID != "corr-42" || hist.Events[0].Metadata.Actor != "source-actor" {
 		t.Fatalf("target metadata = %+v, %v", hist, err)
 	}
 
@@ -262,19 +289,19 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	}
 	remoteMu.Unlock()
 
-	// Verify broker relay published all 3 source events with scoped positions as Message.ID and EventKey.
+	// Verify broker relay published all 3 source events with scoped positions as Message.ID and Event.position.
 	msgs := pub.snapshot()
 	if len(msgs) != 3 {
 		t.Fatalf("published %d messages, want 3", len(msgs))
 	}
-	if msgs[0].ID != resOK.Token || msgs[0].Key != "task-ok-1" {
-		t.Fatalf("msg[0] = ID=%q Key=%q, want ID=%q Key=task-ok-1", msgs[0].ID, msgs[0].Key, resOK.Token)
+	if msgs[0].ID != tokens.End(t, resOK.Token) || msgs[0].Key != "task-ok-1" {
+		t.Fatalf("msg[0] = ID=%q Key=%q, want ID=%q Key=task-ok-1", msgs[0].ID, msgs[0].Key, tokens.End(t, resOK.Token))
 	}
 	var ev urdrv1.Event
 	if err := proto.Unmarshal(msgs[0].Value, &ev); err != nil {
 		t.Fatalf("unmarshal published event = %v", err)
 	}
-	if ev.GetEventKey() != resOK.Token || ev.GetStreamId() != "ok-1" {
-		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetEventKey(), ev.GetStreamId(), resOK.Token)
+	if ev.GetPosition() != tokens.End(t, resOK.Token) || ev.GetStreamId() != "ok-1" {
+		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetPosition(), ev.GetStreamId(), tokens.End(t, resOK.Token))
 	}
 }

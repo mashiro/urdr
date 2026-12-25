@@ -74,6 +74,8 @@ type serveConfig struct {
 	hosts   []string
 	// ends are EndStreams'.
 	ends []context.Context
+	// commands are ServeCommands'.
+	commands []CommandRPC
 }
 
 type route struct {
@@ -266,13 +268,18 @@ func CORS(origins ...string) ServeOption {
 	return serveOnly(func(c *serveConfig) { c.origins = append(c.origins, origins...) })
 }
 
+// mixesEvery reports whether origins has "*" and another origin.
+func mixesEvery(origins []string) bool {
+	return slices.Contains(origins, "*") && slices.ContainsFunc(origins, func(o string) bool { return o != "*" })
+}
+
 // newCORS returns the CORS handler for the origins, or nil for none.
 func newCORS(origins []string) *cors.Cors {
 	if len(origins) == 0 {
 		return nil
 	}
 	every := slices.Contains(origins, "*")
-	if every && len(origins) > 1 {
+	if mixesEvery(origins) {
 		panic("urdr: CORS given \"*\" among other origins; \"*\" alone allows every origin")
 	}
 	return cors.New(cors.Options{
@@ -344,6 +351,8 @@ func RunWith(opts ...RunOption) ServeOption {
 // GET /readyz with Check: 200 when the process is ready, 503 when it is
 // not, before the middleware, so that a probe needs no credentials. It
 // ignores AdminServer and RunWith.
+//
+// A client can send a command again only when ServeCommands names its RPC.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return a.handler(newServeConfig(opts))
 }
@@ -358,6 +367,9 @@ func (a *App) Procedures(opts ...ServeOption) []string {
 	srv := connect.NewServer()
 	for _, register := range c.register {
 		register(a, srv)
+	}
+	if len(c.commands) > 0 {
+		NewCommandService(c.commands...).Register(srv)
 	}
 	var procedures []string
 	for spec := range srv.Specs() {
@@ -400,7 +412,13 @@ func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 const compressMinBytes = 1024
 
 func (a *App) handler(c serveConfig) http.Handler {
-	var interceptors []connect.ServerInterceptor
+	interceptors := []connect.ServerInterceptor{vetted}
+	commands := NewCommandService(c.commands...)
+	if len(c.commands) > 0 {
+		interceptors = append(interceptors, commands.Interceptor())
+	} else {
+		interceptors = append(interceptors, plainCalls)
+	}
 	interceptors = append(interceptors, a.interceptors...)
 	interceptors = append(interceptors, c.interceptors...)
 	for _, end := range c.ends {
@@ -412,6 +430,10 @@ func (a *App) handler(c serveConfig) http.Handler {
 	srv := connect.NewServer(interceptors...)
 	for _, register := range c.register {
 		register(a, srv)
+	}
+	if len(c.commands) > 0 {
+		commands.check(srv)
+		commands.Register(srv)
 	}
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv, connecthttp.WithCompressMinBytes(compressMinBytes))

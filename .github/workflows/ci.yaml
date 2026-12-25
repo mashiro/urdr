@@ -5,75 +5,220 @@ on:
     branches: [main]
   pull_request:
 
+# Replace stale PR runs while keeping every main push for coverage comparisons.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
-  check:
+  dependencies:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # For octocov, which comments on pull requests and keeps its
-      # reports and coverage pages in the repository's artifacts,
-      # deleting those they replace.
-      pull-requests: write
-      actions: write
-    env:
-      # otelop, a viewer used while developing, is left out so that its
-      # releases cannot break CI.
-      MISE_DISABLE_TOOLS: github:mashiro/otelop
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # No step needs the token in .git/config, which the tests and
-        # npm's scripts could read.
+      - &checkout
+        name: Check out source
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      # Installs the tools pinned in mise.toml.
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-      # Include the tool versions in the build cache key.
-      - id: tools
-        shell: bash
-        run: echo "hash=$(mise ls --current | awk '{print $1 "@" $2}' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      # Go deletes build cache entries unused for five days, so a cache
-      # saved once per dependency change would soon hold nothing. Each
-      # push to main saves its caches under its own key; other runs
-      # restore the newest one saved with the same dependencies and
-      # tools, or after a dependency changed the newest with the same
-      # tools (Go's caches are keyed by content, so an older one is only
-      # less useful). The build cache holds test results too, so a run
-      # tests again only the packages whose code, or whose dependencies'
-      # code, changed since the saved run.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - &restore
+        name: Restore Go modules, build output and npm downloads
         id: cache
+        background: true
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.npm
-          key: ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('compose.yaml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-${{ github.sha }}
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('compose.yaml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
-            ${{ runner.os }}-${{ steps.tools.outputs.hash }}-
-      - run: mise run test:fleet
-      - run: mise run check
-      # A run restores the last saved cache and adds to it, so a cache saved
-      # as it is grows with every push: at 9.1 GB of build cache the
-      # runner's disk had no room left for its archive. Go sets the time of
-      # an entry it uses, unless that time is less than an hour old, so an
-      # entry older than the hour and this run is one the run did not use,
-      # and is left out (1.1 GB stays).
-      - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+            check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
+            check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
+      - &mise
+        name: Install development tools
+        uses: jdx/mise-action@v5.6.1
+      - name: Wait for the Go cache
+        wait: cache
+
+      - name: Check dependency boundaries and build without cgo
+        run: scripts/check-database-deps
+
+  fleet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *restore
+      - &client
+        name: Install the pinned FoundationDB client
+        id: client
+        background: true
+        run: sudo scripts/install-fdb-client
+      - *mise
+      - &ready
+        name: Wait for the cache and FoundationDB client
+        wait: [cache, client]
+
+      - name: Test Fleet and load scripts offline
+        run: mise run test:fleet
+
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *mise
+
+      - name: Verify the Quint models
+        run: mise run test:proofs
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *restore
+      - *client
+      - *mise
+      - *ready
+
+      - name: Check Go, protobuf, generated code and the web console
+        run: mise run lint
+
+      # Only lint refreshes the shared host cache, including npm downloads.
+      # Go refreshes access timestamps at most once an hour. Saving every
+      # restored entry eventually exhausts the runner disk during compression.
+      - name: Trim unused Go build entries
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         run: find ~/.cache/go-build -type f -mmin +90 -delete
-      - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+
+      - name: Save Go and npm caches
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.npm
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      # Reports the coverage that the tests wrote to coverage.out
-      # (.octocov.yml). Pinned, so that its releases cannot break CI.
-      - uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1.5.2
+
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - name: Start PostgreSQL and Redis
+        id: databases
+        background: true
+        run: |
+          docker compose up -d --wait postgres redis
+          postgres=$(docker compose port postgres 5432)
+          redis=$(docker compose port redis 6379)
+          echo "URDR_TEST_POSTGRES_URL=postgres://postgres:urdr@$postgres/postgres?sslmode=disable" >> "$GITHUB_ENV"
+          echo "URDR_TEST_REDIS_URL=redis://$redis/0" >> "$GITHUB_ENV"
+      - *restore
+      - *client
+      - *mise
+      - name: Wait for databases, cache and FoundationDB client
+        wait: [databases, cache, client]
+
+      - name: Run package tests with PostgreSQL and Redis
+        run: mise run test --packages-only
+
+      - name: Upload package coverage
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-packages
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove test databases
+        if: always()
+        run: docker compose down --volumes
+
+  cells:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: [postgres, memory, foundationdb]
+    steps:
+      - *checkout
+      - *mise
+      - name: Restore the shared Go container cache
+        id: cache
+        background: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/cell-cache
+          key: cells-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            cells-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            cells-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
+
+      - name: Pull PostgreSQL and Go images in parallel
+        run: |
+          version=$(go env GOVERSION)
+          GO_VERSION=${version#go} docker compose -f compose.yaml -f scripts/compose.cells.yaml pull --policy missing postgres cells
+
+      - name: Wait for the container cache
+        wait: cache
+
+      - name: Run the ${{ matrix.cell }} Cell suite
+        env:
+          URDR_CELL_CACHE: ${{ runner.temp }}/cell-cache
+        run: mise run test:cells ${{ matrix.cell }}
+
+      - name: Upload ${{ matrix.cell }} coverage
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-${{ matrix.cell }}
+          path: coverage-${{ matrix.cell }}.out
+          if-no-files-found: error
+          retention-days: 1
+
+      # FoundationDB builds the shared suite plus the native packages.
+      # Only this job writes the cache. The container owns its build files.
+      - name: Trim unused container build entries
+        if: github.event_name == 'push' && matrix.cell == 'foundationdb' && steps.cache.outputs.cache-hit != 'true'
+        run: sudo find "$RUNNER_TEMP/cell-cache/build" -type f -mmin +90 -delete
+
+      - name: Save the shared Go container cache
+        if: github.event_name == 'push' && matrix.cell == 'foundationdb' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/cell-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  coverage:
+    needs: [packages, cells]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    steps:
+      - *checkout
+
+      - name: Download package and Cell coverage
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: coverage-*
+          path: profiles
+          merge-multiple: true
+
+      - name: Merge all four coverage profiles
+        run: |
+          scripts/merge-coverage profiles/coverage.out profiles/coverage-postgres.out \
+            profiles/coverage-memory.out profiles/coverage-foundationdb.out >coverage.out
+
+      - name: Publish the coverage report
+        uses: k1LoW/octocov-action@v1.5.2
         with:
           version: v0.83.5

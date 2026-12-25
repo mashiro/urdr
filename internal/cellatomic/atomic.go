@@ -3,14 +3,16 @@ package cellatomic
 
 import (
 	"bytes"
-	"context"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -18,6 +20,9 @@ import (
 func ValidName(s string) bool {
 	return s != "" && len(s) <= 512 && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
+
+// ValidStream checks the type and ID of a stream.
+func ValidStream(typ, id string) bool { return ValidName(typ) && ValidName(id) }
 
 func invalid() error { return connect.NewError(connect.CodeInvalidArgument, "invalid atomic command") }
 
@@ -30,7 +35,7 @@ func Ref(r interface {
 }
 
 // Lookup checks the complete ordered pair, with the outcome on the first stream.
-func Lookup(req *v.LookupAtomicRequest, accepts func(string, string) bool) ([]store.StreamRef, error) {
+func Lookup(req *v.LookupAtomicRequest) ([]store.StreamRef, error) {
 	r := req.GetFirst()
 	refs := []store.StreamRef{Ref(r)}
 	if req.GetSecondStreamType() != "" || req.GetSecondStreamId() != "" {
@@ -40,7 +45,7 @@ func Lookup(req *v.LookupAtomicRequest, accepts func(string, string) bool) ([]st
 		}
 	}
 	for _, ref := range refs {
-		if !accepts(ref.Type, ref.ID) {
+		if !ValidStream(ref.Type, ref.ID) {
 			return nil, invalid()
 		}
 	}
@@ -55,11 +60,13 @@ func sameCommand(a, b *v.CommitDecisionRequest) bool {
 		bytes.Equal(a.GetPayload(), b.GetPayload()) && a.GetEphemeralOutcome() == b.GetEphemeralOutcome() &&
 		bytes.Equal(a.GetRejection(), b.GetRejection()) && a.GetRunId() == b.GetRunId() &&
 		a.GetActor() == b.GetActor() && a.GetCorrelationId() == b.GetCorrelationId() &&
+		a.GetSource() == b.GetSource() && a.GetEpoch() == b.GetEpoch() &&
+		a.GetPrepared() == b.GetPrepared() && proto.Equal(a.GetDecideBefore(), b.GetDecideBefore()) &&
 		a.GetCausedBy() == b.GetCausedBy() && a.GetTraceParent() == b.GetTraceParent()
 }
 
 // Validate rejects incomplete or inconsistent requests before staging writes.
-func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) error {
+func Validate(req *v.CommitAtomicRequest) error {
 	ds := req.GetDecisions()
 	if len(ds) < 1 || len(ds) > 2 || len(ds) == 2 && Ref(ds[0]) == Ref(ds[1]) {
 		return invalid()
@@ -76,7 +83,7 @@ func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) err
 	}
 
 	for _, r := range ds {
-		if !accepts(r.GetStreamType(), r.GetStreamId()) || !sameCommand(first, r) {
+		if !ValidStream(r.GetStreamType(), r.GetStreamId()) || !sameCommand(first, r) {
 			return invalid()
 		}
 		n := len(r.GetEvents())
@@ -84,7 +91,7 @@ func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) err
 		if r.GetExpectedVersion() > math.MaxInt64-uint64(n) || n > 0 && len(r.GetRejection()) > 0 {
 			return invalid()
 		}
-		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+		if _, err := store.ParsePosition(r.GetCausedBy()); err != nil {
 			return invalid()
 		}
 		if s := r.GetSnapshot(); s != nil && (!ValidName(s.GetStateVersion()) || n == 0 || s.GetVersion() != r.GetExpectedVersion()+uint64(n)) {
@@ -93,7 +100,7 @@ func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) err
 	}
 	operations := 0
 	for _, u := range req.GetUniques() {
-		if !ValidName(u.GetNamespace()) {
+		if !ValidNamespace(u.GetNamespace()) {
 			return invalid()
 		}
 		before := operations
@@ -126,64 +133,85 @@ func Single(out *v.CommitDecisionResponse) *v.CommitAtomicResponse {
 	if out == nil {
 		return nil
 	}
-	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection()}.Build()
+	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection(), Epoch: out.GetEpoch()}.Build()
 }
 
-// Join returns the last position written on each affected shard.
-// A comma cannot occur inside a base64url scoped position.
-func Join(first, second string, same bool) string {
-	if second == "" {
-		return first
-	}
-	if same || first == "" {
-		return second
-	}
-	return first + "," + second
-}
-
-// Passed validates both positions even if the first one has not been acknowledged.
-// Checkpoints never move backwards, so separate checks can only delay a wait.
-func Passed(ctx context.Context, r *v.PassedRequest, check func(context.Context, *v.PassedRequest) (*v.PassedResponse, error)) (*v.PassedResponse, error) {
-	a, b, pair := strings.Cut(r.GetToken(), ",")
-	if !pair {
-		return check(ctx, r)
-	}
-	if a == "" || b == "" || strings.Contains(b, ",") {
-		return nil, invalid()
-	}
-	passed := true
-	for _, pos := range []string{a, b} {
-		p, err := check(ctx, v.PassedRequest_builder{Subscriber: r.GetSubscriber(), Token: pos}.Build())
-		if err != nil {
-			return nil, err
-		}
-		passed = passed && p.GetPassed()
-	}
-	return v.PassedResponse_builder{Passed: passed}.Build(), nil
-}
-
-// CheckDelete validates the stream and the registered reactors of the caller.
-func CheckDelete(r *v.DeleteStreamRequest, accepts func(string, string) bool) error {
-	if !accepts(r.GetStreamType(), r.GetStreamId()) {
+// CheckDelete validates the stream and subscriber names.
+func CheckDelete(r *v.DeleteStreamRequest) error {
+	if !ValidStream(r.GetStreamType(), r.GetStreamId()) {
 		return invalid()
 	}
-	for _, name := range r.GetReactors() {
-		if !ValidName(name) {
-			return invalid()
+	for _, names := range [][]string{r.GetReactors(), r.GetIgnoredSubscribers()} {
+		for _, name := range names {
+			if !ValidName(name) {
+				return invalid()
+			}
 		}
 	}
 	return nil
 }
 
-// Behind reports a deletion that would lose undelivered events.
-func Behind() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "a reactor has not passed the stream yet")
+// Unread tracks subscribers behind the last event on the stream's shard.
+type Unread map[string]bool
+
+// NewUnread starts with the caller's reactors, including those without
+// any stored progress. The Cell sets each started name to true if behind
+// or false if caught up, in the transaction that marks the stream deleted.
+func NewUnread(r *v.DeleteStreamRequest) Unread {
+	unread := make(Unread, len(r.GetReactors()))
+	for _, name := range r.GetReactors() {
+		unread[name] = true
+	}
+	return unread
+}
+
+// Check lists unread subscribers in name order after exclusions.
+func (u Unread) Check(ignored []string) error {
+	for _, name := range ignored {
+		delete(u, name)
+	}
+	var names []string
+	for name, behind := range u {
+		if behind {
+			names = append(names, name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return nil
+	case 1:
+		return connect.Errorf(connect.CodeFailedPrecondition,
+			"subscriber %q has unread events. Wait for it to catch up or allow it to miss them with WithIgnoredSubscribers (ignored_subscribers)", names[0])
+	}
+	const limit = 5
+	slices.Sort(names)
+	shown := names[:min(len(names), limit)]
+	for i, name := range shown {
+		shown[i] = strconv.Quote(name)
+	}
+	list := strings.Join(shown, ", ")
+	if extra := len(names) - len(shown); extra > 0 {
+		list += " and " + strconv.Itoa(extra) + " more"
+	}
+	return connect.Errorf(connect.CodeFailedPrecondition,
+		"subscribers %s have unread events. Wait for them to catch up or allow them to miss events with WithIgnoredSubscribers (ignored_subscribers)", list)
 }
 
 // Deleted prevents a deleted ID from acquiring a new history.
-func Deleted() error { return connect.NewError(connect.CodeFailedPrecondition, "stream deleted") }
+func Deleted() *connect.Error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "stream deleted"), StreamDeletedReason)
+}
 
-// CheckEvents applies the event budget across all streams of one command.
+// Closing tells a caller that the stream takes nothing new for now.
+func Closing(ref store.StreamRef) error {
+	return WithReason(connect.Errorf(connect.CodeUnavailable, "the stream %s is closed while its erasure is prepared", ref), ClosedReason)
+}
+
+// IsDeleted reports whether err is that of Deleted, also from another process.
+func IsDeleted(err error) bool { return HasReason(err, StreamDeletedReason) }
+
+// CheckEvents applies the event budget across all streams of one command, and
+// refuses an event whose data is of another case than it says.
 func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 	count, size := 0, 0
 	for _, r := range ds {
@@ -191,6 +219,10 @@ func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 		for _, e := range r.GetEvents() {
 			if !ValidName(e.GetEventCase()) {
 				return invalid()
+			}
+			// A client without an emission contract may leave the number out.
+			if n := e.GetEventNumber(); n != 0 && !HoldsOnly(e.GetData(), protowire.Number(n)) {
+				return connect.Errorf(connect.CodeInvalidArgument, "the data of an event is not of the case %q", e.GetEventCase())
 			}
 			n := proto.Size(e)
 			if n > 64<<10 {
@@ -206,4 +238,29 @@ func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 		return connect.Errorf(connect.CodeInvalidArgument, "total event size %d bytes exceeds limit %d", size, 1<<20)
 	}
 	return nil
+}
+
+// StoredEvent returns what a record keeps of an event.
+func StoredEvent(e *v.DecidedEvent) *v.DecidedEvent {
+	return v.DecidedEvent_builder{EventCase: e.GetEventCase(), Data: e.GetData()}.Build()
+}
+
+// HoldsOnly tells whether an encoded event union has just the message with the
+// field number.
+func HoldsOnly(data []byte, number protowire.Number) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for len(data) > 0 {
+		n, typ, size := protowire.ConsumeTag(data)
+		if size < 0 || n != number || typ != protowire.BytesType {
+			return false
+		}
+		value := protowire.ConsumeFieldValue(n, typ, data[size:])
+		if value < 0 {
+			return false
+		}
+		data = data[size+value:]
+	}
+	return true
 }

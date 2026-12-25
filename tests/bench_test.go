@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -31,7 +32,7 @@ func onStores(b *testing.B, fn func(b *testing.B, newDB newDB)) {
 	b.Run("postgres", func(b *testing.B) {
 		fn(b, func(b *testing.B) func() urdr.Cell {
 			pool := postgrestest.Pool(b, 32)
-			cell, err := postgres.NewCell(b.Context(), pool, accountTypes)
+			cell, err := postgres.NewCell(b.Context(), pool)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -58,7 +59,7 @@ func newBench(b *testing.B, s urdr.Cell, opts ...func(*bench)) *bench {
 		app:      app,
 		accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test")),
 		touch: urdr.NewCommand(accounts, (*testv1.NoopRequest).GetAccountId,
 			func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil },
 			urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId)),
@@ -124,7 +125,7 @@ func BenchmarkExecute(b *testing.B) {
 			app := urdr.New(newDB(b)())
 			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 			deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-				urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+				urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 			if err := app.Migrate(ctx); err != nil {
 				b.Fatal(err)
 			}
@@ -299,7 +300,7 @@ func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv
 		if err != nil {
 			b.Fatal(err)
 		}
-		ks, err := db.ShardOf(res.Token)
+		ks, err := db.ShardOf(tokens.End(b, res.Token))
 		if err != nil {
 			b.Fatal(err)
 		}

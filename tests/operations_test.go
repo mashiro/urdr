@@ -3,36 +3,52 @@ package urdr_test
 import (
 	"context"
 	"errors"
-	"sync/atomic"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-// unlucky is a ledger observer that cannot apply a deposit of 13 until
-// fixed.
-type unlucky struct {
-	db    *pgxpool.Pool
-	fixed atomic.Bool
+// wantHistory compares the stages that an admin client sees of an operation of
+// user:42 on one target, the newest first.
+func wantHistory(t *testing.T, app *urdr.App, kind v.RequestKind, operation, target string, want ...v.RunningOperation_Stage) {
+	t.Helper()
+	srv := httptest.NewServer(app.AdminHandler())
+	defer srv.Close()
+	res, err := adminClientAt(srv.URL).ListRequests(t.Context(), v.ListRequestsRequest_builder{Name: target, OperationId: operation}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []v.RunningOperation_Stage
+	for _, r := range res.GetRequests() {
+		if r.GetKind() != kind || r.GetActor() != "user:42" || r.GetOperationId() != operation {
+			t.Fatal("the history has", r)
+		}
+		got = append(got, r.GetStage())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the history of %q has the stages %v, want %v", operation, got, want)
+	}
 }
 
-func (u *unlucky) project(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
-	if !u.fixed.Load() && e.Event.GetDeposited().GetAmount() == 13 {
+func (f *fixture) unluckyProject(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
+	if e.Event.GetDeposited().GetAmount() == 13 {
 		return errors.New("unlucky")
 	}
-	return ledgerWriter(u.db)(ctx, e)
+	return ledgerWriter(f.db)(ctx, e)
 }
 
-// unluckyLedger installs the failing observer without starting workers.
-func (f *fixture) unluckyLedger(t *testing.T) (*urdr.Reactor, *unlucky) {
+// unluckyLedger installs an observer that cannot apply a deposit of 13. It starts
+// no worker.
+func (f *fixture) unluckyLedger(t *testing.T) *urdr.Reactor {
 	t.Helper()
-	u := &unlucky{db: f.db}
 	ledger := urdr.NewReactor(f.app, "ledger")
-	urdr.Observe(ledger, f.accounts, u.project)
+	urdr.Observe(ledger, f.accounts, f.unluckyProject)
 	f.migrate(t, ledgerTable)
-	return ledger, u
+	return ledger
 }
 
 // deposits deposits the amounts into account 1, returning the last result.

@@ -21,6 +21,8 @@
 	const pageSize = 50;
 	const command = $derived(page.url.searchParams.get('command') ?? '');
 	const reactor = $derived(page.url.searchParams.get('reactor') ?? '');
+	const processing = $derived(page.url.searchParams.get('processing') ?? '');
+	const owner = $derived(reactor || processing);
 
 	let commands = $state.raw<ScheduledCommand[]>([]);
 	let error = $state.raw<unknown>();
@@ -43,6 +45,7 @@
 			const res = await admin.listScheduledCommands({
 				command,
 				reactor,
+				processingId: processing,
 				limit,
 				afterKey: last?.key ?? '',
 				afterNextAt: last?.nextAt
@@ -66,7 +69,7 @@
 	let shownFor: string | undefined;
 	$effect(() => {
 		void live.updated;
-		const c = JSON.stringify([command, reactor]);
+		const c = JSON.stringify([command, reactor, processing]);
 		untrack(() => {
 			if (c !== shownFor) {
 				shownFor = c;
@@ -80,34 +83,37 @@
 	});
 
 	let open = $state<string>();
-	const cancel = new Action();
-	async function onCancel(key: string) {
-		if ((await cancel.run(() => admin.cancelScheduledCommand({ key }))) !== undefined) {
+	const decision = new Action();
+	async function decide(key: string, call: () => Promise<unknown>) {
+		if ((await decision.run(call)) !== undefined) {
 			if (open === key) open = undefined;
 			await Promise.all([load('soonest'), live.refresh()]);
 		}
 	}
+	const onCancel = (key: string, giveUp: boolean) => decide(key, () => admin.cancelScheduledCommand({ key, giveUp }));
+	const onRebook = (key: string, evidence: string) => decide(key, () => admin.rebookScheduledCommand({ key, evidence }));
 
 	const putOff = (c: ScheduledCommand) => c.attempts > 0;
 </script>
 
 <PageHeader
 	title="Scheduled commands"
-	lead={reactor
-		? `The commands the timers of ${reactor} scheduled, the soonest first. A process running the application sends each when it is due; unschedule one so that it never runs.`
-		: "Commands scheduled to run later, the soonest first: by a reactor's timer (Schedule), or by ScheduleAt. A process running the application sends each when it is due; unschedule one so that it never runs."}
+	lead={owner
+		? `The commands the timers of ${owner} scheduled, the soonest first. A process running the application runs each when it is due; unschedule one before that so that it never runs.`
+		: 'Commands scheduled to run later, the soonest first: by the timer of an event handler (Schedule), or by ScheduleAt. A process running the application runs each when it is due; unschedule one before that so that it never runs.'}
 >
-	{#if command || reactor}<Button variant="outline" size="sm" href={links.scheduled()}>Show every command</Button>{/if}
+	{#if command || owner}<Button variant="outline" size="sm" href={links.scheduled()}>Show every command</Button>{/if}
 </PageHeader>
 
-{#if cancel.error}<Failure error={cancel.error} title="Unscheduling failed" />{/if}
+{#if decision.error}<Failure error={decision.error} title="Changing the scheduled command failed" />{/if}
 {#if error}<Failure {error} title="Listing the scheduled commands failed" />{/if}
 {#if !loaded && !error}
 	<Skeleton class="h-40 rounded-lg" />
 {:else if loaded && !commands.length}
 	<Empty>
 		No command{command ? ` ${command}` : ''} is scheduled{#if reactor}{' '}by the timers of
-			<a class="link font-mono" href={links.reactor(reactor)}>{reactor}</a>{/if}.
+			<a class="link font-mono" href={links.reactor(reactor)}>{reactor}</a>{:else if processing}{' '}by the timers of
+			<span class="font-mono">{processing}</span>{/if}.
 	</Empty>
 {:else if commands.length}
 	<div class="overflow-x-auto rounded-lg border">
@@ -143,12 +149,16 @@
 							{#if c.reactor}
 								<a class="link font-mono" href={links.reactor(c.reactor)}>{c.reactor}</a>
 								<span class="text-muted-foreground ms-1 font-mono text-xs" title="The timer's id">{c.timerId}</span>
+							{:else if c.processingId}
+								<a class="link font-mono" href={links.scheduled(undefined, undefined, c.processingId)}>{c.processingId}</a>
+								<span class="text-muted-foreground ms-1 font-mono text-xs" title="The timer's id">{c.timerId}</span>
 							{:else}
 								<span class="text-muted-foreground">ScheduleAt</span>
+								<span class="text-muted-foreground ms-1 font-mono text-xs" title="The name of the reservation">{c.timerId}</span>
 							{/if}
 						</Table.Cell>
 						<Table.Cell class="font-mono">
-							<a class="link" href={links.scheduled(c.command, reactor || undefined)}>{c.command}</a>
+							<a class="link" href={links.scheduled(c.command, reactor || undefined, processing || undefined)}>{c.command}</a>
 						</Table.Cell>
 						<Table.Cell>{clock(c.dueAt)}</Table.Cell>
 						<Table.Cell>
@@ -156,18 +166,50 @@
 						</Table.Cell>
 						<Table.Cell>{c.actor || '–'}</Table.Cell>
 						<Table.Cell class="pe-4 text-end">
-							<Confirm
-								action="Unschedule"
-								variant="destructive"
-								triggerSize="sm"
-								disabled={cancel.busy || cancel.denied}
-								onconfirm={() => onCancel(c.key)}
-							>
-								{#snippet trigger()}<XIcon />Unschedule{/snippet}
-								{#snippet title()}Unschedule <span class="font-mono">{c.key}</span>?{/snippet}
-								The scheduled <span class="font-mono">{c.command}</span> is deleted and never runs. A process sending it at
-								this moment still finishes. This cannot be undone.
-							</Confirm>
+							<div class="flex justify-end gap-2">
+								{#if c.held}
+									<Confirm
+										action="Rebook"
+										triggerSize="sm"
+										reason="How do you know?"
+										disabled={decision.busy || decision.denied}
+										onconfirm={(evidence) => onRebook(c.key, evidence)}
+									>
+										{#snippet trigger()}Rebook{/snippet}
+										{#snippet title()}Rebook <span class="font-mono">{c.key}</span>?{/snippet}
+										Rebook the <span class="font-mono">{c.command}</span> only if you know that it did not run after the
+										backup and that nothing canceled or replaced it. The database cannot check this, and records what you
+										enter.
+									</Confirm>
+								{/if}
+								{#if c.firing}
+									<Confirm
+										action="Give up"
+										variant="destructive"
+										triggerSize="sm"
+										disabled={decision.busy || decision.denied}
+										onconfirm={() => onCancel(c.key, true)}
+									>
+										{#snippet trigger()}<XIcon />Give up{/snippet}
+										{#snippet title()}Give up on <span class="font-mono">{c.key}</span>?{/snippet}
+										No process tries the <span class="font-mono">{c.command}</span> again. An earlier attempt may have run it
+										already. This cannot be undone.
+									</Confirm>
+								{:else}
+									<Confirm
+										action="Unschedule"
+										variant="destructive"
+										triggerSize="sm"
+										disabled={decision.busy || decision.denied}
+										onconfirm={() => onCancel(c.key, false)}
+									>
+										{#snippet trigger()}<XIcon />Unschedule{/snippet}
+										{#snippet title()}Unschedule <span class="font-mono">{c.key}</span>?{/snippet}
+										The scheduled <span class="font-mono">{c.command}</span> is deleted and never runs. This fails when it
+										started to run meanwhile. This cannot be undone.
+									</Confirm>
+								{/if}
+							</div>
 						</Table.Cell>
 					</Table.Row>
 					{#if open === c.key}
@@ -192,9 +234,12 @@
 											<dd class="font-mono break-all">
 												<a class="link" href={links.reactor(c.reactor)}>{c.reactor}</a>
 											</dd>
-											<dt class="text-muted-foreground">Timer id</dt>
-											<dd class="font-mono break-all">{c.timerId}</dd>
+										{:else if c.processingId}
+											<dt class="text-muted-foreground">Processing ID</dt>
+											<dd class="font-mono break-all">{c.processingId}</dd>
 										{/if}
+										<dt class="text-muted-foreground">{c.reactor || c.processingId ? 'Timer id' : 'Name'}</dt>
+										<dd class="font-mono break-all">{c.timerId}</dd>
 										<dt class="text-muted-foreground">Due</dt>
 										<dd>{clock(c.dueAt)}</dd>
 										{#if putOff(c)}

@@ -1,0 +1,21 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: urdr development tools
+description: The tools in mise.toml, a C toolchain and the FoundationDB client
+requires: [mise]
+args:
+  checkout:
+    required: true
+    description: The mounted checkout whose tools to install
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: [mise, -C, "${{ kit.args.checkout }}/tools/sbx", bootstrap, --yes]
+          user: agent
+          env: [MISE_TRUSTED_CONFIG_PATHS]
+          description: Install urdr's development tools
+  # Commits made in the sandbox carry the identity configured on the host.
+  - type: com.docker.sandbox/git-identity@1
+    optional: true

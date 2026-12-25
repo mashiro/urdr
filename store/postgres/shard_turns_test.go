@@ -24,7 +24,7 @@ func TestAppendsOfAProcessToOneShardAreNotSentAgain(t *testing.T) {
 			var ids []string
 			for i := 0; len(ids) < writers; i++ {
 				id := fmt.Sprint(i)
-				if store.Shard(store.StreamRef{Type: "cart", ID: id}, store.DefaultShards) == 0 {
+				if s.TestShard(store.StreamRef{Type: "cart", ID: id}) == 0 {
 					ids = append(ids, id)
 				}
 			}
@@ -64,7 +64,7 @@ func TestAnAppendWithoutEventsWaitsForNoTurn(t *testing.T) {
 	var ids []string
 	for i := 0; len(ids) < 3; i++ {
 		id := fmt.Sprint(i)
-		if store.Shard(store.StreamRef{Type: "cart", ID: id}, store.DefaultShards) == 0 {
+		if s.TestShard(store.StreamRef{Type: "cart", ID: id}) == 0 {
 			ids = append(ids, id)
 		}
 	}

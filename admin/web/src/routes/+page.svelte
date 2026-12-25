@@ -3,64 +3,49 @@
 	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import LayersIcon from '@lucide/svelte/icons/layers';
-	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
-	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import ZapIcon from '@lucide/svelte/icons/zap';
 	import { untrack } from 'svelte';
 	import ActivityChart from '#lib/components/console/activity-chart.svelte';
 	import Attention from '#lib/components/console/attention.svelte';
+	import Deployment from '#lib/components/console/deployment.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
 	import ProgressTable from '#lib/components/console/progress-table.svelte';
-	import RequestState from '#lib/components/console/request-state.svelte';
 	import Stat from '#lib/components/console/stat.svelte';
 	import Term from '#lib/components/console/term.svelte';
 	import TopEvents from '#lib/components/console/top-events.svelte';
 	import WindowPicker from '#lib/components/console/window-picker.svelte';
-	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { activity, windows } from '#lib/activity.svelte.js';
-	import { ago, count } from '#lib/api.js';
+	import { count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { byHealth, live, reactorOf, readable } from '#lib/live.svelte.js';
 	import { streamColor } from '#lib/look.js';
 	import { cn } from '#lib/utils.js';
-	import { RequestKind } from '#gen/urdr/v1/admin_pb.js';
 
 	$effect(() => untrack(() => activity.start()));
 
 	const status = $derived(live.status);
 	const reactors = $derived([...(status?.reactors ?? [])].sort(byHealth));
 	const all = $derived(reactors);
-	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused).length);
+	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused && !p.frozen).length);
 	const stopped = $derived(all.some((p) => p.stopped));
-	const skipping = $derived(all.filter((p) => p.skipped > 0));
-	const skipped = $derived(skipping.reduce((n, p) => n + p.skipped, 0));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
-	const kinds: Record<RequestKind, string> = {
-		[RequestKind.UNSPECIFIED]: 'Request',
-		[RequestKind.REBUILD]: 'Rebuild',
-		[RequestKind.RETRY]: 'Retry',
-		[RequestKind.RESUME]: 'Resume',
-		[RequestKind.SKIP_FAILED]: 'Skip',
-		[RequestKind.PAUSE]: 'Pause',
-		[RequestKind.UNSCHEDULE]: 'Unschedule'
-	};
 </script>
 
 <PageHeader title="Overview" lead="How the application is doing: what needs you, what it stores, and how far its background work is." />
 
 {#if !status}
 	<Skeleton class="h-20 rounded-xl" />
-	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-		{#each [0, 1, 2, 3] as i (i)}<Skeleton class="h-28 rounded-xl" />{/each}
+	<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+		{#each [0, 1, 2] as i (i)}<Skeleton class="h-28 rounded-xl" />{/each}
 	</div>
 {:else}
 	<Attention {status} />
 
-	<section aria-label="Summary" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+	<section aria-label="Summary" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
 		<Stat
 			label="Events stored"
 			icon={DatabaseIcon}
@@ -76,15 +61,6 @@
 			note={all.length ? `of ${all.length} reactors` : 'none runs'}
 		>
 			{count(running)}<span class="text-muted-foreground text-lg font-normal"> / {count(all.length)}</span>
-		</Stat>
-		<Stat
-			label="Skipped events"
-			icon={SkipForwardIcon}
-			tone={skipped ? 'warn' : 'default'}
-			note={skipping.length ? `in ${[...new Set(skipping.map(reactorOf))].join(', ')}` : 'none given up on'}
-		>
-			{#snippet help()}<Term term="skipped">Skipped events</Term>{/snippet}
-			{#if skipped}<a class="link" href={links.skipped()}>{count(skipped)}</a>{:else}0{/if}
 		</Stat>
 		<Stat
 			label="Overdue scheduled commands"
@@ -139,32 +115,12 @@
 		</Card.Root>
 	</div>
 
-	{#if live.active.length}
-		<Card.Root>
-			<Card.Header>
-				<Card.Title class="flex items-center gap-2"><LoaderCircleIcon class="text-info size-4 animate-spin" />Requests under way</Card.Title>
-				<Card.Description><Term term="request">Work asked of the processes</Term> that has not finished.</Card.Description>
-				<Card.Action><a class="link text-sm" href={links.requests()}>Every request</a></Card.Action>
-			</Card.Header>
-			<Card.Content>
-				<ul class="flex flex-col gap-2">
-					{#each live.active as r (r.id)}
-						<li class="flex flex-wrap items-center gap-2 text-sm">
-							<RequestState state={r.state} />
-							<Badge variant="secondary">{kinds[r.kind]}</Badge>
-							<span class="font-mono">{r.name}</span>
-							<span class="text-muted-foreground">by {r.actor || 'someone'} · {ago(r.requestedAt, live.now)}</span>
-						</li>
-					{/each}
-				</ul>
-			</Card.Content>
-		</Card.Root>
-	{/if}
-
 	<h2 class="font-semibold">Reactors</h2>
 	{#if reactors.length}
 		<ProgressTable rows={reactors} href={(p) => links.reactor(reactorOf(p))} />
 	{:else}
 		<Empty>The application runs no reactor.</Empty>
 	{/if}
+
+	<Deployment {status} />
 {/if}

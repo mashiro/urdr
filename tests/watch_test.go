@@ -13,16 +13,15 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/logcursor"
 )
 
-// deposited deposits each amount into account 1 and returns the event keys
-// (consistency tokens) of the events.
+// deposited deposits each amount into account 1 and returns the positions of
+// the events.
 func deposited(t *testing.T, f *fixture, amounts ...int64) []string {
 	t.Helper()
 	var keys []string
 	for _, amount := range amounts {
-		keys = append(keys, deposits(t, f, amount).Token)
+		keys = append(keys, endOf(t, deposits(t, f, amount).Token))
 	}
 	return keys
 }
@@ -40,7 +39,7 @@ func watch(t *testing.T, client urdrv1connect.AdminServiceClient, req *urdrv1.Wa
 	return stream
 }
 
-// wantWatched receives the events at the event keys, skipping checkpoints,
+// wantWatched receives the events at the positions, skipping checkpoints,
 // returning the last event and its cursor.
 func wantWatched(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsClientStream, keys ...string) (*urdrv1.AdminEvent, string) {
 	t.Helper()
@@ -54,7 +53,7 @@ func wantWatched(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsClien
 			}
 			e = res.GetEvent()
 			cur = res.GetCursor()
-			if e != nil && e.GetEvent().GetEventKey() == want {
+			if e != nil && e.GetEvent().GetPosition() == want {
 				break
 			}
 		}
@@ -91,7 +90,7 @@ func TestWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := res.GetEvent().GetEvent().GetEventKey(); got != p[1] {
+	if got := res.GetEvent().GetEvent().GetPosition(); got != p[1] {
 		t.Errorf("the first of the latest 2 is at %s, want %s", got, p[1])
 	}
 	_, cur2 := wantWatched(t, stream, p[2])
@@ -104,7 +103,7 @@ func TestWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T) {
 	if got := wantCheckpoint(t, again); got != cur2 {
 		t.Errorf("the watch began after %q, want %q", got, cur2)
 	}
-	if e, _ := wantWatched(t, again, p[3]); e.GetEvent().GetEventKey() != p[3] {
+	if e, _ := wantWatched(t, again, p[3]); e.GetEvent().GetPosition() != p[3] {
 		t.Errorf("picked up at %v, want the event at %s", e, p[3])
 	}
 
@@ -131,7 +130,7 @@ func TestWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T) {
 	for _, req := range []*urdrv1.WatchEventsRequest{
 		urdrv1.WatchEventsRequest_builder{StreamTypes: []string{"account"}}.Build(),
 		urdrv1.WatchEventsRequest_builder{Latest: 1001}.Build(),
-		urdrv1.WatchEventsRequest_builder{Cursor: logcursor.Cursor{0: 100}.Encode()}.Build(),
+		urdrv1.WatchEventsRequest_builder{Cursor: unknownCursor(f.cell)}.Build(),
 	} {
 		_, err := watch(t, adminClientAt(srv.URL), req).Receive()
 		want := connect.CodeInvalidArgument

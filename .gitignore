@@ -7,13 +7,19 @@
 # Build output
 /bin/
 /cart
+/orders
 /protoc-gen-urdr
 /urdr
 examples/cart/cmd/cart/cart
+examples/orders/cmd/orders/orders
 cmd/protoc-gen-urdr/protoc-gen-urdr
 cmd/urdr/urdr
 *.test
 *.out
+
+# Personal settings
+.env.local
+.env.*.local
 
 # Local agent settings; the skills in .claude/skills are shared
 .claude/*

@@ -13,6 +13,9 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellepoch"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/logposition"
 )
 
@@ -21,21 +24,37 @@ import (
 type Cell interface {
 	io.Closer
 	urdrv1connect.ClusterServiceClient
-	StreamTypes() []string
+	// Check verifies connectivity, health and the binding to the original source and epoch.
 	Check(context.Context) error
+	// SubscriberProgress reads the progress of all named subscribers at one
+	// time, in the order of the names.
 	SubscriberProgress(context.Context, []string) ([]Progress, error)
 	CellSetup
 	CellSubscribers
 	CellInspect
 	CellState
 	CellAtomic
+	CellEmission
 }
 
-// CellSetup initializes storage and interprets opaque event positions.
-// Only Migrate may perform I/O.
+// CellSetup initializes storage and interprets event positions, which are
+// opaque to applications. Only Migrate may perform I/O.
+//
+// A position is an encoded store.Position. A storage gives the events of a
+// shard keys that increase byte by byte in the order of the log. The keys need
+// not have one length or follow each other without gaps. store.MaxKey limits
+// their length.
 type CellSetup interface {
 	Migrate(context.Context) error
+	// Shards returns the number of shards, from 1 to store.MaxShards.
 	Shards() int
+	// Epoch names the history of the log since its last restore from a backup.
+	// The position of a new event has it. It has no order.
+	Epoch() string
+	// ShardOf returns the shard of a position. It refuses one that is
+	// damaged, of another source, on a shard the log does not have, or of an
+	// event that a restore removed. Whether the key is one the storage issued
+	// is checked where the position is used.
 	ShardOf(position string) (int, error)
 	// ComparePositions returns -1, 0 or 1 for positions on the same shard.
 	// Unrelated or invalid positions return ok=false.
@@ -44,7 +63,8 @@ type CellSetup interface {
 	PositionInfo() *v.PositionInfo
 }
 
-// CellSubscribers registers subscribers and controls new grants.
+// CellSubscribers registers subscribers, controls new grants and keeps the
+// failed and skipped events.
 type CellSubscribers interface {
 	urdrv1connect.CellSubscribersServiceClient
 }
@@ -59,7 +79,13 @@ type CellAtomic interface {
 	urdrv1connect.CellAtomicServiceClient
 }
 
-// CellState stores versioned steps, skips, timers and operator state.
+// CellEmission controls which events writers may store. The Cell checks each
+// write against its contract in the transaction that commits it.
+type CellEmission interface {
+	urdrv1connect.CellEmissionServiceClient
+}
+
+// CellState stores versioned steps, timers and operator state.
 type CellState interface {
 	urdrv1connect.CellStateServiceClient
 }
@@ -70,14 +96,15 @@ const AnyVersion int64 = -1
 type httpCell struct {
 	CellState
 	CellAtomic
+	CellEmission
 	CellInspect
 	CellSubscribers
 	urdrv1connect.ClusterServiceClient
 	logposition.Log
-	info     urdrv1connect.CellInfoServiceClient
-	types    []string
-	endpoint string
-	client   *http.Client
+	sourceKey string
+	info      urdrv1connect.CellInfoServiceClient
+	endpoint  string
+	client    *http.Client
 }
 
 // Connect reads the configuration of a cell served by cluster.Handler.
@@ -88,9 +115,8 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 		client = http.DefaultClient
 	}
 	endpoint = strings.TrimRight(endpoint, "/")
-	rpc := connect.NewClient(connecthttp.NewTransport(client, endpoint), cellVerdicts)
-	info := urdrv1connect.NewCellInfoServiceClient(rpc)
-	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	transport := connecthttp.NewTransport(client, endpoint)
+	desc, err := describeCell(ctx, urdrv1connect.NewCellInfoServiceClient(connect.NewClient(transport, cellVerdicts)))
 	if err != nil {
 		return nil, err
 	}
@@ -98,38 +124,103 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	if err != nil {
 		return nil, err
 	}
-	types := slices.Clone(desc.GetStreamTypes())
-	slices.Sort(types)
-	if len(types) == 0 || types[0] == "" || len(slices.Compact(types)) != len(types) {
-		return nil, connect.NewError(connect.CodeDataLoss, "invalid cell stream types")
-	}
-	return &httpCell{
+	key := cellepoch.SourceKey(desc.GetPositions().GetSource())
+	rpc := connect.NewClient(transport, cellVerdicts, cellepoch.Send(log.Epoch(), key))
+	return &httpCell{sourceKey: key,
 		CellAtomic:           urdrv1connect.NewCellAtomicServiceClient(rpc),
+		CellEmission:         urdrv1connect.NewCellEmissionServiceClient(rpc),
 		CellState:            urdrv1connect.NewCellStateServiceClient(rpc),
 		CellInspect:          urdrv1connect.NewCellInspectServiceClient(rpc),
 		CellSubscribers:      urdrv1connect.NewCellSubscribersServiceClient(rpc),
 		ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc),
-		Log:                  log, info: info, types: types, endpoint: endpoint, client: client,
+		Log:                  log, info: urdrv1connect.NewCellInfoServiceClient(rpc), endpoint: endpoint, client: client,
 	}, nil
+}
+
+func describeCell(ctx context.Context, info urdrv1connect.CellInfoServiceClient) (*v.DescribeCellResponse, error) {
+	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	if err != nil {
+		return nil, err
+	}
+	if !desc.GetSupportsParkedStreams() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support parked streams")
+	}
+	return desc, nil
 }
 
 // Close leaves the caller-owned HTTP client open.
 func (*httpCell) Close() error { return nil }
 
-func (c *httpCell) StreamTypes() []string           { return slices.Clone(c.types) }
-func (c *httpCell) Check(ctx context.Context) error { return checkEndpoint(ctx, c.client, c.endpoint) }
-
-func (c *httpCell) Migrate(ctx context.Context) error {
-	desc, err := c.info.DescribeCell(ctx, &v.DescribeCellRequest{})
+func (c *httpCell) Check(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/readyz", nil)
 	if err != nil {
 		return err
 	}
-	types := desc.GetStreamTypes()
-	slices.Sort(types)
-	if !slices.Equal(c.types, types) || !proto.Equal(c.PositionInfo(), desc.GetPositions()) {
+	cellepoch.SetHeader(req.Header, c.Epoch(), c.sourceKey)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return connect.NewError(connect.CodeUnavailable, "storage endpoint unavailable")
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case cellepoch.StatusSourceMismatch:
+		return cellatomic.SourceMismatch()
+	case cellepoch.StatusRestored:
+		return cellatomic.Restored()
+	}
+	return connect.NewError(connect.CodeUnavailable, "storage endpoint not ready")
+}
+
+func (c *httpCell) Migrate(ctx context.Context) error {
+	desc, err := describeCell(ctx, c.info)
+	if err != nil {
+		return err
+	}
+	if !proto.Equal(c.PositionInfo(), desc.GetPositions()) {
 		return connect.NewError(connect.CodeFailedPrecondition, "cell configuration changed")
 	}
 	return c.Check(ctx)
+}
+
+// Ack keeps the full-grant ID off the wire unless the whole grant was handled.
+// A rolling deployment can route this call to an older server after discovery.
+func (c *httpCell) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
+	if req.GetThroughPosition() != "" || len(req.GetPark()) > 0 || req.HasBlocked() {
+		req = proto.CloneOf(req)
+		req.SetPrefixGrantId(req.GetGrantId())
+		req.SetGrantId("")
+	}
+	return c.ClusterServiceClient.Ack(ctx, req)
+}
+
+// CommitDecision keeps the command ID of a prepared request off the wire, as
+// Ack does the grant ID. A server that does not know prepared requests would
+// decide one after its time, and then refuses it for the missing ID instead.
+func (c *httpCell) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	return c.ClusterServiceClient.CommitDecision(ctx, sentPrepared(req))
+}
+
+// CommitAtomic is as CommitDecision for its first decision, which has the
+// command ID.
+func (c *httpCell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	if ds := req.GetDecisions(); len(ds) > 0 && ds[0].GetPrepared() {
+		ds = slices.Clone(ds)
+		ds[0] = sentPrepared(ds[0])
+		req = v.CommitAtomicRequest_builder{Decisions: ds, Uniques: req.GetUniques()}.Build()
+	}
+	return c.CellAtomic.CommitAtomic(ctx, req)
+}
+
+func sentPrepared(req *v.CommitDecisionRequest) *v.CommitDecisionRequest {
+	if !req.GetPrepared() {
+		return req
+	}
+	req = proto.CloneOf(req)
+	req.SetPreparedCommandId(req.GetCommandId())
+	req.SetCommandId("")
+	return req
 }
 
 func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Progress, error) {
@@ -140,7 +231,7 @@ func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Pr
 	out := make([]Progress, len(resp.GetSubscribers()))
 	for i, s := range resp.GetSubscribers() {
 		p := s.GetProgress()
-		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Skipped: int(p.GetSkipped()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused()}
+		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Parked: int(p.GetParked()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion(), Outstanding: Outstanding(cellstate.StandingOf(p))}
 		if p.HasSince() {
 			item.Since = p.GetSince().AsTime()
 		}

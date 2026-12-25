@@ -57,10 +57,10 @@
 	}
 	function show() {
 		frame = 0;
-		const shown = new Set(events.map((e) => e.event?.eventKey));
+		const shown = new Set(events.map((e) => e.event?.position));
 		const fresh = arrived
 			.filter((e) => {
-				const k = e.event?.eventKey;
+				const k = e.event?.position;
 				return k !== undefined && !shown.has(k) && shown.add(k);
 			})
 			.reverse();
@@ -216,7 +216,7 @@
 				<Table.Header class="bg-muted">
 					<Table.Row>
 						<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
-						<Table.Head class="text-end"><Term term="eventKey">Event key</Term></Table.Head>
+						<Table.Head class="text-end"><Term term="position">Position</Term></Table.Head>
 						<Table.Head>Stream</Table.Head>
 						<Table.Head class="text-end">Version</Table.Head>
 						<Table.Head>Recorded</Table.Head>
@@ -225,20 +225,20 @@
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>
-					{#each events as a (a.event?.eventKey)}
-						{@const e = a.event}
+					{#each events as a (a.event?.position)}
+						{const e = $derived(a.event)}
 						{#if e}
 							<Table.Row
-								data-state={open === e.eventKey ? 'selected' : undefined}
+								data-state={open === e.position ? 'selected' : undefined}
 								class="cursor-pointer"
-								onclick={() => (open = open === e.eventKey ? undefined : e.eventKey)}
+								onclick={() => (open = open === e.position ? undefined : e.position)}
 							>
 								<Table.Cell class="ps-4">
-									<Button variant="ghost" size="icon-sm" aria-expanded={open === e.eventKey} aria-label="Show the event">
-										<ChevronRightIcon class={open === e.eventKey ? 'rotate-90 transition-transform' : 'transition-transform'} />
+									<Button variant="ghost" size="icon-sm" aria-expanded={open === e.position} aria-label="Show the event">
+										<ChevronRightIcon class={open === e.position ? 'rotate-90 transition-transform' : 'transition-transform'} />
 									</Button>
 								</Table.Cell>
-								<Table.Cell class="text-end font-mono tabular-nums">{e.eventKey}</Table.Cell>
+								<Table.Cell class="text-end font-mono tabular-nums">{e.position}</Table.Cell>
 								<Table.Cell class="max-w-[16rem] truncate font-mono">
 									<a class="link" href={links.streams(e.streamType, e.streamId)} onclick={(ev) => ev.stopPropagation()}>
 										{e.streamType}
@@ -252,7 +252,7 @@
 								</Table.Cell>
 								<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>
 							</Table.Row>
-							{#if open === e.eventKey}
+							{#if open === e.position}
 								<Table.Row data-state="selected" class="hover:bg-muted">
 									<Table.Cell colspan={7} class="px-4 pt-0 pb-4 whitespace-normal">
 										<div class="bg-background rounded-lg border p-4"><EventDetail event={a} stream={false} /></div>

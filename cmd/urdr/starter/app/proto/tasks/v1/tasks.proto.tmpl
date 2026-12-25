@@ -3,120 +3,140 @@ syntax = "proto3";
 package tasks.v1;
 
 import "buf/validate/validate.proto";
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 option go_package = "{{.Module}}/gen/tasks/v1;tasksv1";
 
-// Tasks, each owned by the user who created it.
+// TaskService creates, edits and reads tasks.
+//
+// A command on a task that does not exist fails with NotFound, and one whose
+// expected_version is not the task's version with Aborted.
 service TaskService {
+  // Creates a task, or fails with AlreadyExists when the id is taken.
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      command_id: "command_id"
-      new_id: true
-    };
+    option (urdr.v1.command) = true;
   }
+  // Renames a task. One that is done fails with FailedPrecondition.
   rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = true;
   }
+  // Marks a task done. Doing it again changes nothing.
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = true;
   }
   // Reads a task from its events: current once a command on it returned.
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
-    option (urdr.v1.query) = {stream_id: "task_id"};
+    option (urdr.v1.query) = true;
   }
-  // Lists the caller's tasks, a page at a time, in task ID order.
+  // Lists tasks, a page at a time, in task ID order. This RPC and the next
+  // read many tasks, so the application writes them itself, unmarked: a
+  // query reads one stream or waits for a reactor.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
-  // Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+  // Reads tasks by ID, omitting missing tasks.
   rpc GetTasks(GetTasksRequest) returns (GetTasksResponse);
 }
 
 message CreateTaskRequest {
   // Empty for a new id; a UUID otherwise.
   string task_id = 1 [
+    (urdr.v1.stream).new = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
-  string title = 2 [(buf.validate.field).string = {
+  // Optional: a new UUID for each request, which a request sent again
+  // keeps, to get the first outcome. Never reuse an id for another request.
+  string command_id = 2 [
+    (urdr.v1.command_id) = true,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  string title = 3 [(buf.validate.field).string = {
     min_len: 1
     max_len: 200
   }];
-  // Optional: a new UUID for each request, which a request sent again
-  // keeps, to get the first outcome. Ids are not per user, so a client
-  // never reuses one for another request.
-  string command_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
-  ];
+  // Filled in by the generated client, so that the request can be sent
+  // again safely.
+  urdr.v1.Resend resend = 4;
 }
 
 message CreateTaskResponse {
-  string task_id = 1;
-  uint64 version = 2;
-  string token = 3;
+  // The task's id, made up when the request named none.
+  string task_id = 1 [(urdr.v1.stream) = {}];
+  // The task's version after the command, to send as the next one's
+  // expected_version.
+  uint64 version = 2 [(urdr.v1.version) = true];
+  // Names the command's event, for a query that waits until a reactor has
+  // handled it (urdr.v1.after). No query here needs to: all read the events
+  // themselves.
+  string token = 3 [(urdr.v1.token) = true];
+  // The record of the decision that this response is for.
+  urdr.v1.Decision decision = 4;
 }
 
 message RenameTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
-  string title = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 200
-  }];
+  string task_id = 1 [(urdr.v1.stream).existing = true];
   // As CreateTaskRequest's.
-  string command_id = 3 [
+  string command_id = 2 [
+    (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // Optional; the task's version the client saw: the task is not renamed
   // when someone changed it since.
-  uint64 expected_version = 4;
+  uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
+  string title = 4 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
+  // As CreateTaskRequest's.
+  urdr.v1.Resend resend = 5;
 }
 
 message RenameTaskResponse {
-  uint64 version = 1;
-  string token = 2;
+  // As CreateTaskResponse's, like the token.
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
+  // As CreateTaskResponse's.
+  urdr.v1.Decision decision = 3;
 }
 
 message CompleteTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [(urdr.v1.stream).existing = true];
   // As CreateTaskRequest's.
   string command_id = 2 [
+    (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // As RenameTaskRequest's.
-  uint64 expected_version = 3;
+  uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
+  // As CreateTaskRequest's.
+  urdr.v1.Resend resend = 4;
 }
 
 message CompleteTaskResponse {
-  uint64 version = 1;
-  string token = 2;
+  // As CreateTaskResponse's, like the token.
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
+  // As CreateTaskResponse's.
+  urdr.v1.Decision decision = 3;
 }
 
 message GetTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [(urdr.v1.stream).existing = true];
 }
 
 message GetTaskResponse {
-  Task task = 1;
   // The version to send back as a command's expected_version.
-  uint64 version = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  Task task = 2;
 }
 
 message Task {
   string task_id = 1;
   string title = 2;
-  string owner = 3;
-  bool done = 4;
+  bool done = 3;
 }
 
 message ListTasksRequest {
@@ -129,9 +149,13 @@ message ListTasksResponse {
   string next_page_token = 2;
 }
 
-// A task's events.
+// A task's events. They do not say which task, or when: urdr stores the
+// task's id, the version and the time with each event, and hands them to the
+// reader beside it (urdr.Envelope).
+//
+// Events stay stored as written, so never change stream_type or a number.
 message TaskEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events).stream_type = "task";
 
   oneof event {
     Created created = 1;
@@ -142,7 +166,6 @@ message TaskEvent {
 
 message Created {
   string title = 1;
-  string owner = 2;
 }
 
 message Renamed {
@@ -154,6 +177,7 @@ message Completed {}
 message GetTasksRequest {
   repeated string task_ids = 1 [(buf.validate.field).repeated.max_items = 100];
 }
+
 message GetTasksResponse {
   map<string, Task> tasks = 1;
 }

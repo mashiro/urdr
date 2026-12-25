@@ -127,9 +127,9 @@ func TestDecideRunsAsTheActor(t *testing.T) {
 // A cart index can consume events without knowing how urdr stores them.
 func TestObserveCartWithoutADatabase(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster("cart"))
-	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
-	index := urdr.NewReactor(app, "cart-index")
+	app := urdr.New(urdrtest.NewCluster())
+	carts := cartv1.NewCartStream[cart.Cart](app)
+	index := urdr.NewView(app, "cart-index")
 	items := map[string]int32{}
 	urdr.Observe(index, carts, func(_ context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
 		if item := d.Event.GetItemAdded(); item != nil {

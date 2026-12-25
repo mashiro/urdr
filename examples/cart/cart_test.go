@@ -14,27 +14,33 @@ import (
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
 // serve leaves background work stopped until the test starts it.
-func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
+func serve(t *testing.T) (*connect.Client, *urdr.App) {
 	t.Helper()
-	app, services, err := cart.New(t.Context(), postgrestest.Open(t, "cart"))
-	if err != nil {
+	app, server := cart.New(postgrestest.Open(t, postgres.WithShards(4)))
+	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(app.Handler(services...))
+	if err := server.AfterMigrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(app.Handler(server.Services...))
 	t.Cleanup(srv.Close)
-	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))), app
+	return connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)), app
 }
 
 func client(t *testing.T) cartv1connect.CartServiceClient {
 	t.Helper()
-	c, app := serve(t)
+	conn, app := serve(t)
 	urdrtest.Run(t, app)
-	return c
+	return cartv1connect.NewCartServiceClient(conn)
 }
 
 func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
@@ -43,7 +49,8 @@ func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
 
 func TestCart(t *testing.T) {
 	t.Parallel()
-	c, _ := serve(t)
+	conn, _ := serve(t)
+	c := cartv1connect.NewCartServiceClient(conn)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -96,7 +103,7 @@ func TestCart(t *testing.T) {
 	if v := removed.GetVersion(); v != 3 {
 		t.Errorf("version = %d, want 3", v)
 	}
-	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: removed.GetToken()}.Build())
+	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +115,8 @@ func TestCart(t *testing.T) {
 // CreateCart makes up the cart's id, which a repeat of the request keeps.
 func TestCreateCartMakesUpAnID(t *testing.T) {
 	t.Parallel()
-	c := client(t)
+	conn, _ := serve(t)
+	c := cartv1connect.NewCartServiceClient(conn)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -120,7 +128,17 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 	if created.GetCartId() == "" || created.GetVersion() != 1 {
 		t.Fatalf("response = %v, want a cart id at version 1", created)
 	}
-	again, err := c.CreateCart(ctx, req)
+	// The first response may get lost. The prepared request says which decision
+	// it asks for, whatever server gets it.
+	create := cartv1.NewCartServiceCreateCartClient(urdrv1connect.NewCommandServiceClient(conn))
+	saved, err := create.Prepare(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decided, err := create.Lookup(ctx, saved); err != nil || decided.GetStreamId() != created.GetCartId() {
+		t.Fatalf("lookup = %v, %v", decided, err)
+	}
+	again, err := create.Execute(ctx, saved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +154,8 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 		t.Errorf("items = %d, want 0", totals.GetItems())
 	}
 	_, err = c.CreateCart(ctx, cartv1.CreateCartRequest_builder{CartId: created.GetCartId()}.Build())
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Errorf("creating the cart again: %v, want failed_precondition", err)
+	if connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Errorf("creating the cart again: %v, want already_exists", err)
 	}
 }
 
@@ -147,7 +165,7 @@ func TestCartRejections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: "invalid"}.Build())
+	_, err := c.GetSkuTotals(ctx, cartv1.GetSkuTotalsRequest_builder{Sku: "apple", After: "invalid"}.Build())
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Errorf("invalid token: %v, want invalid_argument", err)
 	}
@@ -163,7 +181,8 @@ func TestCartRejections(t *testing.T) {
 
 func TestSkuTotalsAcrossCarts(t *testing.T) {
 	t.Parallel()
-	c, app := serve(t)
+	conn, app := serve(t)
+	c := cartv1connect.NewCartServiceClient(conn)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	read := func(after string, want int64) {
@@ -231,4 +250,50 @@ func TestListCartsPageByPage(t *testing.T) {
 	if strings.Join(ids, ",") != "a,b,c" {
 		t.Errorf("carts = %v, want a, b and c", ids)
 	}
+}
+
+func TestSkuTotalsWhileNotificationsArePaused(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cell := urdrtest.NewCluster()
+	app, server := cart.New(cell)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.AfterMigrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(app.Handler(server.Services...))
+	t.Cleanup(srv.Close)
+	client := cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	pause := func(paused bool) {
+		t.Helper()
+		req := v.PauseSubscriberRequest_builder{Subscriber: "notifications", Paused: paused, Actor: "operator"}.Build()
+		if _, err := cell.PauseSubscriber(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pause(true)
+	urdrtest.Run(t, app)
+	added, err := client.AddItem(ctx, addItem("one", "book", 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := added.GetToken()
+	got, err := client.GetSkuTotals(ctx, cartv1.GetSkuTotalsRequest_builder{Sku: "book", After: token}.Build())
+	if err != nil || got.GetItems() != 3 {
+		t.Fatalf("total while paused = %v, %v", got, err)
+	}
+	checkNotice := func(want v.PassedResponse_Status) {
+		t.Helper()
+		state, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: "notifications", Token: token}.Build())
+		if err != nil || state.GetStatus() != want {
+			t.Fatalf("notice progress = %v, %v, want %v", state, err, want)
+		}
+	}
+	checkNotice(v.PassedResponse_STATUS_WAITING)
+	pause(false)
+	urdrtest.Settle(t, app)
+	checkNotice(v.PassedResponse_STATUS_PASSED)
 }

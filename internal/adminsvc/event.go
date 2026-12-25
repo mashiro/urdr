@@ -21,7 +21,7 @@ func EventOf(r store.Record, union string, data []byte) *urdrv1.Event {
 		StreamType: r.Stream.Type,
 		StreamId:   r.Stream.ID,
 		Version:    r.Version,
-		EventKey:   r.Position(),
+		Position:   r.Position,
 		RecordedAt: timestamppb.New(r.RecordedAt),
 		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + union, Value: data},
 		Metadata: urdrv1.Metadata_builder{

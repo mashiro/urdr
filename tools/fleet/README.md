@@ -56,6 +56,24 @@ cart.json, plan.json, the closed otelop-0/otelop.duckdb and telemetry.json.
 ## FoundationDB workload
 
 The FoundationDB driver's `drive` command scatters cart IDs by default.
+Set a stage's `Carts` to a positive number to cycle through that many
+carts, or pass `-carts` to the driver. Use 1 to concentrate all writes on
+one cart. Each operation has a separate ID, including warm-up and seed
+operations. All stages on the cluster share a source derived from its
+cluster identity. The first stage requires an empty log and every stage
+requires the original epoch. Repeated carts require deterministic IDs.
+
+For a separate Unique trial, set the stage's `Claimants` to the number of
+consecutive operation slots sharing a value. Set it to 1 for distinct
+values or 67108864 for a single value. This stage needs a fresh cluster,
+distinct deterministic cart IDs and no later stage reusing the cluster.
+Seed and warm-up carts make no claims. The App traces `CommitAtomic`.
+The audit looks up the owner of each contested value after the load
+and checks every conflicting attempt for an unexpected decision.
+`ClaimValues` counts winners and `Conflicts` counts losing attempts.
+These conflicts are expected. Other errors fail the trial. Keep these
+results separate from ordinary delivery measurements.
+
 Pass `-time-ids` to generate a UUIDv7 with `urdr.NewID()` when sending each
 command. With `-placement`, the driver reports the storage teams holding
 the last 512 sampled carts, the latest log row, counter and subscriber lane
@@ -127,9 +145,24 @@ the run as a whole does not count:
 - the subscriber had not caught up, so the receipts are unconfirmed, or
 - an answer has no receipt (Lost) or a receipt matches no answer (Invalid).
 
-Unanswered receipts belong to commands that failed for the driver and
-committed all the same. Carts counts the carts offered so far, sent or
-not, so it exceeds the receipts after an overloaded window.
+After each window the driver copies its attempts to PostgreSQL, including
+unsent slots, response errors and the separate replay check. A new stage
+uses this ledger to recover the operation numbers. The result field
+Carts counts slots offered so far, including unsent slots and excluding
+retries. Unanswered counts operations resolved from stored decisions
+after an answer was lost. A missing decision stays unconfirmed. The ordinary
+workload expects every submitted AddItem to succeed.
+
+Drain reports the first observation of completion, its Unix time in
+microseconds, the previous incomplete observation and the polling interval.
+Each observation reads all shards at one read version. Ends lists the
+committed counts per shard. Acked excludes parked events. On timeout,
+Committed minus Acked gives the backlog, Oldest identifies the oldest
+pending event and Unconfirmed counts operations still missing a decision.
+The audit matches each command to its log position, cart and version and
+compares those events with the receipts and the item count, quantity and
+latest version per cart. Redelivered counts extra calls for the same
+position. Only its first receipt updates the cart totals.
 
 Stages listed before the failure stay valid on their own terms. Read
 Gate.Settled and Audit per stage. The controller copies the driver's
@@ -156,9 +189,10 @@ PostgreSQL and workload processes. It covers a new cluster, a window
 beyond what the lanes can send, a reused cluster with changed role
 counts, the warm-up, the audit and shutdown,
 and checks the evidence like a paid run. A stub receiver counts the
-exported spans and metrics. It needs the arm64 assets of the
-[native tests](../../proofs/foundationdb/README.md) and cached
-`golang:1.27.5` and `postgres:19.0` images. It says nothing about
+exported spans and metrics. `FDB_ARM` holds
+`foundationdb-clients_8.0.1-1_aarch64.deb` and `fdbserver.aarch64` from
+the [8.0.1 release](https://github.com/apple/foundationdb/releases/tag/8.0.1).
+It also needs cached `golang:1.27.5` and `postgres:19.0` images. It says nothing about
 performance, instance stores, SSM or Spot.
 
 ## Preparation

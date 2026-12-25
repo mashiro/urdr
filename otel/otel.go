@@ -46,7 +46,10 @@ type config struct {
 	loggerProvider otellog.LoggerProvider
 	noSDKSetup     bool
 	noRPCs         bool
-	rpcOptions     []otelconnect.Option
+	// needDestination leaves out the signals the environment names no
+	// destination for (Startup).
+	needDestination bool
+	rpcOptions      []otelconnect.Option
 }
 
 // WithServiceName names the service (service.name) in the telemetry the
@@ -185,7 +188,7 @@ func (c *config) start(ctx context.Context) (stop func(context.Context) error, e
 	if err != nil {
 		return nil, err
 	}
-	if c.tracerProvider == nil {
+	if c.tracerProvider == nil && c.sends("TRACES") {
 		spans, err := autoexport.NewSpanExporter(ctx)
 		if err != nil {
 			return nil, err
@@ -196,7 +199,7 @@ func (c *config) start(ctx context.Context) (stop func(context.Context) error, e
 			stops = append(stops, tp.Shutdown)
 		}
 	}
-	if c.meterProvider == nil {
+	if c.meterProvider == nil && c.sends("METRICS") {
 		metrics, err := autoexport.NewMetricReader(ctx)
 		if err != nil {
 			return nil, err
@@ -209,7 +212,7 @@ func (c *config) start(ctx context.Context) (stop func(context.Context) error, e
 	}
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
 	lp := c.loggerProvider
-	if lp == nil {
+	if lp == nil && c.sends("LOGS") {
 		logs, err := autoexport.NewLogExporter(ctx)
 		if err != nil {
 			return nil, err

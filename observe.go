@@ -3,11 +3,12 @@ package urdr
 import (
 	"context"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/internal/engine"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
@@ -17,6 +18,11 @@ import (
 // commands (Command.SendDelivery, RemoteCommand.SendDelivery).
 type EventDelivery interface {
 	deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin)
+	deliveryWork() work
+	recorded() time.Time
+	// passed reports whether the reactor is done with the event, so that it
+	// delivers it to no process again.
+	passed(ctx context.Context) (bool, error)
 }
 
 // Delivery is a committed event for an application-owned read model or saga.
@@ -24,11 +30,32 @@ type EventDelivery interface {
 // It is opaque and unordered. Use it to deduplicate writes per read model.
 type Delivery[E proto.Message] struct {
 	Envelope[E]
-	reactor string
+	work work
+	// by is nil in a replay.
+	by *Reactor
 }
 
+func (d Delivery[E]) reactor() string {
+	if d.by == nil {
+		return ""
+	}
+	return d.by.name
+}
+
+func (d Delivery[E]) recorded() time.Time { return d.RecordedAt }
+
+func (d Delivery[E]) passed(ctx context.Context) (bool, error) {
+	if d.by == nil {
+		return false, nil
+	}
+	res, err := d.by.app.cell.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: d.by.name, Position: d.Position}.Build())
+	return res.GetPassed(), err
+}
+
+func (d Delivery[E]) deliveryWork() work { return d.work }
+
 func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin) {
-	return d.Position, d.reactor, store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
+	return d.Position, d.reactor(), store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
 		CausedBy:      d.Position,
 		CorrelationID: d.Metadata.CorrelationID,
 		Actor:         d.Metadata.Actor,
@@ -38,20 +65,28 @@ func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.Stre
 // EffectKey returns a deterministic UUIDv5 idempotency key for one named side
 // effect triggered by this delivery in its observer reactor. Redelivering the
 // same event produces the same key; different effects or reactors produce
-// distinct keys. Use it as an Idempotency-Key for external APIs or receipt
-// tables. It panics if d.Position or effect is empty, or effect exceeds 200
-// characters.
+// distinct keys. Use it as an Idempotency-Key for external APIs. A replay has no
+// reactor and makes another key than the live delivery, so tell the repeats of
+// a read model by d.Position. It panics if d.Position or effect is empty, or
+// effect exceeds 200 characters.
 func (d Delivery[E]) EffectKey(effect string) string {
 	if d.Position == "" || effect == "" || utf8.RuneCountInString(effect) > 200 {
 		panic("urdr: Delivery.EffectKey requires a delivery position and an effect name of 1-200 characters")
 	}
-	return idempotency.Key(d.Position, d.reactor, d.ID, d.Version, effect)
+	return idempotency.Key(d.Position, d.reactor(), d.ID, d.Version, effect)
 }
+
+// Observer is a View or a Reactor accepting application-owned writes.
+type Observer interface{ observer() *Reactor }
+
+func (r *Reactor) observer() *Reactor { return r }
+func (v *View) observer() *Reactor    { return v.r }
 
 // Observe registers a typed event handler on r. Return nil only after the
 // destination has accepted the write. A crash before r saves its progress
 // can repeat the call. Different shards can call apply concurrently.
-func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, Delivery[E]) error) {
+func Observe[S State[S, E], E proto.Message](target Observer, stream *Stream[S, E], apply func(context.Context, Delivery[E]) error) {
+	r := target.observer()
 	if apply == nil {
 		panic("urdr: nil observer")
 	}
@@ -67,18 +102,25 @@ func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], a
 // r saves its progress can repeat the call. Different shards can call apply
 // concurrently.
 func ObserveTo[S State[S, E], E, V proto.Message](
-	r *Reactor,
+	target Observer,
 	stream *Stream[S, E],
 	get func(E) V,
 	apply func(context.Context, Delivery[E], V) error,
 ) {
+	r := target.observer()
 	if get == nil || apply == nil {
 		panic("urdr: nil observer")
 	}
 	if stream.app != r.app {
 		panic("urdr: observer and stream belong to different applications")
 	}
-	observe(r, stream, casesTaken(stream.oneof, get), func(ctx context.Context, d Delivery[E]) error {
+	var cases []string
+	if r.contract != nil {
+		cases = []string{string(selectedCase(stream.oneof, get).Name())}
+	} else {
+		cases = casesTaken(stream.oneof, get)
+	}
+	observe(r, stream, cases, func(ctx context.Context, d Delivery[E]) error {
 		if v := get(d.Event); v.ProtoReflect().IsValid() {
 			return apply(ctx, d, v)
 		}
@@ -87,20 +129,25 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 }
 
 func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
+	r.addGroupHandler(stream.typ, cases, "", "")
 	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
-		return apply(ctx, Delivery[E]{Envelope: event.Envelope, reactor: r.name})
+		return apply(ctx, Delivery[E]{Envelope: event.Envelope, by: r, work: r.app.workIn(ctx)})
 	})
 }
 
 // ObserveBatch registers a dedicated reactor for ordered, single-shard
-// batches. A failed batch can be delivered again with different boundaries.
-// Deduplicate every position at the destination. A skip or give-up policy
-// requires isolating the failing record by retrying individually.
-func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, []Delivery[E]) error) {
+// batches. After a failure, apply gets the events of the batch one at a time,
+// which finds the failed one. A batch can also be delivered again with
+// different boundaries. Deduplicate every position at the destination.
+func ObserveBatch[S State[S, E], E proto.Message](target Observer, stream *Stream[S, E], apply func(context.Context, []Delivery[E]) error) {
+	r := target.observer()
 	if len(r.handlers) != 0 || apply == nil {
 		panic("urdr: a batch observer needs a handler and its own reactor")
 	}
 	Observe(r, stream, func(ctx context.Context, d Delivery[E]) error { return apply(ctx, []Delivery[E]{d}) })
+	if r.contract != nil {
+		r.contract.SetBatch(true)
+	}
 	r.batch = func(ctx context.Context, records []store.Record) (int, error) {
 		first := -1
 		batch := make([]Delivery[E], 0, len(records))
@@ -113,9 +160,9 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 			}
 			event, err := stream.decode(rec)
 			if err != nil {
-				return first, engine.ApplyError{Key: rec.Key(), Err: err}
+				return first, err
 			}
-			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name}
+			d := Delivery[E]{Envelope: envelope(rec, event), by: r, work: r.app.workIn(ctx)}
 			batch = append(batch, d)
 		}
 		if first < 0 {
@@ -124,10 +171,10 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		t := r.app.telemetry
 		who := reactorAttrs(r)
 		spanCtx, span := t.tracer.Start(ctx, "urdr.observe "+r.name)
-		err := apply(spanCtx, batch)
+		err := r.handlerError(apply(spanCtx, batch))
 		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
 		if err != nil {
-			return first, engine.ApplyError{Key: records[first].Key(), Err: err}
+			return first, err
 		}
 		return len(records), nil
 	}
@@ -154,5 +201,5 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 // ReplayBatch replays bounded batches through the initial shard heads.
 // The destination controls deduplication and publication of the rebuilt data.
 func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
-	return s.remoteReplayBatch(ctx, apply)
+	return undecided(s.remoteReplayBatch(ctx, apply))
 }

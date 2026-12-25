@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+#MISE description="Check the Quint models, invariants and expected counterexamples"
+#MISE tools={java="temurin-25.0.5.1+2.0.LTS", "http:apalache"={version="0.62.4", url="https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz", checksum="sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"}, "github:quint-co/quint"={version="0.8.0", version_prefix="evaluator/v"}}
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}/proofs"
+
+# The README names the Go code that each model describes. Fail when that
+# code is renamed or deleted, so that somebody looks at the model again.
+missing=0
+# A focused run needs only the rows for its models.
+refs=$(sed -n '/^| Model/,/^$/p' README.md | awk -v models="$*" '
+    BEGIN { n = split(models, names, " ") }
+    {
+        selected = !n
+        for (i = 1; i <= n; i++)
+            if (index($0, "(" names[i] ".qnt)")) selected = 1
+        while (selected && match($0, /`[A-Za-z0-9.\/]+`/)) {
+            print substr($0, RSTART + 1, RLENGTH - 2)
+            $0 = substr($0, RSTART + RLENGTH)
+        }
+    }
+' | sort -u)
+while IFS= read -r ref; do
+    [[ -n $ref ]] || continue
+    dir=${ref%.*} name=${ref##*.}
+    case $ref in
+        Test* | Fuzz*) files=(':(top,glob)**/*_test.go') ;;
+        urdr.*) files=(':(top,glob)*.go' ':(top,exclude,glob)**/*_test.go') ;;
+        *) files=(":(top,glob)$dir/*.go" ':(top,exclude,glob)**/*_test.go') ;;
+    esac
+    if ! git grep --untracked -qE "^func (\([^)]*\) )?${name}[[(]" -- "${files[@]}"; then
+        echo "proofs/README.md names $ref, which no Go file there declares" >&2
+        missing=1
+    fi
+done <<< "$refs"
+if [[ $missing -ne 0 ]]; then exit 1; fi
+
+out=$(mktemp -d "${TMPDIR:-/tmp}/urdr-proofs-XXXXXXXX")
+trap 'rm -rf "$out"' EXIT
+export QUINT_HOME="$out"
+apalache=$(mise where http:apalache)
+dist="$out/apalache-dist-0.62.4/apalache"
+mkdir -p "$dist/bin" "$out/rust-evaluator-v0.8.0"
+ln -s "$apalache/lib" "$dist/lib"
+# A lost connection must fail the check. Quint otherwise starts another
+# server on all interfaces, outside the lifetime of our loopback server.
+ln -s /usr/bin/false "$dist/bin/apalache-mc"
+evaluator=$(command -v quint_evaluator)
+ln -s "$evaluator" "$out/rust-evaluator-v0.8.0/quint_evaluator"
+node check.mjs "$@"

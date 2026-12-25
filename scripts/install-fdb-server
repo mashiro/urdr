@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Install the pinned server inside the disposable Linux container.
+set -euo pipefail
+. ./tools/fleet/fdb-release.sh
+case "$(dpkg --print-architecture)" in
+    amd64) server=x86_64 server_sha=$fdb_server_amd64 ;;
+    arm64) server=aarch64 server_sha=$fdb_server_arm64 ;;
+    *) echo "Unsupported architecture" >&2; exit 1 ;;
+esac
+url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
+. ./scripts/fdb-download.sh
+fdb_download "$url/fdbserver.$server" "$server_sha" /tmp/fdbserver
+chmod +x /tmp/fdbserver

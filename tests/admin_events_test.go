@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/permit"
 )
 
 // wantJSON fails the test unless the event's json is want's JSON, upcast
@@ -57,17 +58,17 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	client := adminClient(t, f)
 	last := deposits(t, f, 1, 2, 3, 4)
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.Token)}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := got.GetEvent().GetEvent(); e.GetEventKey() != last.Token || e.GetStreamId() != "1" || e.GetVersion() != 4 {
+	if e := got.GetEvent().GetEvent(); e.GetPosition() != endOf(t, last.Token) || e.GetStreamId() != "1" || e.GetVersion() != 4 {
 		t.Errorf("event = %v", got)
 	}
 	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
-	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: "unscoped"}.Build())
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: "unscoped"}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: nextPosition(t, last.Token)}.Build())
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: nextPosition(t, endOf(t, last.Token))}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 
 	for _, tt := range []struct {
@@ -103,18 +104,30 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t)
 	client := adminClient(t, f)
-	// As if a newer process appended events of a new case 99 (= 1), and of
+	// As if a newer process appended an empty event of a new case 99, and one of
 	// the deposited case with a new field 99 (= 1).
-	for i, data := range []string{"980601", "1203980601"} {
+	contract, err := f.cell.ReadEmission(ctx, &urdrv1.ReadEmissionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := contract.GetContract().GetTypes()[0]
+	account.SetCases(append(account.GetCases(), urdrv1.EmissionCase_builder{Number: 99, Name: "newer"}.Build()))
+	if _, err := f.cell.ExtendEmission(ctx, urdrv1.ExtendEmissionRequest_builder{SourceEpoch: contract.GetSourceEpoch(), Declared: contract.GetContract()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for i, tt := range []struct{ name, data string }{{"newer", "9a0600"}, {"deposited", "1203980601"}} {
+		data := tt.data
 		raw, err := hex.DecodeString(data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		last, err := f.cell.CommitDecision(ctx, urdrv1.CommitDecisionRequest_builder{StreamType: "account", StreamId: "1", ExpectedVersion: uint64(i), CommandId: data, Command: "deposit", Events: []*urdrv1.DecidedEvent{urdrv1.DecidedEvent_builder{EventCase: "deposited", Data: raw}.Build()}}.Build())
+		decision := urdrv1.CommitDecisionRequest_builder{StreamType: "account", StreamId: "1", ExpectedVersion: uint64(i), CommandId: data, Command: "deposit", Events: []*urdrv1.DecidedEvent{urdrv1.DecidedEvent_builder{EventCase: tt.name, Data: raw}.Build()}}.Build()
+		permit.Follow(t, f.cell, decision)
+		last, err := f.cell.CommitDecision(ctx, decision)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.GetToken()}.Build())
+		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.GetToken())}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +147,7 @@ func TestAdminServiceReadsNoEventOfADeletedStream(t *testing.T) {
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
+	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.Token)}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }
 

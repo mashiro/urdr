@@ -4,7 +4,7 @@
 
 import type { GenExtension, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { extDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
-import type { MessageOptions, MethodOptions } from "@bufbuild/protobuf/wkt";
+import type { FieldOptions, MessageOptions, MethodOptions } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_descriptor } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -12,147 +12,182 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEipwEKDkNvbW1hbmRPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpjb21tYW5kX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSDQoFdG9rZW4YBCABKAkSCgoCaWQYBSABKAkSDgoGbmV3X2lkGAYgASgIEhgKEGV4cGVjdGVkX3ZlcnNpb24YByABKAkSGAoQc2Vjb25kX3N0cmVhbV9pZBgIIAEoCSJBCgxRdWVyeU9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEg0KBWFmdGVyGAIgASgJEg8KB3ZlcnNpb24YAyABKAk6UwoHY29tbWFuZBIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJaMAyABKAsyFy51cmRyLnYxLkNvbW1hbmRPcHRpb25zUgdjb21tYW5kOk0KBXF1ZXJ5Eh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYmIwDIAEoCzIVLnVyZHIudjEuUXVlcnlPcHRpb25zUgVxdWVyeTo5CgZldmVudHMSHy5nb29nbGUucHJvdG9idWYuTWVzc2FnZU9wdGlvbnMYl4wDIAEoCFIGZXZlbnRzQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYsMkWIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLHJFiABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYsckWIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGLLJFiABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYs8kWIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtMkWIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtckWIAEoCFIFdG9rZW46OQoHYXBwbGllZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYuskWIAEoCFIHYXBwbGllZEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
 
 /**
- * How protoc-gen-urdr binds a command RPC.
+ * How protoc-gen-urdr writes an event union.
  *
- * @generated from message urdr.v1.CommandOptions
+ * @generated from message urdr.v1.EventsOptions
  */
-export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
+export type EventsOptions = Message<"urdr.v1.EventsOptions"> & {
   /**
-   * The request's field naming the stream id, e.g. "cart_id".
+   * The stream type's name in the event log, e.g. "cart". It is part of
+   * every stored event, so it never changes. protoc-gen-urdr writes a
+   * function registering the stream type (urdr.NewStream) and constants for
+   * its name and its events' names. Empty writes none.
    *
-   * @generated from field: string stream_id = 1;
+   * @generated from field: string stream_type = 1;
    */
-  streamId: string;
-
-  /**
-   * The request's field holding the command id, if it has one.
-   *
-   * @generated from field: string command_id = 2;
-   */
-  commandId: string;
-
-  /**
-   * The response's uint64 field for the stream's version after the command
-   * ("version" when the response has one).
-   *
-   * @generated from field: string version = 3;
-   */
-  version: string;
-
-  /**
-   * The response's string field for the command's consistency token
-   * ("token" when the response has one), which read-your-writes queries
-   * pass to await reactor delivery.
-   *
-   * @generated from field: string token = 4;
-   */
-  token: string;
-
-  /**
-   * The response's string field for the stream's id when the command made
-   * the id (urdr.WithNewID): defaults to the request's stream_id field name.
-   *
-   * @generated from field: string id = 5;
-   */
-  id: string;
-
-  /**
-   * Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
-   *
-   * @generated from field: bool new_id = 6;
-   */
-  newId: boolean;
-
-  /**
-   * The request's uint64 field holding the version the client expects the
-   * stream at (urdr.WithExpectedVersion); 0 sets no expectation.
-   *
-   * @generated from field: string expected_version = 7;
-   */
-  expectedVersion: string;
-
-  /**
-   * The request's string field naming a second stream, for a command
-   * deciding on two streams in one transaction (urdr.NewCommand2).
-   *
-   * @generated from field: string second_stream_id = 8;
-   */
-  secondStreamId: string;
+  streamType: string;
 };
 
 /**
- * Describes the message urdr.v1.CommandOptions.
- * Use `create(CommandOptionsSchema)` to create a new message.
+ * Describes the message urdr.v1.EventsOptions.
+ * Use `create(EventsOptionsSchema)` to create a new message.
  */
-export const CommandOptionsSchema: GenMessage<CommandOptions> = /*@__PURE__*/
+export const EventsOptionsSchema: GenMessage<EventsOptions> = /*@__PURE__*/
   messageDesc(file_urdr_v1_options, 0);
 
 /**
- * How protoc-gen-urdr binds a query RPC: answering from a stream's state
- * (stream_id), or from an application index after awaiting a
- * command's consistency token (after).
+ * Which streams an RPC takes by the id in its request's field. Without a
+ * rule, {}, a command takes any: one that has events or none.
  *
- * @generated from message urdr.v1.QueryOptions
+ * @generated from message urdr.v1.StreamOptions
  */
-export type QueryOptions = Message<"urdr.v1.QueryOptions"> & {
+export type StreamOptions = Message<"urdr.v1.StreamOptions"> & {
   /**
-   * The request's string field naming the stream whose state answers it,
-   * e.g. "cart_id" (urdr.StateQuery).
+   * An empty id is InvalidArgument, unless the rule makes a new one. A rule
+   * set to false is refused.
    *
-   * @generated from field: string stream_id = 1;
+   * @generated from oneof urdr.v1.StreamOptions.rule
    */
-  streamId: string;
-
-  /**
-   * The request's string field holding the consistency token to await,
-   * e.g. "after" (urdr.AwaitQuery).
-   *
-   * @generated from field: string after = 2;
-   */
-  after: string;
-
-  /**
-   * With stream_id, the response's uint64 field for the stream's version
-   * ("version" when the response has one).
-   *
-   * @generated from field: string version = 3;
-   */
-  version: string;
+  rule: {
+    /**
+     * Only a stream that has events: any other is NotFound
+     * (urdr.WithExistingStream).
+     *
+     * @generated from field: bool existing = 1;
+     */
+    value: boolean;
+    case: "existing";
+  } | {
+    /**
+     * Only a stream that has no events: any other is AlreadyExists
+     * (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID),
+     * which the response answers with; the request the handler gets still
+     * has the empty id. Not with an expected_version, which a new stream
+     * cannot have.
+     *
+     * @generated from field: bool new = 2;
+     */
+    value: boolean;
+    case: "new";
+  } | {
+    /**
+     * Any stream, and an empty id makes a new one, as with new.
+     *
+     * @generated from field: bool new_if_empty = 3;
+     */
+    value: boolean;
+    case: "newIfEmpty";
+  } | { case: undefined; value?: undefined };
 };
 
 /**
- * Describes the message urdr.v1.QueryOptions.
- * Use `create(QueryOptionsSchema)` to create a new message.
+ * Describes the message urdr.v1.StreamOptions.
+ * Use `create(StreamOptionsSchema)` to create a new message.
  */
-export const QueryOptionsSchema: GenMessage<QueryOptions> = /*@__PURE__*/
+export const StreamOptionsSchema: GenMessage<StreamOptions> = /*@__PURE__*/
   messageDesc(file_urdr_v1_options, 1);
 
 /**
- * Marks an RPC as a command, for protoc-gen-urdr to bind.
+ * Marks an RPC as a command. Its request marks one stream, or two.
  *
- * @generated from extension: urdr.v1.CommandOptions command = 50710;
+ * @generated from extension: bool command = 369840;
  */
-export const command: GenExtension<MethodOptions, CommandOptions> = /*@__PURE__*/
+export const command: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 0);
 
 /**
- * Marks an RPC as a query, for protoc-gen-urdr to bind.
+ * Marks an RPC as a query. Its request marks the stream whose state
+ * answers it, or the token to await before the application's tables do.
  *
- * @generated from extension: urdr.v1.QueryOptions query = 50712;
+ * @generated from extension: bool query = 369841;
  */
-export const query: GenExtension<MethodOptions, QueryOptions> = /*@__PURE__*/
+export const query: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 1);
 
 /**
  * Marks a message as a stream type's event union (one oneof holding every
  * event), for protoc-gen-urdr to write a method on each event wrapping it
- * in the union.
+ * in the union, and what stream_type adds. The events need no field for
+ * the stream's id, their version or their time: urdr stores these with each
+ * event and hands them to the reader beside it (urdr.Envelope, and
+ * urdr.v1.Event for other services).
  *
- * @generated from extension: bool events = 50711;
+ * @generated from extension: urdr.v1.EventsOptions events = 369840;
  */
-export const events: GenExtension<MessageOptions, boolean> = /*@__PURE__*/
+export const events: GenExtension<MessageOptions, EventsOptions> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 2);
+
+/**
+ * Marks the string field that holds a stream's id. In a command's request
+ * its rule says which streams the command takes. A command on two streams
+ * (urdr.NewCommand2) marks two: the first in the message is the first
+ * stream, which owns the command id, so their order must not change. In a
+ * command's response the marked fields answer with the ids of the
+ * request's, in the same order, and take no rule. A query's request marks
+ * one, existing, as a query answers NotFound for any other stream.
+ *
+ * @generated from extension: urdr.v1.StreamOptions stream = 369840;
+ */
+export const stream: GenExtension<FieldOptions, StreamOptions> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 3);
+
+/**
+ * In a command's request, marks the string field that holds the command
+ * id, which a repeated request gets its first outcome by
+ * (urdr.WithCommandID).
+ *
+ * @generated from extension: bool command_id = 369841;
+ */
+export const command_id: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 4);
+
+/**
+ * In a command's request, marks the uint64 field that holds the version
+ * the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
+ *
+ * @generated from extension: bool expected_version = 369842;
+ */
+export const expected_version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 5);
+
+/**
+ * In a query's request without a stream, marks the string field that holds
+ * the command token to await (urdr.AwaitQuery).
+ *
+ * @generated from extension: bool after = 369843;
+ */
+export const after: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 6);
+
+/**
+ * In the response of a command or of a query on a stream, marks the uint64
+ * field for the stream's version.
+ *
+ * @generated from extension: bool version = 369844;
+ */
+export const version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 7);
+
+/**
+ * In a command's response, marks the string field for the command token,
+ * which a query's after awaits.
+ *
+ * @generated from extension: bool token = 369845;
+ */
+export const token: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 8);
+
+/**
+ * In a query's request without a stream, marks the string field that holds
+ * the token of the command whose events a tracked View must have applied
+ * (urdr.AppliedQuery). It is another promise than after's, which only waits
+ * until a reactor has passed the events.
+ *
+ * @generated from extension: bool applied = 369850;
+ */
+export const applied: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 9);
 

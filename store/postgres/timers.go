@@ -10,7 +10,7 @@ import (
 // Activity counts events stored since since across time buckets of duration bucket.
 func (s *database) Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (store.Activity, error) {
 	var total int64
-	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(seq), 0) FROM urdr_shards`).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(seq), 0) FROM urdr_shards WHERE `+s.inEpoch()).Scan(&total); err != nil {
 		return store.Activity{}, err
 	}
 	act := store.Activity{TotalEvents: uint64(total)}
@@ -19,8 +19,8 @@ func (s *database) Activity(ctx context.Context, since time.Time, bucket time.Du
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT stream_type, event_case, recorded_at
-		FROM urdr_events
-		WHERE recorded_at >= $1
+		FROM urdr_events e
+		WHERE recorded_at >= $1 AND NOT `+erasingEvent+` AND `+s.inEpoch()+`
 		ORDER BY recorded_at DESC
 		LIMIT $2`,
 		since.UTC(), limit+1,

@@ -2,6 +2,9 @@ package urdr_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -9,10 +12,14 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
-	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -27,23 +34,23 @@ func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Cont
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var tokens []string
+	var written []string
 	for i := range count {
 		out, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: "cart", CommandId: strconv.Itoa(i), Sku: "tea", Quantity: 1}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens = append(tokens, out.Token)
+		written = append(written, out.Token)
 	}
 	urdrtest.Run(t, app)
-	return r, tokens
+	return r, written
 }
 
 func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 	var first, failed atomic.Int32
 	var ready atomic.Bool
 	times := make(chan time.Time, 3)
-	r, tokens := preloadGrant(t, c, 2, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, 2, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if d.Version == 1 {
 			first.Add(1)
 			return nil
@@ -70,11 +77,11 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	if err := r.Await(ctx, tokens[0]); err != nil {
+	if err := r.Await(ctx, written[0]); err != nil {
 		t.Error("completed prefix blocked", err)
 	}
 	ready.Store(true)
-	if err := r.Await(ctx, tokens[1]); err != nil {
+	if err := r.Await(ctx, written[1]); err != nil {
 		t.Fatal(err)
 	}
 	if n := first.Load(); n != 1 {
@@ -84,13 +91,13 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 
 func TestSlowGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		slowGrant(t, urdrtest.NewCluster("cart"), time.Minute)
+		slowGrant(t, urdrtest.NewCluster(), time.Minute)
 	})
 }
 
 func slowGrant(t *testing.T, c urdr.Cell, delay time.Duration) {
 	var calls atomic.Int32
-	r, tokens := preloadGrant(t, c, 7, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, 7, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -103,7 +110,7 @@ func slowGrant(t *testing.T, c urdr.Cell, delay time.Duration) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 15*delay+2*time.Second)
 	defer cancel()
-	if err := r.Await(ctx, tokens[6]); err != nil {
+	if err := r.Await(ctx, written[6]); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 7 {
@@ -144,7 +151,7 @@ func cellPrefixBounds(t *testing.T, c urdr.Cell) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out.GetToken()
+		return tokens.End(t, out.GetToken())
 	}
 	first := add("1", 0)
 	next := add("2", 1)
@@ -190,14 +197,14 @@ func cellPrefixBounds(t *testing.T, c urdr.Cell) {
 func TestSlowUninterruptibleGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r, tokens := preloadGrant(t, urdrtest.NewCluster("cart"), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		r, written := preloadGrant(t, urdrtest.NewCluster(), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 			time.Sleep(2 * time.Minute)
 			calls.Add(1)
 			return nil
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
 		defer cancel()
-		if err := r.Await(ctx, tokens[2]); err != nil || calls.Load() != 3 {
+		if err := r.Await(ctx, written[2]); err != nil || calls.Load() != 3 {
 			t.Fatal(calls.Load(), err)
 		}
 	})
@@ -208,7 +215,7 @@ func TestSlowUninterruptibleGrant(t *testing.T) {
 func TestSlowMixedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r, tokens := preloadGrant(t, urdrtest.NewCluster("cart"), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		r, written := preloadGrant(t, urdrtest.NewCluster(), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 			calls.Add(1)
 			if d.Version == 101 {
 				time.Sleep(150 * time.Second)
@@ -219,7 +226,7 @@ func TestSlowMixedGrant(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 		defer cancel()
-		if err := r.Await(ctx, tokens[100]); err != nil || calls.Load() != 101 {
+		if err := r.Await(ctx, written[100]); err != nil || calls.Load() != 101 {
 			t.Fatalf("calls %d: %v", calls.Load(), err)
 		}
 	})
@@ -230,7 +237,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls [5]atomic.Int32
-	r, tokens := preloadGrant(t, c, len(calls), func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, len(calls), func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if calls[d.Version-1].Add(1) == 1 && d.Version == 4 {
 			close(entered)
 			select {
@@ -253,7 +260,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	close(release)
 	wait, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
-	if err := r.Await(wait, tokens[2]); err != nil {
+	if err := r.Await(wait, written[2]); err != nil {
 		t.Error("completed prefix not acknowledged while paused", err)
 	}
 	if calls[3].Load() != 1 || calls[4].Load() != 0 {
@@ -262,7 +269,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	if err := r.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Await(ctx, tokens[4]); err != nil {
+	if err := r.Await(ctx, written[4]); err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []int32{1, 1, 1, 2, 1} {
@@ -282,15 +289,184 @@ func cellDeletedPrefix(t *testing.T, c urdr.Cell) {
 	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "bounds"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	g, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "bounds"}.Build())
+	g, err := pullGrant(ctx, c, "bounds")
 	if err != nil || len(g.GetRecords()) != 2 {
 		t.Fatal(g, err)
 	}
-	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone"}.Build()); err != nil {
+	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone", IgnoredSubscribers: []string{"bounds"}}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	ack := v.AckRequest_builder{Subscriber: "bounds", GrantId: g.GetGrantId(), ThroughPosition: g.GetRecords()[0].GetPosition()}.Build()
 	if _, err := c.Ack(ctx, ack); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("deleted prefix: %v, want Aborted", err)
 	}
+}
+
+func appendCartEvent(t *testing.T, c urdr.Cell, version uint64) string {
+	t.Helper()
+	out, err := c.CommitDecision(t.Context(), v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: "one", Command: "add", CommandId: strconv.FormatUint(version, 10),
+		ExpectedVersion: version - 1, Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokens.End(t, out.GetToken())
+}
+
+func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	app := urdr.New(c)
+	r := urdr.NewReactor(app, "paused", urdr.WithStart(urdr.FromNow()))
+	if err := r.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := appendCartEvent(t, c, 1)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second := appendCartEvent(t, c, 2)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pull := func() *v.PullResponse {
+		t.Helper()
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "paused"}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.GetGrant()
+	}
+	if pull().GetGrantId() != "" {
+		t.Fatal("start resumed paused subscriber")
+	}
+	if err := r.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recs := pull().GetRecords()
+	if len(recs) != 1 || recs[0].GetPosition() != second {
+		t.Fatalf("expected only %s after start, got %v (history %s)", second, recs, first)
+	}
+}
+
+type retryGrant struct{ urdr.Cell }
+
+func (g retryGrant) PullDelivery(ctx context.Context, req *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	d, err := g.Cell.PullDelivery(ctx, req)
+	if grant := d.GetGrant(); grant != nil {
+		// The first failure's backoff exceeds the budget for a second event.
+		grant.SetMaxAgeMillis(10)
+	}
+	return d, err
+}
+
+func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
+	var attempts atomic.Int32
+	entered := make(chan struct{}, 1)
+	r, written := preloadGrant(t, retryGrant{c}, 2, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		if d.Version == 1 {
+			if attempts.Add(1) == 1 {
+				return connect.NewError(connect.CodeAborted, "temporary")
+			}
+			return nil
+		}
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := r.Await(ctx, written[0]); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "prefix"}.Build()); err != nil || f.GetFailure().GetPosition() == tokens.End(t, written[0]) {
+		t.Fatal("acknowledged failure still active", f, err)
+	}
+	parked, err := c.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "prefix"}.Build())
+	if err != nil || slices.ContainsFunc(parked.GetStreams(), func(f *v.DeliveryFailure) bool { return f.GetPosition() == tokens.End(t, written[0]) }) {
+		t.Fatal("acknowledged failure still listed", parked, err)
+	}
+}
+
+type oldCellServer struct {
+	urdrv1connect.UnimplementedCellInfoServiceHandler
+	urdr.Cell
+}
+
+func (s oldCellServer) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
+	return v.DescribeCellResponse_builder{Positions: s.PositionInfo()}.Build(), nil
+}
+
+// Ack emulates a server that knows only subscriber and grant_id.
+func (s oldCellServer) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
+	return s.Cell.Ack(ctx, v.AckRequest_builder{Subscriber: req.GetSubscriber(), GrantId: req.GetGrantId()}.Build())
+}
+
+func cellOldServer(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old := oldCellServer{Cell: c}
+	s := connect.NewServer()
+	urdrv1connect.RegisterCellInfoServiceHandler(s, old)
+	urdrv1connect.RegisterClusterServiceHandler(s, old)
+	legacy := http.NewServeMux()
+	connecthttp.Mount(legacy, s)
+	current := cluster.Handler(c)
+	var downgraded atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if downgraded.Load() {
+			legacy.ServeHTTP(w, req)
+			return
+		}
+		current.ServeHTTP(w, req)
+	}))
+	defer srv.Close()
+	client, err := urdr.Connect(ctx, srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2)
+	g, err := pullGrant(ctx, client, "old")
+	if err != nil || len(g.GetRecords()) != 2 {
+		t.Fatal(g, err)
+	}
+	// The server can change between discovery and Ack.
+	downgraded.Store(true)
+	if _, err := client.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: g.GetGrantId(), ThroughPosition: first}.Build()); err == nil {
+		t.Error("old server accepted prefix")
+	}
+	failed := v.ParkedEvent_builder{Position: first, Error: "broken"}.Build()
+	for _, ack := range []v.AckRequest_builder{{Park: []*v.ParkedEvent{failed}}, {Blocked: failed}} {
+		ack.Subscriber, ack.GrantId = "old", g.GetGrantId()
+		if _, err := client.Ack(ctx, ack.Build()); err == nil {
+			t.Error("old server accepted a failure as handled")
+		}
+	}
+	if p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "old", Position: second}.Build()); err != nil || p.GetPassed() {
+		t.Errorf("unfinished event passed: %v, %v", p, err)
+	}
+	if err := client.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("migrate after downgrade: %v", err)
+	}
+	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("accepted server without parked streams", err)
+	}
+}
+
+// pullGrant pulls for a subscriber without a handler version.
+func pullGrant(ctx context.Context, c interface {
+	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
+}, name string) (*v.PullResponse, error) {
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+	return d.GetGrant(), err
 }

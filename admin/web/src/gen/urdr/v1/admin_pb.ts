@@ -6,6 +6,8 @@ import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobu
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Duration, FileDescriptorSet, Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
+import type { StreamErasure } from "./erasure_pb";
+import { file_urdr_v1_erasure } from "./erasure_pb";
 import type { Event } from "./urdr_pb";
 import { file_urdr_v1_urdr } from "./urdr_pb";
 import type { Message } from "@bufbuild/protobuf";
@@ -14,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/admin.proto.
  */
 export const file_urdr_v1_admin: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2FkbWluLnByb3RvEgd1cmRyLnYxIhcKFUdldEFwcGxpY2F0aW9uUmVxdWVzdCJDChZHZXRBcHBsaWNhdGlvblJlc3BvbnNlEikKC2FwcGxpY2F0aW9uGAEgASgLMhQudXJkci52MS5BcHBsaWNhdGlvbiLNAQoLQXBwbGljYXRpb24SKQoMc3RyZWFtX3R5cGVzGAEgAygLMhMudXJkci52MS5TdHJlYW1UeXBlEiMKBnVuaW9ucxgCIAMoCzITLnVyZHIudjEuRXZlbnRVbmlvbhIiCghyZWFjdG9ycxgEIAMoCzIQLnVyZHIudjEuUmVhY3RvchIPCgd2ZXJzaW9uGAUgASgJEiYKCGNvbW1hbmRzGAYgAygLMhQudXJkci52MS5Db21tYW5kVHlwZUoECAMQBFILcHJvamVjdGlvbnMifAoKU3RyZWFtVHlwZRIMCgRuYW1lGAEgASgJEg0KBXVuaW9uGAIgASgJEg0KBWNhc2VzGAMgAygJEjAKDGxhc3Rfc2Vlbl9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmVhZGFibGUYBSABKAgiTQoKRXZlbnRVbmlvbhIMCgRuYW1lGAEgASgJEjEKBWZpbGVzGAIgASgLMiIuZ29vZ2xlLnByb3RvYnVmLkZpbGVEZXNjcmlwdG9yU2V0ImQKC0NvbW1hbmRUeXBlEgwKBG5hbWUYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEjEKBWZpbGVzGAMgASgLMiIuZ29vZ2xlLnByb3RvYnVmLkZpbGVEZXNjcmlwdG9yU2V0InAKB1JlYWN0b3ISDAoEbmFtZRgBIAEoCRIPCgd3b3JrZXJzGAIgASgNEjAKDGxhc3Rfc2Vlbl9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFAoMc3RyZWFtX3R5cGVzGAQgAygJIhIKEEdldFN0YXR1c1JlcXVlc3QiXAoRR2V0U3RhdHVzUmVzcG9uc2USIwoIcmVhY3RvcnMYAiADKAsyES51cmRyLnYxLlByb2dyZXNzEg8KB292ZXJkdWUYAyABKA1KBAgBEAJSC3Byb2plY3Rpb25zImoKEkdldEFjdGl2aXR5UmVxdWVzdBIpCgZ3aW5kb3cYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SKQoGYnVja2V0GAIgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uIssBChNHZXRBY3Rpdml0eVJlc3BvbnNlEhQKDHRvdGFsX2V2ZW50cxgBIAEoBBIpCgVzdGFydBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKQoGYnVja2V0GAMgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEg8KB2J1Y2tldHMYBiABKA0SJgoGY291bnRzGAQgAygLMhYudXJkci52MS5BY3Rpdml0eUNvdW50Eg8KB3BhcnRpYWwYBSABKAgiUgoNQWN0aXZpdHlDb3VudBIOCgZidWNrZXQYASABKA0SEwoLc3RyZWFtX3R5cGUYAiABKAkSDQoFZXZlbnQYAyABKAkSDQoFY291bnQYBCABKA0ikwIKCFByb2dyZXNzEgwKBG5hbWUYASABKAkSFAoMdG90YWxfZXZlbnRzGAIgASgEEg4KBmJlaGluZBgDIAEoBBImCgNsYWcYBCABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SDwoHc2tpcHBlZBgFIAEoDRINCgVlcnJvchgGIAEoCRIPCgdzdG9wcGVkGAcgASgIEg8KB2ZhaWxpbmcYCCABKAkSKQoFc2luY2UYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg4KBnBhdXNlZBgLIAEoCCI5ChZTa2lwRmFpbGVkRXZlbnRSZXF1ZXN0EgwKBG5hbWUYASABKAkSEQoJZXZlbnRfa2V5GAIgASgJIhkKF1NraXBGYWlsZWRFdmVudFJlc3BvbnNlIiMKE1BhdXNlUmVhY3RvclJlcXVlc3QSDAoEbmFtZRgBIAEoCSIWChRQYXVzZVJlYWN0b3JSZXNwb25zZSIkChRSZXN1bWVSZWFjdG9yUmVxdWVzdBIMCgRuYW1lGAEgASgJIhcKFVJlc3VtZVJlYWN0b3JSZXNwb25zZSIoChhMaXN0U2tpcHBlZEV2ZW50c1JlcXVlc3QSDAoEbmFtZRgBIAEoCSJCChlMaXN0U2tpcHBlZEV2ZW50c1Jlc3BvbnNlEiUKBmV2ZW50cxgBIAMoCzIVLnVyZHIudjEuU2tpcHBlZEV2ZW50ImEKDFNraXBwZWRFdmVudBIRCglldmVudF9rZXkYASABKAkSDQoFZXJyb3IYAiABKAkSLwoLcmVjb3JkZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIjsKGFJldHJ5U2tpcHBlZEV2ZW50UmVxdWVzdBIMCgRuYW1lGAEgASgJEhEKCWV2ZW50X2tleRgCIAEoCSIvChlSZXRyeVNraXBwZWRFdmVudFJlc3BvbnNlEhIKCnJlcXVlc3RfaWQYASABKAQiUAoTTGlzdFJlcXVlc3RzUmVxdWVzdBIMCgRuYW1lGAEgASgJEg4KBmJlZm9yZRgCIAEoBBINCgVsaW1pdBgDIAEoDRIMCgRvcGVuGAQgASgIIjoKFExpc3RSZXF1ZXN0c1Jlc3BvbnNlEiIKCHJlcXVlc3RzGAEgAygLMhAudXJkci52MS5SZXF1ZXN0Ih8KEUdldFJlcXVlc3RSZXF1ZXN0EgoKAmlkGAEgASgEIjcKEkdldFJlcXVlc3RSZXNwb25zZRIhCgdyZXF1ZXN0GAEgASgLMhAudXJkci52MS5SZXF1ZXN0IiIKFENhbmNlbFJlcXVlc3RSZXF1ZXN0EgoKAmlkGAEgASgEIhcKFUNhbmNlbFJlcXVlc3RSZXNwb25zZSKBAgoHUmVxdWVzdBIKCgJpZBgBIAEoBBIiCgRraW5kGAIgASgOMhQudXJkci52MS5SZXF1ZXN0S2luZBIMCgRuYW1lGAMgASgJEhEKCWV2ZW50X2tleRgEIAEoCRINCgVhY3RvchgFIAEoCRIkCgVzdGF0ZRgGIAEoDjIVLnVyZHIudjEuUmVxdWVzdFN0YXRlEg0KBWVycm9yGAcgASgJEjAKDHJlcXVlc3RlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLwoLZmluaXNoZWRfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIl0KEkxpc3RTdHJlYW1zUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglpZF9wcmVmaXgYAiABKAkSEAoIYWZ0ZXJfaWQYAyABKAkSDQoFbGltaXQYBCABKA0iTwoTTGlzdFN0cmVhbXNSZXNwb25zZRInCgdzdHJlYW1zGAEgAygLMhYudXJkci52MS5TdHJlYW1TdW1tYXJ5Eg8KB25leHRfaWQYAiABKAkieAoNU3RyZWFtU3VtbWFyeRITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIuCgp1cGRhdGVkX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJ5ChFSZWFkU3RyZWFtUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDQoFYWZ0ZXIYAyABKAQSDQoFbGltaXQYBCABKA0SDgoGYmVmb3JlGAUgASgEEg4KBm5ld2VzdBgGIAEoCCI5ChJSZWFkU3RyZWFtUmVzcG9uc2USIwoGZXZlbnRzGAEgAygLMhMudXJkci52MS5BZG1pbkV2ZW50IiQKD0dldEV2ZW50UmVxdWVzdBIRCglldmVudF9rZXkYASABKAkiNgoQR2V0RXZlbnRSZXNwb25zZRIiCgVldmVudBgBIAEoCzITLnVyZHIudjEuQWRtaW5FdmVudCJQChVHZXRTdHJlYW1TdGF0ZVJlcXVlc3QSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQiTgoWR2V0U3RyZWFtU3RhdGVSZXNwb25zZRIMCgRqc29uGAEgASgJEg8KB3ZlcnNpb24YAiABKAQSFQoNcHJldmlvdXNfanNvbhgDIAEoCSJKChJXYXRjaEV2ZW50c1JlcXVlc3QSFAoMc3RyZWFtX3R5cGVzGAEgAygJEg4KBmN1cnNvchgCIAEoCRIOCgZsYXRlc3QYAyABKA0iSQoTV2F0Y2hFdmVudHNSZXNwb25zZRIiCgVldmVudBgBIAEoCzITLnVyZHIudjEuQWRtaW5FdmVudBIOCgZjdXJzb3IYAiABKAkiSQoKQWRtaW5FdmVudBIdCgVldmVudBgBIAEoCzIOLnVyZHIudjEuRXZlbnQSDAoEanNvbhgCIAEoCRIOCgZ1cGNhc3QYAyABKAgilQEKHExpc3RTY2hlZHVsZWRDb21tYW5kc1JlcXVlc3QSDwoHY29tbWFuZBgBIAEoCRINCgVsaW1pdBgCIAEoDRIxCg1hZnRlcl9uZXh0X2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIRCglhZnRlcl9rZXkYBCABKAkSDwoHcmVhY3RvchgFIAEoCSJMCh1MaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXNwb25zZRIrCghjb21tYW5kcxgBIAMoCzIZLnVyZHIudjEuU2NoZWR1bGVkQ29tbWFuZCKhAgoQU2NoZWR1bGVkQ29tbWFuZBILCgNrZXkYASABKAkSDwoHY29tbWFuZBgCIAEoCRIMCgRqc29uGAMgASgJEgwKBHNpemUYBCABKA0SKgoGZHVlX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgduZXh0X2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghhdHRlbXB0cxgHIAEoDRIRCgljYXVzZWRfYnkYCCABKAkSFgoOY29ycmVsYXRpb25faWQYCSABKAkSDQoFYWN0b3IYCiABKAkSDwoHcmVhY3RvchgMIAEoCRIQCgh0aW1lcl9pZBgNIAEoCUoECAsQDFIFdGltZXIiLAodQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QSCwoDa2V5GAEgASgJIiAKHkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXNwb25zZSrJAQoLUmVxdWVzdEtpbmQSHAoYUkVRVUVTVF9LSU5EX1VOU1BFQ0lGSUVEEAASGAoUUkVRVUVTVF9LSU5EX1JFQlVJTEQQARIWChJSRVFVRVNUX0tJTkRfUkVUUlkQAhIXChNSRVFVRVNUX0tJTkRfUkVTVU1FEAMSHAoYUkVRVUVTVF9LSU5EX1NLSVBfRkFJTEVEEAQSGwoXUkVRVUVTVF9LSU5EX1VOU0NIRURVTEUQBRIWChJSRVFVRVNUX0tJTkRfUEFVU0UQBirRAQoMUmVxdWVzdFN0YXRlEh0KGVJFUVVFU1RfU1RBVEVfVU5TUEVDSUZJRUQQABIZChVSRVFVRVNUX1NUQVRFX1BFTkRJTkcQARIZChVSRVFVRVNUX1NUQVRFX1JVTk5JTkcQAhIbChdSRVFVRVNUX1NUQVRFX1NVQ0NFRURFRBADEhgKFFJFUVVFU1RfU1RBVEVfRkFJTEVEEAQSGgoWUkVRVUVTVF9TVEFURV9DQU5DRUxFRBAFEhkKFVJFUVVFU1RfU1RBVEVfRVhQSVJFRBAGMsILCgxBZG1pblNlcnZpY2USUQoOR2V0QXBwbGljYXRpb24SHi51cmRyLnYxLkdldEFwcGxpY2F0aW9uUmVxdWVzdBofLnVyZHIudjEuR2V0QXBwbGljYXRpb25SZXNwb25zZRJCCglHZXRTdGF0dXMSGS51cmRyLnYxLkdldFN0YXR1c1JlcXVlc3QaGi51cmRyLnYxLkdldFN0YXR1c1Jlc3BvbnNlEkgKC0dldEFjdGl2aXR5EhsudXJkci52MS5HZXRBY3Rpdml0eVJlcXVlc3QaHC51cmRyLnYxLkdldEFjdGl2aXR5UmVzcG9uc2USVAoPU2tpcEZhaWxlZEV2ZW50Eh8udXJkci52MS5Ta2lwRmFpbGVkRXZlbnRSZXF1ZXN0GiAudXJkci52MS5Ta2lwRmFpbGVkRXZlbnRSZXNwb25zZRJLCgxQYXVzZVJlYWN0b3ISHC51cmRyLnYxLlBhdXNlUmVhY3RvclJlcXVlc3QaHS51cmRyLnYxLlBhdXNlUmVhY3RvclJlc3BvbnNlEk4KDVJlc3VtZVJlYWN0b3ISHS51cmRyLnYxLlJlc3VtZVJlYWN0b3JSZXF1ZXN0Gh4udXJkci52MS5SZXN1bWVSZWFjdG9yUmVzcG9uc2USWgoRTGlzdFNraXBwZWRFdmVudHMSIS51cmRyLnYxLkxpc3RTa2lwcGVkRXZlbnRzUmVxdWVzdBoiLnVyZHIudjEuTGlzdFNraXBwZWRFdmVudHNSZXNwb25zZRJaChFSZXRyeVNraXBwZWRFdmVudBIhLnVyZHIudjEuUmV0cnlTa2lwcGVkRXZlbnRSZXF1ZXN0GiIudXJkci52MS5SZXRyeVNraXBwZWRFdmVudFJlc3BvbnNlEksKDExpc3RSZXF1ZXN0cxIcLnVyZHIudjEuTGlzdFJlcXVlc3RzUmVxdWVzdBodLnVyZHIudjEuTGlzdFJlcXVlc3RzUmVzcG9uc2USRQoKR2V0UmVxdWVzdBIaLnVyZHIudjEuR2V0UmVxdWVzdFJlcXVlc3QaGy51cmRyLnYxLkdldFJlcXVlc3RSZXNwb25zZRJOCg1DYW5jZWxSZXF1ZXN0Eh0udXJkci52MS5DYW5jZWxSZXF1ZXN0UmVxdWVzdBoeLnVyZHIudjEuQ2FuY2VsUmVxdWVzdFJlc3BvbnNlEkgKC0xpc3RTdHJlYW1zEhsudXJkci52MS5MaXN0U3RyZWFtc1JlcXVlc3QaHC51cmRyLnYxLkxpc3RTdHJlYW1zUmVzcG9uc2USRQoKUmVhZFN0cmVhbRIaLnVyZHIudjEuUmVhZFN0cmVhbVJlcXVlc3QaGy51cmRyLnYxLlJlYWRTdHJlYW1SZXNwb25zZRI/CghHZXRFdmVudBIYLnVyZHIudjEuR2V0RXZlbnRSZXF1ZXN0GhkudXJkci52MS5HZXRFdmVudFJlc3BvbnNlElEKDkdldFN0cmVhbVN0YXRlEh4udXJkci52MS5HZXRTdHJlYW1TdGF0ZVJlcXVlc3QaHy51cmRyLnYxLkdldFN0cmVhbVN0YXRlUmVzcG9uc2USSgoLV2F0Y2hFdmVudHMSGy51cmRyLnYxLldhdGNoRXZlbnRzUmVxdWVzdBocLnVyZHIudjEuV2F0Y2hFdmVudHNSZXNwb25zZTABEmYKFUxpc3RTY2hlZHVsZWRDb21tYW5kcxIlLnVyZHIudjEuTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVxdWVzdBomLnVyZHIudjEuTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVzcG9uc2USaQoWQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZBImLnVyZHIudjEuQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QaJy51cmRyLnYxLkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp, file_urdr_v1_urdr]);
+  fileDesc("ChN1cmRyL3YxL2FkbWluLnByb3RvEgd1cmRyLnYxIhcKFUdldEFwcGxpY2F0aW9uUmVxdWVzdCJDChZHZXRBcHBsaWNhdGlvblJlc3BvbnNlEikKC2FwcGxpY2F0aW9uGAEgASgLMhQudXJkci52MS5BcHBsaWNhdGlvbiK6AQoLQXBwbGljYXRpb24SKQoMc3RyZWFtX3R5cGVzGAEgAygLMhMudXJkci52MS5TdHJlYW1UeXBlEiMKBnVuaW9ucxgCIAMoCzITLnVyZHIudjEuRXZlbnRVbmlvbhIiCghyZWFjdG9ycxgDIAMoCzIQLnVyZHIudjEuUmVhY3RvchIPCgd2ZXJzaW9uGAQgASgJEiYKCGNvbW1hbmRzGAUgAygLMhQudXJkci52MS5Db21tYW5kVHlwZSJ8CgpTdHJlYW1UeXBlEgwKBG5hbWUYASABKAkSDQoFdW5pb24YAiABKAkSDQoFY2FzZXMYAyADKAkSMAoMbGFzdF9zZWVuX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghyZWFkYWJsZRgFIAEoCCJNCgpFdmVudFVuaW9uEgwKBG5hbWUYASABKAkSMQoFZmlsZXMYAiABKAsyIi5nb29nbGUucHJvdG9idWYuRmlsZURlc2NyaXB0b3JTZXQiZAoLQ29tbWFuZFR5cGUSDAoEbmFtZRgBIAEoCRIUCgxzdHJlYW1fdHlwZXMYAiADKAkSMQoFZmlsZXMYAyABKAsyIi5nb29nbGUucHJvdG9idWYuRmlsZURlc2NyaXB0b3JTZXQicAoHUmVhY3RvchIMCgRuYW1lGAEgASgJEg8KB3dvcmtlcnMYAiABKA0SMAoMbGFzdF9zZWVuX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIUCgxzdHJlYW1fdHlwZXMYBCADKAkiEgoQR2V0U3RhdHVzUmVxdWVzdCLFAQoRR2V0U3RhdHVzUmVzcG9uc2USIwoIcmVhY3RvcnMYASADKAsyES51cmRyLnYxLlByb2dyZXNzEg8KB292ZXJkdWUYAiABKA0SIwoFYXVkaXQYWiABKAsyFC51cmRyLnYxLkF1ZGl0U3RhdHVzEi0KCm9wZXJhdGlvbnMYWyADKAsyGS51cmRyLnYxLlJ1bm5pbmdPcGVyYXRpb24SJgoHbGVkZ2VycxhcIAMoCzIVLnVyZHIudjEuTGVkZ2VyU3RhdHVzItACCgxMZWRnZXJTdGF0dXMSKAoEa2luZBgBIAEoDjIaLnVyZHIudjEuTGVkZ2VyU3RhdHVzLktpbmQSKgoFc3RhdGUYAiABKA4yGy51cmRyLnYxLkxlZGdlclN0YXR1cy5TdGF0ZRIKCgJpZBgDIAEoCRIQCghyZWFjdG9ycxgEIAMoCSJMCgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABIPCgtLSU5EX1RJTUVSUxABEg0KCUtJTkRfV09SSxACEg4KCktJTkRfU0tJUFMQAyJ+CgVTdGF0ZRIVChFTVEFURV9VTlNQRUNJRklFRBAAEhIKDlNUQVRFX1JFUVVJUkVEEAESDwoLU1RBVEVfUkVBRFkQAhIVChFTVEFURV9VTkFWQUlMQUJMRRADEg8KC1NUQVRFX09USEVSEAQSEQoNU1RBVEVfUEFSVElBTBAFIpoCCgtBdWRpdFN0YXR1cxIpCgVzdGF0ZRgBIAEoDjIaLnVyZHIudjEuQXVkaXRTdGF0dXMuU3RhdGUSMAoMc3VjY2VlZGVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIuCgpleHBpcmVzX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJ+CgVTdGF0ZRIVChFTVEFURV9VTlNQRUNJRklFRBAAEhYKElNUQVRFX05PVF9SRVFVSVJFRBABEhEKDVNUQVRFX1BFTkRJTkcQAhIPCgtTVEFURV9GUkVTSBADEg8KC1NUQVRFX1NUQUxFEAQSEQoNU1RBVEVfREFNQUdFRBAFIrEFChBSdW5uaW5nT3BlcmF0aW9uEiwKBGtpbmQYASABKA4yHi51cmRyLnYxLlJ1bm5pbmdPcGVyYXRpb24uS2luZBIKCgJpZBgCIAEoCRIuCgVzdGFnZRgDIAEoDjIfLnVyZHIudjEuUnVubmluZ09wZXJhdGlvbi5TdGFnZRIOCgZudW1iZXIYBCABKAQSDAoEdmlldxgFIAEoCRIsCghiZWd1bl9hdBgGIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDgoGZ3JvdXBzGAcgAygJEhMKC3N0cmVhbV90eXBlGFogASgJEhEKCXN0cmVhbV9pZBhbIAEoCSKWAQoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASGAoUS0lORF9FTUlTU0lPTl9DSEFOR0UQARIUChBLSU5EX1ZJRVdfU1dJVENIEAISFgoSS0lORF9WSUVXX09NSVNTSU9OEAMSFwoTS0lORF9HUk9VUF9IQU5ET1ZFUhAEEhcKE0tJTkRfU1RSRUFNX0VSQVNVUkUQBSKVAgoFU3RhZ2USFQoRU1RBR0VfVU5TUEVDSUZJRUQQABIRCg1TVEFHRV9DTE9TSU5HEAESDQoJU1RBR0VfQ1VUEAISEgoOU1RBR0VfUFJFUEFSRUQQAxISCg5TVEFHRV9SRVNFUlZFRBAEEhIKDlNUQUdFX0ZSRUVaSU5HEAUSEAoMU1RBR0VfRlJPWkVOEAYSDwoLU1RBR0VfTU9WRUQQBxITCg9TVEFHRV9BQ1RJVkFURUQQCBIRCg1TVEFHRV9BQk9SVEVEEAkSEwoPU1RBR0VfUFJFUEFSSU5HEAoSEgoOU1RBR0VfQUJPUlRJTkcQCxIRCg1TVEFHRV9ERUNJREVEEAwSEAoMU1RBR0VfRVJBU0VEEA0iagoSR2V0QWN0aXZpdHlSZXF1ZXN0EikKBndpbmRvdxgBIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbhIpCgZidWNrZXQYAiABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24iywEKE0dldEFjdGl2aXR5UmVzcG9uc2USFAoMdG90YWxfZXZlbnRzGAEgASgEEikKBXN0YXJ0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIpCgZidWNrZXQYAyABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SDwoHYnVja2V0cxgGIAEoDRImCgZjb3VudHMYBCADKAsyFi51cmRyLnYxLkFjdGl2aXR5Q291bnQSDwoHcGFydGlhbBgFIAEoCCJSCg1BY3Rpdml0eUNvdW50Eg4KBmJ1Y2tldBgBIAEoDRITCgtzdHJlYW1fdHlwZRgCIAEoCRINCgVldmVudBgDIAEoCRINCgVjb3VudBgEIAEoDSLlBAoIUHJvZ3Jlc3MSDAoEbmFtZRgBIAEoCRIUCgx0b3RhbF9ldmVudHMYAiABKAQSDgoGYmVoaW5kGAMgASgEEiYKA2xhZxgEIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbhINCgVlcnJvchgFIAEoCRIPCgdzdG9wcGVkGAYgASgIEg8KB2ZhaWxpbmcYByABKAkSKQoFc2luY2UYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg4KBnBhdXNlZBgKIAEoCBIXCg9oYW5kbGVyX3ZlcnNpb24YCyABKAQSDgoGcGFya2VkGAwgASgNEg4KBm9sZGVzdBhaIAEoCRItCglvbGRlc3RfYXQYWyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhMKC2Z1bGxfc2hhcmRzGFwgASgNEi4KCmZ1bGxfc2luY2UYXSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB3dhaXRpbmcYXiABKA0SMQoNd2FpdGluZ19zaW5jZRhfIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFQoNdW5rbm93bl9zZW5kcxhgIAEoBBIxCg11bmtub3duX3NpbmNlGGEgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIWCg5vcGVyYXRvcl9za2lwcxhiIAEoBBIOCgZmcm96ZW4YYyABKAgiOAoWU2tpcEZhaWxlZEV2ZW50UmVxdWVzdBIMCgRuYW1lGAEgASgJEhAKCHBvc2l0aW9uGAIgASgJIhkKF1NraXBGYWlsZWRFdmVudFJlc3BvbnNlIiMKE1BhdXNlUmVhY3RvclJlcXVlc3QSDAoEbmFtZRgBIAEoCSIWChRQYXVzZVJlYWN0b3JSZXNwb25zZSIkChRSZXN1bWVSZWFjdG9yUmVxdWVzdBIMCgRuYW1lGAEgASgJIhcKFVJlc3VtZVJlYWN0b3JSZXNwb25zZSJICh9TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXF1ZXN0EgwKBG5hbWUYASABKAkSFwoPaGFuZGxlcl92ZXJzaW9uGAIgASgEIiIKIFNldFJlYWN0b3JIYW5kbGVyVmVyc2lvblJlc3BvbnNlIhwKGkxpc3RSdW5uaW5nRXJhc3VyZXNSZXF1ZXN0ImEKG0xpc3RSdW5uaW5nRXJhc3VyZXNSZXNwb25zZRIoCghlcmFzdXJlcxgBIAMoCzIWLnVyZHIudjEuU3RyZWFtRXJhc3VyZRIYChByZWNvcmRlZF9vdXRzaWRlGAIgASgIIigKGExpc3RQYXJrZWRTdHJlYW1zUmVxdWVzdBIMCgRuYW1lGAEgASgJIkMKGUxpc3RQYXJrZWRTdHJlYW1zUmVzcG9uc2USJgoHc3RyZWFtcxgBIAMoCzIVLnVyZHIudjEuUGFya2VkU3RyZWFtIuQBCgxQYXJrZWRTdHJlYW0SEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEAoIcG9zaXRpb24YBCABKAkSDQoFZXJyb3IYBSABKAkSEAoIZmFpbHVyZXMYBiABKA0SKQoFc2luY2UYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCHJldHJ5X2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIPCgd3YWl0aW5nGAkgASgIIq4BChNMaXN0UmVxdWVzdHNSZXF1ZXN0EgwKBG5hbWUYASABKAkSDgoGYmVmb3JlGAIgASgEEg0KBWxpbWl0GAMgASgNEhQKDG9wZXJhdGlvbl9pZBhaIAEoCRIpCgVzaW5jZRhbIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKQoFdW50aWwYXCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIkgKFExpc3RSZXF1ZXN0c1Jlc3BvbnNlEiIKCHJlcXVlc3RzGAEgAygLMhAudXJkci52MS5SZXF1ZXN0EgwKBG5leHQYWiABKAQimgIKB1JlcXVlc3QSCgoCaWQYASABKAQSIgoEa2luZBgCIAEoDjIULnVyZHIudjEuUmVxdWVzdEtpbmQSDAoEbmFtZRgDIAEoCRIQCghwb3NpdGlvbhgEIAEoCRINCgVlcnJvchgFIAEoCRINCgVhY3RvchgGIAEoCRIwCgxyZXF1ZXN0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhcKD2hhbmRsZXJfdmVyc2lvbhgIIAEoBBIQCghldmlkZW5jZRgJIAEoCRIUCgxvcGVyYXRpb25faWQYWiABKAkSLgoFc3RhZ2UYWyABKA4yHy51cmRyLnYxLlJ1bm5pbmdPcGVyYXRpb24uU3RhZ2UiXQoSTGlzdFN0cmVhbXNSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCWlkX3ByZWZpeBgCIAEoCRIQCghhZnRlcl9pZBgDIAEoCRINCgVsaW1pdBgEIAEoDSJPChNMaXN0U3RyZWFtc1Jlc3BvbnNlEicKB3N0cmVhbXMYASADKAsyFi51cmRyLnYxLlN0cmVhbVN1bW1hcnkSDwoHbmV4dF9pZBgCIAEoCSJ4Cg1TdHJlYW1TdW1tYXJ5EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRIPCgd2ZXJzaW9uGAMgASgEEi4KCnVwZGF0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wInkKEVJlYWRTdHJlYW1SZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRINCgVhZnRlchgDIAEoBBINCgVsaW1pdBgEIAEoDRIOCgZiZWZvcmUYBSABKAQSDgoGbmV3ZXN0GAYgASgIIjkKElJlYWRTdHJlYW1SZXNwb25zZRIjCgZldmVudHMYASADKAsyEy51cmRyLnYxLkFkbWluRXZlbnQiIwoPR2V0RXZlbnRSZXF1ZXN0EhAKCHBvc2l0aW9uGAEgASgJIjYKEEdldEV2ZW50UmVzcG9uc2USIgoFZXZlbnQYASABKAsyEy51cmRyLnYxLkFkbWluRXZlbnQiUAoVR2V0U3RyZWFtU3RhdGVSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRIPCgd2ZXJzaW9uGAMgASgEIk4KFkdldFN0cmVhbVN0YXRlUmVzcG9uc2USDAoEanNvbhgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEhUKDXByZXZpb3VzX2pzb24YAyABKAkiSgoSV2F0Y2hFdmVudHNSZXF1ZXN0EhQKDHN0cmVhbV90eXBlcxgBIAMoCRIOCgZjdXJzb3IYAiABKAkSDgoGbGF0ZXN0GAMgASgNIkkKE1dhdGNoRXZlbnRzUmVzcG9uc2USIgoFZXZlbnQYASABKAsyEy51cmRyLnYxLkFkbWluRXZlbnQSDgoGY3Vyc29yGAIgASgJIkkKCkFkbWluRXZlbnQSHQoFZXZlbnQYASABKAsyDi51cmRyLnYxLkV2ZW50EgwKBGpzb24YAiABKAkSDgoGdXBjYXN0GAMgASgIIqwBChxMaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXF1ZXN0Eg8KB2NvbW1hbmQYASABKAkSDQoFbGltaXQYAiABKA0SMQoNYWZ0ZXJfbmV4dF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEQoJYWZ0ZXJfa2V5GAQgASgJEg8KB3JlYWN0b3IYBSABKAkSFQoNcHJvY2Vzc2luZ19pZBgGIAEoCSJMCh1MaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXNwb25zZRIrCghjb21tYW5kcxgBIAMoCzIZLnVyZHIudjEuU2NoZWR1bGVkQ29tbWFuZCLJAgoQU2NoZWR1bGVkQ29tbWFuZBILCgNrZXkYASABKAkSDwoHY29tbWFuZBgCIAEoCRIMCgRqc29uGAMgASgJEgwKBHNpemUYBCABKA0SKgoGZHVlX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgduZXh0X2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghhdHRlbXB0cxgHIAEoDRIRCgljYXVzZWRfYnkYCCABKAkSFgoOY29ycmVsYXRpb25faWQYCSABKAkSDQoFYWN0b3IYCiABKAkSDwoHcmVhY3RvchgLIAEoCRIQCgh0aW1lcl9pZBgMIAEoCRIVCg1wcm9jZXNzaW5nX2lkGA0gASgJEg4KBmZpcmluZxgOIAEoCBIMCgRoZWxkGCggASgIIj0KHUNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXF1ZXN0EgsKA2tleRgBIAEoCRIPCgdnaXZlX3VwGAIgASgIIiAKHkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXNwb25zZSI+Ch1SZWJvb2tTY2hlZHVsZWRDb21tYW5kUmVxdWVzdBILCgNrZXkYASABKAkSEAoIZXZpZGVuY2UYAiABKAkiLQoeUmVib29rU2NoZWR1bGVkQ29tbWFuZFJlc3BvbnNlEgsKA2tleRgBIAEoCSJCCh5SZXZpZXdTY2hlZHVsZWRDb21tYW5kc1JlcXVlc3QSDQoFbGltaXQYASABKA0SEQoJYWZ0ZXJfa2V5GAIgASgJIlYKH1Jldmlld1NjaGVkdWxlZENvbW1hbmRzUmVzcG9uc2USMwoIY29tbWFuZHMYASADKAsyIS51cmRyLnYxLlNjaGVkdWxlZENvbW1hbmRFdmlkZW5jZSLSAQoYU2NoZWR1bGVkQ29tbWFuZEV2aWRlbmNlEgsKA2tleRgBIAEoCRIxCgd2ZXJkaWN0GAIgASgOMiAudXJkci52MS5TY2hlZHVsZWRDb21tYW5kVmVyZGljdBIOCgZkZXRhaWwYAyABKAkSDAoEaGVsZBgEIAEoCBIPCgdjb21tYW5kGAUgASgJEhAKCHRpbWVyX2lkGAYgASgJEg8KB3JlYWN0b3IYByABKAkSFQoNcHJvY2Vzc2luZ19pZBgIIAEoCRINCgVlcG9jaBgJIAEoCSI4ChdMaXN0UGVuZGluZ1NlbmRzUmVxdWVzdBINCgVsaW1pdBgBIAEoDRIOCgZjdXJzb3IYAiABKAkiVAoYTGlzdFBlbmRpbmdTZW5kc1Jlc3BvbnNlEiMKBXNlbmRzGAEgAygLMhQudXJkci52MS5QZW5kaW5nU2VuZBITCgtuZXh0X2N1cnNvchgCIAEoCSK9AQoLUGVuZGluZ1NlbmQSCwoDa2V5GAEgASgJEhIKCnN1YnNjcmliZXIYAiABKAkSFQoNcHJvY2Vzc2luZ19pZBgDIAEoCRIMCgRuYW1lGAQgASgJEhAKCHBvc2l0aW9uGAUgASgJEhMKC2Rlc3RpbmF0aW9uGAYgASgJEg8KB2F0dGVtcHQYByABKAQSMAoMYXR0ZW1wdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCrdAwoLUmVxdWVzdEtpbmQSHAoYUkVRVUVTVF9LSU5EX1VOU1BFQ0lGSUVEEAASFwoTUkVRVUVTVF9LSU5EX1JFU1VNRRABEhwKGFJFUVVFU1RfS0lORF9TS0lQX0ZBSUxFRBACEhsKF1JFUVVFU1RfS0lORF9VTlNDSEVEVUxFEAMSHwobUkVRVUVTVF9LSU5EX0dJVkVfVVBfRklSSU5HEAcSFwoTUkVRVUVTVF9LSU5EX1JFQk9PSxAIEhYKElJFUVVFU1RfS0lORF9QQVVTRRAEEiAKHFJFUVVFU1RfS0lORF9IQU5ETEVSX1ZFUlNJT04QBRIdChlSRVFVRVNUX0tJTkRfVklFV19BUFBMSUVEEAYSHwobUkVRVUVTVF9LSU5EX1JFQ09OQ0lMRV9TRU5EEAkSJgoiUkVRVUVTVF9LSU5EX1JFQ09OQ0lMRV9GSVhFRF9TRU5EUxBQEiAKHFJFUVVFU1RfS0lORF9FTUlTU0lPTl9DSEFOR0UQWhIfChtSRVFVRVNUX0tJTkRfR1JPVVBfSEFORE9WRVIQWxIcChhSRVFVRVNUX0tJTkRfVklFV19TV0lUQ0gQXBIfChtSRVFVRVNUX0tJTkRfU1RSRUFNX0VSQVNVUkUQXSrZAgoXU2NoZWR1bGVkQ29tbWFuZFZlcmRpY3QSKQolU0NIRURVTEVEX0NPTU1BTkRfVkVSRElDVF9VTlNQRUNJRklFRBAAEiUKIVNDSEVEVUxFRF9DT01NQU5EX1ZFUkRJQ1RfVU5GSVJFRBABEiYKIlNDSEVEVUxFRF9DT01NQU5EX1ZFUkRJQ1RfQ0FOQ0VMRUQQAhIjCh9TQ0hFRFVMRURfQ09NTUFORF9WRVJESUNUX0ZJUkVEEAMSJQohU0NIRURVTEVEX0NPTU1BTkRfVkVSRElDVF9ERUNJREVEEAQSKQolU0NIRURVTEVEX0NPTU1BTkRfVkVSRElDVF9VTkNPTkZJUk1FRBAFEiUKIVNDSEVEVUxFRF9DT01NQU5EX1ZFUkRJQ1RfTUlTU0lORxAGEiYKIlNDSEVEVUxFRF9DT01NQU5EX1ZFUkRJQ1RfQ09ORkxJQ1QQBzLUDQoMQWRtaW5TZXJ2aWNlElEKDkdldEFwcGxpY2F0aW9uEh4udXJkci52MS5HZXRBcHBsaWNhdGlvblJlcXVlc3QaHy51cmRyLnYxLkdldEFwcGxpY2F0aW9uUmVzcG9uc2USQgoJR2V0U3RhdHVzEhkudXJkci52MS5HZXRTdGF0dXNSZXF1ZXN0GhoudXJkci52MS5HZXRTdGF0dXNSZXNwb25zZRJICgtHZXRBY3Rpdml0eRIbLnVyZHIudjEuR2V0QWN0aXZpdHlSZXF1ZXN0GhwudXJkci52MS5HZXRBY3Rpdml0eVJlc3BvbnNlElQKD1NraXBGYWlsZWRFdmVudBIfLnVyZHIudjEuU2tpcEZhaWxlZEV2ZW50UmVxdWVzdBogLnVyZHIudjEuU2tpcEZhaWxlZEV2ZW50UmVzcG9uc2USSwoMUGF1c2VSZWFjdG9yEhwudXJkci52MS5QYXVzZVJlYWN0b3JSZXF1ZXN0Gh0udXJkci52MS5QYXVzZVJlYWN0b3JSZXNwb25zZRJOCg1SZXN1bWVSZWFjdG9yEh0udXJkci52MS5SZXN1bWVSZWFjdG9yUmVxdWVzdBoeLnVyZHIudjEuUmVzdW1lUmVhY3RvclJlc3BvbnNlEm8KGFNldFJlYWN0b3JIYW5kbGVyVmVyc2lvbhIoLnVyZHIudjEuU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uUmVxdWVzdBopLnVyZHIudjEuU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uUmVzcG9uc2USWgoRTGlzdFBhcmtlZFN0cmVhbXMSIS51cmRyLnYxLkxpc3RQYXJrZWRTdHJlYW1zUmVxdWVzdBoiLnVyZHIudjEuTGlzdFBhcmtlZFN0cmVhbXNSZXNwb25zZRJXChBMaXN0UGVuZGluZ1NlbmRzEiAudXJkci52MS5MaXN0UGVuZGluZ1NlbmRzUmVxdWVzdBohLnVyZHIudjEuTGlzdFBlbmRpbmdTZW5kc1Jlc3BvbnNlEmAKE0xpc3RSdW5uaW5nRXJhc3VyZXMSIy51cmRyLnYxLkxpc3RSdW5uaW5nRXJhc3VyZXNSZXF1ZXN0GiQudXJkci52MS5MaXN0UnVubmluZ0VyYXN1cmVzUmVzcG9uc2USSwoMTGlzdFJlcXVlc3RzEhwudXJkci52MS5MaXN0UmVxdWVzdHNSZXF1ZXN0Gh0udXJkci52MS5MaXN0UmVxdWVzdHNSZXNwb25zZRJICgtMaXN0U3RyZWFtcxIbLnVyZHIudjEuTGlzdFN0cmVhbXNSZXF1ZXN0GhwudXJkci52MS5MaXN0U3RyZWFtc1Jlc3BvbnNlEkUKClJlYWRTdHJlYW0SGi51cmRyLnYxLlJlYWRTdHJlYW1SZXF1ZXN0GhsudXJkci52MS5SZWFkU3RyZWFtUmVzcG9uc2USPwoIR2V0RXZlbnQSGC51cmRyLnYxLkdldEV2ZW50UmVxdWVzdBoZLnVyZHIudjEuR2V0RXZlbnRSZXNwb25zZRJRCg5HZXRTdHJlYW1TdGF0ZRIeLnVyZHIudjEuR2V0U3RyZWFtU3RhdGVSZXF1ZXN0Gh8udXJkci52MS5HZXRTdHJlYW1TdGF0ZVJlc3BvbnNlEkoKC1dhdGNoRXZlbnRzEhsudXJkci52MS5XYXRjaEV2ZW50c1JlcXVlc3QaHC51cmRyLnYxLldhdGNoRXZlbnRzUmVzcG9uc2UwARJmChVMaXN0U2NoZWR1bGVkQ29tbWFuZHMSJS51cmRyLnYxLkxpc3RTY2hlZHVsZWRDb21tYW5kc1JlcXVlc3QaJi51cmRyLnYxLkxpc3RTY2hlZHVsZWRDb21tYW5kc1Jlc3BvbnNlEmkKFkNhbmNlbFNjaGVkdWxlZENvbW1hbmQSJi51cmRyLnYxLkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXF1ZXN0GicudXJkci52MS5DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVzcG9uc2USaQoWUmVib29rU2NoZWR1bGVkQ29tbWFuZBImLnVyZHIudjEuUmVib29rU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QaJy51cmRyLnYxLlJlYm9va1NjaGVkdWxlZENvbW1hbmRSZXNwb25zZRJsChdSZXZpZXdTY2hlZHVsZWRDb21tYW5kcxInLnVyZHIudjEuUmV2aWV3U2NoZWR1bGVkQ29tbWFuZHNSZXF1ZXN0GigudXJkci52MS5SZXZpZXdTY2hlZHVsZWRDb21tYW5kc1Jlc3BvbnNlQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp, file_urdr_v1_erasure, file_urdr_v1_urdr]);
 
 /**
  * @generated from message urdr.v1.GetApplicationRequest
@@ -66,7 +68,7 @@ export type Application = Message<"urdr.v1.Application"> & {
   unions: EventUnion[];
 
   /**
-   * @generated from field: repeated urdr.v1.Reactor reactors = 4;
+   * @generated from field: repeated urdr.v1.Reactor reactors = 3;
    */
   reactors: Reactor[];
 
@@ -74,12 +76,12 @@ export type Application = Message<"urdr.v1.Application"> & {
    * urdr's version in the application: for one read from its database,
    * in the process that last recorded what it registered.
    *
-   * @generated from field: string version = 5;
+   * @generated from field: string version = 4;
    */
   version: string;
 
   /**
-   * @generated from field: repeated urdr.v1.CommandType commands = 6;
+   * @generated from field: repeated urdr.v1.CommandType commands = 5;
    */
   commands: CommandType[];
 };
@@ -269,16 +271,36 @@ export const GetStatusRequestSchema: GenMessage<GetStatusRequest> = /*@__PURE__*
  */
 export type GetStatusResponse = Message<"urdr.v1.GetStatusResponse"> & {
   /**
-   * @generated from field: repeated urdr.v1.Progress reactors = 2;
+   * @generated from field: repeated urdr.v1.Progress reactors = 1;
    */
   reactors: Progress[];
 
   /**
    * Scheduled commands that are due and not yet run.
    *
-   * @generated from field: uint32 overdue = 3;
+   * @generated from field: uint32 overdue = 2;
    */
   overdue: number;
+
+  /**
+   * @generated from field: urdr.v1.AuditStatus audit = 90;
+   */
+  audit?: AuditStatus | undefined;
+
+  /**
+   * The operations that began and have not ended, the oldest first. One whose
+   * process stopped stays here until someone completes or aborts it.
+   *
+   * @generated from field: repeated urdr.v1.RunningOperation operations = 91;
+   */
+  operations: RunningOperation[];
+
+  /**
+   * The ledgers outside of every backup that the Cell requires.
+   *
+   * @generated from field: repeated urdr.v1.LedgerStatus ledgers = 92;
+   */
+  ledgers: LedgerStatus[];
 };
 
 /**
@@ -287,6 +309,449 @@ export type GetStatusResponse = Message<"urdr.v1.GetStatusResponse"> & {
  */
 export const GetStatusResponseSchema: GenMessage<GetStatusResponse> = /*@__PURE__*/
   messageDesc(file_urdr_v1_admin, 8);
+
+/**
+ * LedgerStatus is a ledger with the evidence that a restore needs. The Cell
+ * knows that it has to be there. Only a process that uses it can tell more.
+ *
+ * @generated from message urdr.v1.LedgerStatus
+ */
+export type LedgerStatus = Message<"urdr.v1.LedgerStatus"> & {
+  /**
+   * @generated from field: urdr.v1.LedgerStatus.Kind kind = 1;
+   */
+  kind: LedgerStatus_Kind;
+
+  /**
+   * @generated from field: urdr.v1.LedgerStatus.State state = 2;
+   */
+  state: LedgerStatus_State;
+
+  /**
+   * The identity that the Cell requires.
+   *
+   * @generated from field: string id = 3;
+   */
+  id: string;
+
+  /**
+   * The Actions and View generations that use it, for work and skips.
+   *
+   * @generated from field: repeated string reactors = 4;
+   */
+  reactors: string[];
+};
+
+/**
+ * Describes the message urdr.v1.LedgerStatus.
+ * Use `create(LedgerStatusSchema)` to create a new message.
+ */
+export const LedgerStatusSchema: GenMessage<LedgerStatus> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 9);
+
+/**
+ * @generated from enum urdr.v1.LedgerStatus.Kind
+ */
+export enum LedgerStatus_Kind {
+  /**
+   * @generated from enum value: KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Scheduled commands (urdr.RecordTimers).
+   *
+   * @generated from enum value: KIND_TIMERS = 1;
+   */
+  TIMERS = 1,
+
+  /**
+   * Step results and tracked sends (urdr.Action.RecordWork).
+   *
+   * @generated from enum value: KIND_WORK = 2;
+   */
+  WORK = 2,
+
+  /**
+   * Action skips and tracked View omissions.
+   *
+   * @generated from enum value: KIND_SKIPS = 3;
+   */
+  SKIPS = 3,
+}
+
+/**
+ * Describes the enum urdr.v1.LedgerStatus.Kind.
+ */
+export const LedgerStatus_KindSchema: GenEnum<LedgerStatus_Kind> = /*@__PURE__*/
+  enumDesc(file_urdr_v1_admin, 9, 0);
+
+/**
+ * @generated from enum urdr.v1.LedgerStatus.State
+ */
+export enum LedgerStatus_State {
+  /**
+   * @generated from enum value: STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * This process does not use the ledger or cannot ask who it is.
+   *
+   * @generated from enum value: STATE_REQUIRED = 1;
+   */
+  REQUIRED = 1,
+
+  /**
+   * The ledger answers this process and is the one that the Cell requires.
+   *
+   * @generated from enum value: STATE_READY = 2;
+   */
+  READY = 2,
+
+  /**
+   * The ledger does not answer this process. Work that needs it fails.
+   *
+   * @generated from enum value: STATE_UNAVAILABLE = 3;
+   */
+  UNAVAILABLE = 3,
+
+  /**
+   * This process has another ledger than the Cell requires, for example an
+   * empty directory in its place. Never go on with it.
+   *
+   * @generated from enum value: STATE_OTHER = 4;
+   */
+  OTHER = 4,
+
+  /**
+   * Not every shard requires the ledger yet, so a change of a scheduled
+   * command can fail. Run App.Migrate to the end.
+   *
+   * @generated from enum value: STATE_PARTIAL = 5;
+   */
+  PARTIAL = 5,
+}
+
+/**
+ * Describes the enum urdr.v1.LedgerStatus.State.
+ */
+export const LedgerStatus_StateSchema: GenEnum<LedgerStatus_State> = /*@__PURE__*/
+  enumDesc(file_urdr_v1_admin, 9, 1);
+
+/**
+ * AuditStatus tells whether the log audit of a Cell lets it deliver events. It
+ * says nothing about one damaged lane (Progress.stopped).
+ *
+ * @generated from message urdr.v1.AuditStatus
+ */
+export type AuditStatus = Message<"urdr.v1.AuditStatus"> & {
+  /**
+   * @generated from field: urdr.v1.AuditStatus.State state = 1;
+   */
+  state: AuditStatus_State;
+
+  /**
+   * When the last success was published, and until when it lets the Cell
+   * deliver, by the clock of the process that ran it. Unset when there is none,
+   * and when the Cell is damaged.
+   *
+   * @generated from field: google.protobuf.Timestamp succeeded_at = 2;
+   */
+  succeededAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp expires_at = 3;
+   */
+  expiresAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.AuditStatus.
+ * Use `create(AuditStatusSchema)` to create a new message.
+ */
+export const AuditStatusSchema: GenMessage<AuditStatus> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 10);
+
+/**
+ * @generated from enum urdr.v1.AuditStatus.State
+ */
+export enum AuditStatus_State {
+  /**
+   * @generated from enum value: STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The storage needs no audit.
+   *
+   * @generated from enum value: STATE_NOT_REQUIRED = 1;
+   */
+  NOT_REQUIRED = 1,
+
+  /**
+   * No audit has succeeded since the Cell was created or restored.
+   *
+   * @generated from enum value: STATE_PENDING = 2;
+   */
+  PENDING = 2,
+
+  /**
+   * @generated from enum value: STATE_FRESH = 3;
+   */
+  FRESH = 3,
+
+  /**
+   * The last success has expired. Delivery waits for another one.
+   *
+   * @generated from enum value: STATE_STALE = 4;
+   */
+  STALE = 4,
+
+  /**
+   * An audit found damage. The Cell stops until it is restored.
+   *
+   * @generated from enum value: STATE_DAMAGED = 5;
+   */
+  DAMAGED = 5,
+}
+
+/**
+ * Describes the enum urdr.v1.AuditStatus.State.
+ */
+export const AuditStatus_StateSchema: GenEnum<AuditStatus_State> = /*@__PURE__*/
+  enumDesc(file_urdr_v1_admin, 10, 0);
+
+/**
+ * RunningOperation is an operation on the deployment that has several stages.
+ *
+ * @generated from message urdr.v1.RunningOperation
+ */
+export type RunningOperation = Message<"urdr.v1.RunningOperation"> & {
+  /**
+   * @generated from field: urdr.v1.RunningOperation.Kind kind = 1;
+   */
+  kind: RunningOperation_Kind;
+
+  /**
+   * @generated from field: string id = 2;
+   */
+  id: string;
+
+  /**
+   * @generated from field: urdr.v1.RunningOperation.Stage stage = 3;
+   */
+  stage: RunningOperation_Stage;
+
+  /**
+   * The number of a change or a switch.
+   *
+   * @generated from field: uint64 number = 4;
+   */
+  number: bigint;
+
+  /**
+   * The View of a switch or an omission.
+   *
+   * @generated from field: string view = 5;
+   */
+  view: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp begun_at = 6;
+   */
+  begunAt?: Timestamp | undefined;
+
+  /**
+   * The groups of a handover: each one that changes, and then those that split
+   * off it.
+   *
+   * @generated from field: repeated string groups = 7;
+   */
+  groups: string[];
+
+  /**
+   * The stream of an erasure.
+   *
+   * @generated from field: string stream_type = 90;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: string stream_id = 91;
+   */
+  streamId: string;
+};
+
+/**
+ * Describes the message urdr.v1.RunningOperation.
+ * Use `create(RunningOperationSchema)` to create a new message.
+ */
+export const RunningOperationSchema: GenMessage<RunningOperation> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 11);
+
+/**
+ * @generated from enum urdr.v1.RunningOperation.Kind
+ */
+export enum RunningOperation_Kind {
+  /**
+   * @generated from enum value: KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * A change of the emission contract.
+   *
+   * @generated from enum value: KIND_EMISSION_CHANGE = 1;
+   */
+  EMISSION_CHANGE = 1,
+
+  /**
+   * A switch to another generation of a tracked View.
+   *
+   * @generated from enum value: KIND_VIEW_SWITCH = 2;
+   */
+  VIEW_SWITCH = 2,
+
+  /**
+   * An operator rules out one update of a tracked View.
+   *
+   * @generated from enum value: KIND_VIEW_OMISSION = 3;
+   */
+  VIEW_OMISSION = 3,
+
+  /**
+   * A change of the emission contract that also gives groups to other
+   * contracts or owners.
+   *
+   * @generated from enum value: KIND_GROUP_HANDOVER = 4;
+   */
+  GROUP_HANDOVER = 4,
+
+  /**
+   * The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+   * also has the Views that take part.
+   *
+   * @generated from enum value: KIND_STREAM_ERASURE = 5;
+   */
+  STREAM_ERASURE = 5,
+}
+
+/**
+ * Describes the enum urdr.v1.RunningOperation.Kind.
+ */
+export const RunningOperation_KindSchema: GenEnum<RunningOperation_Kind> = /*@__PURE__*/
+  enumDesc(file_urdr_v1_admin, 11, 0);
+
+/**
+ * @generated from enum urdr.v1.RunningOperation.Stage
+ */
+export enum RunningOperation_Stage {
+  /**
+   * @generated from enum value: STAGE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The affected events are closed. The cut is not known yet.
+   *
+   * @generated from enum value: STAGE_CLOSING = 1;
+   */
+  CLOSING = 1,
+
+  /**
+   * The cut is known. Owners finish the work before it.
+   *
+   * @generated from enum value: STAGE_CUT = 2;
+   */
+  CUT = 2,
+
+  /**
+   * The application may publish the new generation.
+   *
+   * @generated from enum value: STAGE_PREPARED = 3;
+   */
+  PREPARED = 3,
+
+  /**
+   * The omission is reserved. Its effect may have been committed.
+   *
+   * @generated from enum value: STAGE_RESERVED = 4;
+   */
+  RESERVED = 4,
+
+  /**
+   * The groups get no new grants. A worker can finish the one that it has.
+   *
+   * @generated from enum value: STAGE_FREEZING = 5;
+   */
+  FREEZING = 5,
+
+  /**
+   * No grant of the groups is valid any more. What they parked and skipped is
+   * copied to the groups that split off.
+   *
+   * @generated from enum value: STAGE_FROZEN = 6;
+   */
+  FROZEN = 6,
+
+  /**
+   * Everything is copied. The groups stand still until the operation ends.
+   *
+   * @generated from enum value: STAGE_MOVED = 7;
+   */
+  MOVED = 7,
+
+  /**
+   * The operation has ended with its change in force. Only the history has this
+   * stage, STAGE_ABORTED and STAGE_ERASED.
+   *
+   * @generated from enum value: STAGE_ACTIVATED = 8;
+   */
+  ACTIVATED = 8,
+
+  /**
+   * The operation has ended, and everything is as before it.
+   *
+   * @generated from enum value: STAGE_ABORTED = 9;
+   */
+  ABORTED = 9,
+
+  /**
+   * The stream takes no commands. The erasure waits for its subscribers and
+   * Views and can still be aborted.
+   *
+   * @generated from enum value: STAGE_PREPARING = 10;
+   */
+  PREPARING = 10,
+
+  /**
+   * The erasure will never be decided. The stream is still closed.
+   *
+   * @generated from enum value: STAGE_ABORTING = 11;
+   */
+  ABORTING = 11,
+
+  /**
+   * The erasure cannot be aborted any more. Something is not erased yet.
+   *
+   * @generated from enum value: STAGE_DECIDED = 12;
+   */
+  DECIDED = 12,
+
+  /**
+   * The stream is erased from the Cell and from every View.
+   *
+   * @generated from enum value: STAGE_ERASED = 13;
+   */
+  ERASED = 13,
+}
+
+/**
+ * Describes the enum urdr.v1.RunningOperation.Stage.
+ */
+export const RunningOperation_StageSchema: GenEnum<RunningOperation_Stage> = /*@__PURE__*/
+  enumDesc(file_urdr_v1_admin, 11, 1);
 
 /**
  * @generated from message urdr.v1.GetActivityRequest
@@ -314,7 +779,7 @@ export type GetActivityRequest = Message<"urdr.v1.GetActivityRequest"> & {
  * Use `create(GetActivityRequestSchema)` to create a new message.
  */
 export const GetActivityRequestSchema: GenMessage<GetActivityRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 9);
+  messageDesc(file_urdr_v1_admin, 12);
 
 /**
  * @generated from message urdr.v1.GetActivityResponse
@@ -368,7 +833,7 @@ export type GetActivityResponse = Message<"urdr.v1.GetActivityResponse"> & {
  * Use `create(GetActivityResponseSchema)` to create a new message.
  */
 export const GetActivityResponseSchema: GenMessage<GetActivityResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 10);
+  messageDesc(file_urdr_v1_admin, 13);
 
 /**
  * The events of a stream type and case stored in a bucket.
@@ -406,7 +871,7 @@ export type ActivityCount = Message<"urdr.v1.ActivityCount"> & {
  * Use `create(ActivityCountSchema)` to create a new message.
  */
 export const ActivityCountSchema: GenMessage<ActivityCount> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 11);
+  messageDesc(file_urdr_v1_admin, 14);
 
 /**
  * How far a reactor is.
@@ -420,7 +885,7 @@ export type Progress = Message<"urdr.v1.Progress"> & {
   name: string;
 
   /**
-   * Total events passed across all shards.
+   * How many events are stored across all shards, passed or not.
    *
    * @generated from field: uint64 total_events = 2;
    */
@@ -440,24 +905,17 @@ export type Progress = Message<"urdr.v1.Progress"> & {
   lag?: Duration | undefined;
 
   /**
-   * The events it gave up on.
-   *
-   * @generated from field: uint32 skipped = 5;
-   */
-  skipped: number;
-
-  /**
    * Why it stopped, or the error it is retrying, as the process running it
    * recorded it; empty when it runs fine.
    *
-   * @generated from field: string error = 6;
+   * @generated from field: string error = 5;
    */
   error: string;
 
   /**
    * Historical workers could stop on a failed event.
    *
-   * @generated from field: bool stopped = 7;
+   * @generated from field: bool stopped = 6;
    */
   stopped: boolean;
 
@@ -466,17 +924,17 @@ export type Progress = Message<"urdr.v1.Progress"> & {
    * began failing there, and when that was last recorded; unset when it
    * runs fine.
    *
-   * @generated from field: string failing = 8;
+   * @generated from field: string failing = 7;
    */
   failing: string;
 
   /**
-   * @generated from field: google.protobuf.Timestamp since = 9;
+   * @generated from field: google.protobuf.Timestamp since = 8;
    */
   since?: Timestamp | undefined;
 
   /**
-   * @generated from field: google.protobuf.Timestamp updated_at = 10;
+   * @generated from field: google.protobuf.Timestamp updated_at = 9;
    */
   updatedAt?: Timestamp | undefined;
 
@@ -484,9 +942,95 @@ export type Progress = Message<"urdr.v1.Progress"> & {
    * Whether a reactor is paused (PauseReactor) and begins no reaction
    * until ResumeReactor: each of its partitions says so.
    *
-   * @generated from field: bool paused = 11;
+   * @generated from field: bool paused = 10;
    */
   paused: boolean;
+
+  /**
+   * The handler version that receives its events.
+   *
+   * @generated from field: uint64 handler_version = 11;
+   */
+  handlerVersion: bigint;
+
+  /**
+   * The streams that wait for a failed event of theirs (ListParkedStreams).
+   * Their events count in behind and lag.
+   *
+   * @generated from field: uint32 parked = 12;
+   */
+  parked: number;
+
+  /**
+   * The opaque position of the oldest event that is not resolved: one the
+   * reactor has not passed, or one that waits in a parked stream. Empty when
+   * there is none. lag is its age.
+   *
+   * @generated from field: string oldest = 90;
+   */
+  oldest: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp oldest_at = 91;
+   */
+  oldestAt?: Timestamp | undefined;
+
+  /**
+   * The shards that have as many parked streams as the reactor allows
+   * (urdr.WithMaxParked), so that the next failure stops the shard, and since
+   * when the first of them has.
+   *
+   * @generated from field: uint32 full_shards = 92;
+   */
+  fullShards: number;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp full_since = 93;
+   */
+  fullSince?: Timestamp | undefined;
+
+  /**
+   * The events that wait for a View and did not fail, and since when the first
+   * of them does.
+   *
+   * @generated from field: uint32 waiting = 94;
+   */
+  waiting: number;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp waiting_since = 95;
+   */
+  waitingSince?: Timestamp | undefined;
+
+  /**
+   * The tracked sends without a recorded decision, and when the first of them
+   * began, or one before it for the same event. One that takes long may have
+   * been accepted (ListPendingSends).
+   *
+   * @generated from field: uint64 unknown_sends = 96;
+   */
+  unknownSends: bigint;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp unknown_since = 97;
+   */
+  unknownSince?: Timestamp | undefined;
+
+  /**
+   * The events that an operator skipped and an acknowledgement has passed. A
+   * skip that has not taken effect, one after urdr.WithGiveUpAfter and an
+   * update that turned out to be applied do not count.
+   *
+   * @generated from field: uint64 operator_skips = 98;
+   */
+  operatorSkips: bigint;
+
+  /**
+   * A handover keeps the reactor from new events, until the operation ends.
+   *
+   * @generated from field: bool frozen = 99;
+   */
+  frozen: boolean;
 };
 
 /**
@@ -494,7 +1038,7 @@ export type Progress = Message<"urdr.v1.Progress"> & {
  * Use `create(ProgressSchema)` to create a new message.
  */
 export const ProgressSchema: GenMessage<Progress> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 12);
+  messageDesc(file_urdr_v1_admin, 15);
 
 /**
  * @generated from message urdr.v1.SkipFailedEventRequest
@@ -512,9 +1056,9 @@ export type SkipFailedEventRequest = Message<"urdr.v1.SkipFailedEventRequest"> &
    * The opaque event position it fails on, or empty for whichever
    * failing shard comes first.
    *
-   * @generated from field: string event_key = 2;
+   * @generated from field: string position = 2;
    */
-  eventKey: string;
+  position: string;
 };
 
 /**
@@ -522,7 +1066,7 @@ export type SkipFailedEventRequest = Message<"urdr.v1.SkipFailedEventRequest"> &
  * Use `create(SkipFailedEventRequestSchema)` to create a new message.
  */
 export const SkipFailedEventRequestSchema: GenMessage<SkipFailedEventRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 13);
+  messageDesc(file_urdr_v1_admin, 16);
 
 /**
  * @generated from message urdr.v1.SkipFailedEventResponse
@@ -535,7 +1079,7 @@ export type SkipFailedEventResponse = Message<"urdr.v1.SkipFailedEventResponse">
  * Use `create(SkipFailedEventResponseSchema)` to create a new message.
  */
 export const SkipFailedEventResponseSchema: GenMessage<SkipFailedEventResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 14);
+  messageDesc(file_urdr_v1_admin, 17);
 
 /**
  * @generated from message urdr.v1.PauseReactorRequest
@@ -554,7 +1098,7 @@ export type PauseReactorRequest = Message<"urdr.v1.PauseReactorRequest"> & {
  * Use `create(PauseReactorRequestSchema)` to create a new message.
  */
 export const PauseReactorRequestSchema: GenMessage<PauseReactorRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 15);
+  messageDesc(file_urdr_v1_admin, 18);
 
 /**
  * @generated from message urdr.v1.PauseReactorResponse
@@ -567,7 +1111,7 @@ export type PauseReactorResponse = Message<"urdr.v1.PauseReactorResponse"> & {
  * Use `create(PauseReactorResponseSchema)` to create a new message.
  */
 export const PauseReactorResponseSchema: GenMessage<PauseReactorResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 16);
+  messageDesc(file_urdr_v1_admin, 19);
 
 /**
  * @generated from message urdr.v1.ResumeReactorRequest
@@ -586,7 +1130,7 @@ export type ResumeReactorRequest = Message<"urdr.v1.ResumeReactorRequest"> & {
  * Use `create(ResumeReactorRequestSchema)` to create a new message.
  */
 export const ResumeReactorRequestSchema: GenMessage<ResumeReactorRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 17);
+  messageDesc(file_urdr_v1_admin, 20);
 
 /**
  * @generated from message urdr.v1.ResumeReactorResponse
@@ -599,12 +1143,87 @@ export type ResumeReactorResponse = Message<"urdr.v1.ResumeReactorResponse"> & {
  * Use `create(ResumeReactorResponseSchema)` to create a new message.
  */
 export const ResumeReactorResponseSchema: GenMessage<ResumeReactorResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 18);
+  messageDesc(file_urdr_v1_admin, 21);
 
 /**
- * @generated from message urdr.v1.ListSkippedEventsRequest
+ * @generated from message urdr.v1.SetReactorHandlerVersionRequest
  */
-export type ListSkippedEventsRequest = Message<"urdr.v1.ListSkippedEventsRequest"> & {
+export type SetReactorHandlerVersionRequest = Message<"urdr.v1.SetReactorHandlerVersionRequest"> & {
+  /**
+   * A reactor's name (not a partition's), or a relay's.
+   *
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: uint64 handler_version = 2;
+   */
+  handlerVersion: bigint;
+};
+
+/**
+ * Describes the message urdr.v1.SetReactorHandlerVersionRequest.
+ * Use `create(SetReactorHandlerVersionRequestSchema)` to create a new message.
+ */
+export const SetReactorHandlerVersionRequestSchema: GenMessage<SetReactorHandlerVersionRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 22);
+
+/**
+ * @generated from message urdr.v1.SetReactorHandlerVersionResponse
+ */
+export type SetReactorHandlerVersionResponse = Message<"urdr.v1.SetReactorHandlerVersionResponse"> & {
+};
+
+/**
+ * Describes the message urdr.v1.SetReactorHandlerVersionResponse.
+ * Use `create(SetReactorHandlerVersionResponseSchema)` to create a new message.
+ */
+export const SetReactorHandlerVersionResponseSchema: GenMessage<SetReactorHandlerVersionResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 23);
+
+/**
+ * @generated from message urdr.v1.ListRunningErasuresRequest
+ */
+export type ListRunningErasuresRequest = Message<"urdr.v1.ListRunningErasuresRequest"> & {
+};
+
+/**
+ * Describes the message urdr.v1.ListRunningErasuresRequest.
+ * Use `create(ListRunningErasuresRequestSchema)` to create a new message.
+ */
+export const ListRunningErasuresRequestSchema: GenMessage<ListRunningErasuresRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 24);
+
+/**
+ * @generated from message urdr.v1.ListRunningErasuresResponse
+ */
+export type ListRunningErasuresResponse = Message<"urdr.v1.ListRunningErasuresResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.StreamErasure erasures = 1;
+   */
+  erasures: StreamErasure[];
+
+  /**
+   * Whether the erasures of the Cell are also recorded in a ledger that no
+   * restore takes back (WithErasureLedger).
+   *
+   * @generated from field: bool recorded_outside = 2;
+   */
+  recordedOutside: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ListRunningErasuresResponse.
+ * Use `create(ListRunningErasuresResponseSchema)` to create a new message.
+ */
+export const ListRunningErasuresResponseSchema: GenMessage<ListRunningErasuresResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 25);
+
+/**
+ * @generated from message urdr.v1.ListParkedStreamsRequest
+ */
+export type ListParkedStreamsRequest = Message<"urdr.v1.ListParkedStreamsRequest"> & {
   /**
    * A reactor's name.
    *
@@ -614,131 +1233,144 @@ export type ListSkippedEventsRequest = Message<"urdr.v1.ListSkippedEventsRequest
 };
 
 /**
- * Describes the message urdr.v1.ListSkippedEventsRequest.
- * Use `create(ListSkippedEventsRequestSchema)` to create a new message.
+ * Describes the message urdr.v1.ListParkedStreamsRequest.
+ * Use `create(ListParkedStreamsRequestSchema)` to create a new message.
  */
-export const ListSkippedEventsRequestSchema: GenMessage<ListSkippedEventsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 19);
+export const ListParkedStreamsRequestSchema: GenMessage<ListParkedStreamsRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 26);
 
 /**
- * @generated from message urdr.v1.ListSkippedEventsResponse
+ * @generated from message urdr.v1.ListParkedStreamsResponse
  */
-export type ListSkippedEventsResponse = Message<"urdr.v1.ListSkippedEventsResponse"> & {
+export type ListParkedStreamsResponse = Message<"urdr.v1.ListParkedStreamsResponse"> & {
   /**
-   * @generated from field: repeated urdr.v1.SkippedEvent events = 1;
+   * @generated from field: repeated urdr.v1.ParkedStream streams = 1;
    */
-  events: SkippedEvent[];
+  streams: ParkedStream[];
 };
 
 /**
- * Describes the message urdr.v1.ListSkippedEventsResponse.
- * Use `create(ListSkippedEventsResponseSchema)` to create a new message.
+ * Describes the message urdr.v1.ListParkedStreamsResponse.
+ * Use `create(ListParkedStreamsResponseSchema)` to create a new message.
  */
-export const ListSkippedEventsResponseSchema: GenMessage<ListSkippedEventsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 20);
+export const ListParkedStreamsResponseSchema: GenMessage<ListParkedStreamsResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 27);
 
 /**
- * An event a reactor gave up on.
+ * A stream that waits for a reactor to handle its event at version. The later
+ * events of the stream follow in order.
  *
- * @generated from message urdr.v1.SkippedEvent
+ * @generated from message urdr.v1.ParkedStream
  */
-export type SkippedEvent = Message<"urdr.v1.SkippedEvent"> & {
+export type ParkedStream = Message<"urdr.v1.ParkedStream"> & {
   /**
-   * @generated from field: string event_key = 1;
+   * @generated from field: string stream_type = 1;
    */
-  eventKey: string;
+  streamType: string;
 
   /**
-   * @generated from field: string error = 2;
+   * @generated from field: string stream_id = 2;
+   */
+  streamId: string;
+
+  /**
+   * @generated from field: uint64 version = 3;
+   */
+  version: bigint;
+
+  /**
+   * The failed event and its error, both empty while the stream catches up.
+   *
+   * @generated from field: string position = 4;
+   */
+  position: string;
+
+  /**
+   * @generated from field: string error = 5;
    */
   error: string;
 
   /**
-   * @generated from field: google.protobuf.Timestamp recorded_at = 3;
-   */
-  recordedAt?: Timestamp | undefined;
-};
-
-/**
- * Describes the message urdr.v1.SkippedEvent.
- * Use `create(SkippedEventSchema)` to create a new message.
- */
-export const SkippedEventSchema: GenMessage<SkippedEvent> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 21);
-
-/**
- * @generated from message urdr.v1.RetrySkippedEventRequest
- */
-export type RetrySkippedEventRequest = Message<"urdr.v1.RetrySkippedEventRequest"> & {
-  /**
-   * @generated from field: string name = 1;
-   */
-  name: string;
-
-  /**
-   * @generated from field: string event_key = 2;
-   */
-  eventKey: string;
-};
-
-/**
- * Describes the message urdr.v1.RetrySkippedEventRequest.
- * Use `create(RetrySkippedEventRequestSchema)` to create a new message.
- */
-export const RetrySkippedEventRequestSchema: GenMessage<RetrySkippedEventRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 22);
-
-/**
- * @generated from message urdr.v1.RetrySkippedEventResponse
- */
-export type RetrySkippedEventResponse = Message<"urdr.v1.RetrySkippedEventResponse"> & {
-  /**
-   * The request's id, for GetRequest.
+   * How often the event failed in a row, and since when.
    *
-   * @generated from field: uint64 request_id = 1;
+   * @generated from field: uint32 failures = 6;
    */
-  requestId: bigint;
+  failures: number;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp since = 7;
+   */
+  since?: Timestamp | undefined;
+
+  /**
+   * When it is retried next, unless the reactor is paused; unset when it waits
+   * for an operator.
+   *
+   * @generated from field: google.protobuf.Timestamp retry_at = 8;
+   */
+  retryAt?: Timestamp | undefined;
+
+  /**
+   * The event did not fail, but waits for a tracked View, which error names.
+   *
+   * @generated from field: bool waiting = 9;
+   */
+  waiting: boolean;
 };
 
 /**
- * Describes the message urdr.v1.RetrySkippedEventResponse.
- * Use `create(RetrySkippedEventResponseSchema)` to create a new message.
+ * Describes the message urdr.v1.ParkedStream.
+ * Use `create(ParkedStreamSchema)` to create a new message.
  */
-export const RetrySkippedEventResponseSchema: GenMessage<RetrySkippedEventResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 23);
+export const ParkedStreamSchema: GenMessage<ParkedStream> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 28);
 
 /**
  * @generated from message urdr.v1.ListRequestsRequest
  */
 export type ListRequestsRequest = Message<"urdr.v1.ListRequestsRequest"> & {
   /**
-   * The reactor's name; empty for every request.
+   * What the requests were about: the name of a reactor or a View, or the key of
+   * a scheduled command. Empty for every request.
    *
    * @generated from field: string name = 1;
    */
   name: string;
 
   /**
-   * The id of the request after which to list, from the previous page's
-   * last; 0 from the newest.
+   * List the requests before the one with this id; 0 from the newest. Pass the
+   * next of the page before.
    *
    * @generated from field: uint64 before = 2;
    */
   before: bigint;
 
   /**
-   * How many requests to list at most; 0 for 100.
+   * How many requests to list at most; 0 for 100, and no more than 1000.
    *
    * @generated from field: uint32 limit = 3;
    */
   limit: number;
 
   /**
-   * Whether to list only the requests pending or running.
+   * Only the requests of this operation.
    *
-   * @generated from field: bool open = 4;
+   * @generated from field: string operation_id = 90;
    */
-  open: boolean;
+  operationId: string;
+
+  /**
+   * Only the requests made at or after since and before until, by the clock of
+   * the process that made each of them.
+   *
+   * @generated from field: google.protobuf.Timestamp since = 91;
+   */
+  since?: Timestamp | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp until = 92;
+   */
+  until?: Timestamp | undefined;
 };
 
 /**
@@ -746,7 +1378,7 @@ export type ListRequestsRequest = Message<"urdr.v1.ListRequestsRequest"> & {
  * Use `create(ListRequestsRequestSchema)` to create a new message.
  */
 export const ListRequestsRequestSchema: GenMessage<ListRequestsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 24);
+  messageDesc(file_urdr_v1_admin, 29);
 
 /**
  * @generated from message urdr.v1.ListRequestsResponse
@@ -756,6 +1388,14 @@ export type ListRequestsResponse = Message<"urdr.v1.ListRequestsResponse"> & {
    * @generated from field: repeated urdr.v1.Request requests = 1;
    */
   requests: Request[];
+
+  /**
+   * Pass it as before to go on; 0 on the last page. A page can end before its
+   * limit when its requests are large.
+   *
+   * @generated from field: uint64 next = 90;
+   */
+  next: bigint;
 };
 
 /**
@@ -763,82 +1403,18 @@ export type ListRequestsResponse = Message<"urdr.v1.ListRequestsResponse"> & {
  * Use `create(ListRequestsResponseSchema)` to create a new message.
  */
 export const ListRequestsResponseSchema: GenMessage<ListRequestsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 25);
+  messageDesc(file_urdr_v1_admin, 30);
 
 /**
- * @generated from message urdr.v1.GetRequestRequest
- */
-export type GetRequestRequest = Message<"urdr.v1.GetRequestRequest"> & {
-  /**
-   * @generated from field: uint64 id = 1;
-   */
-  id: bigint;
-};
-
-/**
- * Describes the message urdr.v1.GetRequestRequest.
- * Use `create(GetRequestRequestSchema)` to create a new message.
- */
-export const GetRequestRequestSchema: GenMessage<GetRequestRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 26);
-
-/**
- * @generated from message urdr.v1.GetRequestResponse
- */
-export type GetRequestResponse = Message<"urdr.v1.GetRequestResponse"> & {
-  /**
-   * @generated from field: urdr.v1.Request request = 1;
-   */
-  request?: Request | undefined;
-};
-
-/**
- * Describes the message urdr.v1.GetRequestResponse.
- * Use `create(GetRequestResponseSchema)` to create a new message.
- */
-export const GetRequestResponseSchema: GenMessage<GetRequestResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 27);
-
-/**
- * @generated from message urdr.v1.CancelRequestRequest
- */
-export type CancelRequestRequest = Message<"urdr.v1.CancelRequestRequest"> & {
-  /**
-   * @generated from field: uint64 id = 1;
-   */
-  id: bigint;
-};
-
-/**
- * Describes the message urdr.v1.CancelRequestRequest.
- * Use `create(CancelRequestRequestSchema)` to create a new message.
- */
-export const CancelRequestRequestSchema: GenMessage<CancelRequestRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 28);
-
-/**
- * @generated from message urdr.v1.CancelRequestResponse
- */
-export type CancelRequestResponse = Message<"urdr.v1.CancelRequestResponse"> & {
-};
-
-/**
- * Describes the message urdr.v1.CancelRequestResponse.
- * Use `create(CancelRequestResponseSchema)` to create a new message.
- */
-export const CancelRequestResponseSchema: GenMessage<CancelRequestResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 29);
-
-/**
- * Work requested of the processes running the application: the process
- * running the reactor claims and runs it. A resume, a skip,
- * a pause or an unschedule is done at once, and recorded as a request that
- * succeeded.
+ * What an operator did to a reactor, a scheduled command or a tracked send, as
+ * recorded when it was done.
  *
  * @generated from message urdr.v1.Request
  */
 export type Request = Message<"urdr.v1.Request"> & {
   /**
+   * Orders the requests by time. Two of one time have different ids.
+   *
    * @generated from field: uint64 id = 1;
    */
   id: bigint;
@@ -849,53 +1425,75 @@ export type Request = Message<"urdr.v1.Request"> & {
   kind: RequestKind;
 
   /**
-   * The reactor's name, or the key of the scheduled
-   * command an unschedule deleted.
+   * The reactor's name, the key of the scheduled command or the View that it was
+   * about. Empty for a change of the emission contract.
    *
    * @generated from field: string name = 3;
    */
   name: string;
 
   /**
-   * The opaque event position a retry applies again, a skip gave up
-   * on, or an older worker stopped on.
+   * The opaque position of the event that a skip gave up on, or that the
+   * reconciled send belongs to.
    *
-   * @generated from field: string event_key = 4;
+   * @generated from field: string position = 4;
    */
-  eventKey: string;
+  position: string;
 
   /**
-   * Who requested it, as the admin server's interceptors named them
-   * (urdr.WithActor), or as admin.Standalone authenticated or named them
-   * (admin.WithAuth, admin.WithActor).
+   * What that event last failed with.
    *
-   * @generated from field: string actor = 5;
-   */
-  actor: string;
-
-  /**
-   * @generated from field: urdr.v1.RequestState state = 6;
-   */
-  state: RequestState;
-
-  /**
-   * Why it failed.
-   *
-   * @generated from field: string error = 7;
+   * @generated from field: string error = 5;
    */
   error: string;
 
   /**
-   * @generated from field: google.protobuf.Timestamp requested_at = 8;
+   * Who requested it, as the admin server's interceptors named them
+   * (urdr.WithActor), or as admin.Standalone authenticated or named them
+   * (admin.WithAuth, admin.WithActor); "urdr" for a skip after
+   * urdr.WithGiveUpAfter.
+   *
+   * @generated from field: string actor = 6;
+   */
+  actor: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp requested_at = 7;
    */
   requestedAt?: Timestamp | undefined;
 
   /**
-   * When it succeeded, failed or was canceled.
+   * The version SetReactorHandlerVersion selected.
    *
-   * @generated from field: google.protobuf.Timestamp finished_at = 9;
+   * @generated from field: uint64 handler_version = 8;
    */
-  finishedAt?: Timestamp | undefined;
+  handlerVersion: bigint;
+
+  /**
+   * Why the operator said that RebookScheduledCommand is safe, or the command
+   * ID of a reconciled send and what its destination decided.
+   *
+   * @generated from field: string evidence = 9;
+   */
+  evidence: string;
+
+  /**
+   * The operation that the request belongs to: the ID of the omission of a View
+   * update, the ID of an Action skip in its ledger or the key of a scheduled
+   * command, or the ID of a change, a handover or a switch. Empty when the
+   * request is the whole operation.
+   *
+   * @generated from field: string operation_id = 90;
+   */
+  operationId: string;
+
+  /**
+   * The stage that the change, the handover or the switch has reached with this
+   * request.
+   *
+   * @generated from field: urdr.v1.RunningOperation.Stage stage = 91;
+   */
+  stage: RunningOperation_Stage;
 };
 
 /**
@@ -903,7 +1501,7 @@ export type Request = Message<"urdr.v1.Request"> & {
  * Use `create(RequestSchema)` to create a new message.
  */
 export const RequestSchema: GenMessage<Request> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 30);
+  messageDesc(file_urdr_v1_admin, 31);
 
 /**
  * @generated from message urdr.v1.ListStreamsRequest
@@ -944,7 +1542,7 @@ export type ListStreamsRequest = Message<"urdr.v1.ListStreamsRequest"> & {
  * Use `create(ListStreamsRequestSchema)` to create a new message.
  */
 export const ListStreamsRequestSchema: GenMessage<ListStreamsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 31);
+  messageDesc(file_urdr_v1_admin, 32);
 
 /**
  * @generated from message urdr.v1.ListStreamsResponse
@@ -968,7 +1566,7 @@ export type ListStreamsResponse = Message<"urdr.v1.ListStreamsResponse"> & {
  * Use `create(ListStreamsResponseSchema)` to create a new message.
  */
 export const ListStreamsResponseSchema: GenMessage<ListStreamsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 32);
+  messageDesc(file_urdr_v1_admin, 33);
 
 /**
  * A stream that has events.
@@ -1006,7 +1604,7 @@ export type StreamSummary = Message<"urdr.v1.StreamSummary"> & {
  * Use `create(StreamSummarySchema)` to create a new message.
  */
 export const StreamSummarySchema: GenMessage<StreamSummary> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 33);
+  messageDesc(file_urdr_v1_admin, 34);
 
 /**
  * @generated from message urdr.v1.ReadStreamRequest
@@ -1059,7 +1657,7 @@ export type ReadStreamRequest = Message<"urdr.v1.ReadStreamRequest"> & {
  * Use `create(ReadStreamRequestSchema)` to create a new message.
  */
 export const ReadStreamRequestSchema: GenMessage<ReadStreamRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 34);
+  messageDesc(file_urdr_v1_admin, 35);
 
 /**
  * @generated from message urdr.v1.ReadStreamResponse
@@ -1076,16 +1674,18 @@ export type ReadStreamResponse = Message<"urdr.v1.ReadStreamResponse"> & {
  * Use `create(ReadStreamResponseSchema)` to create a new message.
  */
 export const ReadStreamResponseSchema: GenMessage<ReadStreamResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 35);
+  messageDesc(file_urdr_v1_admin, 36);
 
 /**
  * @generated from message urdr.v1.GetEventRequest
  */
 export type GetEventRequest = Message<"urdr.v1.GetEventRequest"> & {
   /**
-   * @generated from field: string event_key = 1;
+   * As an Event's position.
+   *
+   * @generated from field: string position = 1;
    */
-  eventKey: string;
+  position: string;
 };
 
 /**
@@ -1093,7 +1693,7 @@ export type GetEventRequest = Message<"urdr.v1.GetEventRequest"> & {
  * Use `create(GetEventRequestSchema)` to create a new message.
  */
 export const GetEventRequestSchema: GenMessage<GetEventRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 36);
+  messageDesc(file_urdr_v1_admin, 37);
 
 /**
  * @generated from message urdr.v1.GetEventResponse
@@ -1110,7 +1710,7 @@ export type GetEventResponse = Message<"urdr.v1.GetEventResponse"> & {
  * Use `create(GetEventResponseSchema)` to create a new message.
  */
 export const GetEventResponseSchema: GenMessage<GetEventResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 37);
+  messageDesc(file_urdr_v1_admin, 38);
 
 /**
  * @generated from message urdr.v1.GetStreamStateRequest
@@ -1139,7 +1739,7 @@ export type GetStreamStateRequest = Message<"urdr.v1.GetStreamStateRequest"> & {
  * Use `create(GetStreamStateRequestSchema)` to create a new message.
  */
 export const GetStreamStateRequestSchema: GenMessage<GetStreamStateRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 38);
+  messageDesc(file_urdr_v1_admin, 39);
 
 /**
  * @generated from message urdr.v1.GetStreamStateResponse
@@ -1175,7 +1775,7 @@ export type GetStreamStateResponse = Message<"urdr.v1.GetStreamStateResponse"> &
  * Use `create(GetStreamStateResponseSchema)` to create a new message.
  */
 export const GetStreamStateResponseSchema: GenMessage<GetStreamStateResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 39);
+  messageDesc(file_urdr_v1_admin, 40);
 
 /**
  * @generated from message urdr.v1.WatchEventsRequest
@@ -1210,7 +1810,7 @@ export type WatchEventsRequest = Message<"urdr.v1.WatchEventsRequest"> & {
  * Use `create(WatchEventsRequestSchema)` to create a new message.
  */
 export const WatchEventsRequestSchema: GenMessage<WatchEventsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 40);
+  messageDesc(file_urdr_v1_admin, 41);
 
 /**
  * @generated from message urdr.v1.WatchEventsResponse
@@ -1236,7 +1836,7 @@ export type WatchEventsResponse = Message<"urdr.v1.WatchEventsResponse"> & {
  * Use `create(WatchEventsResponseSchema)` to create a new message.
  */
 export const WatchEventsResponseSchema: GenMessage<WatchEventsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 41);
+  messageDesc(file_urdr_v1_admin, 42);
 
 /**
  * An event as AdminService returns it.
@@ -1273,7 +1873,7 @@ export type AdminEvent = Message<"urdr.v1.AdminEvent"> & {
  * Use `create(AdminEventSchema)` to create a new message.
  */
 export const AdminEventSchema: GenMessage<AdminEvent> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 42);
+  messageDesc(file_urdr_v1_admin, 43);
 
 /**
  * @generated from message urdr.v1.ListScheduledCommandsRequest
@@ -1312,6 +1912,14 @@ export type ListScheduledCommandsRequest = Message<"urdr.v1.ListScheduledCommand
    * @generated from field: string reactor = 5;
    */
   reactor: string;
+
+  /**
+   * Only the commands of the timers that this processing ID of an Action
+   * owns; any without it.
+   *
+   * @generated from field: string processing_id = 6;
+   */
+  processingId: string;
 };
 
 /**
@@ -1319,7 +1927,7 @@ export type ListScheduledCommandsRequest = Message<"urdr.v1.ListScheduledCommand
  * Use `create(ListScheduledCommandsRequestSchema)` to create a new message.
  */
 export const ListScheduledCommandsRequestSchema: GenMessage<ListScheduledCommandsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 43);
+  messageDesc(file_urdr_v1_admin, 44);
 
 /**
  * @generated from message urdr.v1.ListScheduledCommandsResponse
@@ -1336,7 +1944,7 @@ export type ListScheduledCommandsResponse = Message<"urdr.v1.ListScheduledComman
  * Use `create(ListScheduledCommandsResponseSchema)` to create a new message.
  */
 export const ListScheduledCommandsResponseSchema: GenMessage<ListScheduledCommandsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 44);
+  messageDesc(file_urdr_v1_admin, 45);
 
 /**
  * A command scheduled to run later.
@@ -1345,8 +1953,7 @@ export const ListScheduledCommandsResponseSchema: GenMessage<ListScheduledComman
  */
 export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
   /**
-   * Its command id, "app/" and the id ScheduleAt was given, or
-   * "reaction/" and what names the reaction's event.
+   * The operation that it runs under, which is never reused.
    *
    * @generated from field: string key = 1;
    */
@@ -1414,17 +2021,42 @@ export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
   actor: string;
 
   /**
-   * The reactor whose timer it is scheduled under, and the id Schedule gave
-   * the timer; both empty for a command ScheduleAt scheduled.
+   * The reactor whose timer it is scheduled under, empty for the timer of an
+   * Action and for a reservation.
    *
-   * @generated from field: string reactor = 12;
+   * @generated from field: string reactor = 11;
    */
   reactor: string;
 
   /**
-   * @generated from field: string timer_id = 13;
+   * The id Schedule gave the timer, or the name of a reservation.
+   *
+   * @generated from field: string timer_id = 12;
    */
   timerId: string;
+
+  /**
+   * The processing ID that owns the timer of an Action.
+   *
+   * @generated from field: string processing_id = 13;
+   */
+  processingId: string;
+
+  /**
+   * Whether its firing is committed. A cancellation or a new schedule of the
+   * timer does not stop it any more.
+   *
+   * @generated from field: bool firing = 14;
+   */
+  firing: boolean;
+
+  /**
+   * Whether it is from before the database was restored. It never runs,
+   * because it could have run already. Cancel or rebook it.
+   *
+   * @generated from field: bool held = 40;
+   */
+  held: boolean;
 };
 
 /**
@@ -1432,7 +2064,7 @@ export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
  * Use `create(ScheduledCommandSchema)` to create a new message.
  */
 export const ScheduledCommandSchema: GenMessage<ScheduledCommand> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 45);
+  messageDesc(file_urdr_v1_admin, 46);
 
 /**
  * @generated from message urdr.v1.CancelScheduledCommandRequest
@@ -1442,6 +2074,14 @@ export type CancelScheduledCommandRequest = Message<"urdr.v1.CancelScheduledComm
    * @generated from field: string key = 1;
    */
   key: string;
+
+  /**
+   * Stop to try a command whose firing is committed. An attempt may have run
+   * it already.
+   *
+   * @generated from field: bool give_up = 2;
+   */
+  giveUp: boolean;
 };
 
 /**
@@ -1449,7 +2089,7 @@ export type CancelScheduledCommandRequest = Message<"urdr.v1.CancelScheduledComm
  * Use `create(CancelScheduledCommandRequestSchema)` to create a new message.
  */
 export const CancelScheduledCommandRequestSchema: GenMessage<CancelScheduledCommandRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 46);
+  messageDesc(file_urdr_v1_admin, 47);
 
 /**
  * @generated from message urdr.v1.CancelScheduledCommandResponse
@@ -1462,7 +2102,263 @@ export type CancelScheduledCommandResponse = Message<"urdr.v1.CancelScheduledCom
  * Use `create(CancelScheduledCommandResponseSchema)` to create a new message.
  */
 export const CancelScheduledCommandResponseSchema: GenMessage<CancelScheduledCommandResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 47);
+  messageDesc(file_urdr_v1_admin, 48);
+
+/**
+ * @generated from message urdr.v1.RebookScheduledCommandRequest
+ */
+export type RebookScheduledCommandRequest = Message<"urdr.v1.RebookScheduledCommandRequest"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * Why the command should still run, for example a ticket. The Cell records
+   * it beside what the ledger shows.
+   *
+   * @generated from field: string evidence = 2;
+   */
+  evidence: string;
+};
+
+/**
+ * Describes the message urdr.v1.RebookScheduledCommandRequest.
+ * Use `create(RebookScheduledCommandRequestSchema)` to create a new message.
+ */
+export const RebookScheduledCommandRequestSchema: GenMessage<RebookScheduledCommandRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 49);
+
+/**
+ * @generated from message urdr.v1.RebookScheduledCommandResponse
+ */
+export type RebookScheduledCommandResponse = Message<"urdr.v1.RebookScheduledCommandResponse"> & {
+  /**
+   * The key of the new command. Empty when the Cell has the decision of the
+   * held one, which is closed then.
+   *
+   * @generated from field: string key = 1;
+   */
+  key: string;
+};
+
+/**
+ * Describes the message urdr.v1.RebookScheduledCommandResponse.
+ * Use `create(RebookScheduledCommandResponseSchema)` to create a new message.
+ */
+export const RebookScheduledCommandResponseSchema: GenMessage<RebookScheduledCommandResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 50);
+
+/**
+ * @generated from message urdr.v1.ReviewScheduledCommandsRequest
+ */
+export type ReviewScheduledCommandsRequest = Message<"urdr.v1.ReviewScheduledCommandsRequest"> & {
+  /**
+   * At most this many; 0 for 100.
+   *
+   * @generated from field: uint32 limit = 1;
+   */
+  limit: number;
+
+  /**
+   * The key of the last command of the page before; from the first without it.
+   *
+   * @generated from field: string after_key = 2;
+   */
+  afterKey: string;
+};
+
+/**
+ * Describes the message urdr.v1.ReviewScheduledCommandsRequest.
+ * Use `create(ReviewScheduledCommandsRequestSchema)` to create a new message.
+ */
+export const ReviewScheduledCommandsRequestSchema: GenMessage<ReviewScheduledCommandsRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 51);
+
+/**
+ * @generated from message urdr.v1.ReviewScheduledCommandsResponse
+ */
+export type ReviewScheduledCommandsResponse = Message<"urdr.v1.ReviewScheduledCommandsResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.ScheduledCommandEvidence commands = 1;
+   */
+  commands: ScheduledCommandEvidence[];
+};
+
+/**
+ * Describes the message urdr.v1.ReviewScheduledCommandsResponse.
+ * Use `create(ReviewScheduledCommandsResponseSchema)` to create a new message.
+ */
+export const ReviewScheduledCommandsResponseSchema: GenMessage<ReviewScheduledCommandsResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 52);
+
+/**
+ * ScheduledCommandEvidence is what the ledger shows about a command that was
+ * scheduled before the last restore.
+ *
+ * @generated from message urdr.v1.ScheduledCommandEvidence
+ */
+export type ScheduledCommandEvidence = Message<"urdr.v1.ScheduledCommandEvidence"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * @generated from field: urdr.v1.ScheduledCommandVerdict verdict = 2;
+   */
+  verdict: ScheduledCommandVerdict;
+
+  /**
+   * @generated from field: string detail = 3;
+   */
+  detail: string;
+
+  /**
+   * Whether the restored Cell has the command. Otherwise the restore removed it.
+   *
+   * @generated from field: bool held = 4;
+   */
+  held: boolean;
+
+  /**
+   * The command message's full name.
+   *
+   * @generated from field: string command = 5;
+   */
+  command: string;
+
+  /**
+   * The id Schedule gave the timer, or the name of a reservation.
+   *
+   * @generated from field: string timer_id = 6;
+   */
+  timerId: string;
+
+  /**
+   * The reactor or the processing ID that owns the timer, if one does.
+   *
+   * @generated from field: string reactor = 7;
+   */
+  reactor: string;
+
+  /**
+   * @generated from field: string processing_id = 8;
+   */
+  processingId: string;
+
+  /**
+   * The epoch in which it was scheduled.
+   *
+   * @generated from field: string epoch = 9;
+   */
+  epoch: string;
+};
+
+/**
+ * Describes the message urdr.v1.ScheduledCommandEvidence.
+ * Use `create(ScheduledCommandEvidenceSchema)` to create a new message.
+ */
+export const ScheduledCommandEvidenceSchema: GenMessage<ScheduledCommandEvidence> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 53);
+
+/**
+ * @generated from message urdr.v1.ListPendingSendsRequest
+ */
+export type ListPendingSendsRequest = Message<"urdr.v1.ListPendingSendsRequest"> & {
+  /**
+   * @generated from field: uint32 limit = 1;
+   */
+  limit: number;
+
+  /**
+   * @generated from field: string cursor = 2;
+   */
+  cursor: string;
+};
+
+/**
+ * Describes the message urdr.v1.ListPendingSendsRequest.
+ * Use `create(ListPendingSendsRequestSchema)` to create a new message.
+ */
+export const ListPendingSendsRequestSchema: GenMessage<ListPendingSendsRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 54);
+
+/**
+ * @generated from message urdr.v1.ListPendingSendsResponse
+ */
+export type ListPendingSendsResponse = Message<"urdr.v1.ListPendingSendsResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.PendingSend sends = 1;
+   */
+  sends: PendingSend[];
+
+  /**
+   * @generated from field: string next_cursor = 2;
+   */
+  nextCursor: string;
+};
+
+/**
+ * Describes the message urdr.v1.ListPendingSendsResponse.
+ * Use `create(ListPendingSendsResponseSchema)` to create a new message.
+ */
+export const ListPendingSendsResponseSchema: GenMessage<ListPendingSendsResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 55);
+
+/**
+ * PendingSend omits the command payload, item ID and credentials.
+ *
+ * @generated from message urdr.v1.PendingSend
+ */
+export type PendingSend = Message<"urdr.v1.PendingSend"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * @generated from field: string subscriber = 2;
+   */
+  subscriber: string;
+
+  /**
+   * @generated from field: string processing_id = 3;
+   */
+  processingId: string;
+
+  /**
+   * @generated from field: string name = 4;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string position = 5;
+   */
+  position: string;
+
+  /**
+   * @generated from field: string destination = 6;
+   */
+  destination: string;
+
+  /**
+   * @generated from field: uint64 attempt = 7;
+   */
+  attempt: bigint;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp attempted_at = 8;
+   */
+  attemptedAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.PendingSend.
+ * Use `create(PendingSendSchema)` to create a new message.
+ */
+export const PendingSendSchema: GenMessage<PendingSend> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 56);
 
 /**
  * @generated from enum urdr.v1.RequestKind
@@ -1474,47 +2370,105 @@ export enum RequestKind {
   UNSPECIFIED = 0,
 
   /**
-   * A historical rebuild request.
+   * ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
    *
-   * @generated from enum value: REQUEST_KIND_REBUILD = 1;
+   * @generated from enum value: REQUEST_KIND_RESUME = 1;
    */
-  REBUILD = 1,
-
-  /**
-   * RetrySkippedEvent.
-   *
-   * @generated from enum value: REQUEST_KIND_RETRY = 2;
-   */
-  RETRY = 2,
-
-  /**
-   * ResumeReactor, or
-   * urdr.Reactor.Resume, of a paused reactor.
-   *
-   * @generated from enum value: REQUEST_KIND_RESUME = 3;
-   */
-  RESUME = 3,
+  RESUME = 1,
 
   /**
    * SkipFailedEvent, or urdr.Reactor.SkipFailed.
    *
-   * @generated from enum value: REQUEST_KIND_SKIP_FAILED = 4;
+   * @generated from enum value: REQUEST_KIND_SKIP_FAILED = 2;
    */
-  SKIP_FAILED = 4,
+  SKIP_FAILED = 2,
 
   /**
    * CancelScheduledCommand; its name is the command's key.
    *
-   * @generated from enum value: REQUEST_KIND_UNSCHEDULE = 5;
+   * @generated from enum value: REQUEST_KIND_UNSCHEDULE = 3;
    */
-  UNSCHEDULE = 5,
+  UNSCHEDULE = 3,
+
+  /**
+   * CancelScheduledCommand of a committed firing with give_up.
+   *
+   * @generated from enum value: REQUEST_KIND_GIVE_UP_FIRING = 7;
+   */
+  GIVE_UP_FIRING = 7,
+
+  /**
+   * RebookScheduledCommand; its name is the key of the held command.
+   *
+   * @generated from enum value: REQUEST_KIND_REBOOK = 8;
+   */
+  REBOOK = 8,
 
   /**
    * PauseReactor, or urdr.Reactor.Pause.
    *
-   * @generated from enum value: REQUEST_KIND_PAUSE = 6;
+   * @generated from enum value: REQUEST_KIND_PAUSE = 4;
    */
-  PAUSE = 6,
+  PAUSE = 4,
+
+  /**
+   * SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
+   *
+   * @generated from enum value: REQUEST_KIND_HANDLER_VERSION = 5;
+   */
+  HANDLER_VERSION = 5,
+
+  /**
+   * Recovery of a View update that committed before an operator omission.
+   *
+   * @generated from enum value: REQUEST_KIND_VIEW_APPLIED = 6;
+   */
+  VIEW_APPLIED = 6,
+
+  /**
+   * urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+   *
+   * @generated from enum value: REQUEST_KIND_RECONCILE_SEND = 9;
+   */
+  RECONCILE_SEND = 9,
+
+  /**
+   * urdr.Action.ReconcileFixedSends recorded what destinations decided about
+   * an event.
+   *
+   * @generated from enum value: REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
+   */
+  RECONCILE_FIXED_SENDS = 80,
+
+  /**
+   * A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+   * entry for each stage that it reached, like the next two.
+   *
+   * @generated from enum value: REQUEST_KIND_EMISSION_CHANGE = 90;
+   */
+  EMISSION_CHANGE = 90,
+
+  /**
+   * A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+   * and each one that splits off has an entry.
+   *
+   * @generated from enum value: REQUEST_KIND_GROUP_HANDOVER = 91;
+   */
+  GROUP_HANDOVER = 91,
+
+  /**
+   * urdr.TrackedView.BeginSwitch or BeginRebuild.
+   *
+   * @generated from enum value: REQUEST_KIND_VIEW_SWITCH = 92;
+   */
+  VIEW_SWITCH = 92,
+
+  /**
+   * urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+   *
+   * @generated from enum value: REQUEST_KIND_STREAM_ERASURE = 93;
+   */
+  STREAM_ERASURE = 93,
 }
 
 /**
@@ -1524,57 +2478,68 @@ export const RequestKindSchema: GenEnum<RequestKind> = /*@__PURE__*/
   enumDesc(file_urdr_v1_admin, 0);
 
 /**
- * @generated from enum urdr.v1.RequestState
+ * @generated from enum urdr.v1.ScheduledCommandVerdict
  */
-export enum RequestState {
+export enum ScheduledCommandVerdict {
   /**
-   * @generated from enum value: REQUEST_STATE_UNSPECIFIED = 0;
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_UNSPECIFIED = 0;
    */
   UNSPECIFIED = 0,
 
   /**
-   * No process runs it yet.
+   * No attempt ran it, and nothing canceled or replaced it. It can be rebooked.
    *
-   * @generated from enum value: REQUEST_STATE_PENDING = 1;
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_UNFIRED = 1;
    */
-  PENDING = 1,
+  UNFIRED = 1,
 
   /**
-   * A process runs it.
+   * It was canceled, replaced or given up, or that was requested.
    *
-   * @generated from enum value: REQUEST_STATE_RUNNING = 2;
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_CANCELED = 2;
    */
-  RUNNING = 2,
+  CANCELED = 2,
 
   /**
-   * @generated from enum value: REQUEST_STATE_SUCCEEDED = 3;
-   */
-  SUCCEEDED = 3,
-
-  /**
-   * @generated from enum value: REQUEST_STATE_FAILED = 4;
-   */
-  FAILED = 4,
-
-  /**
-   * @generated from enum value: REQUEST_STATE_CANCELED = 5;
-   */
-  CANCELED = 5,
-
-  /**
-   * No process ran it within a day of the request (none runs the
-   * reactor), or the processes running it stopped three
-   * times before it finished.
+   * An attempt may have run it, and nothing tells how that ended.
    *
-   * @generated from enum value: REQUEST_STATE_EXPIRED = 6;
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_FIRED = 3;
    */
-  EXPIRED = 6,
+  FIRED = 3,
+
+  /**
+   * It ran, or it can never run.
+   *
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_DECIDED = 4;
+   */
+  DECIDED = 4,
+
+  /**
+   * Nothing tells whether the Cell accepted it before the restore.
+   *
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_UNCONFIRMED = 5;
+   */
+  UNCONFIRMED = 5,
+
+  /**
+   * It was scheduled without a ledger.
+   *
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_MISSING = 6;
+   */
+  MISSING = 6,
+
+  /**
+   * The Cell and the ledger contradict each other.
+   *
+   * @generated from enum value: SCHEDULED_COMMAND_VERDICT_CONFLICT = 7;
+   */
+  CONFLICT = 7,
 }
 
 /**
- * Describes the enum urdr.v1.RequestState.
+ * Describes the enum urdr.v1.ScheduledCommandVerdict.
  */
-export const RequestStateSchema: GenEnum<RequestState> = /*@__PURE__*/
+export const ScheduledCommandVerdictSchema: GenEnum<ScheduledCommandVerdict> = /*@__PURE__*/
   enumDesc(file_urdr_v1_admin, 1);
 
 /**
@@ -1614,8 +2579,8 @@ export const AdminService: GenService<{
     output: typeof GetActivityResponseSchema;
   },
   /**
-   * Gives up on the event a reactor partition
-   * fails on, stopped on it or retrying it, and goes on after it.
+   * Gives up on the event a reactor fails on, and goes on after it. The
+   * reactor never handles the event again.
    *
    * @generated from rpc urdr.v1.AdminService.SkipFailedEvent
    */
@@ -1646,29 +2611,51 @@ export const AdminService: GenService<{
     output: typeof ResumeReactorResponseSchema;
   },
   /**
-   * The events a reactor gave up on.
+   * Hands a reactor to the processes registering this handler version. Use
+   * it after a rollback, once every process runs the older release.
    *
-   * @generated from rpc urdr.v1.AdminService.ListSkippedEvents
+   * @generated from rpc urdr.v1.AdminService.SetReactorHandlerVersion
    */
-  listSkippedEvents: {
+  setReactorHandlerVersion: {
     methodKind: "unary";
-    input: typeof ListSkippedEventsRequestSchema;
-    output: typeof ListSkippedEventsResponseSchema;
+    input: typeof SetReactorHandlerVersionRequestSchema;
+    output: typeof SetReactorHandlerVersionResponseSchema;
   },
   /**
-   * Requests that a skipped event be applied, or reacted to, again, by a
-   * process running the reactor.
+   * The streams that wait for a reactor to handle a failed event of theirs,
+   * while it goes on with the others.
    *
-   * @generated from rpc urdr.v1.AdminService.RetrySkippedEvent
+   * @generated from rpc urdr.v1.AdminService.ListParkedStreams
    */
-  retrySkippedEvent: {
+  listParkedStreams: {
     methodKind: "unary";
-    input: typeof RetrySkippedEventRequestSchema;
-    output: typeof RetrySkippedEventResponseSchema;
+    input: typeof ListParkedStreamsRequestSchema;
+    output: typeof ListParkedStreamsResponseSchema;
   },
   /**
-   * The requests RetrySkippedEvent made, and the
-   * resumes, skips, pauses and unschedules done, newest first.
+   * Tracked sends that still need a decision, ordered by shard and key.
+   *
+   * @generated from rpc urdr.v1.AdminService.ListPendingSends
+   */
+  listPendingSends: {
+    methodKind: "unary";
+    input: typeof ListPendingSendsRequestSchema;
+    output: typeof ListPendingSendsResponseSchema;
+  },
+  /**
+   * The erasures that have not ended (Stream.BeginErasure). Each names the
+   * tracked Views that it erases from besides the Cell. One without any erases
+   * in the Cell alone, whatever handlers keep elsewhere.
+   *
+   * @generated from rpc urdr.v1.AdminService.ListRunningErasures
+   */
+  listRunningErasures: {
+    methodKind: "unary";
+    input: typeof ListRunningErasuresRequestSchema;
+    output: typeof ListRunningErasuresResponseSchema;
+  },
+  /**
+   * What operators did to the reactors and scheduled commands, newest first.
    *
    * @generated from rpc urdr.v1.AdminService.ListRequests
    */
@@ -1676,26 +2663,6 @@ export const AdminService: GenService<{
     methodKind: "unary";
     input: typeof ListRequestsRequestSchema;
     output: typeof ListRequestsResponseSchema;
-  },
-  /**
-   * A request, by its id.
-   *
-   * @generated from rpc urdr.v1.AdminService.GetRequest
-   */
-  getRequest: {
-    methodKind: "unary";
-    input: typeof GetRequestRequestSchema;
-    output: typeof GetRequestResponseSchema;
-  },
-  /**
-   * Cancels a request no process runs yet.
-   *
-   * @generated from rpc urdr.v1.AdminService.CancelRequest
-   */
-  cancelRequest: {
-    methodKind: "unary";
-    input: typeof CancelRequestRequestSchema;
-    output: typeof CancelRequestResponseSchema;
   },
   /**
    * The streams of a type that have events, in storage order.
@@ -1763,7 +2730,8 @@ export const AdminService: GenService<{
     output: typeof ListScheduledCommandsResponseSchema;
   },
   /**
-   * Deletes a scheduled command that has not run, so that it never runs.
+   * Cancels a scheduled command, so that it never runs. FailedPrecondition
+   * once its firing is committed, unless the request gives up on it.
    *
    * @generated from rpc urdr.v1.AdminService.CancelScheduledCommand
    */
@@ -1771,6 +2739,31 @@ export const AdminService: GenService<{
     methodKind: "unary";
     input: typeof CancelScheduledCommandRequestSchema;
     output: typeof CancelScheduledCommandResponseSchema;
+  },
+  /**
+   * Replaces a command that a restore holds by one that runs, under another
+   * key. It closes the held one instead when the Cell has its decision. A
+   * reservation that the restore removed can be replaced too. The ledger of the
+   * timers has to show that the command never fired and that nothing canceled
+   * or replaced it. Repeating the call returns the same new key.
+   *
+   * @generated from rpc urdr.v1.AdminService.RebookScheduledCommand
+   */
+  rebookScheduledCommand: {
+    methodKind: "unary";
+    input: typeof RebookScheduledCommandRequestSchema;
+    output: typeof RebookScheduledCommandResponseSchema;
+  },
+  /**
+   * Compares the commands scheduled before the last restore with the ledger of
+   * the timers, by key. FailedPrecondition without a ledger.
+   *
+   * @generated from rpc urdr.v1.AdminService.ReviewScheduledCommands
+   */
+  reviewScheduledCommands: {
+    methodKind: "unary";
+    input: typeof ReviewScheduledCommandsRequestSchema;
+    output: typeof ReviewScheduledCommandsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_urdr_v1_admin, 0);

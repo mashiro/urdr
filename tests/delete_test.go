@@ -2,7 +2,8 @@ package urdr_test
 
 import (
 	"context"
-	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -10,7 +11,41 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
+
+func TestDeleteWaitsForAnotherAppsReactor(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	a := newFixture(t)
+	b := a.anotherProcess()
+	local := urdr.NewReactor(a.app, "local")
+	urdr.Observe(local, a.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
+	a.migrate(t)
+	remote := urdr.NewReactor(b.app, "remote")
+	var seen atomic.Bool
+	urdr.Observe(remote, b.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
+		seen.Store(true)
+		return nil
+	})
+	b.migrate(t)
+	last := deposit(t, a, "1", 1)
+	urdrtest.Run(t, a.app)
+	if err := local.Await(ctx, last.Token); err != nil {
+		t.Fatal(err)
+	}
+	err := a.accounts.Delete(ctx, "1")
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "remote") {
+		t.Fatalf("delete before remote ack = %v, want FailedPrecondition naming remote", err)
+	}
+	urdrtest.Run(t, b.app)
+	if err := remote.Await(ctx, last.Token); err != nil || !seen.Load() {
+		t.Fatalf("remote delivery = %t, await = %v", seen.Load(), err)
+	}
+	if err := a.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	t.Parallel()
@@ -47,36 +82,6 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	page, err := f.cell.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "account", StreamId: "1", SnapshotStateVersion: "account-v1"}.Build())
 	if err != nil || page.HasSnapshot() {
 		t.Fatal(page, err)
-	}
-}
-
-// Retrying an event a reactor skipped, after its stream was deleted, clears
-// the skipped entry: there is nothing left to react to.
-func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	skipper := urdr.NewReactor(f.app, "skipper")
-	urdr.React(skipper, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
-		return urdr.Skip(errors.New("unlucky"))
-	})
-	f.migrate(t)
-	run(t, f.app)
-	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := skipper.Await(ctx, res.Token); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.accounts.Delete(ctx, "1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := skipper.Retry(ctx, res.Token); err != nil {
-		t.Fatalf("Retry = %v, want the entry cleared", err)
-	}
-	if skipped, _, err := skipper.Skipped(ctx, "", 100); err != nil || len(skipped) != 0 {
-		t.Errorf("skipped = %v, %v; want none", skipped, err)
 	}
 }
 

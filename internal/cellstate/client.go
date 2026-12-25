@@ -14,8 +14,15 @@ import (
 type Storage interface {
 	urdrv1connect.CellStateServiceClient
 	Shards() int
+	Epoch() string
 	ShardOf(string) (int, error)
 	ComparePositions(string, string) (int, bool)
+}
+
+// Cell adds the calls about deliveries to the state of a Cell.
+type Cell interface {
+	Storage
+	urdrv1connect.CellSubscribersServiceClient
 }
 
 // Any permits an unconditional write.
@@ -72,26 +79,49 @@ func Apply(ctx context.Context, c Storage, j int, changes ...*v.StateChange) err
 
 // Scan reads a bounded, exclusive page.
 func Scan(ctx context.Context, c Storage, j int, prefix, after string, limit int) ([]*v.StateEntry, error) {
-	return scan(ctx, c, j, prefix, after, limit, "")
+	return scan(ctx, c, j, prefix, after, limit, "", "")
 }
 
-func scan(ctx context.Context, c Storage, j int, prefix, after string, limit int, poller string) ([]*v.StateEntry, error) {
-	res, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(j), Prefix: prefix, After: after, Limit: uint32(limit), Poller: poller}.Build())
+func scan(ctx context.Context, c Storage, j int, prefix, after string, limit int, poller, group string) ([]*v.StateEntry, error) {
+	res, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(j), Prefix: prefix, After: after, Limit: uint32(limit), Poller: poller, PollerGroup: group}.Build())
 	if err != nil {
 		return nil, err
 	}
 	return res.GetEntries(), nil
 }
 
-// Walk visits the entries of one prefix in bounded pages.
-func Walk(ctx context.Context, c Storage, j int, prefix string, visit func(*v.StateEntry) error) error {
-	return walk(ctx, c, j, prefix, "", visit)
+// scanSize is how many entries one scan of many reads.
+const scanSize = 128
+
+// page bounds what one call lists: 100 entries by default, 1000 at most, and
+// about 1 MiB unless the first entry is larger, so that it fits in one message.
+type page struct{ left, size int }
+
+func newPage(limit uint32) *page {
+	if limit == 0 {
+		limit = 100
+	}
+	return &page{left: int(min(limit, 1000))}
 }
 
-func walk(ctx context.Context, c Storage, j int, prefix, poller string, visit func(*v.StateEntry) error) error {
+// scan returns how many entries to read to fill the page and see one more.
+func (p *page) scan() int { return min(scanSize, p.left+1) }
+
+// add reports whether the page has room for the entry, and takes it.
+func (p *page) add(e *v.StateEntry) bool {
+	size := p.size + len(e.GetKey()) + len(e.GetValue())
+	if p.left == 0 || p.size > 0 && size > 1<<20 {
+		return false
+	}
+	p.left, p.size = p.left-1, size
+	return true
+}
+
+// Walk visits the entries of one prefix in bounded pages.
+func Walk(ctx context.Context, c Storage, j int, prefix string, visit func(*v.StateEntry) error) error {
 	after := ""
 	for {
-		entries, err := scan(ctx, c, j, prefix, after, 128, poller)
+		entries, err := Scan(ctx, c, j, prefix, after, 128)
 		if err != nil {
 			return err
 		}
@@ -114,3 +144,8 @@ func walk(ctx context.Context, c Storage, j int, prefix, poller string, visit fu
 func Component(value string) string { return componentEscaper.Replace(value) }
 
 var componentEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+
+// ComponentValue returns the value of an escaped segment.
+func ComponentValue(segment string) string { return componentUnescaper.Replace(segment) }
+
+var componentUnescaper = strings.NewReplacer("%25", "%", "%2F", "/")

@@ -6,8 +6,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
@@ -31,6 +29,7 @@ func newAdminService(app *App, streams ...Readable) *adminsvc.Service {
 	exposed := map[string]exposure{}
 	for _, s := range streams {
 		x := s.readable()
+		app.requireStream(x.typ)
 		exposed[x.typ] = x
 	}
 	a := &adminApp{app: app, streams: exposed}
@@ -98,6 +97,15 @@ func (a *adminApp) ResumeReactor(ctx context.Context, reactor string) error {
 	return r.Resume(ctx)
 }
 
+// SetHandlerVersion implements adminsvc.CellApp.
+func (a *adminApp) SetHandlerVersion(ctx context.Context, reactor string, version uint64) error {
+	r, err := a.reactor(reactor)
+	if err != nil {
+		return err
+	}
+	return r.setHandlerVersion(ctx, version)
+}
+
 // Actor implements adminsvc.CellApp: who the admin server's interceptors name
 // with WithActor.
 func (a *adminApp) Actor(ctx context.Context) string {
@@ -122,11 +130,6 @@ func (a *adminApp) reactor(name string) (*Reactor, error) {
 	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
 }
 
-// Decode converts a storage record for the typed event reader.
-func (a *adminApp) Decode(rec *urdrv1.ClusterRecord) (store.Record, error) {
-	return celltail.Decode(rec, a.app.types)
-}
-
 // OpenWatch uses operator reads, including while an audit blocks delivery.
 func (a *adminApp) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
 	t := celltail.New(a.app.cell, true, nil)
@@ -139,23 +142,9 @@ func (a *adminApp) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) 
 
 // CellStatus includes worker errors as well as durable storage progress.
 func (a *adminApp) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse, error) {
-	st, err := a.app.Status(ctx)
+	st, err := a.app.readStatus(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := urdrv1.GetStatusResponse_builder{Overdue: uint32(st.Overdue)}
-	for _, p := range st.Reactors {
-		item := urdrv1.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused}
-		if p.Err != nil {
-			item.Error = p.Err.Error()
-		}
-		if !p.Since.IsZero() {
-			item.Since = timestamppb.New(p.Since)
-		}
-		if !p.UpdatedAt.IsZero() {
-			item.UpdatedAt = timestamppb.New(p.UpdatedAt)
-		}
-		out.Reactors = append(out.Reactors, item.Build())
-	}
-	return out.Build(), nil
+	return st.Message(), nil
 }

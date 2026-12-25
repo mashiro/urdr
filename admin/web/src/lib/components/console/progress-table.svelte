@@ -22,7 +22,7 @@
 				<Table.Head class="text-end"><Term term="totalEvents">Total events</Term></Table.Head>
 				<Table.Head class="text-end"><Term term="behind">Behind</Term></Table.Head>
 				<Table.Head class="text-end"><Term term="lag">Oldest unseen</Term></Table.Head>
-				<Table.Head class="pe-4 text-end"><Term term="skipped">Skipped</Term></Table.Head>
+				<Table.Head class="pe-4 text-end"><Term term="parked">Parked</Term></Table.Head>
 			</Table.Row>
 		</Table.Header>
 		<Table.Body>
@@ -44,7 +44,7 @@
 					<Table.Cell class="text-end tabular-nums">
 						{#if p.behind > 0n}{lag(p.lag)}{:else}<span class="text-muted-foreground">–</span>{/if}
 					</Table.Cell>
-					<Table.Cell class="pe-4 text-end font-mono tabular-nums">{count(p.skipped)}</Table.Cell>
+					<Table.Cell class={cn('pe-4 text-end font-mono tabular-nums', p.parked > 0 && 'font-semibold')}>{count(p.parked)}</Table.Cell>
 				</Table.Row>
 			{/each}
 		</Table.Body>

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/runtime/protoimpl"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/pluginpb"
 
@@ -83,13 +86,64 @@ func message(f *descriptorpb.FileDescriptorProto, name string) *descriptorpb.Des
 	panic("no message " + name)
 }
 
-func commandOption(f *descriptorpb.FileDescriptorProto, rpc string) *urdrv1.CommandOptions {
+func field(f *descriptorpb.FileDescriptorProto, msg, name string) *descriptorpb.FieldDescriptorProto {
+	for _, d := range message(f, msg).GetField() {
+		if d.GetName() == name {
+			return d
+		}
+	}
+	panic("no field " + msg + "." + name)
+}
+
+func drop(f *descriptorpb.FileDescriptorProto, msg, name string) {
+	m, d := message(f, msg), field(f, msg, name)
+	m.Field = slices.DeleteFunc(m.Field, func(other *descriptorpb.FieldDescriptorProto) bool { return other == d })
+}
+
+func rename(d *descriptorpb.FieldDescriptorProto, name string) {
+	d.Name, d.JsonName = proto.String(name), proto.String(name)
+}
+
+// markRPC marks an RPC of the first service.
+func markRPC(f *descriptorpb.FileDescriptorProto, rpc string, mark *protoimpl.ExtensionInfo) {
 	for _, m := range f.GetService()[0].GetMethod() {
 		if m.GetName() == rpc {
-			return proto.GetExtension(m.GetOptions(), urdrv1.E_Command).(*urdrv1.CommandOptions)
+			proto.SetExtension(m.GetOptions(), mark, true)
+			return
 		}
 	}
 	panic("no rpc " + rpc)
+}
+
+// mark marks a field (urdr.v1.stream) with the options, or unmarks it with nil.
+func mark(f *descriptorpb.FileDescriptorProto, msg, name string, o *urdrv1.StreamOptions) {
+	d := field(f, msg, name)
+	d.Options = nil
+	if o != nil {
+		d.Options = &descriptorpb.FieldOptions{}
+		proto.SetExtension(d.Options, urdrv1.E_Stream, o)
+	}
+}
+
+// flag sets one of the other field marks, a bool, or removes it with nil.
+func flag(f *descriptorpb.FileDescriptorProto, msg, name string, mark *protoimpl.ExtensionInfo, on *bool) {
+	d := field(f, msg, name)
+	if d.Options == nil {
+		d.Options = &descriptorpb.FieldOptions{}
+	}
+	if on == nil {
+		proto.ClearExtension(d.Options, mark)
+	} else {
+		proto.SetExtension(d.Options, mark, *on)
+	}
+}
+
+func anyStream() *urdrv1.StreamOptions { return &urdrv1.StreamOptions{} }
+func existing() *urdrv1.StreamOptions {
+	return urdrv1.StreamOptions_builder{Existing: proto.Bool(true)}.Build()
+}
+func newStream() *urdrv1.StreamOptions {
+	return urdrv1.StreamOptions_builder{New: proto.Bool(true)}.Build()
 }
 
 func TestGeneratesTheTestProto(t *testing.T) {
@@ -104,14 +158,19 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		"func RespondAccountServiceDeposit[S any](",
 		"func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
 		"urdrOpts ...urdr.CommandOption[*DepositRequest]",
-		// Open makes up an id (new_id) and answers with it (account_id).
+		// Open makes up an id (new_if_empty) and answers with it (account_id).
 		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
 		"urdrResponse.SetAccountId(urdrResult.ID)",
+		// A client knows only the command service, and a server names each RPC.
+		"func NewAccountServiceDepositClient(commands urdrv1connect.CommandServiceClient)",
+		"func ServeAccountServiceDeposit[S any](command *urdr.Command[S, *DepositRequest], handler urdr.Handler[*DepositRequest, *DepositResponse]) urdr.CommandRPC {",
+		"func ForwardAccountServiceDeposit(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *DepositRequest) *v2.Error) urdr.CommandRPC {",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 		// Withdraw names the version it expects (expected_version).
 		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
-		// Transfer decides on two streams (second_stream_id).
+		// Transfer decides on two streams, and makes up only the second's id.
+		"(*TransferRequest).SetCommandId), urdr.WithTargetRules[*TransferRequest](\"field 1,2\"), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)",
 		"func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](" +
 			"urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest]",
 		"return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide,",
@@ -120,24 +179,6 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
 		}
-	}
-}
-
-func TestTheExpectedVersionIsARequestsUint64(t *testing.T) {
-	for name, tc := range map[string]struct {
-		field, want string
-	}{
-		"not a uint64": {"command_id", "is not a uint64"},
-		"missing":      {"version", `no field "version"`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-				commandOption(f, "Withdraw").SetExpectedVersion(tc.field)
-			})
-			if err == nil || !strings.Contains(err.Error(), "expected_version") || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("err = %v, want one about expected_version saying %q", err, tc.want)
-			}
-		})
 	}
 }
 
@@ -155,53 +196,162 @@ func TestAnEventUnionHoldsOnlyMessages(t *testing.T) {
 	}
 }
 
-func TestAResponseFieldTheOptionNamesMustExist(t *testing.T) {
-	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Deposit").SetVersion("account_version")
-	})
-	if err == nil || !strings.Contains(err.Error(), `no field "account_version"`) {
-		t.Errorf("err = %v, want one naming the missing field", err)
+// unmark leaves the fields of a message without marks, named as no mark is.
+func unmark(f *descriptorpb.FileDescriptorProto, msg string) {
+	for i, d := range message(f, msg).GetField() {
+		name := fmt.Sprintf("plain%d", i)
+		d.Name, d.JsonName, d.Options = proto.String(name), proto.String(name), nil
 	}
 }
 
-func TestTheOptionNamesTheResponseFields(t *testing.T) {
+func TestMarkedResponseFieldsAnswer(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		for _, name := range []string{"OpenResponse", "DepositResponse", "WithdrawResponse"} {
-			fields := message(f, name).GetField()
-			fields[0].Name, fields[0].JsonName = proto.String("account_version"), proto.String("accountVersion")
+		rename(field(f, "OpenResponse", "version"), "revision")
+		rename(field(f, "OpenResponse", "token"), "position")
+		rename(field(f, "OpenResponse", "account_id"), "id")
+		unmark(f, "WithdrawResponse")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"urdrResponse.SetRevision(urdrResult.Version)", "urdrResponse.SetPosition(urdrResult.Token)", "urdrResponse.SetId(urdrResult.ID)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
 		}
-		commandOption(f, "Deposit").SetVersion("account_version")
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
-	if !strings.Contains(code, "urdrResponse.SetAccountVersion(urdrResult.Version)") {
-		t.Error("RespondAccountServiceDeposit does not answer with account_version")
-	}
-	// Withdraw's response has no version field by default, so it gets no
-	// Respond, and the service no Bind.
+	// Withdraw's response marks nothing, so it gets no Respond, and the
+	// service no Bind.
 	if strings.Contains(code, "func RespondAccountServiceWithdraw") || strings.Contains(code, "func BindAccountServiceCommands") {
-		t.Error("Withdraw was given a Respond without a version field")
+		t.Error("Withdraw was given a Respond without marked fields")
 	}
 }
 
-func TestTheOptionNamesTheResponseIDField(t *testing.T) {
-	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		fields := message(f, "OpenResponse").GetField()
-		fields[2].Name, fields[2].JsonName = proto.String("id"), proto.String("id")
-		commandOption(f, "Open").SetId("id")
-	})
-	if err != nil {
-		t.Fatal(err)
+func TestMarksInAnUnmarkedRPCAreRefused(t *testing.T) {
+	for _, rpc := range []string{"Deposit", "GetAccount", "ListLedger"} {
+		_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+			for _, m := range f.GetService()[0].GetMethod() {
+				if m.GetName() == rpc {
+					m.Options = nil
+				}
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "marked neither (urdr.v1.command) nor (urdr.v1.query)") {
+			t.Errorf("%s: err = %v, want one about the RPC's missing mark", rpc, err)
+		}
 	}
-	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
-	if !strings.Contains(code, "urdrResponse.SetId(urdrResult.ID)") {
-		t.Error("RespondOpen does not answer with id")
+}
+
+func TestARuleThatSaysNothingIsRefused(t *testing.T) {
+	for name, rule := range map[string]*urdrv1.StreamOptions{
+		"existing":     urdrv1.StreamOptions_builder{Existing: proto.Bool(false)}.Build(),
+		"new":          urdrv1.StreamOptions_builder{New: proto.Bool(false)}.Build(),
+		"new_if_empty": urdrv1.StreamOptions_builder{NewIfEmpty: proto.Bool(false)}.Build(),
+	} {
+		_, err := run(t, func(f *descriptorpb.FileDescriptorProto) { mark(f, "DepositRequest", "account_id", rule) })
+		if err == nil || !strings.Contains(err.Error(), "DepositRequest.account_id: "+name+" = false says nothing") {
+			t.Errorf("%s: err = %v, want one about the rule", name, err)
+		}
 	}
-	// Deposit's response has no account_id, so its Respond answers without one.
-	if strings.Contains(code, "urdrResponse.SetAccountId(urdrResult.ID)") {
-		t.Error("a Respond answers with an id its response has no field for")
+}
+
+func TestANewStreamHasNoExpectedVersion(t *testing.T) {
+	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) { mark(f, "WithdrawRequest", "account_id", newStream()) })
+	if err == nil || !strings.Contains(err.Error(), "WithdrawRequest.expected_version is the version of a stream that account_id says is new") {
+		t.Errorf("err = %v, want one about the expected version", err)
+	}
+}
+
+func TestMarksOutsideAnRPCsMessagesAreRefused(t *testing.T) {
+	for name, edit := range map[string]func(*descriptorpb.FileDescriptorProto){
+		"a message of no RPC": func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "NoopRequest", "account_id", anyStream())
+		},
+		"a message in a message": func(f *descriptorpb.FileDescriptorProto) {
+			inner := proto.Clone(message(f, "DepositRequest")).(*descriptorpb.DescriptorProto)
+			inner.Name = proto.String("Inner")
+			message(f, "DepositRequest").NestedType = append(message(f, "DepositRequest").NestedType, inner)
+		},
+	} {
+		_, err := run(t, edit)
+		if err == nil || !strings.Contains(err.Error(), "is not the request or response of a command or a query") {
+			t.Errorf("%s: err = %v, want one about a mark without effect", name, err)
+		}
+	}
+	// A file without services may hold the messages of another's.
+	if _, err := run(t, func(f *descriptorpb.FileDescriptorProto) { f.Service = nil }); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestResponseMarkErrors(t *testing.T) {
+	on := proto.Bool(true)
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
+	}{
+		"a version without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositResponse", "version", urdrv1.E_Version, nil)
+		}, "DepositResponse.version has no effect without (urdr.v1.version) = true"},
+		"a token without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositResponse", "token", urdrv1.E_Token, nil)
+		}, "DepositResponse.token has no effect without (urdr.v1.token) = true"},
+		"a stream's id without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "OpenResponse", "account_id", nil)
+		}, "OpenResponse.account_id stays empty without (urdr.v1.stream) = {}"},
+		"a version alone": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositResponse", "token", urdrv1.E_Token, proto.Bool(false))
+		}, "together"},
+		"an id alone": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "OpenResponse", "version", urdrv1.E_Version, proto.Bool(false))
+			flag(f, "OpenResponse", "token", urdrv1.E_Token, proto.Bool(false))
+		}, "together"},
+		"a version that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
+			field(f, "DepositResponse", "version").Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+		}, "DepositResponse.version is not a uint64"},
+		"a repeated token": {func(f *descriptorpb.FileDescriptorProto) {
+			field(f, "DepositResponse", "token").Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+		}, "DepositResponse.token is not a string"},
+		"a rule": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "OpenResponse", "account_id", newStream())
+		}, "a response's stream takes no rule"},
+		"one id of two": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "TransferResponse", "to_id", nil)
+			rename(field(f, "TransferResponse", "to_id"), "other")
+		}, "TransferResponse marks 1 fields (urdr.v1.stream), and the request 2"},
+		"one oneof": {func(f *descriptorpb.FileDescriptorProto) {
+			response := message(f, "OpenResponse")
+			response.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("coordinate")}}
+			for _, field := range response.Field {
+				if field.GetName() != "decision" {
+					field.OneofIndex = proto.Int32(0)
+				}
+			}
+		}, "two marked fields are in the oneof coordinate"},
+		"a request's mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositResponse", "token", urdrv1.E_CommandId, on)
+		}, "(urdr.v1.command_id) is for a request"},
+		"a response's mark in a request": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "command_id", urdrv1.E_Token, on)
+		}, "(urdr.v1.token) is for a response"},
+		"a query's version without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "GetAccountResponse", "version", urdrv1.E_Version, nil)
+		}, "GetAccountResponse.version has no effect without (urdr.v1.version) = true"},
+		"a query's token": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "GetAccountResponse", "email", urdrv1.E_Token, on)
+		}, "(urdr.v1.token) is for a command"},
+		"a query's stream": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "GetAccountResponse", "email", anyStream())
+		}, "GetAccountResponse marks a stream"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -216,6 +366,11 @@ func TestEventUnionErrors(t *testing.T) {
 			again.Name, again.JsonName, again.Number = proto.String("again"), proto.String("again"), proto.Int32(9)
 			u.Field = append(u.Field, again)
 		}, "more than one of its events"},
+		"an event encoded as a group": {func(f *descriptorpb.FileDescriptorProto) {
+			f.Syntax, f.Edition = proto.String("editions"), descriptorpb.Edition_EDITION_2023.Enum()
+			message(f, "AccountEvent").GetField()[0].Options = &descriptorpb.FieldOptions{
+				Features: &descriptorpb.FeatureSet{MessageEncoding: descriptorpb.FeatureSet_DELIMITED.Enum()}}
+		}, "message_encoding"},
 		"a reserved name": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "AccountEvent").Name = proto.String("Reset")
 		}, "a method of every message"},
@@ -229,13 +384,6 @@ func TestEventUnionErrors(t *testing.T) {
 				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 			})
 		}, "builder field AccountEvent for field urdrtest.v1.Deposited.account_event"},
-		"a version field that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
-			message(f, "DepositResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
-			commandOption(f, "Deposit").SetVersion("version")
-		}, "is not a uint64"},
-		"an id field that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			commandOption(f, "Open").SetId("version")
-		}, "is not a string"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := run(t, tc.edit)
@@ -299,36 +447,6 @@ func TestCommandHelpersAreScopedByService(t *testing.T) {
 	}
 }
 
-func TestResponseCoordinatesMustCoexist(t *testing.T) {
-	for _, name := range []string{"same field", "same oneof"} {
-		t.Run(name, func(t *testing.T) {
-			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-				if name == "same field" {
-					commandOption(f, "Open").SetToken("account_id")
-					return
-				}
-				response := message(f, "OpenResponse")
-				response.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("coordinate")}}
-				for _, field := range response.Field {
-					field.OneofIndex = proto.Int32(0)
-				}
-			})
-			if err == nil || !strings.Contains(err.Error(), "distinct fields outside the same oneof") {
-				t.Fatalf("error = %v, want incompatible response coordinates", err)
-			}
-		})
-	}
-}
-
-func queryOption(f *descriptorpb.FileDescriptorProto, rpc string) *urdrv1.QueryOptions {
-	for _, m := range f.GetService()[0].GetMethod() {
-		if m.GetName() == rpc {
-			return proto.GetExtension(m.GetOptions(), urdrv1.E_Query).(*urdrv1.QueryOptions)
-		}
-	}
-	panic("no rpc " + rpc)
-}
-
 func TestGeneratesTheQueries(t *testing.T) {
 	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
 	if err != nil {
@@ -348,28 +466,53 @@ func TestGeneratesTheQueries(t *testing.T) {
 	}
 }
 
-func TestAStateQueryWithoutAVersionFieldAnswersWithoutIt(t *testing.T) {
+func TestAQueryThatNeedsEvidenceTakesATrackedView(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		fields := message(f, "GetAccountResponse").GetField()
-		fields[2].Name, fields[2].JsonName = proto.String("revision"), proto.String("revision")
+		// Its field may keep the name of the other mark.
+		flag(f, "ListLedgerRequest", "after", urdrv1.E_After, nil)
+		flag(f, "ListLedgerRequest", "after", urdrv1.E_Applied, proto.Bool(true))
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"func NewAccountServiceListLedgerQuery[Tx any](urdrView *urdr.TrackedView[Tx], urdrRead func(ctx context.Context, tx Tx, q *ListLedgerRequest) (*ListLedgerResponse, error), urdrOptions ...urdr.AppliedOption[Tx, *ListLedgerRequest, *ListLedgerResponse]) urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse] {",
+		"return urdr.AppliedQuery(urdrView, (*ListLedgerRequest).GetAfter, urdrRead, urdrOptions...)",
+		"ListLedgerHandler urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]",
+		"listLedgerQuery urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+	if strings.Contains(code, "urdr.AwaitQuery") {
+		t.Error("the query can be served without the evidence")
+	}
+}
+
+func TestAStateQueryAnswersWithTheVersionItsResponseMarks(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) { unmark(f, "GetAccountResponse") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	if !strings.Contains(code, "return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead)\n") {
-		t.Error("GetAccount answers with a version field it has not")
+		t.Error("GetAccount answers with a version its response does not mark")
 	}
 	out, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
-		fields := message(f, "GetAccountResponse").GetField()
-		fields[2].Name, fields[2].JsonName = proto.String("revision"), proto.String("revision")
-		queryOption(f, "GetAccount").SetVersion("revision")
+		rename(field(f, "GetAccountResponse", "version"), "revision")
+		// A query on a stream has nothing to await, whatever a name says.
+		message(f, "GetAccountRequest").Field = append(message(f, "GetAccountRequest").Field, &descriptorpb.FieldDescriptorProto{
+			Name: proto.String("after"), Number: proto.Int32(9), JsonName: proto.String("after"),
+			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+		})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, "urdr.WithResponseVersion((*GetAccountResponse).SetRevision)") {
-		t.Error("GetAccount does not answer with the version field its option names")
+		t.Error("GetAccount does not answer with the version field its response marks")
 	}
 }
 
@@ -379,30 +522,51 @@ func TestQueryOptionErrors(t *testing.T) {
 		want string
 	}{
 		"neither": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "GetAccount").SetStreamId("")
-		}, "names stream_id or after"},
+			mark(f, "GetAccountRequest", "account_id", nil)
+		}, "marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)"},
+		"evidence and passage": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "page_token", urdrv1.E_Applied, proto.Bool(true))
+		}, "ListLedgerRequest marks both (urdr.v1.after) and (urdr.v1.applied)"},
+		"evidence twice": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "after", urdrv1.E_Applied, proto.Bool(true))
+		}, "ListLedgerRequest marks both (urdr.v1.after) and (urdr.v1.applied)"},
+		"evidence for a stream": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "GetAccountRequest", "account_id", urdrv1.E_Applied, proto.Bool(true))
+		}, "(urdr.v1.applied) is for a query without a stream"},
 		"both": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetStreamId("account_id")
-		}, "not both"},
+			mark(f, "ListLedgerRequest", "account_id", anyStream())
+		}, "(urdr.v1.after) is for a query without a stream"},
+		"two streams": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "ListLedgerRequest", "account_id", anyStream())
+			mark(f, "ListLedgerRequest", "after", anyStream())
+		}, "marks 2"},
+		"no rule": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "GetAccountRequest", "account_id", anyStream())
+		}, "GetAccountRequest.account_id must set (urdr.v1.stream).existing = true: a query"},
+		"another rule": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "GetAccountRequest", "account_id", newStream())
+		}, "GetAccountRequest.account_id must set (urdr.v1.stream).existing = true: a query"},
 		"a stream id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetAfter("")
-			queryOption(f, "ListLedger").SetStreamId("page_size")
+			mark(f, "ListLedgerRequest", "page_size", anyStream())
 		}, "is not a string"},
 		"an after that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetAfter("page_size")
+			flag(f, "ListLedgerRequest", "after", urdrv1.E_After, proto.Bool(false))
+			flag(f, "ListLedgerRequest", "page_size", urdrv1.E_After, proto.Bool(true))
 		}, "is not a string"},
-		"a missing after": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetAfter("token")
-		}, `no field "token"`},
+		"an after without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "after", urdrv1.E_After, nil)
+		}, "ListLedgerRequest.after has no effect without (urdr.v1.after) = true"},
+		"a command's mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "page_token", urdrv1.E_CommandId, proto.Bool(true))
+		}, "(urdr.v1.command_id) is for a command"},
 		"a version without a stream": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetVersion("version")
-		}, "version is for a query on a stream's state"},
+			version := proto.Clone(field(f, "GetAccountResponse", "version")).(*descriptorpb.FieldDescriptorProto)
+			version.Number = proto.Int32(9)
+			response := message(f, "ListLedgerResponse")
+			response.Field = append(response.Field, version)
+		}, "(urdr.v1.version) is for a query on a stream"},
 		"a command and a query": {func(f *descriptorpb.FileDescriptorProto) {
-			for _, m := range f.GetService()[0].GetMethod() {
-				if m.GetName() == "Deposit" {
-					proto.SetExtension(m.GetOptions(), urdrv1.E_Query, urdrv1.QueryOptions_builder{StreamId: "account_id"}.Build())
-				}
-			}
+			markRPC(f, "Deposit", urdrv1.E_Query)
 		}, "a command or a query, not both"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -434,7 +598,10 @@ func TestAServiceWithOnlyQueries(t *testing.T) {
 		for _, m := range svc.GetMethod() {
 			if proto.HasExtension(m.GetOptions(), urdrv1.E_Query) {
 				queries = append(queries, m)
+				continue
 			}
+			unmark(f, strings.TrimPrefix(m.GetInputType(), ".urdrtest.v1."))
+			unmark(f, strings.TrimPrefix(m.GetOutputType(), ".urdrtest.v1."))
 		}
 		svc.Method = queries
 	})
@@ -455,6 +622,7 @@ func TestAnUnmarkedRPCNamedAfterAHandlerIsLeftAlone(t *testing.T) {
 		for _, m := range f.GetService()[0].GetMethod() {
 			if m.GetName() == "ListLedger" {
 				m.Name, m.Options = proto.String("GetAccountHandler"), nil
+				unmark(f, "ListLedgerRequest")
 			}
 		}
 	})
@@ -463,30 +631,32 @@ func TestAnUnmarkedRPCNamedAfterAHandlerIsLeftAlone(t *testing.T) {
 	}
 }
 
-func TestTheSecondStreamIDIsAnotherStringField(t *testing.T) {
+func TestACommandMarksOneOrTwoStreams(t *testing.T) {
 	for name, tc := range map[string]struct {
-		field, want string
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
 	}{
-		"not a string": {"amount", "is not a string"},
-		"missing":      {"other_id", `no field "other_id"`},
-		"the first":    {"from_id", "names the stream_id field again"},
-		"same oneof":   {"to_id", "in the same oneof"},
+		"none": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "DepositRequest", "account_id", nil)
+		}, "urdrtest.v1.DepositRequest marks 0"},
+		"three": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "TransferRequest", "command_id", anyStream())
+		}, "urdrtest.v1.TransferRequest marks 3"},
+		"not a string": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "DepositRequest", "amount", anyStream())
+		}, "is not a string"},
+		"same oneof": {func(f *descriptorpb.FileDescriptorProto) {
+			request := message(f, "TransferRequest")
+			request.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("accounts")}}
+			for _, name := range []string{"from_id", "to_id"} {
+				field(f, "TransferRequest", name).OneofIndex = proto.Int32(0)
+			}
+		}, "in the same oneof"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-				commandOption(f, "Transfer").SetSecondStreamId(tc.field)
-				if name == "same oneof" {
-					request := message(f, "TransferRequest")
-					request.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("accounts")}}
-					for _, field := range request.Field {
-						if n := field.GetName(); n == "from_id" || n == "to_id" {
-							field.OneofIndex = proto.Int32(0)
-						}
-					}
-				}
-			})
-			if err == nil || !strings.Contains(err.Error(), "second_stream_id") || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("err = %v, want one about second_stream_id saying %q", err, tc.want)
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
 			}
 		})
 	}
@@ -500,13 +670,6 @@ func TestTheSecondStreamsIDIsAnswered(t *testing.T) {
 	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, "urdrResponse.SetToId(urdrResult.IDs[1])") {
 		t.Error("Transfer does not answer with the second stream's id in to_id")
 	}
-	// The id option may not take the second stream's field.
-	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Transfer").SetId("to_id")
-	})
-	if err == nil || !strings.Contains(err.Error(), "distinct fields") {
-		t.Errorf("err = %v, want one about the id fields being distinct", err)
-	}
 }
 
 func TestRemoteConstructorsUseDeclaredCommandID(t *testing.T) {
@@ -518,7 +681,7 @@ func TestRemoteConstructorsUseDeclaredCommandID(t *testing.T) {
 	for _, text := range files {
 		all.WriteString(text)
 	}
-	for _, want := range []string{"func NewAccountServiceDepositRemote(", "(*DepositRequest).SetCommandId", "urdrtest.v1.AccountService.Deposit"} {
+	for _, want := range []string{"func NewAccountServiceDepositRemote(", "func NewAccountServiceDepositClient(", "(*DepositRequest).SetCommandId", "urdrtest.v1.AccountService.Deposit"} {
 		if !strings.Contains(all.String(), want) {
 			t.Errorf("missing generated remote binding %q", want)
 		}
@@ -538,24 +701,231 @@ func TestBatchQueryRemainsAnApplicationHandler(t *testing.T) {
 	}
 }
 
-func TestRepeatedResponseTokenIsIgnoredOnlyWhenImplicit(t *testing.T) {
-	for _, explicit := range []bool{false, true} {
-		out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-			for _, field := range message(f, "DepositResponse").GetField() {
-				if field.GetName() == "token" {
-					field.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
-				}
-			}
-			if explicit {
-				commandOption(f, "Deposit").SetToken("token")
+// A mark, not a name, makes a field the command's.
+func TestMarkedRequestFieldsAreTheCommands(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		rename(field(f, "WithdrawRequest", "command_id"), "request_key")
+		// The application's own fields, whatever their names say.
+		flag(f, "DepositRequest", "command_id", urdrv1.E_CommandId, proto.Bool(false))
+		drop(f, "DepositRequest", "resend")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"urdr.WithCommandID((*WithdrawRequest).GetRequestKey, (*WithdrawRequest).SetRequestKey)",
+		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
+		"func NewAccountServiceWithdrawRemote(",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+	if strings.Contains(code, "(*DepositRequest).SetCommandId") {
+		t.Error("a field marked false is the command's id")
+	}
+}
+
+func TestRequestMarkErrors(t *testing.T) {
+	on := proto.Bool(true)
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
+	}{
+		"a command_id without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "WithdrawRequest", "command_id", urdrv1.E_CommandId, nil)
+		}, "WithdrawRequest.command_id has no effect without (urdr.v1.command_id) = true"},
+		"an expected_version without its mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "WithdrawRequest", "expected_version", urdrv1.E_ExpectedVersion, nil)
+		}, "WithdrawRequest.expected_version has no effect without (urdr.v1.expected_version) = true"},
+		"a command id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "command_id", urdrv1.E_CommandId, nil)
+			flag(f, "DepositRequest", "amount", urdrv1.E_CommandId, on)
+		}, "DepositRequest.amount is not a string"},
+		"an expected version that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "amount", urdrv1.E_ExpectedVersion, on)
+		}, "DepositRequest.amount is not a uint64"},
+		"two command ids": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "WithdrawRequest", "amount", urdrv1.E_CommandId, on)
+		}, "WithdrawRequest marks two fields (urdr.v1.command_id)"},
+		"a stream's id": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "command_id", urdrv1.E_CommandId, nil)
+			flag(f, "DepositRequest", "account_id", urdrv1.E_CommandId, on)
+		}, "marked both (urdr.v1.stream) and (urdr.v1.command_id)"},
+		"a query's mark": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "command_id", urdrv1.E_After, on)
+		}, "(urdr.v1.after) is for a query"},
+		"a query's evidence": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "command_id", urdrv1.E_Applied, on)
+		}, "(urdr.v1.applied) is for a query"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
 			}
 		})
-		if explicit {
-			if err == nil || !strings.Contains(err.Error(), "DepositResponse.token is not a string") {
-				t.Fatalf("explicit token error = %v", err)
+	}
+	// A stream's id may have any name.
+	if _, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		drop(f, "DepositRequest", "resend")
+		mark(f, "DepositRequest", "account_id", nil)
+		mark(f, "DepositRequest", "command_id", anyStream())
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A command with an id can only be sent again safely with both records.
+func TestACommandWithAnIDNeedsAResendAndADecision(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
+	}{
+		"no resend": {func(f *descriptorpb.FileDescriptorProto) {
+			drop(f, "DepositRequest", "resend")
+		}, "urdrtest.v1.DepositRequest has a command id, so it needs a field of the type urdr.v1.Resend"},
+		"no decision": {func(f *descriptorpb.FileDescriptorProto) {
+			drop(f, "DepositResponse", "decision")
+		}, "urdrtest.v1.DepositResponse answers a command with an id, so it needs a field of the type urdr.v1.Decision"},
+		"no command id": {func(f *descriptorpb.FileDescriptorProto) {
+			drop(f, "DepositRequest", "command_id")
+		}, "urdrtest.v1.DepositRequest has a urdr.v1.Resend, which needs a field (urdr.v1.command_id)"},
+		"a list": {func(f *descriptorpb.FileDescriptorProto) {
+			field(f, "DepositRequest", "resend").Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+		}, "DepositRequest.resend: a command's message has one plain field of the type urdr.v1.Resend"},
+		"two": {func(f *descriptorpb.FileDescriptorProto) {
+			m := message(f, "DepositResponse")
+			second := proto.CloneOf(field(f, "DepositResponse", "decision"))
+			rename(second, "again")
+			second.Number = proto.Int32(100)
+			m.Field = append(m.Field, second)
+		}, "DepositResponse.again: a command's message has one plain field of the type urdr.v1.Decision"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
 			}
-		} else if err != nil || strings.Contains(out["internal/gen/urdrtest/v1/account.urdr.go"], "func RespondAccountServiceDeposit[") {
-			t.Fatalf("expected no generated responder for an implicit repeated token, err = %v", err)
+		})
+	}
+}
+
+// The rules follow the numbers of the fields, which a request keeps when a
+// field is renamed.
+func TestTargetRulesFollowTheStreamFields(t *testing.T) {
+	const rules = `urdr.WithTargetRules[*DepositRequest]("field 1")`
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		same bool
+	}{
+		"renamed": {func(f *descriptorpb.FileDescriptorProto) { rename(field(f, "DepositRequest", "account_id"), "account") }, true},
+		"another field": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "DepositRequest", "account_id", nil)
+			rename(field(f, "DepositRequest", "account_id"), "former")
+			other := proto.CloneOf(field(f, "DepositRequest", "former"))
+			rename(other, "account_id")
+			other.Number = proto.Int32(100)
+			m := message(f, "DepositRequest")
+			m.Field = append(m.Field, other)
+			mark(f, "DepositRequest", "account_id", anyStream())
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := run(t, tc.edit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(out["internal/gen/urdrtest/v1/account.urdr.go"], rules); got != tc.same {
+				t.Errorf("has %q: %v, want %v", rules, got, tc.same)
+			}
+		})
+	}
+}
+
+func TestARuleSaysWhichStreamsACommandTakes(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		mark(f, "OpenRequest", "account_id", newStream())
+		mark(f, "WithdrawRequest", "account_id", existing())
+		mark(f, "TransferRequest", "from_id", existing())
+		mark(f, "TransferRequest", "to_id", newStream())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"urdr.WithNewID[*OpenRequest](urdr.NewID), urdr.WithNewStream[*OpenRequest]}, urdrOpts...)",
+		"urdr.WithExistingStream[*WithdrawRequest]}, urdrOpts...)",
+		"urdr.WithExistingStream[*TransferRequest], urdr.WithNewSecondID[*TransferRequest](urdr.NewID), urdr.WithNewSecondStream[*TransferRequest]}, urdrOpts...)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
 		}
+	}
+	for _, not := range []string{
+		"urdr.WithExistingStream[*DepositRequest]", "urdr.WithNewStream[*DepositRequest]", "urdr.WithNewID[*DepositRequest]",
+		"urdr.WithNewID[*WithdrawRequest]", "urdr.WithNewID[*TransferRequest]",
+	} {
+		if strings.Contains(code, not) {
+			t.Errorf("the generated code has %q, which no rule asks for", not)
+		}
+	}
+}
+
+func eventsOption(f *descriptorpb.FileDescriptorProto, name string) *urdrv1.EventsOptions {
+	return proto.GetExtension(message(f, name).GetOptions(), urdrv1.E_Events).(*urdrv1.EventsOptions)
+}
+
+func TestTheStreamTypeIsRegisteredByName(t *testing.T) {
+	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		`const AccountStreamType = "account"`,
+		`= "account.money_in"`,
+		"func NewAccountStream[S urdr.State[S, *AccountEvent]](urdrApp *urdr.App) *urdr.Stream[S, *AccountEvent] {",
+		"return urdr.NewStream[S, *AccountEvent](urdrApp, AccountStreamType)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+	// Without a stream type, only the wrapping methods are written.
+	out, err = run(t, func(f *descriptorpb.FileDescriptorProto) { eventsOption(f, "AccountEvent").SetStreamType("") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	code = out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if strings.Contains(code, "AccountStream") || !strings.Contains(code, "func (b Opened_builder) AccountEvent()") {
+		t.Error("a union without a stream type has one, or has no wrapping methods")
+	}
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		eventsOption(f, "AccountEvent").SetStreamType("a\x00b")
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid stream_type") {
+		t.Errorf("err = %v, want one about the stream type", err)
+	}
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		same := proto.Clone(message(f, "AccountEvent")).(*descriptorpb.DescriptorProto)
+		same.Name = proto.String("Account")
+		f.MessageType = append(f.MessageType, same)
+	})
+	if err == nil || !strings.Contains(err.Error(), "both stream types take the Go name Account") {
+		t.Errorf("err = %v, want one about the shared name", err)
+	}
+}
+
+func TestAStreamTypeHasOneUnion(t *testing.T) {
+	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		other := proto.Clone(message(f, "AccountEvent")).(*descriptorpb.DescriptorProto)
+		other.Name = proto.String("LedgerEvent")
+		f.MessageType = append(f.MessageType, other)
+	})
+	if err == nil || !strings.Contains(err.Error(), `AccountEvent and urdrtest.v1.LedgerEvent: both have the stream_type "account"`) {
+		t.Errorf("err = %v, want one about the shared stream type", err)
 	}
 }

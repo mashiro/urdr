@@ -1,5 +1,3 @@
-//go:build fdb
-
 package main
 
 import (
@@ -8,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,35 +21,43 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/fdbcell"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/cluster"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
 
-// progress is the store's own count of committed and acknowledged events.
-type progress interface {
-	Progress(string) (uint64, uint64, error)
-	Audit(context.Context) error
+type operation struct{ cart, command string }
+type event struct {
+	cart, position string
+	version        uint64
 }
 
-// driver sends AddItem commands for new carts to the Apps. Each stage
+// driver sends AddItem commands to the Apps. Each stage
 // of a run is one invocation.
 type driver struct {
+	claimants                          int
+	claims                             *urdr.Unique
+	conflicts                          map[operation]bool
+	competing                          bool
 	timeIDs, placement                 bool
 	stage, apps, rates, status, fdbcli string
-	lanes, seed, base, warm            int
+	lanes, seed, base, warm, carts     int
+	source, epoch                      string
 	window, settle, drain, chunk       time.Duration
 
-	clients []rpc.LoadServiceClient
-	store   progress
+	clients    []rpc.LoadServiceClient
+	store      foundationdb.Inspector
+	unanswered int
+	db         *pgxpool.Pool
 	// sent holds every answered command of the cluster's run so far,
 	// and open the commands whose answer never arrived. Those may have
 	// committed all the same.
-	sent map[string]string
-	open map[string]bool
+	sent map[operation]event
+	open map[operation]bool
 	next int
 	// left is what remains of the stage's wait for the subscriber.
 	left time.Duration
@@ -57,6 +65,7 @@ type driver struct {
 }
 
 func (d *driver) flags(f *flag.FlagSet) {
+	f.IntVar(&d.carts, "carts", 0, "repeat updates across this many carts (zero creates a new cart per operation)")
 	f.BoolVar(&d.timeIDs, "time-ids", false, "use time-ordered UUIDv7 cart IDs")
 	f.BoolVar(&d.placement, "placement", false, "report the storage teams of the last 512 carts and the active shards")
 	f.StringVar(&d.stage, "stage", "", "stage name for the output")
@@ -65,8 +74,8 @@ func (d *driver) flags(f *flag.FlagSet) {
 	f.StringVar(&d.status, "status", "", "directory for cluster status samples")
 	f.StringVar(&d.fdbcli, "fdbcli", "fdbcli", "fdbcli executable")
 	f.IntVar(&d.lanes, "lanes", 0, "commands in flight at most")
-	f.IntVar(&d.seed, "seed", 0, "carts to create first on a new cluster")
-	f.IntVar(&d.base, "base", 0, "carts earlier stages created on this cluster")
+	f.IntVar(&d.seed, "seed", 0, "operations to seed a new cluster")
+	f.IntVar(&d.base, "base", 0, "operation slots offered in earlier stages on this cluster")
 	f.IntVar(&d.warm, "warm", 0, "commands per second while storage spreads")
 	f.DurationVar(&d.window, "window", 0, "length of each measured window")
 	f.DurationVar(&d.settle, "settle", 0, "longest warm-up")
@@ -76,32 +85,45 @@ func (d *driver) flags(f *flag.FlagSet) {
 
 func (d *driver) emit(tag string, value any) { drive.Emit(d.out, tag, d.stage, value) }
 
-func (d *driver) add(ctx context.Context, i int, id string) (string, error) {
-	r, err := d.clients[i].AddItem(ctx, load.AddItemRequest_builder{CartId: id, CommandId: "once", Sku: "sku", Quantity: 2}.Build())
+// add resolves a single event from the command range. The token itself
+// is never a receipt ID.
+func (d *driver) add(ctx context.Context, i int, op operation) (event, error) {
+	r, err := d.clients[i].AddItem(ctx, load.AddItemRequest_builder{CartId: op.cart, CommandId: op.command, Sku: "sku", Quantity: 2}.Build())
 	if err != nil {
-		return "", err
+		return event{}, err
 	}
-	if r.GetVersion() != 1 || r.GetToken() == "" {
-		return "", fmt.Errorf("unexpected result version %d", r.GetVersion())
+	token, err := commandtoken.Parse(r.GetToken())
+	if err == nil && len(token.Ranges) == 1 && token.Epoch == d.epoch && token.Source == d.source {
+		rg := token.Ranges[0]
+		if rg.Stream.Type == "cart" && rg.Stream.ID == op.cart && rg.First == rg.Last && rg.Last == r.GetVersion() && rg.Last > 0 {
+			return event{op.cart, rg.Position, rg.Last}, nil
+		}
 	}
-	return r.GetToken(), nil
+	return event{}, fmt.Errorf("unexpected result version %d, token %q", r.GetVersion(), r.GetToken())
 }
 
 func (d *driver) cartID(i int) string {
 	if d.timeIDs {
 		return urdr.NewID()
 	}
+	if d.carts > 0 {
+		i %= d.carts
+	}
 	return drive.ID(i)
 }
 
-// send schedules count new carts at the rate and sends each when it is
+// send schedules count commands at the rate and sends each when it is
 // due and a lane is free. Commands still unsent when the window ends
 // are skipped. A zero window sends them all.
 func (d *driver) send(ctx context.Context, rate, count int, window time.Duration) ([]drive.Slot, time.Time) {
 	slots := make([]drive.Slot, count)
 	for i := range slots {
+		slots[i].CommandID = "op-" + strconv.Itoa(d.next+i)
 		if !d.timeIDs {
 			slots[i].ID = d.cartID(d.next + i)
+			if d.competing {
+				slots[i].ID = "bid-" + slots[i].ID
+			}
 		}
 		slots[i].Due = drive.Arrival(i, rate)
 	}
@@ -122,11 +144,12 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 				if d.timeIDs {
 					s.ID = d.cartID(0)
 				}
-				token, err := d.add(ctx, drive.Destination(i, len(d.clients)), s.ID)
+				result, err := d.add(ctx, drive.Destination(i, len(d.clients)), operation{s.ID, s.CommandID})
 				s.Done = time.Since(start)
-				s.Token = token
+				s.Position, s.Version = result.position, result.version
 				if err != nil {
 					s.Err = err.Error()
+					s.Response = response(err)
 				}
 			}
 		})
@@ -138,13 +161,28 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 // keep remembers the answered commands for the audit and returns the
 // first failure. A failed command stays open: its answer was lost, not
 // necessarily its event.
-func (d *driver) keep(slots []drive.Slot) error {
+func (d *driver) keep(ctx context.Context, slots []drive.Slot) error {
+	if d.db != nil {
+		if err := d.saveAttempts(ctx, slots); err != nil {
+			return err
+		}
+	}
 	var failed error
 	for _, s := range slots {
-		if s.Token != "" {
-			d.sent[s.ID] = s.Token
+		if s.Position != "" {
+			op := operation{s.ID, s.CommandID}
+			delete(d.open, op)
+			d.sent[op] = event{s.ID, s.Position, s.Version}
+		} else if s.Response == "conflict" && strings.HasPrefix(s.ID, "bid-") {
+			if d.conflicts == nil {
+				d.conflicts = map[operation]bool{}
+			}
+			d.conflicts[operation{s.ID, s.CommandID}] = true
 		} else if s.Err != "" {
-			d.open[s.ID] = true
+			op := operation{s.ID, s.CommandID}
+			if _, ok := d.sent[op]; !ok {
+				d.open[op] = true
+			}
 			if failed == nil {
 				failed = errors.New(s.Err)
 			}
@@ -160,16 +198,50 @@ func (d *driver) keep(slots []drive.Slot) error {
 func (d *driver) wait(ctx context.Context) (drive.Drained, error) {
 	start := time.Now()
 	defer func() { d.left -= time.Since(start) }()
+	const poll = 50 * time.Millisecond
+	var previous float64
+	var ends []uint64
 	for {
-		n, a, err := d.store.Progress(projection)
-		out := drive.Drained{Seconds: time.Since(start).Seconds(), Committed: n, Acked: a, Complete: n == a}
-		if err != nil || n < uint64(len(d.sent)) {
-			return out, fmt.Errorf("store counts %d events for %d answered commands: %v", n, len(d.sent), err)
+		if err := d.checkDecisions(ctx, slices.Collect(maps.Keys(d.open)), true); err != nil {
+			return drive.Drained{}, err
+		}
+		lanes, err := d.store.Progress(ctx, projection)
+		if err != nil {
+			return drive.Drained{}, err
+		}
+		now := time.Now()
+		out := drive.Drained{ObservedMicros: now.UnixMicro(), Seconds: now.Sub(start).Seconds(), PollSeconds: poll.Seconds(), LastIncomplete: previous, Unconfirmed: len(d.open)}
+		var oldest int64
+		for _, l := range lanes {
+			out.Committed += l.Committed
+			out.Acked += l.Acked
+			out.Ends = append(out.Ends, l.Committed)
+			if l.Blocked {
+				out.Blocked++
+			}
+			if l.Oldest != "" && (out.Oldest == "" || l.RecordedMicros < oldest) {
+				out.Oldest, oldest = l.Oldest, l.RecordedMicros
+			}
+		}
+		if out.Unconfirmed == 0 {
+			if len(lanes) == 0 || out.Committed != uint64(len(d.sent)) {
+				return out, fmt.Errorf("store counts %d events for %d decisions", out.Committed, len(d.sent))
+			}
+			if ends != nil && !slices.Equal(ends, out.Ends) {
+				return out, errors.New("log changed after closing the submission window")
+			}
+			ends = out.Ends
+			out.Complete = out.Committed == out.Acked && out.Blocked == 0
 		}
 		if out.Complete || time.Since(start) >= d.left || ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		time.Sleep(50 * time.Millisecond)
+		previous = out.Seconds
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(poll):
+		}
 	}
 }
 
@@ -205,7 +277,10 @@ func (d *driver) warmup(ctx context.Context, file string) (drive.Gate, error) {
 				out.Commands++
 			}
 		}
-		if err := d.keep(slots); err != nil {
+		if err := d.keep(ctx, slots); err != nil {
+			if errors.Is(err, errLedger) {
+				return out, err
+			}
 			out.Failed++
 		}
 		out.Seconds = time.Since(start).Seconds()
@@ -225,54 +300,7 @@ func (d *driver) warmup(ctx context.Context, file string) (drive.Gate, error) {
 	return out, ctx.Err()
 }
 
-func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, error) {
-	var out drive.Audit
-	if err := d.store.Audit(ctx); err != nil {
-		return out, err
-	}
-	rows, err := db.Query(ctx, "SELECT cart,position,units FROM receipts")
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, token string
-		var units int
-		if err = rows.Scan(&id, &token, &units); err != nil {
-			return out, err
-		}
-		out.Receipts++
-		switch want, ok := d.sent[id]; {
-		case !ok && d.open[id] && units == 2:
-			out.Unanswered++
-		case !ok || units != 2 || want != token:
-			out.Invalid++
-		default:
-			out.Confirmed++
-		}
-	}
-	out.Lost = len(d.sent) - out.Confirmed
-	return out, rows.Err()
-}
-
-// known reads the receipts of the earlier stages on a reused cluster.
-func (d *driver) known(ctx context.Context, db *pgxpool.Pool) error {
-	rows, err := db.Query(ctx, "SELECT cart,position FROM receipts")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, token string
-		if err = rows.Scan(&id, &token); err != nil {
-			return err
-		}
-		d.sent[id] = token
-	}
-	return rows.Err()
-}
-
-func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
+func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr error) {
 	var rates []int
 	for _, s := range strings.Split(d.rates, ",") {
 		n, err := strconv.Atoi(s)
@@ -280,6 +308,9 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			return errors.New("invalid rates")
 		}
 		rates = append(rates, n)
+	}
+	if d.carts < 0 || d.carts > drive.Space || d.timeIDs && d.carts != 0 {
+		return errors.New("repeated carts require deterministic IDs and a valid cart count")
 	}
 	if d.apps == "" || d.lanes < 1 || d.window <= 0 || d.drain <= 0 || d.settle > 0 && d.warm < 1 || (d.seed > 0) == (d.base > 0) {
 		return errors.New("expected Apps, lanes, a window, a drain limit and either a seed or a base")
@@ -293,28 +324,56 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	gateway, err := fdbcell.Open(file, domain, source, shards, "cart")
+	if d.claimants < 0 || d.claimants > drive.Space || d.claimants > 0 && (d.carts != 0 || d.timeIDs || d.base > 0) {
+		return errors.New("claims require distinct deterministic carts on a fresh cluster")
+	}
+	cell, err := open(file, d.claimants)
 	if err != nil {
 		return err
 	}
-	d.store, d.sent, d.open, d.next = gateway, map[string]string{}, map[string]bool{}, d.base
+	defer func() {
+		if err := cell.Close(); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+	}()
+	inspector, ok := cell.(foundationdb.Inspector)
+	if !ok {
+		return fmt.Errorf("FoundationDB cell %T lacks Fleet diagnostics", cell)
+	}
+	if d.claimants > 0 {
+		d.claims = urdr.NewUnique(urdr.New(cell), claimNamespace)
+	}
+	info := cell.PositionInfo()
+	d.source, d.epoch, d.db = info.GetSource(), cell.Epoch(), db
+	if d.source == "" || d.epoch == "" || len(info.GetPastEpochs()) > 0 {
+		return errors.New("trial requires the original source epoch")
+	}
+	d.store, d.sent, d.open, d.next = inspector, map[operation]event{}, map[operation]bool{}, d.base
 	if d.out == nil {
 		d.out = os.Stdout
 	}
 	if d.base > 0 {
-		// The earlier stages' answers are gone with their driver. Take
-		// the receipts for them, once the subscriber has had its time.
-		drained, e := d.wait(ctx)
-		if e == nil {
-			e = d.known(ctx, db)
+		// Reuse the independent attempt ledger of earlier stages.
+		if err := d.known(ctx, db); err != nil {
+			return err
 		}
+		drained, e := d.wait(ctx)
 		d.emit("SEED", drained)
 		if e != nil {
 			return e
 		}
 	} else {
+		lanes, e := d.store.Progress(ctx, projection)
+		if e != nil {
+			return e
+		}
+		for _, l := range lanes {
+			if l.Committed != 0 {
+				return errors.New("seed requires a fresh log")
+			}
+		}
 		slots, _ := d.send(ctx, 1<<30, d.seed, 0)
-		if err = d.keep(slots); err != nil {
+		if err = d.keep(ctx, slots); err != nil {
 			return fmt.Errorf("seed: %w", err)
 		}
 		drained, e := d.wait(ctx)
@@ -338,7 +397,8 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			return e
 		}
 	}
-	var samples []fdbcell.Sample
+	d.competing = d.claimants > 0
+	var samples []foundationdb.PlacementSample
 	complete := true
 	for _, rate := range rates {
 		// Status rates are averages over the last seconds. Sample
@@ -363,7 +423,10 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		w := drive.Summarize(slots, rate, d.window)
 		d.emit("WINDOW", drive.Measured{Start: start.UnixMicro(), Window: w})
 		// The window counts its failures. The first one is for the log.
-		if err = d.keep(slots); err != nil {
+		if err = d.keep(ctx, slots); err != nil {
+			if errors.Is(err, errLedger) {
+				return err
+			}
 			_, _ = fmt.Fprintln(os.Stderr, "window", rate, err)
 		}
 		drained, e := d.wait(ctx)
@@ -380,20 +443,20 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			samples = samples[:0]
 			for i := len(slots) - 1; i >= 0 && len(samples) < 512; i-- {
 				s := slots[i]
-				if s.Token != "" {
-					samples = append(samples, fdbcell.Sample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
+				if s.Position != "" {
+					samples = append(samples, foundationdb.PlacementSample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/" + s.CommandID, Position: s.Position})
 				}
 			}
 		}
 	}
-	// NEXT is the first cart a later stage on this cluster may create.
+	// NEXT is the first unused operation number on this cluster.
 	d.emit("NEXT", d.next)
 	if !complete {
 		d.emit("AUDIT", "unconfirmed")
 		return nil
 	}
 	if d.placement {
-		boundaries, owners, err := gateway.Placement(ctx, projection, samples)
+		boundaries, owners, err := inspector.Placement(ctx, projection, samples)
 		if err != nil {
 			return err
 		}
@@ -403,13 +466,25 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		}{boundaries, owners})
 	}
 	audit, err := d.audit(ctx, db)
-	// A repeated command returns its first outcome.
-	for id, token := range d.sent {
-		if again, e := d.add(ctx, 0, id); e == nil && again != token {
-			return fmt.Errorf("replay of %s returned another outcome", id)
+	if err != nil {
+		return err
+	}
+	// Replay one operation outside the window. Record its own response.
+	for id, position := range d.sent {
+		start := time.Now()
+		again, e := d.add(ctx, 0, id)
+		slot := drive.Slot{ID: id.cart, CommandID: id.command, Position: again.position, Version: again.version, Done: time.Since(start), Response: response(e)}
+		if e != nil {
+			slot.Err = e.Error()
+		}
+		if err := d.saveAttempts(ctx, []drive.Slot{slot}); err != nil {
+			return err
+		}
+		if e != nil || again != position {
+			return fmt.Errorf("replay of %v returned another outcome", id)
 		}
 		break
 	}
 	d.emit("AUDIT", audit)
-	return err
+	return nil
 }

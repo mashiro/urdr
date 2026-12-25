@@ -27,19 +27,12 @@ func connectedApp(t *testing.T, srv *httptest.Server) *urdr.App {
 	return urdr.New(c)
 }
 
-func accountServers(t *testing.T, test func(*testing.T, urdr.Cell)) {
-	t.Helper()
-	_, open := testStore(t)
-	test(t, open())
-}
-
-func TestRemoteRoundTrip(t *testing.T) { accountServers(t, testRemoteRoundTrip) }
-
-func testRemoteRoundTrip(t *testing.T, cell urdr.Cell) {
+func TestRemoteRoundTrip(t *testing.T) {
 	t.Parallel()
+	_, open := testStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	handler := cluster.Handler(cell)
+	handler := cluster.Handler(open())
 	var lost, interrupted atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if lost.Load() && strings.HasSuffix(r.URL.Path, "/ReadHistory") && interrupted.CompareAndSwap(false, true) {
@@ -62,7 +55,7 @@ func testRemoteRoundTrip(t *testing.T, cell urdr.Cell) {
 		t.Fatal(err)
 	}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	req := withID(depositReq("11", 7), "one")
 	old, err := cmd.Execute(ctx, req)
 	if err != nil {
@@ -99,12 +92,11 @@ func testRemoteRoundTrip(t *testing.T, cell urdr.Cell) {
 	}
 }
 
-func TestRemoteHistoryTail(t *testing.T) { accountServers(t, testRemoteHistoryTail) }
-
-func testRemoteHistoryTail(t *testing.T, cell urdr.Cell) {
+func TestRemoteHistoryTail(t *testing.T) {
 	t.Parallel()
+	_, open := testStore(t)
 	ctx := t.Context()
-	service := cell
+	service := open()
 	seed, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +118,7 @@ func testRemoteHistoryTail(t *testing.T, cell urdr.Cell) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); h.ServeHTTP(w, r) }))
 	defer srv.Close()
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](connectedApp(t, srv), "account")
-	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		d := e.GetDeposited()
 		d.SetAmount(d.GetAmount() + 1)
 		return e
@@ -152,13 +144,12 @@ func testRemoteHistoryTail(t *testing.T, cell urdr.Cell) {
 	}
 }
 
-func TestRemoteMetadataPropagation(t *testing.T) { accountServers(t, testRemoteMetadataPropagation) }
-
-func testRemoteMetadataPropagation(t *testing.T, cell urdr.Cell) {
+func TestRemoteMetadataPropagation(t *testing.T) {
 	t.Parallel()
+	_, open := testStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	srv := httptest.NewServer(cluster.Handler(cell))
+	srv := httptest.NewServer(cluster.Handler(open()))
 	defer srv.Close()
 
 	app := connectedApp(t, srv)
@@ -167,7 +158,7 @@ func testRemoteMetadataPropagation(t *testing.T, cell urdr.Cell) {
 	}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 
 	cmdCtx := urdr.WithActor(urdr.WithCorrelationID(ctx, "corr-42"), "alice")
 	out, err := cmd.Execute(cmdCtx, withID(depositReq("meta-1", 10), "cmd-meta-1"))

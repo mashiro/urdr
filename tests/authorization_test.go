@@ -24,7 +24,7 @@ func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	calls := 0
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId),
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls++
 			if urdr.ActorFrom(ctx) != "owner" {
@@ -61,7 +61,7 @@ func TestAuthorizationFailureIsNotRecorded(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	failed := true
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId),
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
 			if failed {
 				return connect.NewError(connect.CodeUnavailable, "the policy service is down")
@@ -88,7 +88,7 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var calls atomic.Int32
 	var revoked atomic.Bool
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls.Add(1)
 			if urdr.ActorFrom(ctx) != "scheduler" {
@@ -102,7 +102,9 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := open.ScheduleAt(urdr.WithActor(t.Context(), "scheduler"), "denied", time.Now(), openReq("1", "owner@example.com")); err != nil {
+	ctx, due := urdr.WithActor(t.Context(), "scheduler"), time.Now()
+	denied, err := scheduleNew(ctx, open, "denied", due, openReq("1", "owner@example.com"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	revoked.Store(true)
@@ -115,16 +117,19 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	if err != nil || len(events.Events) != 0 {
 		t.Fatalf("unauthorized scheduled events: %v, %v", events.Events, err)
 	}
-	// The same id scheduled again gets the recorded denial, even though
-	// the actor is allowed again, as an id whose command ran would.
+	// Every call about the reservation is checked, also a lookup.
+	_, err = open.Reserved(ctx, denied, openReq("1", "owner@example.com"))
+	wantCode(t, err, connect.CodePermissionDenied)
+	_, err = open.Unschedule(ctx, denied, openReq("1", "owner@example.com"))
+	wantCode(t, err, connect.CodePermissionDenied)
+	// The denial was recorded, so the reservation has fired and does not run
+	// again, even though the actor is allowed again.
 	revoked.Store(false)
-	if err := open.ScheduleAt(urdr.WithActor(t.Context(), "scheduler"), "denied", time.Now(), openReq("1", "owner@example.com")); err != nil {
-		t.Fatal(err)
-	}
+	status, err := open.ScheduleAt(ctx, denied, 0, due, openReq("1", "owner@example.com"))
+	wantStatus(t, "the same call after the denial", status, err, urdr.ReservationFired, 1, 2)
 	urdrtest.Settle(t, app)
-	// It is checked again, and allowed: the id's claim then finds the denial.
-	if calls.Load() != 4 {
-		t.Fatalf("authorization calls = %d, want 4", calls.Load())
+	if calls.Load() != 5 {
+		t.Fatalf("authorization calls = %d, want 5", calls.Load())
 	}
 	events, err = accounts.History(t.Context(), "1", 0, 0)
 	if err != nil || len(events.Events) != 0 {
@@ -138,14 +143,14 @@ func TestScheduleAtChecksAuthorization(t *testing.T) {
 	st := another()
 	app := urdr.New(st)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
 			return connect.NewError(connect.CodePermissionDenied, "not allowed")
 		}))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	err := open.ScheduleAt(t.Context(), "denied", time.Now(), openReq("1", "owner@example.com"))
+	_, err := scheduleNew(t.Context(), open, "denied", time.Now(), openReq("1", "owner@example.com"))
 	wantCode(t, err, connect.CodePermissionDenied)
 	due, err := cellstate.Schedules(t.Context(), st, store.ScheduleFilter{})
 	if err != nil || len(due) != 0 {

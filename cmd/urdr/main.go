@@ -1,13 +1,10 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
-// reactors are, pauses
-// and resumes reactors, skips the events reactors fail
-// on, lists and retries skipped events, lists the requests made, lists
-// and cancels scheduled commands, reads streams, events and a stream's
-// state, and watches the events
-// appended, which the service decodes. urdr proto writes the protos an
-// application imports, so that its buf workspace needs no Buf Schema
-// Registry, and urdr new starts an application. The server links the PostgreSQL adapter.
+// reactors are, pauses and resumes reactors, skips the events reactors fail
+// on, lists what operators did, lists and cancels scheduled commands, reads
+// streams, events and a stream's state, and watches the events appended, which
+// the service decodes. urdr proto writes the protos an application imports, so that its buf workspace needs no Buf Schema
+// Registry, and urdr new starts an application.
 // An application serves AdminService with
 // admin.Serve, for the commands to reach with --addr.
 //
@@ -21,27 +18,24 @@
 //	pause <reactor>                 pauses a reactor in every process, until it is resumed: its events wait
 //	resume <name>                   resumes a paused reactor
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
-//	skipped <name>                  lists the events a reactor gave up on
-//	retry <name> <event-key>        applies, or reacts to, a skipped event again
-//	requests [name]                 lists operator requests, newest first, before --before (an id), at most --limit
-//	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
-//	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
+//	parked <name>                   lists the streams that wait for a failed event of theirs
+//	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit; --operation, --since and --until select among them
+//	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit; STATE is firing once the firing is committed, and held for one from before a restore, which does not run
+//	unschedule <key>                cancels a scheduled command, by the key scheduled lists, so that it never runs; --give-up ends the attempts of one that is firing, which may have run
+//	rebook <key>                    runs a held command under a new key, which it prints, or closes it when the Cell has its decision; the ledger of the timers has to show that it never fired and was not canceled; --evidence is the reason for the record
+//	evidence                        what the ledger of the timers shows about each command scheduled before the last restore, after --after (a key), at most --limit; rebook runs the unfired ones
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
-//	event <event-key>               an event
+//	event <position>                an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --cursor, then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
-//	server                         serves one PostgreSQL database or FoundationDB domain over HTTP
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
-//
-// retry requests work from a reactor and waits for completion, or prints the
-// request's id.
 //
 // The global options are:
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
+//	--json                      prints what status, parked, requests, scheduled, evidence, read, event and state show as JSON, and watch's events as JSON lines
 //	--timeout d                 gives up on the command after d (1m by default; 0 never); watch runs until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
@@ -104,6 +98,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
+// timestamps is how the times of flags are written.
+var timestamps = ucli.TimestampConfig{Layouts: []string{time.RFC3339Nano}}
+
 func (c *cli) command() *ucli.Command {
 	var cancel context.CancelFunc
 	return &ucli.Command{
@@ -116,7 +113,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, parked, requests, scheduled, evidence, read, event and state show as JSON, and watch's events as JSON lines"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
 				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
@@ -125,23 +122,33 @@ func (c *cli) command() *ucli.Command {
 			{Name: "pause", Usage: "pauses a reactor in every process, until it is resumed: its events wait", Arguments: args("reactor"), Action: c.pause},
 			{Name: "resume", Usage: "resumes a paused reactor", Arguments: args("name"), Action: c.resume},
 			{
+				Name: "handler-version", Usage: "hands a reactor to the processes registering this version of its handlers, as after a rollback", Action: c.handlerVersion,
+				Arguments: args("reactor", "version"),
+			},
+			{
 				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
-					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key`, as status shows it (FAILING)"},
+					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `position`, as status shows it (FAILING)"},
 				},
 			},
-			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
+			{Name: "parked", Usage: "lists the streams that wait for a failed event of theirs", Arguments: args("name"), Action: c.parked},
+			{Name: "erasures", Usage: "lists the erasures of streams that have not ended, and what each erases from", Action: c.erasures},
 			{
-				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
-				Arguments: args("name", "event-key"),
-				Flags:     []ucli.Flag{noWait()},
-			},
-			{
-				Name: "requests", Usage: "lists operator requests, newest first", Action: c.requests,
+				Name: "requests", Usage: "lists what operators did (pauses, resumes, skips...), newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
+					&ucli.StringFlag{Name: "operation", Usage: "list only the requests of the operation with this `id`"},
+					&ucli.TimestampFlag{Name: "since", Config: timestamps, Usage: "list only the requests made at or after this `time` (RFC 3339)"},
+					&ucli.TimestampFlag{Name: "until", Config: timestamps, Usage: "list only the requests made before this `time` (RFC 3339)"},
 					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` requests"},
+				},
+			},
+			{
+				Name: "pending-sends", Usage: "lists tracked sends awaiting a decision", Action: c.pendingSends,
+				Flags: []ucli.Flag{
+					&ucli.StringFlag{Name: "cursor", Usage: "continue a previous page"},
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most 100 sends"},
 				},
 			},
 			{
@@ -149,10 +156,29 @@ func (c *cli) command() *ucli.Command {
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "command", UsageText: "the command message's full name"}},
 				Flags: []ucli.Flag{
 					&ucli.StringFlag{Name: "reactor", Usage: "list only the commands the `reactor`'s timers scheduled"},
+					&ucli.StringFlag{Name: "processing-id", Usage: "list only the commands of the timers that the handler `id` of an Action owns"},
 					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` commands"},
 				},
 			},
-			{Name: "unschedule", Usage: "deletes a scheduled command, so that it never runs", Arguments: args("key"), Action: c.unschedule},
+			{
+				Name: "unschedule", Usage: "cancels a scheduled command, so that it never runs", Arguments: args("key"), Action: c.unschedule,
+				Flags: []ucli.Flag{
+					&ucli.BoolFlag{Name: "give-up", Usage: "end the attempts of a command that is firing; one of them may have run it"},
+				},
+			},
+			{
+				Name: "rebook", Usage: "runs a command that a restore holds under a new key, or closes it when the Cell has its decision", Arguments: args("key"), Action: c.rebook,
+				Flags: []ucli.Flag{
+					&ucli.StringFlag{Name: "evidence", Required: true, Usage: "why the command should still run, as a `text` for the record"},
+				},
+			},
+			{
+				Name: "evidence", Usage: "what the ledger of the timers shows about each command scheduled before the last restore", Action: c.evidence,
+				Flags: []ucli.Flag{
+					&ucli.StringFlag{Name: "after", Usage: "list the commands after the one with this `key`"},
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` commands"},
+				},
+			},
 			{
 				Name: "streams", Usage: "the streams of a type that have events, in the byte order of their ids", Arguments: args("stream-type"), Action: c.streams,
 				Flags: []ucli.Flag{
@@ -172,7 +198,7 @@ func (c *cli) command() *ucli.Command {
 			},
 			{
 				Name: "event", Usage: "an event", Action: c.event,
-				Arguments: args("event-key"),
+				Arguments: args("position"),
 			},
 			{
 				Name: "state", Usage: "a stream's state, as the application folds its events", Arguments: args("stream-type", "stream-id"), Action: c.state,
@@ -190,7 +216,6 @@ func (c *cli) command() *ucli.Command {
 			},
 			c.protoCommand(),
 			c.newCommand(),
-			c.serverCommand(),
 		},
 		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
 			c.headers = parseHeaders(cmd.StringSlice("header"))
@@ -207,13 +232,6 @@ func (c *cli) command() *ucli.Command {
 			return nil
 		},
 	}
-}
-
-// noWait returns the flag that makes retry print the
-// request ID without waiting for the
-// reactor to finish it.
-func noWait() ucli.Flag {
-	return &ucli.BoolFlag{Name: "no-wait", Usage: "print the request's id rather than wait until it finished"}
 }
 
 // args returns the required string arguments of the names.

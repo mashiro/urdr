@@ -1,10 +1,8 @@
 package urdr
 
 import (
-	"context"
 	"slices"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -43,7 +41,7 @@ func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []sto
 	for i, batch := range events {
 		var evs []*v.DecidedEvent
 		for _, ev := range batch {
-			evs = append(evs, v.DecidedEvent_builder{EventCase: ev.Case, Data: ev.Data}.Build())
+			evs = append(evs, v.DecidedEvent_builder{EventCase: ev.Case, EventNumber: ev.Number, Data: ev.Data}.Build())
 		}
 		ds[i].SetEvents(evs)
 		for _, w := range snapshots {
@@ -53,19 +51,4 @@ func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []sto
 		}
 	}
 	return v.CommitAtomicRequest_builder{Decisions: ds, Uniques: changes}.Build(), nil
-}
-
-func (c *Command[S, C]) atomicResult(ctx context.Context, refs []store.StreamRef, out *v.CommitAtomicResponse, next S, attempt int, observation *commandTrace) (Result[S], error) {
-	if len(out.GetVersions()) != len(refs) {
-		return Result[S]{}, connect.NewError(connect.CodeDataLoss, "incomplete atomic result")
-	}
-	r := v.CommitDecisionResponse_builder{Rejection: out.GetRejection(), Replayed: out.GetReplayed(), Token: out.GetToken()}.Build()
-	return c.remoteResult(ctx, refs, r, next, attempt, out.GetVersions(), observation)
-}
-
-func (c *Command[S, C]) lookupPair(ctx context.Context, refs []store.StreamRef, key string, hash []byte, ephemeral bool) (*v.LookupAtomicResponse, error) {
-	return c.app.cell.LookupAtomic(ctx, v.LookupAtomicRequest_builder{
-		First:            v.LookupDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash, EphemeralOutcome: ephemeral}.Build(),
-		SecondStreamType: refs[1].Type, SecondStreamId: refs[1].ID,
-	}.Build())
 }

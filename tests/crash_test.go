@@ -15,13 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/publish"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -58,7 +60,7 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	// Restart tests allow both a ten-second grant and a one-minute timer claim to expire.
+	// Restart tests must allow outstanding delivery grants to expire.
 	urdrtest.SettleTimeout = 90 * time.Second
 	if at := os.Getenv(envCrashAt); at != "" {
 		runCrashChild(at)
@@ -90,11 +92,11 @@ func newCrashApp(s urdr.Cell, mails string, bonusAfter time.Duration, crash func
 	app := urdr.New(s)
 	a := &crashApp{app: app, accounts: urdr.NewStream[Account, *testv1.AccountEvent](app, "account")}
 	a.deposit = urdr.NewCommand(a.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	a.withdraw = urdr.NewCommand(a.accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId), urdr.WithTargetRules[*testv1.WithdrawRequest]("test"))
 	a.transfer = urdr.NewCommand2(a.accounts, (*testv1.TransferRequest).GetFromId, a.accounts, (*testv1.TransferRequest).GetToId, transfer,
-		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"))
 	urdr.React(urdr.NewReactor(app, "mailer"), a.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if strings.Contains(r.ID, "-") {
 			return nil
@@ -377,8 +379,8 @@ func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTok := history.Events[0].Position
-	if res.Version != 1 || res.Token != wantTok || res.State.Balance != 5 {
-		t.Errorf("result = version %d, token %q, balance %d; want 1, %q, 5", res.Version, res.Token, res.State.Balance, wantTok)
+	if res.Version != 1 || endOf(t, res.Token) != wantTok || res.State.Balance != 5 {
+		t.Errorf("result = version %d, token %q, balance %d; want 1, %q, 5", res.Version, endOf(t, res.Token), res.State.Balance, wantTok)
 	}
 	if c.events(t, "a") != 1 || c.balance(t, "a") != 5 {
 		t.Errorf("events, balance = %d, %d after the resend; want 1, 5", c.events(t, "a"), c.balance(t, "a"))
@@ -480,7 +482,7 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 		t.Errorf("%d steps are recorded once the reaction succeeded, want none", got)
 	}
 	bonus := timers(t, c.cell)["mailer/urdrtest.v1.DepositRequest/bonus/a"]
-	if want := "reaction/" + idempotency.Key(history.Events[0].Position, "mailer", "", 2, "command"); bonus.Key != want || len(timers(t, c.cell)) != 1 {
+	if want := cellstate.TimerOperation(cellstate.NameMessage(bonus.Timer), history.Events[0].Position); bonus.Key != want || len(timers(t, c.cell)) != 1 {
 		t.Errorf("timer = %+v, want one under %s", bonus, want)
 	}
 }
@@ -519,9 +521,9 @@ func TestABatchPublishedBeforeACrashIsPublishedAgain(t *testing.T) {
 }
 
 // A timer's command that committed before its process stopped is not run
-// again: once the stopped process's claim runs out, the command is
-// replayed and cleared; a withdrawal canceling the timer meanwhile leaves
-// nothing to run.
+// again: once the stopped process's lease runs out, another attempt finds the
+// recorded decision and ends the firing. A withdrawal that cancels the timer
+// meanwhile comes too late and changes nothing.
 func TestATimersCommandCommittedBeforeACrashRunsOnce(t *testing.T) {
 	t.Parallel()
 	for _, canceled := range []bool{false, true} {
@@ -534,11 +536,13 @@ func TestATimersCommandCommittedBeforeACrashRunsOnce(t *testing.T) {
 
 func timersCommandRunsOnce(t *testing.T, c *crashed, canceled bool) {
 	t.Helper()
+	started := time.Now()
 	c.crash(t, crashTimerAfterCommit)
 
-	if c.events(t, "bonus-a") != 1 || len(timers(t, c.cell)) != 1 {
-		t.Fatalf("bonus-a's events %d, scheduled %d; want the command run and its timer still set",
-			c.events(t, "bonus-a"), len(timers(t, c.cell)))
+	pending := firings(t, c.cell)
+	if c.events(t, "bonus-a") != 1 || len(pending) != 1 || len(timers(t, c.cell)) != 0 {
+		t.Fatalf("bonus-a's events %d, firing %d; want the command run and its firing not ended",
+			c.events(t, "bonus-a"), len(pending))
 	}
 	a := c.app(time.Hour)
 	if canceled {
@@ -546,10 +550,36 @@ func timersCommandRunsOnce(t *testing.T, c *crashed, canceled bool) {
 			t.Fatal(err)
 		}
 	}
+	expireLease(t, c.cell, pending[0], started)
 	urdrtest.Run(t, a.app)
 	urdrtest.Settle(t, a.app)
-	eventually(t, "the timer is cleared", func() bool { return len(timers(t, c.cell)) == 0 })
+	eventually(t, "the firing ends", func() bool { return len(firings(t, c.cell)) == 0 })
 	if c.events(t, "bonus-a") != 1 || c.balance(t, "bonus-a") != 1 {
 		t.Errorf("bonus-a: %d events, balance %d; want the command run once", c.events(t, "bonus-a"), c.balance(t, "bonus-a"))
+	}
+}
+
+// expireLease ends the lease of the stopped process now instead of in a minute,
+// as that process could have done with the version that it holds.
+func expireLease(t *testing.T, c urdr.Cell, sc store.Scheduled, started time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	if taken := sc.Next.Add(-cellstate.FiringLease); taken.Before(started) || taken.After(time.Now()) {
+		t.Fatalf("the lease ends at %v, want a minute after the attempt", sc.Next)
+	}
+	name := cellstate.NameMessage(sc.Timer)
+	var version uint64
+	if err := cellstate.Walk(ctx, c, cellstate.TimerShard(c.Shards(), name), cellstate.TimerPrefix, func(e *v.StateEntry) error {
+		if strings.HasSuffix(e.GetKey(), "/firing/"+sc.Key) {
+			version = e.GetVersion()
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{SourceEpoch: c.Epoch(), Timer: name, Settle: v.TimerFiring_builder{
+		OperationId: sc.Key, Version: version, RetryAt: timestamppb.Now(),
+	}.Build()}.Build()); err != nil {
+		t.Fatal(err)
 	}
 }

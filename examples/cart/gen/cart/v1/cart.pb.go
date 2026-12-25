@@ -8,7 +8,7 @@ package cartv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/mashiro/urdr/gen/urdr/v1"
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -27,6 +27,7 @@ type CreateCartRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_CartId    string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
 	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Resend    *v1.Resend             `protobuf:"bytes,3,opt,name=resend,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -70,12 +71,34 @@ func (x *CreateCartRequest) GetCommandId() string {
 	return ""
 }
 
+func (x *CreateCartRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *CreateCartRequest) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
 }
 
 func (x *CreateCartRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
+}
+
+func (x *CreateCartRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *CreateCartRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *CreateCartRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
 }
 
 type CreateCartRequest_builder struct {
@@ -85,6 +108,9 @@ type CreateCartRequest_builder struct {
 	// Optional; a request sent again with the same id gets the first outcome,
 	// the same cart.
 	CommandId string
+	// Filled in by the generated client, so that the request can be sent
+	// again safely.
+	Resend *v1.Resend
 }
 
 func (b0 CreateCartRequest_builder) Build() *CreateCartRequest {
@@ -93,16 +119,18 @@ func (b0 CreateCartRequest_builder) Build() *CreateCartRequest {
 	_, _ = b, x
 	x.xxx_hidden_CartId = b.CartId
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type CreateCartResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_CartId  string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,3,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_CartId   string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,3,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,4,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CreateCartResponse) Reset() {
@@ -151,6 +179,13 @@ func (x *CreateCartResponse) GetToken() string {
 	return ""
 }
 
+func (x *CreateCartResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *CreateCartResponse) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
 }
@@ -163,13 +198,32 @@ func (x *CreateCartResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *CreateCartResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *CreateCartResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *CreateCartResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type CreateCartResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// The cart's id, made up when the request named none.
-	CartId  string
+	CartId string
+	// The cart's version after the command, and the token of its event, which
+	// GetSkuTotals can wait for.
 	Version uint64
 	Token   string
+	// The record of the decision that this response is for.
+	Decision *v1.Decision
 }
 
 func (b0 CreateCartResponse_builder) Build() *CreateCartResponse {
@@ -179,6 +233,7 @@ func (b0 CreateCartResponse_builder) Build() *CreateCartResponse {
 	x.xxx_hidden_CartId = b.CartId
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -186,9 +241,10 @@ func (b0 CreateCartResponse_builder) Build() *CreateCartResponse {
 type AddItemRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_CartId    string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_Sku       string                 `protobuf:"bytes,2,opt,name=sku,proto3"`
-	xxx_hidden_Quantity  int32                  `protobuf:"varint,3,opt,name=quantity,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,4,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Sku       string                 `protobuf:"bytes,3,opt,name=sku,proto3"`
+	xxx_hidden_Quantity  int32                  `protobuf:"varint,4,opt,name=quantity,proto3"`
+	xxx_hidden_Resend    *v1.Resend             `protobuf:"bytes,5,opt,name=resend,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -225,6 +281,13 @@ func (x *AddItemRequest) GetCartId() string {
 	return ""
 }
 
+func (x *AddItemRequest) GetCommandId() string {
+	if x != nil {
+		return x.xxx_hidden_CommandId
+	}
+	return ""
+}
+
 func (x *AddItemRequest) GetSku() string {
 	if x != nil {
 		return x.xxx_hidden_Sku
@@ -239,15 +302,19 @@ func (x *AddItemRequest) GetQuantity() int32 {
 	return 0
 }
 
-func (x *AddItemRequest) GetCommandId() string {
+func (x *AddItemRequest) GetResend() *v1.Resend {
 	if x != nil {
-		return x.xxx_hidden_CommandId
+		return x.xxx_hidden_Resend
 	}
-	return ""
+	return nil
 }
 
 func (x *AddItemRequest) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
+}
+
+func (x *AddItemRequest) SetCommandId(v string) {
+	x.xxx_hidden_CommandId = v
 }
 
 func (x *AddItemRequest) SetSku(v string) {
@@ -258,18 +325,32 @@ func (x *AddItemRequest) SetQuantity(v int32) {
 	x.xxx_hidden_Quantity = v
 }
 
-func (x *AddItemRequest) SetCommandId(v string) {
-	x.xxx_hidden_CommandId = v
+func (x *AddItemRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *AddItemRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *AddItemRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
 }
 
 type AddItemRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	CartId   string
-	Sku      string
-	Quantity int32
+	// Any cart, also one without events.
+	CartId string
 	// Optional; a request sent again with the same id gets the first outcome.
 	CommandId string
+	Sku       string
+	Quantity  int32
+	// As CreateCartRequest's.
+	Resend *v1.Resend
 }
 
 func (b0 AddItemRequest_builder) Build() *AddItemRequest {
@@ -277,18 +358,20 @@ func (b0 AddItemRequest_builder) Build() *AddItemRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_CartId = b.CartId
+	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Sku = b.Sku
 	x.xxx_hidden_Quantity = b.Quantity
-	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type RemoveItemRequest struct {
 	state                      protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_CartId          string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_Sku             string                 `protobuf:"bytes,2,opt,name=sku,proto3"`
-	xxx_hidden_CommandId       string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,3,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_Sku             string                 `protobuf:"bytes,4,opt,name=sku,proto3"`
+	xxx_hidden_Resend          *v1.Resend             `protobuf:"bytes,5,opt,name=resend,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -325,13 +408,6 @@ func (x *RemoveItemRequest) GetCartId() string {
 	return ""
 }
 
-func (x *RemoveItemRequest) GetSku() string {
-	if x != nil {
-		return x.xxx_hidden_Sku
-	}
-	return ""
-}
-
 func (x *RemoveItemRequest) GetCommandId() string {
 	if x != nil {
 		return x.xxx_hidden_CommandId
@@ -346,12 +422,22 @@ func (x *RemoveItemRequest) GetExpectedVersion() uint64 {
 	return 0
 }
 
-func (x *RemoveItemRequest) SetCartId(v string) {
-	x.xxx_hidden_CartId = v
+func (x *RemoveItemRequest) GetSku() string {
+	if x != nil {
+		return x.xxx_hidden_Sku
+	}
+	return ""
 }
 
-func (x *RemoveItemRequest) SetSku(v string) {
-	x.xxx_hidden_Sku = v
+func (x *RemoveItemRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
+func (x *RemoveItemRequest) SetCartId(v string) {
+	x.xxx_hidden_CartId = v
 }
 
 func (x *RemoveItemRequest) SetCommandId(v string) {
@@ -362,15 +448,38 @@ func (x *RemoveItemRequest) SetExpectedVersion(v uint64) {
 	x.xxx_hidden_ExpectedVersion = v
 }
 
+func (x *RemoveItemRequest) SetSku(v string) {
+	x.xxx_hidden_Sku = v
+}
+
+func (x *RemoveItemRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *RemoveItemRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *RemoveItemRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type RemoveItemRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	CartId    string
-	Sku       string
+	// Any cart: the handler refuses one without the item.
+	CartId string
+	// As AddItemRequest's.
 	CommandId string
 	// Optional; the cart's version the client saw (GetCart's version, or a
 	// command's): the item is not removed when someone changed the cart since.
 	ExpectedVersion uint64
+	Sku             string
+	// As CreateCartRequest's.
+	Resend *v1.Resend
 }
 
 func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
@@ -378,20 +487,20 @@ func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_CartId = b.CartId
-	x.xxx_hidden_Sku = b.Sku
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
+	x.xxx_hidden_Sku = b.Sku
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
-// A command's response: the cart's version after it, and the consistency
-// token of its event, which GetSkuTotals can wait for.
 type AddItemResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *AddItemResponse) Reset() {
@@ -433,6 +542,13 @@ func (x *AddItemResponse) GetToken() string {
 	return ""
 }
 
+func (x *AddItemResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *AddItemResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
@@ -441,11 +557,29 @@ func (x *AddItemResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *AddItemResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *AddItemResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *AddItemResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type AddItemResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// As CreateCartResponse's, like the token.
 	Version uint64
 	Token   string
+	// As CreateCartResponse's.
+	Decision *v1.Decision
 }
 
 func (b0 AddItemResponse_builder) Build() *AddItemResponse {
@@ -454,15 +588,17 @@ func (b0 AddItemResponse_builder) Build() *AddItemResponse {
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
 type RemoveItemResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RemoveItemResponse) Reset() {
@@ -504,6 +640,13 @@ func (x *RemoveItemResponse) GetToken() string {
 	return ""
 }
 
+func (x *RemoveItemResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *RemoveItemResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
@@ -512,11 +655,29 @@ func (x *RemoveItemResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *RemoveItemResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *RemoveItemResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *RemoveItemResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type RemoveItemResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// As CreateCartResponse's, like the token.
 	Version uint64
 	Token   string
+	// As CreateCartResponse's.
+	Decision *v1.Decision
 }
 
 func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
@@ -525,9 +686,15 @@ func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
+// A cart's events. They do not say which cart, or when: urdr stores the
+// cart's id, the version and the time with each event, and hands them to the
+// reader beside it (urdr.Envelope, or urdr.v1.Event for other services).
+//
+// Events stay stored as written, so never change stream_type or a number.
 type CartEvent struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Event isCartEvent_Event      `protobuf_oneof:"event"`
@@ -988,8 +1155,8 @@ func (b0 GetCartRequest_builder) Build() *GetCartRequest {
 
 type GetCartResponse struct {
 	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Lines   map[string]int32       `protobuf:"bytes,1,rep,name=lines,proto3" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Lines   map[string]int32       `protobuf:"bytes,2,rep,name=lines,proto3" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1019,13 +1186,6 @@ func (x *GetCartResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *GetCartResponse) GetLines() map[string]int32 {
-	if x != nil {
-		return x.xxx_hidden_Lines
-	}
-	return nil
-}
-
 func (x *GetCartResponse) GetVersion() uint64 {
 	if x != nil {
 		return x.xxx_hidden_Version
@@ -1033,35 +1193,41 @@ func (x *GetCartResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *GetCartResponse) SetLines(v map[string]int32) {
-	x.xxx_hidden_Lines = v
+func (x *GetCartResponse) GetLines() map[string]int32 {
+	if x != nil {
+		return x.xxx_hidden_Lines
+	}
+	return nil
 }
 
 func (x *GetCartResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
+func (x *GetCartResponse) SetLines(v map[string]int32) {
+	x.xxx_hidden_Lines = v
+}
+
 type GetCartResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Lines map[string]int32
 	// The cart's version the lines are at.
 	Version uint64
+	Lines   map[string]int32
 }
 
 func (b0 GetCartResponse_builder) Build() *GetCartResponse {
 	m0 := &GetCartResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Lines = b.Lines
 	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Lines = b.Lines
 	return m0
 }
 
 type GetTotalsRequest struct {
 	state             protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_CartId string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_After  string                 `protobuf:"bytes,2,opt,name=after,proto3"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1098,28 +1264,14 @@ func (x *GetTotalsRequest) GetCartId() string {
 	return ""
 }
 
-func (x *GetTotalsRequest) GetAfter() string {
-	if x != nil {
-		return x.xxx_hidden_After
-	}
-	return ""
-}
-
 func (x *GetTotalsRequest) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
-}
-
-func (x *GetTotalsRequest) SetAfter(v string) {
-	x.xxx_hidden_After = v
 }
 
 type GetTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	CartId string
-	// Optional. Current state already includes committed writes.
-	// If supplied, the token must belong to this database.
-	After string
 }
 
 func (b0 GetTotalsRequest_builder) Build() *GetTotalsRequest {
@@ -1127,7 +1279,6 @@ func (b0 GetTotalsRequest_builder) Build() *GetTotalsRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_CartId = b.CartId
-	x.xxx_hidden_After = b.After
 	return m0
 }
 
@@ -1190,8 +1341,8 @@ func (b0 GetTotalsResponse_builder) Build() *GetTotalsResponse {
 
 type GetSkuTotalsRequest struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Sku   string                 `protobuf:"bytes,1,opt,name=sku,proto3"`
-	xxx_hidden_After string                 `protobuf:"bytes,2,opt,name=after,proto3"`
+	xxx_hidden_After string                 `protobuf:"bytes,1,opt,name=after,proto3"`
+	xxx_hidden_Sku   string                 `protobuf:"bytes,2,opt,name=sku,proto3"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1221,13 +1372,6 @@ func (x *GetSkuTotalsRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *GetSkuTotalsRequest) GetSku() string {
-	if x != nil {
-		return x.xxx_hidden_Sku
-	}
-	return ""
-}
-
 func (x *GetSkuTotalsRequest) GetAfter() string {
 	if x != nil {
 		return x.xxx_hidden_After
@@ -1235,28 +1379,36 @@ func (x *GetSkuTotalsRequest) GetAfter() string {
 	return ""
 }
 
-func (x *GetSkuTotalsRequest) SetSku(v string) {
-	x.xxx_hidden_Sku = v
+func (x *GetSkuTotalsRequest) GetSku() string {
+	if x != nil {
+		return x.xxx_hidden_Sku
+	}
+	return ""
 }
 
 func (x *GetSkuTotalsRequest) SetAfter(v string) {
 	x.xxx_hidden_After = v
 }
 
+func (x *GetSkuTotalsRequest) SetSku(v string) {
+	x.xxx_hidden_Sku = v
+}
+
 type GetSkuTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Sku string
-	// Empty reads the current SKU index. A token waits for its events.
+	// A command's token, to wait until the index has its event. Empty reads
+	// the index as it is.
 	After string
+	Sku   string
 }
 
 func (b0 GetSkuTotalsRequest_builder) Build() *GetSkuTotalsRequest {
 	m0 := &GetSkuTotalsRequest{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Sku = b.Sku
 	x.xxx_hidden_After = b.After
+	x.xxx_hidden_Sku = b.Sku
 	return m0
 }
 
@@ -1668,38 +1820,45 @@ var File_cart_v1_cart_proto protoreflect.FileDescriptor
 
 const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
-	"\x12cart/v1/cart.proto\x12\acart.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"K\n" +
-	"\x11CreateCartRequest\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x1d\n" +
+	"\x12cart/v1/cart.proto\x12\acart.v1\x1a\x1bbuf/validate/validate.proto\x1a\x16urdr/v1/decision.proto\x1a\x15urdr/v1/options.proto\"\x84\x01\n" +
+	"\x11CreateCartRequest\x12 \n" +
+	"\acart_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\x10\x01R\x06cartId\x12$\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tR\tcommandId\"]\n" +
-	"\x12CreateCartResponse\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\tR\x05token\"\x91\x01\n" +
-	"\x0eAddItemRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
-	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12#\n" +
-	"\bquantity\x18\x03 \x01(\x05B\a\xbaH\x04\x1a\x02 \x00R\bquantity\x12\x1d\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12'\n" +
+	"\x06resend\x18\x03 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\xa1\x01\n" +
+	"\x12CreateCartResponse\x12\x1e\n" +
+	"\acart_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06cartId\x12\x1f\n" +
+	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x04 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\xbf\x01\n" +
+	"\x0eAddItemRequest\x12\x1e\n" +
+	"\acart_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06cartId\x12$\n" +
 	"\n" +
-	"command_id\x18\x04 \x01(\tR\tcommandId\"\x9a\x01\n" +
-	"\x11RemoveItemRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
-	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x1d\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12\x19\n" +
+	"\x03sku\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12#\n" +
+	"\bquantity\x18\x04 \x01(\x05B\a\xbaH\x04\x1a\x02 \x00R\bquantity\x12'\n" +
+	"\x06resend\x18\x05 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\xcf\x01\n" +
+	"\x11RemoveItemRequest\x12\x1e\n" +
+	"\acart_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06cartId\x12$\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"A\n" +
-	"\x0fAddItemResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"D\n" +
-	"\x12RemoveItemResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\xb8\x01\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x120\n" +
+	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\x12\x19\n" +
+	"\x03sku\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12'\n" +
+	"\x06resend\x18\x05 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"~\n" +
+	"\x0fAddItemResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\x81\x01\n" +
+	"\x12RemoveItemResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\xbf\x01\n" +
 	"\tCartEvent\x123\n" +
 	"\n" +
 	"item_added\x18\x01 \x01(\v2\x12.cart.v1.ItemAddedH\x00R\titemAdded\x129\n" +
 	"\fitem_removed\x18\x02 \x01(\v2\x14.cart.v1.ItemRemovedH\x00R\vitemRemoved\x12,\n" +
-	"\acreated\x18\x03 \x01(\v2\x10.cart.v1.CreatedH\x00R\acreated:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\acreated\x18\x03 \x01(\v2\x10.cart.v1.CreatedH\x00R\acreated:\v\x82˴\x01\x06\n" +
+	"\x04cartB\a\n" +
 	"\x05event\"\t\n" +
 	"\aCreated\"9\n" +
 	"\tItemAdded\x12\x10\n" +
@@ -1709,22 +1868,21 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\"2\n" +
 	"\x0eGetCartRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\"\xa0\x01\n" +
-	"\x0fGetCartResponse\x129\n" +
-	"\x05lines\x18\x01 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x1a8\n" +
+	"\acart_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06cartId\"\xa7\x01\n" +
+	"\x0fGetCartResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x129\n" +
+	"\x05lines\x18\x02 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x1a8\n" +
 	"\n" +
 	"LinesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"A\n" +
+	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"+\n" +
 	"\x10GetTotalsRequest\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\tR\x05after\")\n" +
+	"\acart_id\x18\x01 \x01(\tR\x06cartId\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x05R\x05items\"F\n" +
-	"\x13GetSkuTotalsRequest\x12\x19\n" +
-	"\x03sku\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\tR\x05after\",\n" +
+	"\x05items\x18\x01 \x01(\x05R\x05items\"M\n" +
+	"\x13GetSkuTotalsRequest\x12\x1b\n" +
+	"\x05after\x18\x01 \x01(\tB\x05\x98˴\x01\x01R\x05after\x12\x19\n" +
+	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\",\n" +
 	"\x14GetSkuTotalsResponse\x12\x14\n" +
 	"\x05items\x18\x01 \x01(\x03R\x05items\"W\n" +
 	"\x10ListCartsRequest\x12$\n" +
@@ -1745,23 +1903,16 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"CartsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
-	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xae\x05\n" +
-	"\vCartService\x12b\n" +
+	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xd0\x04\n" +
+	"\vCartService\x12L\n" +
 	"\n" +
-	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\acart_id\x12\n" +
-	"command_id0\x01\x12W\n" +
-	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\x19\xb2\xe1\x18\x15\n" +
-	"\acart_id\x12\n" +
-	"command_id\x12r\n" +
+	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x05\x80˴\x01\x01\x12C\n" +
+	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\x05\x80˴\x01\x01\x12L\n" +
 	"\n" +
-	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"+\xb2\xe1\x18'\n" +
-	"\acart_id\x12\n" +
-	"command_id:\x10expected_version\x12K\n" +
-	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
-	"\acart_id\x12B\n" +
-	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12X\n" +
-	"\fGetSkuTotals\x12\x1c.cart.v1.GetSkuTotalsRequest\x1a\x1d.cart.v1.GetSkuTotalsResponse\"\v\xc2\xe1\x18\a\x12\x05after\x12B\n" +
+	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"\x05\x80˴\x01\x01\x12C\n" +
+	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\x05\x88˴\x01\x01\x12B\n" +
+	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12R\n" +
+	"\fGetSkuTotals\x12\x1c.cart.v1.GetSkuTotalsRequest\x1a\x1d.cart.v1.GetSkuTotalsResponse\"\x05\x88˴\x01\x01\x12B\n" +
 	"\tListCarts\x12\x19.cart.v1.ListCartsRequest\x1a\x1a.cart.v1.ListCartsResponse\x12?\n" +
 	"\bGetCarts\x12\x18.cart.v1.GetCartsRequest\x1a\x19.cart.v1.GetCartsResponseB\x8f\x01\n" +
 	"\vcom.cart.v1B\tCartProtoP\x01Z8github.com/mashiro/urdr/examples/cart/gen/cart/v1;cartv1\xa2\x02\x03CXX\xaa\x02\aCart.V1\xca\x02\aCart\\V1\xe2\x02\x13Cart\\V1\\GPBMetadata\xea\x02\bCart::V1b\x06proto3"
@@ -1791,36 +1942,44 @@ var file_cart_v1_cart_proto_goTypes = []any{
 	(*GetCartsResponse)(nil),     // 20: cart.v1.GetCartsResponse
 	nil,                          // 21: cart.v1.GetCartResponse.LinesEntry
 	nil,                          // 22: cart.v1.GetCartsResponse.CartsEntry
+	(*v1.Resend)(nil),            // 23: urdr.v1.Resend
+	(*v1.Decision)(nil),          // 24: urdr.v1.Decision
 }
 var file_cart_v1_cart_proto_depIdxs = []int32{
-	8,  // 0: cart.v1.CartEvent.item_added:type_name -> cart.v1.ItemAdded
-	9,  // 1: cart.v1.CartEvent.item_removed:type_name -> cart.v1.ItemRemoved
-	7,  // 2: cart.v1.CartEvent.created:type_name -> cart.v1.Created
-	21, // 3: cart.v1.GetCartResponse.lines:type_name -> cart.v1.GetCartResponse.LinesEntry
-	18, // 4: cart.v1.ListCartsResponse.carts:type_name -> cart.v1.CartSummary
-	22, // 5: cart.v1.GetCartsResponse.carts:type_name -> cart.v1.GetCartsResponse.CartsEntry
-	18, // 6: cart.v1.GetCartsResponse.CartsEntry.value:type_name -> cart.v1.CartSummary
-	0,  // 7: cart.v1.CartService.CreateCart:input_type -> cart.v1.CreateCartRequest
-	2,  // 8: cart.v1.CartService.AddItem:input_type -> cart.v1.AddItemRequest
-	3,  // 9: cart.v1.CartService.RemoveItem:input_type -> cart.v1.RemoveItemRequest
-	10, // 10: cart.v1.CartService.GetCart:input_type -> cart.v1.GetCartRequest
-	12, // 11: cart.v1.CartService.GetTotals:input_type -> cart.v1.GetTotalsRequest
-	14, // 12: cart.v1.CartService.GetSkuTotals:input_type -> cart.v1.GetSkuTotalsRequest
-	16, // 13: cart.v1.CartService.ListCarts:input_type -> cart.v1.ListCartsRequest
-	19, // 14: cart.v1.CartService.GetCarts:input_type -> cart.v1.GetCartsRequest
-	1,  // 15: cart.v1.CartService.CreateCart:output_type -> cart.v1.CreateCartResponse
-	4,  // 16: cart.v1.CartService.AddItem:output_type -> cart.v1.AddItemResponse
-	5,  // 17: cart.v1.CartService.RemoveItem:output_type -> cart.v1.RemoveItemResponse
-	11, // 18: cart.v1.CartService.GetCart:output_type -> cart.v1.GetCartResponse
-	13, // 19: cart.v1.CartService.GetTotals:output_type -> cart.v1.GetTotalsResponse
-	15, // 20: cart.v1.CartService.GetSkuTotals:output_type -> cart.v1.GetSkuTotalsResponse
-	17, // 21: cart.v1.CartService.ListCarts:output_type -> cart.v1.ListCartsResponse
-	20, // 22: cart.v1.CartService.GetCarts:output_type -> cart.v1.GetCartsResponse
-	15, // [15:23] is the sub-list for method output_type
-	7,  // [7:15] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	23, // 0: cart.v1.CreateCartRequest.resend:type_name -> urdr.v1.Resend
+	24, // 1: cart.v1.CreateCartResponse.decision:type_name -> urdr.v1.Decision
+	23, // 2: cart.v1.AddItemRequest.resend:type_name -> urdr.v1.Resend
+	23, // 3: cart.v1.RemoveItemRequest.resend:type_name -> urdr.v1.Resend
+	24, // 4: cart.v1.AddItemResponse.decision:type_name -> urdr.v1.Decision
+	24, // 5: cart.v1.RemoveItemResponse.decision:type_name -> urdr.v1.Decision
+	8,  // 6: cart.v1.CartEvent.item_added:type_name -> cart.v1.ItemAdded
+	9,  // 7: cart.v1.CartEvent.item_removed:type_name -> cart.v1.ItemRemoved
+	7,  // 8: cart.v1.CartEvent.created:type_name -> cart.v1.Created
+	21, // 9: cart.v1.GetCartResponse.lines:type_name -> cart.v1.GetCartResponse.LinesEntry
+	18, // 10: cart.v1.ListCartsResponse.carts:type_name -> cart.v1.CartSummary
+	22, // 11: cart.v1.GetCartsResponse.carts:type_name -> cart.v1.GetCartsResponse.CartsEntry
+	18, // 12: cart.v1.GetCartsResponse.CartsEntry.value:type_name -> cart.v1.CartSummary
+	0,  // 13: cart.v1.CartService.CreateCart:input_type -> cart.v1.CreateCartRequest
+	2,  // 14: cart.v1.CartService.AddItem:input_type -> cart.v1.AddItemRequest
+	3,  // 15: cart.v1.CartService.RemoveItem:input_type -> cart.v1.RemoveItemRequest
+	10, // 16: cart.v1.CartService.GetCart:input_type -> cart.v1.GetCartRequest
+	12, // 17: cart.v1.CartService.GetTotals:input_type -> cart.v1.GetTotalsRequest
+	14, // 18: cart.v1.CartService.GetSkuTotals:input_type -> cart.v1.GetSkuTotalsRequest
+	16, // 19: cart.v1.CartService.ListCarts:input_type -> cart.v1.ListCartsRequest
+	19, // 20: cart.v1.CartService.GetCarts:input_type -> cart.v1.GetCartsRequest
+	1,  // 21: cart.v1.CartService.CreateCart:output_type -> cart.v1.CreateCartResponse
+	4,  // 22: cart.v1.CartService.AddItem:output_type -> cart.v1.AddItemResponse
+	5,  // 23: cart.v1.CartService.RemoveItem:output_type -> cart.v1.RemoveItemResponse
+	11, // 24: cart.v1.CartService.GetCart:output_type -> cart.v1.GetCartResponse
+	13, // 25: cart.v1.CartService.GetTotals:output_type -> cart.v1.GetTotalsResponse
+	15, // 26: cart.v1.CartService.GetSkuTotals:output_type -> cart.v1.GetSkuTotalsResponse
+	17, // 27: cart.v1.CartService.ListCarts:output_type -> cart.v1.ListCartsResponse
+	20, // 28: cart.v1.CartService.GetCarts:output_type -> cart.v1.GetCartsResponse
+	21, // [21:29] is the sub-list for method output_type
+	13, // [13:21] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_cart_v1_cart_proto_init() }

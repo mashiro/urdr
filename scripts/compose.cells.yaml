@@ -1,0 +1,20 @@
+services:
+  postgres:
+    volumes:
+      - socket:/var/run/postgresql
+  cells:
+    image: golang:${GO_VERSION:?}
+    working_dir: /repo
+    volumes:
+      - .:/repo:ro
+      - socket:/var/run/postgresql
+    environment:
+      # The read-only checkout can belong to a different user on the host.
+      GOFLAGS: -buildvcs=false
+      URDR_TEST_POSTGRES_URL: postgres://postgres:urdr@postgres:5432/postgres?sslmode=disable
+      PGHOST: /var/run/postgresql
+      PGUSER: postgres
+      PGDATABASE: postgres
+    entrypoint: ["bash", "scripts/test-cells"]
+volumes:
+  socket:

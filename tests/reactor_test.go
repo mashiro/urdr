@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -38,7 +39,13 @@ func passed(t *testing.T, c urdr.Cell, name, token string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.GetPassed()
+	return res.GetStatus() == v.PassedResponse_STATUS_PASSED
+}
+
+// endOf returns the position of the last event that a command wrote.
+func endOf(t *testing.T, token string) string {
+	t.Helper()
+	return tokens.End(t, token)
 }
 
 func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
@@ -124,13 +131,9 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 	if got := seen.Load(); got != 3 {
 		t.Errorf("seen = %d, want 1 + 2", got)
 	}
-	skipped, _, err := skipper.Skipped(ctx, "", 10)
-	if err != nil || len(skipped) != 1 {
-		t.Fatal(skipped, err)
-	}
-	reason := skipped[0].Error
-	if reason != "unlucky" {
-		t.Errorf("skipped because %q, want unlucky", reason)
+	// The handler decided, so the history of what operators did has no part in it.
+	if rs := skips(t, f.cell, "skipper"); len(rs) != 0 {
+		t.Errorf("recorded %+v, want nothing", rs)
 	}
 }
 
@@ -238,7 +241,7 @@ func TestAClientCannotTakeTheIDOfACommandAReactionSends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"urdr/bonus/1/1", fmt.Sprintf("bonus/%s/1", res.Token)} {
+	for _, id := range []string{"urdr/bonus/1/1", fmt.Sprintf("bonus/%s/1", endOf(t, res.Token))} {
 		if _, err := f.withdraw.Execute(ctx, withID(withdrawReq("2", 1), id)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("client command %q: %v", id, err)
 		}
@@ -378,115 +381,6 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 	}
 }
 
-// Retrying a skipped event runs the reaction with nothing written too, so a
-// slow one holds up no command.
-func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	var retrying atomic.Bool
-	release := make(chan struct{})
-	started := make(chan struct{})
-	slow := urdr.NewReactor(f.app, "slow")
-	urdr.React(slow, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-		if r.ID != "1" {
-			return nil
-		}
-		if !retrying.Load() {
-			return urdr.Skip(errors.New("later"))
-		}
-		if err := f.deposit.Schedule(ctx, r, "later/"+r.ID, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
-			return err
-		}
-		close(started)
-		<-release
-		return nil
-	})
-	f.migrate(t)
-	run(t, f.app)
-	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the reactor skips the event", func() bool { return passed(t, f.cell, "slow", res.Token) })
-
-	retrying.Store(true)
-	done := make(chan error, 1)
-	go func() { done <- slow.Retry(ctx, res.Token) }()
-	<-started
-	short, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if _, err := f.deposit.Execute(short, depositReq("2", 5)); err != nil {
-		t.Errorf("a command during the retried reaction: %v", err)
-	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	scheduled := scheduled(t, f)
-	if scheduled != 1 {
-		t.Errorf("scheduled = %d, want the retried reaction's command", scheduled)
-	}
-}
-
-// Two retries of the same skipped event at once react to it once.
-func TestConcurrentRetriesReactOnce(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	var retrying atomic.Bool
-	var reactions atomic.Int32
-	r := urdr.NewReactor(f.app, "once", urdr.WithWorkers(2))
-	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
-		if !retrying.Load() {
-			return urdr.Skip(errors.New("later"))
-		}
-		reactions.Add(1)
-		time.Sleep(100 * time.Millisecond)
-		return nil
-	})
-	f.migrate(t)
-	run(t, f.app)
-	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the reactor skips the event", func() bool {
-		skipped, _, err := r.Skipped(ctx, "", 100)
-		return err == nil && len(skipped) == 1
-	})
-
-	retrying.Store(true)
-	errs := make(chan error, 2)
-	for range 2 {
-		go func() { errs <- r.Retry(ctx, res.Token) }()
-	}
-	var ok, notFound int
-	for range 2 {
-		err := <-errs
-		switch {
-		case err == nil:
-			ok++
-		case connect.CodeOf(err) == connect.CodeNotFound:
-			notFound++
-		default:
-			t.Fatal(err)
-		}
-	}
-	if ok != 1 || notFound != 1 || reactions.Load() != 1 {
-		t.Errorf("retries: %d succeeded, %d not found, %d reactions; want 1, 1, 1", ok, notFound, reactions.Load())
-	}
-	s, err := f.app.Status(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range s.Reactors {
-		if p.Skipped != 0 {
-			t.Errorf("%s skipped %d, want none left", p.Name, p.Skipped)
-		}
-	}
-}
-
 func TestReactToHandlesOnlyItsEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -560,13 +454,13 @@ func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t)
 	// Stored before the reactor runs, so that it reads them in one batch.
-	tokens := map[int64]string{}
+	written := map[int64]string{}
 	for i := range 5 {
 		res, err := f.deposit.Execute(ctx, depositReq("1", int64(i+1)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens[int64(i+1)] = res.Token
+		written[int64(i+1)] = res.Token
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -594,10 +488,10 @@ func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
 	if !maps.Equal(calls, want) {
 		t.Errorf("reactions by deposit = %v, want %v", calls, want)
 	}
-	if passed(t, f.cell, "counter", tokens[3]) {
+	if passed(t, f.cell, "counter", written[3]) {
 		t.Error("an unfinished grant was acknowledged")
 	}
-	if passed(t, f.cell, "counter", tokens[4]) {
+	if passed(t, f.cell, "counter", written[4]) {
 		t.Error("a deposit not reacted to is recorded")
 	}
 }

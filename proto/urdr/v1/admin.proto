@@ -5,6 +5,7 @@ package urdr.v1;
 import "google/protobuf/descriptor.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "urdr/v1/erasure.proto";
 import "urdr/v1/urdr.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
@@ -17,26 +18,28 @@ service AdminService {
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   // How many events were stored lately, by stream type, case and time.
   rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);
-  // Gives up on the event a reactor partition
-  // fails on, stopped on it or retrying it, and goes on after it.
+  // Gives up on the event a reactor fails on, and goes on after it. The
+  // reactor never handles the event again.
   rpc SkipFailedEvent(SkipFailedEventRequest) returns (SkipFailedEventResponse);
   // Makes a reactor begin no more reactions, in every process running it,
   // until ResumeReactor; the events wait for it.
   rpc PauseReactor(PauseReactorRequest) returns (PauseReactorResponse);
   // Makes a paused reactor go on from where it was.
   rpc ResumeReactor(ResumeReactorRequest) returns (ResumeReactorResponse);
-  // The events a reactor gave up on.
-  rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
-  // Requests that a skipped event be applied, or reacted to, again, by a
-  // process running the reactor.
-  rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
-  // The requests RetrySkippedEvent made, and the
-  // resumes, skips, pauses and unschedules done, newest first.
+  // Hands a reactor to the processes registering this handler version. Use
+  // it after a rollback, once every process runs the older release.
+  rpc SetReactorHandlerVersion(SetReactorHandlerVersionRequest) returns (SetReactorHandlerVersionResponse);
+  // The streams that wait for a reactor to handle a failed event of theirs,
+  // while it goes on with the others.
+  rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
+  // Tracked sends that still need a decision, ordered by shard and key.
+  rpc ListPendingSends(ListPendingSendsRequest) returns (ListPendingSendsResponse);
+  // The erasures that have not ended (Stream.BeginErasure). Each names the
+  // tracked Views that it erases from besides the Cell. One without any erases
+  // in the Cell alone, whatever handlers keep elsewhere.
+  rpc ListRunningErasures(ListRunningErasuresRequest) returns (ListRunningErasuresResponse);
+  // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
-  // A request, by its id.
-  rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
-  // Cancels a request no process runs yet.
-  rpc CancelRequest(CancelRequestRequest) returns (CancelRequestResponse);
   // The streams of a type that have events, in storage order.
   rpc ListStreams(ListStreamsRequest) returns (ListStreamsResponse);
   // A page of a stream's events.
@@ -54,8 +57,18 @@ service AdminService {
   rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
   // The commands scheduled to run later, the soonest first.
   rpc ListScheduledCommands(ListScheduledCommandsRequest) returns (ListScheduledCommandsResponse);
-  // Deletes a scheduled command that has not run, so that it never runs.
+  // Cancels a scheduled command, so that it never runs. FailedPrecondition
+  // once its firing is committed, unless the request gives up on it.
   rpc CancelScheduledCommand(CancelScheduledCommandRequest) returns (CancelScheduledCommandResponse);
+  // Replaces a command that a restore holds by one that runs, under another
+  // key. It closes the held one instead when the Cell has its decision. A
+  // reservation that the restore removed can be replaced too. The ledger of the
+  // timers has to show that the command never fired and that nothing canceled
+  // or replaced it. Repeating the call returns the same new key.
+  rpc RebookScheduledCommand(RebookScheduledCommandRequest) returns (RebookScheduledCommandResponse);
+  // Compares the commands scheduled before the last restore with the ledger of
+  // the timers, by key. FailedPrecondition without a ledger.
+  rpc ReviewScheduledCommands(ReviewScheduledCommandsRequest) returns (ReviewScheduledCommandsResponse);
 }
 
 message GetApplicationRequest {}
@@ -71,13 +84,11 @@ message GetApplicationResponse {
 message Application {
   repeated StreamType stream_types = 1;
   repeated EventUnion unions = 2;
-  reserved 3;
-  reserved "projections";
-  repeated Reactor reactors = 4;
+  repeated Reactor reactors = 3;
   // urdr's version in the application: for one read from its database,
   // in the process that last recorded what it registered.
-  string version = 5;
-  repeated CommandType commands = 6;
+  string version = 4;
+  repeated CommandType commands = 5;
 }
 
 // A stream type.
@@ -134,12 +145,138 @@ message Reactor {
 message GetStatusRequest {}
 
 message GetStatusResponse {
-  // Former projection progress.
-  reserved 1;
-  reserved "projections";
-  repeated Progress reactors = 2;
+  repeated Progress reactors = 1;
   // Scheduled commands that are due and not yet run.
-  uint32 overdue = 3;
+  uint32 overdue = 2;
+  AuditStatus audit = 90;
+  // The operations that began and have not ended, the oldest first. One whose
+  // process stopped stays here until someone completes or aborts it.
+  repeated RunningOperation operations = 91;
+  // The ledgers outside of every backup that the Cell requires.
+  repeated LedgerStatus ledgers = 92;
+}
+
+// LedgerStatus is a ledger with the evidence that a restore needs. The Cell
+// knows that it has to be there. Only a process that uses it can tell more.
+message LedgerStatus {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Scheduled commands (urdr.RecordTimers).
+    KIND_TIMERS = 1;
+    // Step results and tracked sends (urdr.Action.RecordWork).
+    KIND_WORK = 2;
+    // Action skips and tracked View omissions.
+    KIND_SKIPS = 3;
+  }
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // This process does not use the ledger or cannot ask who it is.
+    STATE_REQUIRED = 1;
+    // The ledger answers this process and is the one that the Cell requires.
+    STATE_READY = 2;
+    // The ledger does not answer this process. Work that needs it fails.
+    STATE_UNAVAILABLE = 3;
+    // This process has another ledger than the Cell requires, for example an
+    // empty directory in its place. Never go on with it.
+    STATE_OTHER = 4;
+    // Not every shard requires the ledger yet, so a change of a scheduled
+    // command can fail. Run App.Migrate to the end.
+    STATE_PARTIAL = 5;
+  }
+  Kind kind = 1;
+  State state = 2;
+  // The identity that the Cell requires.
+  string id = 3;
+  // The Actions and View generations that use it, for work and skips.
+  repeated string reactors = 4;
+}
+
+// AuditStatus tells whether the log audit of a Cell lets it deliver events. It
+// says nothing about one damaged lane (Progress.stopped).
+message AuditStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The storage needs no audit.
+    STATE_NOT_REQUIRED = 1;
+    // No audit has succeeded since the Cell was created or restored.
+    STATE_PENDING = 2;
+    STATE_FRESH = 3;
+    // The last success has expired. Delivery waits for another one.
+    STATE_STALE = 4;
+    // An audit found damage. The Cell stops until it is restored.
+    STATE_DAMAGED = 5;
+  }
+  State state = 1;
+  // When the last success was published, and until when it lets the Cell
+  // deliver, by the clock of the process that ran it. Unset when there is none,
+  // and when the Cell is damaged.
+  google.protobuf.Timestamp succeeded_at = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+// RunningOperation is an operation on the deployment that has several stages.
+message RunningOperation {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // A change of the emission contract.
+    KIND_EMISSION_CHANGE = 1;
+    // A switch to another generation of a tracked View.
+    KIND_VIEW_SWITCH = 2;
+    // An operator rules out one update of a tracked View.
+    KIND_VIEW_OMISSION = 3;
+    // A change of the emission contract that also gives groups to other
+    // contracts or owners.
+    KIND_GROUP_HANDOVER = 4;
+    // The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+    // also has the Views that take part.
+    KIND_STREAM_ERASURE = 5;
+  }
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The affected events are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // The cut is known. Owners finish the work before it.
+    STAGE_CUT = 2;
+    // The application may publish the new generation.
+    STAGE_PREPARED = 3;
+    // The omission is reserved. Its effect may have been committed.
+    STAGE_RESERVED = 4;
+    // The groups get no new grants. A worker can finish the one that it has.
+    STAGE_FREEZING = 5;
+    // No grant of the groups is valid any more. What they parked and skipped is
+    // copied to the groups that split off.
+    STAGE_FROZEN = 6;
+    // Everything is copied. The groups stand still until the operation ends.
+    STAGE_MOVED = 7;
+    // The operation has ended with its change in force. Only the history has this
+    // stage, STAGE_ABORTED and STAGE_ERASED.
+    STAGE_ACTIVATED = 8;
+    // The operation has ended, and everything is as before it.
+    STAGE_ABORTED = 9;
+    // The stream takes no commands. The erasure waits for its subscribers and
+    // Views and can still be aborted.
+    STAGE_PREPARING = 10;
+    // The erasure will never be decided. The stream is still closed.
+    STAGE_ABORTING = 11;
+    // The erasure cannot be aborted any more. Something is not erased yet.
+    STAGE_DECIDED = 12;
+    // The stream is erased from the Cell and from every View.
+    STAGE_ERASED = 13;
+  }
+  Kind kind = 1;
+  string id = 2;
+  Stage stage = 3;
+  // The number of a change or a switch.
+  uint64 number = 4;
+  // The View of a switch or an omission.
+  string view = 5;
+  google.protobuf.Timestamp begun_at = 6;
+  // The groups of a handover: each one that changes, and then those that split
+  // off it.
+  repeated string groups = 7;
+  // The stream of an erasure.
+  string stream_type = 90;
+  string stream_id = 91;
 }
 
 message GetActivityRequest {
@@ -180,28 +317,56 @@ message ActivityCount {
 // How far a reactor is.
 message Progress {
   string name = 1;
-  // Total events passed across all shards.
+  // How many events are stored across all shards, passed or not.
   uint64 total_events = 2;
   // The events it has not passed yet, and how long ago the oldest of them
   // was stored.
   uint64 behind = 3;
   google.protobuf.Duration lag = 4;
-  // The events it gave up on.
-  uint32 skipped = 5;
   // Why it stopped, or the error it is retrying, as the process running it
   // recorded it; empty when it runs fine.
-  string error = 6;
+  string error = 5;
   // Historical workers could stop on a failed event.
-  bool stopped = 7;
+  bool stopped = 6;
   // The opaque event position it fails on (empty when unknown), when it
   // began failing there, and when that was last recorded; unset when it
   // runs fine.
-  string failing = 8;
-  google.protobuf.Timestamp since = 9;
-  google.protobuf.Timestamp updated_at = 10;
+  string failing = 7;
+  google.protobuf.Timestamp since = 8;
+  google.protobuf.Timestamp updated_at = 9;
   // Whether a reactor is paused (PauseReactor) and begins no reaction
   // until ResumeReactor: each of its partitions says so.
-  bool paused = 11;
+  bool paused = 10;
+  // The handler version that receives its events.
+  uint64 handler_version = 11;
+  // The streams that wait for a failed event of theirs (ListParkedStreams).
+  // Their events count in behind and lag.
+  uint32 parked = 12;
+  // The opaque position of the oldest event that is not resolved: one the
+  // reactor has not passed, or one that waits in a parked stream. Empty when
+  // there is none. lag is its age.
+  string oldest = 90;
+  google.protobuf.Timestamp oldest_at = 91;
+  // The shards that have as many parked streams as the reactor allows
+  // (urdr.WithMaxParked), so that the next failure stops the shard, and since
+  // when the first of them has.
+  uint32 full_shards = 92;
+  google.protobuf.Timestamp full_since = 93;
+  // The events that wait for a View and did not fail, and since when the first
+  // of them does.
+  uint32 waiting = 94;
+  google.protobuf.Timestamp waiting_since = 95;
+  // The tracked sends without a recorded decision, and when the first of them
+  // began, or one before it for the same event. One that takes long may have
+  // been accepted (ListPendingSends).
+  uint64 unknown_sends = 96;
+  google.protobuf.Timestamp unknown_since = 97;
+  // The events that an operator skipped and an acknowledgement has passed. A
+  // skip that has not taken effect, one after urdr.WithGiveUpAfter and an
+  // update that turned out to be applied do not count.
+  uint64 operator_skips = 98;
+  // A handover keeps the reactor from new events, until the operation ends.
+  bool frozen = 99;
 }
 
 message SkipFailedEventRequest {
@@ -210,7 +375,7 @@ message SkipFailedEventRequest {
   string name = 1;
   // The opaque event position it fails on, or empty for whichever
   // failing shard comes first.
-  string event_key = 2;
+  string position = 2;
 }
 
 message SkipFailedEventResponse {}
@@ -229,117 +394,143 @@ message ResumeReactorRequest {
 
 message ResumeReactorResponse {}
 
-message ListSkippedEventsRequest {
+message SetReactorHandlerVersionRequest {
+  // A reactor's name (not a partition's), or a relay's.
+  string name = 1;
+  uint64 handler_version = 2;
+}
+
+message SetReactorHandlerVersionResponse {}
+
+message ListRunningErasuresRequest {}
+
+message ListRunningErasuresResponse {
+  repeated StreamErasure erasures = 1;
+  // Whether the erasures of the Cell are also recorded in a ledger that no
+  // restore takes back (WithErasureLedger).
+  bool recorded_outside = 2;
+}
+
+message ListParkedStreamsRequest {
   // A reactor's name.
   string name = 1;
 }
 
-message ListSkippedEventsResponse {
-  repeated SkippedEvent events = 1;
+message ListParkedStreamsResponse {
+  repeated ParkedStream streams = 1;
 }
 
-// An event a reactor gave up on.
-message SkippedEvent {
-  string event_key = 1;
-  string error = 2;
-  google.protobuf.Timestamp recorded_at = 3;
-}
-
-message RetrySkippedEventRequest {
-  string name = 1;
-  string event_key = 2;
-}
-
-message RetrySkippedEventResponse {
-  // The request's id, for GetRequest.
-  uint64 request_id = 1;
+// A stream that waits for a reactor to handle its event at version. The later
+// events of the stream follow in order.
+message ParkedStream {
+  string stream_type = 1;
+  string stream_id = 2;
+  uint64 version = 3;
+  // The failed event and its error, both empty while the stream catches up.
+  string position = 4;
+  string error = 5;
+  // How often the event failed in a row, and since when.
+  uint32 failures = 6;
+  google.protobuf.Timestamp since = 7;
+  // When it is retried next, unless the reactor is paused; unset when it waits
+  // for an operator.
+  google.protobuf.Timestamp retry_at = 8;
+  // The event did not fail, but waits for a tracked View, which error names.
+  bool waiting = 9;
 }
 
 message ListRequestsRequest {
-  // The reactor's name; empty for every request.
+  // What the requests were about: the name of a reactor or a View, or the key of
+  // a scheduled command. Empty for every request.
   string name = 1;
-  // The id of the request after which to list, from the previous page's
-  // last; 0 from the newest.
+  // List the requests before the one with this id; 0 from the newest. Pass the
+  // next of the page before.
   uint64 before = 2;
-  // How many requests to list at most; 0 for 100.
+  // How many requests to list at most; 0 for 100, and no more than 1000.
   uint32 limit = 3;
-  // Whether to list only the requests pending or running.
-  bool open = 4;
+  // Only the requests of this operation.
+  string operation_id = 90;
+  // Only the requests made at or after since and before until, by the clock of
+  // the process that made each of them.
+  google.protobuf.Timestamp since = 91;
+  google.protobuf.Timestamp until = 92;
 }
 
 message ListRequestsResponse {
   repeated Request requests = 1;
+  // Pass it as before to go on; 0 on the last page. A page can end before its
+  // limit when its requests are large.
+  uint64 next = 90;
 }
 
-message GetRequestRequest {
-  uint64 id = 1;
-}
-
-message GetRequestResponse {
-  Request request = 1;
-}
-
-message CancelRequestRequest {
-  uint64 id = 1;
-}
-
-message CancelRequestResponse {}
-
-// Work requested of the processes running the application: the process
-// running the reactor claims and runs it. A resume, a skip,
-// a pause or an unschedule is done at once, and recorded as a request that
-// succeeded.
+// What an operator did to a reactor, a scheduled command or a tracked send, as
+// recorded when it was done.
 message Request {
+  // Orders the requests by time. Two of one time have different ids.
   uint64 id = 1;
   RequestKind kind = 2;
-  // The reactor's name, or the key of the scheduled
-  // command an unschedule deleted.
+  // The reactor's name, the key of the scheduled command or the View that it was
+  // about. Empty for a change of the emission contract.
   string name = 3;
-  // The opaque event position a retry applies again, a skip gave up
-  // on, or an older worker stopped on.
-  string event_key = 4;
+  // The opaque position of the event that a skip gave up on, or that the
+  // reconciled send belongs to.
+  string position = 4;
+  // What that event last failed with.
+  string error = 5;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
-  // (admin.WithAuth, admin.WithActor).
-  string actor = 5;
-  RequestState state = 6;
-  // Why it failed.
-  string error = 7;
-  google.protobuf.Timestamp requested_at = 8;
-  // When it succeeded, failed or was canceled.
-  google.protobuf.Timestamp finished_at = 9;
+  // (admin.WithAuth, admin.WithActor); "urdr" for a skip after
+  // urdr.WithGiveUpAfter.
+  string actor = 6;
+  google.protobuf.Timestamp requested_at = 7;
+  // The version SetReactorHandlerVersion selected.
+  uint64 handler_version = 8;
+  // Why the operator said that RebookScheduledCommand is safe, or the command
+  // ID of a reconciled send and what its destination decided.
+  string evidence = 9;
+  // The operation that the request belongs to: the ID of the omission of a View
+  // update, the ID of an Action skip in its ledger or the key of a scheduled
+  // command, or the ID of a change, a handover or a switch. Empty when the
+  // request is the whole operation.
+  string operation_id = 90;
+  // The stage that the change, the handover or the switch has reached with this
+  // request.
+  RunningOperation.Stage stage = 91;
 }
 
 enum RequestKind {
   REQUEST_KIND_UNSPECIFIED = 0;
-  // A historical rebuild request.
-  REQUEST_KIND_REBUILD = 1;
-  // RetrySkippedEvent.
-  REQUEST_KIND_RETRY = 2;
-  // ResumeReactor, or
-  // urdr.Reactor.Resume, of a paused reactor.
-  REQUEST_KIND_RESUME = 3;
+  // ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
+  REQUEST_KIND_RESUME = 1;
   // SkipFailedEvent, or urdr.Reactor.SkipFailed.
-  REQUEST_KIND_SKIP_FAILED = 4;
+  REQUEST_KIND_SKIP_FAILED = 2;
   // CancelScheduledCommand; its name is the command's key.
-  REQUEST_KIND_UNSCHEDULE = 5;
+  REQUEST_KIND_UNSCHEDULE = 3;
+  // CancelScheduledCommand of a committed firing with give_up.
+  REQUEST_KIND_GIVE_UP_FIRING = 7;
+  // RebookScheduledCommand; its name is the key of the held command.
+  REQUEST_KIND_REBOOK = 8;
   // PauseReactor, or urdr.Reactor.Pause.
-  REQUEST_KIND_PAUSE = 6;
-}
-
-enum RequestState {
-  REQUEST_STATE_UNSPECIFIED = 0;
-  // No process runs it yet.
-  REQUEST_STATE_PENDING = 1;
-  // A process runs it.
-  REQUEST_STATE_RUNNING = 2;
-  REQUEST_STATE_SUCCEEDED = 3;
-  REQUEST_STATE_FAILED = 4;
-  REQUEST_STATE_CANCELED = 5;
-  // No process ran it within a day of the request (none runs the
-  // reactor), or the processes running it stopped three
-  // times before it finished.
-  REQUEST_STATE_EXPIRED = 6;
+  REQUEST_KIND_PAUSE = 4;
+  // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
+  REQUEST_KIND_HANDLER_VERSION = 5;
+  // Recovery of a View update that committed before an operator omission.
+  REQUEST_KIND_VIEW_APPLIED = 6;
+  // urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+  REQUEST_KIND_RECONCILE_SEND = 9;
+  // urdr.Action.ReconcileFixedSends recorded what destinations decided about
+  // an event.
+  REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
+  // A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+  // entry for each stage that it reached, like the next two.
+  REQUEST_KIND_EMISSION_CHANGE = 90;
+  // A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+  // and each one that splits off has an entry.
+  REQUEST_KIND_GROUP_HANDOVER = 91;
+  // urdr.TrackedView.BeginSwitch or BeginRebuild.
+  REQUEST_KIND_VIEW_SWITCH = 92;
+  // urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+  REQUEST_KIND_STREAM_ERASURE = 93;
 }
 
 message ListStreamsRequest {
@@ -390,7 +581,8 @@ message ReadStreamResponse {
 }
 
 message GetEventRequest {
-  string event_key = 1;
+  // As an Event's position.
+  string position = 1;
 }
 
 message GetEventResponse {
@@ -458,6 +650,9 @@ message ListScheduledCommandsRequest {
   string after_key = 4;
   // Only the commands the reactor's timers scheduled; any without it.
   string reactor = 5;
+  // Only the commands of the timers that this processing ID of an Action
+  // owns; any without it.
+  string processing_id = 6;
 }
 
 message ListScheduledCommandsResponse {
@@ -466,8 +661,7 @@ message ListScheduledCommandsResponse {
 
 // A command scheduled to run later.
 message ScheduledCommand {
-  // Its command id, "app/" and the id ScheduleAt was given, or
-  // "reaction/" and what names the reaction's event.
+  // The operation that it runs under, which is never reused.
   string key = 1;
   // The command message's full name.
   string command = 2;
@@ -488,16 +682,109 @@ message ScheduledCommand {
   string caused_by = 8;
   string correlation_id = 9;
   string actor = 10;
-  reserved 11;
-  reserved "timer";
-  // The reactor whose timer it is scheduled under, and the id Schedule gave
-  // the timer; both empty for a command ScheduleAt scheduled.
-  string reactor = 12;
-  string timer_id = 13;
+  // The reactor whose timer it is scheduled under, empty for the timer of an
+  // Action and for a reservation.
+  string reactor = 11;
+  // The id Schedule gave the timer, or the name of a reservation.
+  string timer_id = 12;
+  // The processing ID that owns the timer of an Action.
+  string processing_id = 13;
+  // Whether its firing is committed. A cancellation or a new schedule of the
+  // timer does not stop it any more.
+  bool firing = 14;
+  // Whether it is from before the database was restored. It never runs,
+  // because it could have run already. Cancel or rebook it.
+  bool held = 40;
 }
 
 message CancelScheduledCommandRequest {
   string key = 1;
+  // Stop to try a command whose firing is committed. An attempt may have run
+  // it already.
+  bool give_up = 2;
 }
 
 message CancelScheduledCommandResponse {}
+
+message RebookScheduledCommandRequest {
+  string key = 1;
+  // Why the command should still run, for example a ticket. The Cell records
+  // it beside what the ledger shows.
+  string evidence = 2;
+}
+
+message RebookScheduledCommandResponse {
+  // The key of the new command. Empty when the Cell has the decision of the
+  // held one, which is closed then.
+  string key = 1;
+}
+
+message ReviewScheduledCommandsRequest {
+  // At most this many; 0 for 100.
+  uint32 limit = 1;
+  // The key of the last command of the page before; from the first without it.
+  string after_key = 2;
+}
+
+message ReviewScheduledCommandsResponse {
+  repeated ScheduledCommandEvidence commands = 1;
+}
+
+// ScheduledCommandEvidence is what the ledger shows about a command that was
+// scheduled before the last restore.
+message ScheduledCommandEvidence {
+  string key = 1;
+  ScheduledCommandVerdict verdict = 2;
+  string detail = 3;
+  // Whether the restored Cell has the command. Otherwise the restore removed it.
+  bool held = 4;
+  // The command message's full name.
+  string command = 5;
+  // The id Schedule gave the timer, or the name of a reservation.
+  string timer_id = 6;
+  // The reactor or the processing ID that owns the timer, if one does.
+  string reactor = 7;
+  string processing_id = 8;
+  // The epoch in which it was scheduled.
+  string epoch = 9;
+}
+
+enum ScheduledCommandVerdict {
+  SCHEDULED_COMMAND_VERDICT_UNSPECIFIED = 0;
+  // No attempt ran it, and nothing canceled or replaced it. It can be rebooked.
+  SCHEDULED_COMMAND_VERDICT_UNFIRED = 1;
+  // It was canceled, replaced or given up, or that was requested.
+  SCHEDULED_COMMAND_VERDICT_CANCELED = 2;
+  // An attempt may have run it, and nothing tells how that ended.
+  SCHEDULED_COMMAND_VERDICT_FIRED = 3;
+  // It ran, or it can never run.
+  SCHEDULED_COMMAND_VERDICT_DECIDED = 4;
+  // Nothing tells whether the Cell accepted it before the restore.
+  SCHEDULED_COMMAND_VERDICT_UNCONFIRMED = 5;
+  // It was scheduled without a ledger.
+  SCHEDULED_COMMAND_VERDICT_MISSING = 6;
+  // The Cell and the ledger contradict each other.
+  SCHEDULED_COMMAND_VERDICT_CONFLICT = 7;
+}
+
+message ListPendingSendsRequest {
+  uint32 limit = 1;
+  string cursor = 2;
+}
+
+message ListPendingSendsResponse {
+  repeated PendingSend sends = 1;
+  string next_cursor = 2;
+}
+
+// PendingSend omits the command payload, item ID and credentials.
+message PendingSend {
+  string key = 1;
+  string subscriber = 2;
+  string processing_id = 3;
+  string name = 4;
+  string position = 5;
+  string destination = 6;
+  uint64 attempt = 7;
+  google.protobuf.Timestamp attempted_at = 8;
+}

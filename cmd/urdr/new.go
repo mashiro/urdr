@@ -43,7 +43,7 @@ func (c *cli) newCommand() *ucli.Command {
 	return &ucli.Command{
 		Name: "new",
 		Usage: "starts an application in a new directory: a Go module with a service of tasks (commands, queries, " +
-			"a list query, a reactor, authentication and a server), its buf workspace, and urdr's protos",
+			"a list query, a reactor and a server), its buf workspace, and urdr's protos",
 		Arguments: args("dir"),
 		Flags: []ucli.Flag{
 			&ucli.StringFlag{Name: "module", Destination: &module,
@@ -72,7 +72,7 @@ func (c *cli) newCommand() *ucli.Command {
   go mod tidy
   go test ./...
   golangci-lint run   # exhaustive reports a switch missing an event
-  USERS=alice:dev-token go run ./cmd/server
+  go run ./cmd/server # on the PostgreSQL in .env
 
 README.md says more.
 `, dir)
@@ -121,7 +121,7 @@ func writeStarter(dir, root string, data starterData) error {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(name, root+"/"), ".tmpl")
-		if rel == "gitignore" || rel == "golangci.yml" { // embed leaves out files named with a dot
+		if rel == "gitignore" || rel == "golangci.yml" || rel == "env" { // embed leaves out files named with a dot
 			rel = "." + rel
 		}
 		file := filepath.Join(dir, filepath.FromSlash(rel))

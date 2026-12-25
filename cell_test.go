@@ -18,8 +18,8 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
-	"github.com/mashiro/urdr/internal/loadcart"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -29,7 +29,6 @@ type grantReads struct {
 	atomicCalls atomic.Int64
 	lookups     atomic.Int64
 	afterPull   atomic.Int64
-	skipScans   atomic.Int64
 }
 
 func (c *grantReads) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.SweepUniqueResponse, error) {
@@ -54,15 +53,44 @@ func (c *grantReads) GetState(ctx context.Context, r *v.GetStateRequest) (*v.Get
 	return c.Cell.GetState(ctx, r)
 }
 
-func (c *grantReads) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
-	if r.GetPrefix() == cellstate.SkipKey("items", "") {
-		c.skipScans.Add(1)
-	}
-	return c.Cell.ScanState(ctx, r)
+func TestMemoryCell(t *testing.T) {
+	testCell(t, func(*testing.T) urdr.Cell { return urdrtest.NewCluster() })
 }
 
-func TestMemoryCell(t *testing.T) {
-	testCell(t, func(*testing.T) urdr.Cell { return urdrtest.NewCluster("cart") })
+func TestMemoryCellRetention(t *testing.T) {
+	testCellRetention(t, func(_ *testing.T, retention time.Duration) urdr.Cell {
+		return urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: retention})
+	})
+}
+
+func testCellRetention(t *testing.T, open func(t *testing.T, retention time.Duration) urdr.Cell) {
+	t.Parallel()
+	for _, mode := range []string{"direct", "http"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			celltest.RunRetention(t, func(t *testing.T, retention time.Duration) urdr.Cell {
+				if mode == "direct" {
+					return open(t, retention)
+				}
+				return overHTTP(t, open(t, retention))
+			})
+		})
+	}
+}
+
+// overHTTP serves the Cell and returns its client.
+func overHTTP(t *testing.T, c urdr.Cell) urdr.Cell {
+	t.Helper()
+	if err := c.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(cluster.Handler(c))
+	t.Cleanup(srv.Close)
+	remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return remote
 }
 
 func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
@@ -70,33 +98,19 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 		t.Run(mode, func(t *testing.T) {
 			fresh := func(t *testing.T) urdr.Cell {
 				t.Helper()
-				c := open(t)
 				if mode == "direct" {
-					return c
+					return open(t)
 				}
-				if err := c.Migrate(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				srv := httptest.NewServer(cluster.Handler(c))
-				t.Cleanup(srv.Close)
-				remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return remote
+				return overHTTP(t, open(t))
 			}
-			t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, fresh(t)) })
-			t.Run("delete", func(t *testing.T) { cellDelete(t, fresh(t)) })
-			t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, fresh(t)) })
-			t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, fresh(t)) })
-			t.Run("atomic-order", func(t *testing.T) { cellAtomicOrder(t, fresh(t)) })
-			t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, fresh(t)) })
-			t.Run("atomic", func(t *testing.T) { cellAtomic(t, fresh(t)) })
-			t.Run("wide", func(t *testing.T) { cellWidePages(t, fresh(t)) })
-			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh(t)) })
+			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh) })
+			t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, fresh(t)) })
+			t.Run("resolved-prefix", func(t *testing.T) { cellResolvedPrefix(t, fresh(t)) })
+			if mode == "http" {
+				t.Run("old-server", func(t *testing.T) { cellOldServer(t, open(t)) })
+			}
 			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
 			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })
-			t.Run("markers", func(t *testing.T) { cellTimerMarkers(t, fresh(t)) })
 			t.Run("short", func(t *testing.T) { cellShortGrant(t, fresh(t)) })
 			t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, fresh(t)) })
 			t.Run("pause-failure", func(t *testing.T) { cellPauseDuringFailure(t, fresh(t)) })
@@ -137,10 +151,10 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				if reads.sweeps.Load() != 0 || reads.atomicCalls.Load() != 0 || reads.lookups.Load() != 0 {
 					t.Errorf("without Unique: sweeps %d, atomic commits %d, lookups %d, want zero", reads.sweeps.Load(), reads.atomicCalls.Load(), reads.lookups.Load())
 				}
-				if reads.afterPull.Load() != 0 || reads.skipScans.Load() != 0 {
-					t.Errorf("separate grant reads %d, skip scans %d, want zero", reads.afterPull.Load(), reads.skipScans.Load())
+				if reads.afterPull.Load() != 0 {
+					t.Errorf("separate grant reads %d, want zero", reads.afterPull.Load())
 				}
-				if len(seen) != 1 || <-seen != out.Token {
+				if len(seen) != 1 || <-seen != tokens.End(t, out.Token) {
 					t.Fatal("wrong delivery")
 				}
 				var replayed []string
@@ -148,7 +162,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 					replayed = append(replayed, d.Position)
 					return nil
 				})
-				if err != nil || len(replayed) != 1 || replayed[0] != out.Token {
+				if err != nil || len(replayed) != 1 || replayed[0] != tokens.End(t, out.Token) {
 					t.Fatal(replayed, err)
 				}
 			})
@@ -173,8 +187,8 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	first := add("one")
-	reactor := urdr.NewReactor(app, "fresh", urdr.WithNewEventsOnly())
+	first := tokens.End(t, add("one"))
+	reactor := urdr.NewReactor(app, "fresh", urdr.WithStart(urdr.FromNow()))
 	seen := make(chan string, 3)
 	urdr.Observe(reactor, stream, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { seen <- d.Position; return nil })
 	if err := app.Migrate(ctx); err != nil {
@@ -201,11 +215,11 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	if err := reactor.Await(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	if len(seen) != 1 || <-seen != second {
+	if len(seen) != 1 || <-seen != tokens.End(t, second) {
 		t.Fatal("new subscriber started at wrong position")
 	}
-	event, err := ops.GetEvent(ctx, v.GetEventRequest_builder{EventKey: first}.Build())
-	if err != nil || event.GetEvent().GetEvent().GetEventKey() != first {
+	event, err := ops.GetEvent(ctx, v.GetEventRequest_builder{Position: first}.Build())
+	if err != nil || event.GetEvent().GetEvent().GetPosition() != first {
 		t.Fatal(event, err)
 	}
 	activity, err := ops.GetActivity(ctx, &v.GetActivityRequest{})
@@ -218,15 +232,15 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	}
 	defer func() { _ = watch.Close() }()
 	latest, err := watch.Receive()
-	if err != nil || latest.GetEvent().GetEvent().GetEventKey() != second {
+	if err != nil || latest.GetEvent().GetEvent().GetPosition() != tokens.End(t, second) {
 		t.Fatal(latest, err)
 	}
 	if checkpoint, err := watch.Receive(); err != nil || checkpoint.GetCursor() != latest.GetCursor() {
 		t.Fatal(checkpoint, err)
 	}
-	third := add("three")
+	third := tokens.End(t, add("three"))
 	next, err := watch.Receive()
-	if err != nil || next.GetEvent().GetEvent().GetEventKey() != third {
+	if err != nil || next.GetEvent().GetEvent().GetPosition() != third {
 		t.Fatal(next, err)
 	}
 	server := httptest.NewServer(app.Handler(urdr.ServeEvents(stream)))
@@ -238,7 +252,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	}
 	defer func() { _ = sub.Close() }()
 	published, err := sub.Receive()
-	if err != nil || published.GetEvent().GetEventKey() != third {
+	if err != nil || published.GetEvent().GetPosition() != third {
 		t.Fatal(published, err)
 	}
 }
@@ -251,12 +265,11 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	r := urdr.NewReactor(app, "react/once")
 	var calls, steps atomic.Int32
-	var retry atomic.Bool
 	urdr.React(r, stream, func(ctx context.Context, re urdr.Reaction[*load.CartEvent]) error {
 		if re.ID != "src" {
 			return nil
 		}
-		calls.Add(1)
+		call := calls.Add(1)
 		if err := urdr.Step(ctx, re, "pay", func(context.Context) error { steps.Add(1); return nil }); err != nil {
 			return err
 		}
@@ -267,10 +280,10 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 		if rej != nil {
 			return rej
 		}
-		if !retry.Load() {
-			return urdr.Skip(errors.New("later"))
+		if call == 1 {
+			return errors.New("later")
 		}
-		return nil
+		return urdr.Skip(errors.New("never"))
 	})
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -283,98 +296,12 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	if err := r.Await(ctx, out.Token); err != nil {
 		t.Fatal(err)
 	}
-	skipped, next, err := r.Skipped(ctx, "", 1)
-	if err != nil || len(skipped) != 1 || next != "" || skipped[0].Position != out.Token {
-		t.Fatal(skipped, next, err)
-	}
-	retry.Store(true)
-	if err := r.Retry(ctx, out.Token); err != nil {
-		t.Fatal(err)
-	}
 	if steps.Load() != 1 || calls.Load() != 2 {
 		t.Fatal(steps.Load(), calls.Load())
 	}
 	state, n, err := stream.StateAt(ctx, "dst", 0)
 	if err != nil || n != 1 || state.Lines["tea"] != 3 {
 		t.Fatal(n, state, err)
-	}
-	if list, _, err := r.Skipped(ctx, "", 1); err != nil || len(list) != 0 {
-		t.Fatal(list, err)
-	}
-}
-
-func cellTimerMarkers(t *testing.T, c urdr.Cell) {
-	ctx := t.Context()
-	appendEvent := func(id string, version uint64) string {
-		t.Helper()
-		res, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{
-			StreamType: "cart", StreamId: "a", Command: "add", CommandId: id, ExpectedVersion: version,
-			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte("event")}.Build()},
-		}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.GetToken()
-	}
-	p, q := appendEvent("one", 0), appendEvent("two", 1)
-	at := time.UnixMicro(1800000000000000)
-	due := time.Unix(1, 0)
-	change := func(name, pos string, sc *store.Scheduled) {
-		t.Helper()
-		if err := cellstate.ChangeTimer(ctx, c, name, pos, at, sc); err != nil {
-			t.Fatal(err)
-		}
-	}
-	canceled := store.TimerName("reminder", "x.v1.Notify", "remind/a")
-	fired := store.TimerName("reminder", "x.v1.Notify", "remind/b")
-	schedule := func(name string) {
-		t.Helper()
-		change(name, p, &store.Scheduled{Key: name, Due: due, Data: []byte("payload")})
-	}
-	schedule(canceled)
-	change(canceled, q, nil)
-	schedule(canceled)
-	schedule(fired)
-	var calls int
-	fire := func(sc store.Scheduled) bool {
-		if sc.Key != fired || string(sc.Data) != "payload" {
-			t.Fatal(sc)
-		}
-		calls++
-		return true
-	}
-	for j := range c.Shards() {
-		if err := cellstate.FireDue(ctx, c, j, "timer-test", func(int) {}, fire); err != nil {
-			t.Fatal(err)
-		}
-	}
-	schedule(fired)
-	if calls != 1 {
-		t.Fatal(calls)
-	}
-	want := map[string]string{"timer/" + canceled: q, "timer/" + fired: p}
-	for j := range c.Shards() {
-		if entries, err := cellstate.Scan(ctx, c, j, "due/", "", 1); err != nil || len(entries) != 0 {
-			t.Fatal(entries, err)
-		}
-		err := cellstate.Walk(ctx, c, j, "timer/", func(e *v.StateEntry) error {
-			var m cellstate.Timer
-			if err := cellstate.Decode(e, &m); err != nil {
-				return err
-			}
-			if m.Position == "" || m.Position != want[e.GetKey()] || m.Micros != at.UnixMicro() || m.Schedule != nil {
-				t.Fatal(e)
-			}
-			t.Logf("marker shard=%d key=%d position=%d value=%d version=%d", j, len(e.GetKey()), len(m.Position), len(e.GetValue()), e.GetVersion())
-			delete(want, e.GetKey())
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(want) != 0 {
-		t.Fatal(want)
 	}
 }
 
@@ -395,7 +322,7 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 			t.Fatal(err)
 		}
 		t.Logf("paused=%t shards=%d failureBytes=%d elapsed=%v", paused, c.Shards(), len(message)*c.Shards(), time.Since(start))
-		stale := v.ApplyStateRequest_builder{Shard: 1, Subscriber: sub, Generation: 0, Changes: []*v.StateChange{cellstate.Delete(key, 1)}}.Build()
+		stale := v.ApplyStateRequest_builder{Shard: 1, Subscriber: sub, Generation: new(uint64), Changes: []*v.StateChange{cellstate.Delete(key, 1)}}.Build()
 		if _, err := c.ApplyState(ctx, stale); connect.CodeOf(err) != connect.CodeAborted {
 			t.Fatal("stale change", err)
 		}
@@ -403,12 +330,12 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 		if err != nil || state.GetGeneration() != uint64(i+1) || state.GetPaused() != paused || state.GetEntries()[0].GetVersion() != 1 {
 			t.Fatal("pause rewrote failure or missed generation", err)
 		}
-		if _, _, _, err := cellstate.FailureAt(ctx, c, sub, ""); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Fatal("old failure still active", err)
+		if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: sub}.Build()); err != nil || f.HasFailure() {
+			t.Fatal("old failure still active", f, err)
 		}
 	}
-	ops, err := cellstate.Requests(ctx, c, store.RequestFilter{Name: sub})
-	if err != nil || len(ops) != 2 || ops[0].Actor != "ops" || ops[0].Kind != store.RequestResume || ops[1].Kind != store.RequestPause {
+	ops, _, err := cellstate.Requests(ctx, c, cellstate.RequestFilter{Name: sub})
+	if err != nil || len(ops) != 2 || ops[0].Actor != "ops" || ops[0].Kind != cellstate.RequestResume || ops[1].Kind != cellstate.RequestPause {
 		t.Fatal(ops, err)
 	}
 }
@@ -454,7 +381,7 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 }
 
 func TestNewCellApp(t *testing.T) {
-	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Millisecond}, "cart")
+	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Millisecond})
 	app := urdr.New(c)
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)

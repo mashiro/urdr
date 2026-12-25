@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/urdr.proto.
  */
 export const file_urdr_v1_urdr: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL3VyZHIucHJvdG8SB3VyZHIudjEiWAoQU3Vic2NyaWJlUmVxdWVzdBIOCgZjdXJzb3IYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEg4KBmV2ZW50cxgDIAMoCRIOCgZzaGFyZHMYBCADKA0iQgoRU3Vic2NyaWJlUmVzcG9uc2USHQoFZXZlbnQYASABKAsyDi51cmRyLnYxLkV2ZW50Eg4KBmN1cnNvchgCIAEoCSLOAQoFRXZlbnQSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEQoJZXZlbnRfa2V5GAQgASgJEi8KC3JlY29yZGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIjCgVldmVudBgGIAEoCzIULmdvb2dsZS5wcm90b2J1Zi5BbnkSIwoIbWV0YWRhdGEYByABKAsyES51cmRyLnYxLk1ldGFkYXRhImUKCE1ldGFkYXRhEg8KB2NvbW1hbmQYASABKAkSDgoGcnVuX2lkGAIgASgJEhEKCWNhdXNlZF9ieRgDIAEoCRIWCg5jb3JyZWxhdGlvbl9pZBgEIAEoCRINCgVhY3RvchgFIAEoCTJUCgxFdmVudFNlcnZpY2USRAoJU3Vic2NyaWJlEhkudXJkci52MS5TdWJzY3JpYmVSZXF1ZXN0GhoudXJkci52MS5TdWJzY3JpYmVSZXNwb25zZTABQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_any, file_google_protobuf_timestamp]);
+  fileDesc("ChJ1cmRyL3YxL3VyZHIucHJvdG8SB3VyZHIudjEiWAoQU3Vic2NyaWJlUmVxdWVzdBIOCgZjdXJzb3IYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEg4KBmV2ZW50cxgDIAMoCRIOCgZzaGFyZHMYBCADKA0iQgoRU3Vic2NyaWJlUmVzcG9uc2USHQoFZXZlbnQYASABKAsyDi51cmRyLnYxLkV2ZW50Eg4KBmN1cnNvchgCIAEoCSLNAQoFRXZlbnQSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEAoIcG9zaXRpb24YBCABKAkSLwoLcmVjb3JkZWRfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiMKBWV2ZW50GAYgASgLMhQuZ29vZ2xlLnByb3RvYnVmLkFueRIjCghtZXRhZGF0YRgHIAEoCzIRLnVyZHIudjEuTWV0YWRhdGEiZQoITWV0YWRhdGESDwoHY29tbWFuZBgBIAEoCRIOCgZydW5faWQYAiABKAkSEQoJY2F1c2VkX2J5GAMgASgJEhYKDmNvcnJlbGF0aW9uX2lkGAQgASgJEg0KBWFjdG9yGAUgASgJMlQKDEV2ZW50U2VydmljZRJECglTdWJzY3JpYmUSGS51cmRyLnYxLlN1YnNjcmliZVJlcXVlc3QaGi51cmRyLnYxLlN1YnNjcmliZVJlc3BvbnNlMAFCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_any, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message urdr.v1.SubscribeRequest
@@ -112,11 +112,12 @@ export type Event = Message<"urdr.v1.Event"> & {
   version: bigint;
 
   /**
-   * The event's opaque, source-scoped sharded log key.
+   * The event's opaque identity, including its source: the same each time it
+   * is sent. It has no order.
    *
-   * @generated from field: string event_key = 4;
+   * @generated from field: string position = 4;
    */
-  eventKey: string;
+  position: string;
 
   /**
    * @generated from field: google.protobuf.Timestamp recorded_at = 5;

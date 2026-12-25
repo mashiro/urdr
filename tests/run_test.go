@@ -64,6 +64,57 @@ func TestOnlyRunsTheNamedFollowers(t *testing.T) {
 	}
 }
 
+// An API deployment runs no background work: Only names nothing. A worker
+// deployment registers the same application and runs all of it.
+func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t, ledgerTable)
+	api := newWorker(f)
+	run(t, api.app, urdr.Only())
+	run(t, f.app, urdr.Only())
+
+	if _, err := scheduleNew(ctx, f.deposit, "bonus", time.Now(), depositReq("1", 5)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another reactor's progress shows that time passed for the API's.
+	other := urdr.New(f.another())
+	witness := urdr.NewReactor(other, "witness")
+	if err := other.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(t, other)
+	if err := witness.Await(awaitCtx(t), res.Token); err != nil {
+		t.Fatal(err)
+	}
+	s, err := api.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api.reacted.Load() != 0 || passed(t, f.cell, "ledger", res.Token) || s.Overdue != 1 {
+		t.Fatalf("reacted, overdue = %d, %d; want 0, 1: the API runs no background work", api.reacted.Load(), s.Overdue)
+	}
+
+	worker := newWorker(f)
+	run(t, worker.app)
+	run(t, f.app)
+	// The API can wait for a reactor that only the worker runs.
+	if err := api.ledger.Await(awaitCtx(t), res.Token); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the worker reacts and the scheduled deposit is made", func() bool {
+		return worker.reacted.Load() == 2 && f.balance(t, "1") == 6
+	})
+	if api.reacted.Load() != 0 {
+		t.Error("the API reacted, which it does not run")
+	}
+}
+
 func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,7 +123,7 @@ func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 	w := newWorker(f)
 	run(t, w.app, urdr.Except(urdr.Schedules, w.ledger))
 
-	if err := f.deposit.ScheduleAt(ctx, "bonus", time.Now(), depositReq("1", 5)); err != nil {
+	if _, err := scheduleNew(ctx, f.deposit, "bonus", time.Now(), depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))

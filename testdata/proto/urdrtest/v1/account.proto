@@ -2,102 +2,93 @@ syntax = "proto3";
 
 package urdrtest.v1;
 
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 // A bank account, the domain urdr's own tests run on.
 service AccountService {
   rpc Open(OpenRequest) returns (OpenResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "account_id"
-      command_id: "command_id"
-      new_id: true
-    };
+    option (urdr.v1.command) = true;
   }
   rpc Deposit(DepositRequest) returns (DepositResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "account_id"
-      command_id: "command_id"
-    };
+    option (urdr.v1.command) = true;
   }
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "account_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = true;
   }
   // Moves money between two accounts in one transaction; to an account
   // with a new id when to_id is empty.
   rpc Transfer(TransferRequest) returns (TransferResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "from_id"
-      second_stream_id: "to_id"
-      command_id: "command_id"
-      new_id: true
-    };
+    option (urdr.v1.command) = true;
   }
   rpc GetAccount(GetAccountRequest) returns (GetAccountResponse) {
-    option (urdr.v1.query) = {stream_id: "account_id"};
+    option (urdr.v1.query) = true;
   }
   rpc ListLedger(ListLedgerRequest) returns (ListLedgerResponse) {
-    option (urdr.v1.query) = {after: "after"};
+    option (urdr.v1.query) = true;
   }
 }
 
 message OpenRequest {
   // Empty to open an account with a new id.
-  string account_id = 1;
-  string email = 2;
+  string account_id = 1 [(urdr.v1.stream).new_if_empty = true];
   // Optional; a request sent again with the same id gets the first outcome.
-  string command_id = 3;
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  string email = 3;
+  urdr.v1.Resend resend = 4;
 }
 
 message OpenResponse {
-  uint64 version = 1;
-  string token = 2;
   // The account's id, made up when the request named none.
-  string account_id = 3;
+  string account_id = 1 [(urdr.v1.stream) = {}];
+  uint64 version = 2 [(urdr.v1.version) = true];
+  string token = 3 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 4;
 }
 
 message DepositRequest {
-  string account_id = 1;
-  int64 amount = 2;
-  string command_id = 3;
+  string account_id = 1 [(urdr.v1.stream) = {}];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  int64 amount = 3;
+  urdr.v1.Resend resend = 4;
 }
 
 message DepositResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 message WithdrawRequest {
-  string account_id = 1;
-  int64 amount = 2;
-  string command_id = 3;
+  string account_id = 1 [(urdr.v1.stream) = {}];
+  string command_id = 2 [(urdr.v1.command_id) = true];
   // The account's version the withdrawal was decided on, or 0.
-  uint64 expected_version = 4;
+  uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
+  int64 amount = 4;
+  urdr.v1.Resend resend = 5;
 }
 
 message WithdrawResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 // Reads an account's state.
 message GetAccountRequest {
-  string account_id = 1;
+  string account_id = 1 [(urdr.v1.stream).existing = true];
 }
 
 message GetAccountResponse {
-  string email = 1;
-  int64 balance = 2;
-  uint64 version = 3;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string email = 2;
+  int64 balance = 3;
 }
 
 // Lists an account's movements from the ledger, a page at a time.
 message ListLedgerRequest {
-  string account_id = 1;
-  string after = 2;
+  string after = 1 [(urdr.v1.after) = true];
+  string account_id = 2;
   string page_token = 3;
   int32 page_size = 4;
 }
@@ -122,24 +113,26 @@ message EmptyEventRequest {
 
 // Moves money between two accounts at once.
 message TransferRequest {
-  string from_id = 1;
-  string to_id = 2;
-  int64 amount = 3;
-  string command_id = 4;
+  string from_id = 1 [(urdr.v1.stream) = {}];
+  string to_id = 2 [(urdr.v1.stream).new_if_empty = true];
+  string command_id = 3 [(urdr.v1.command_id) = true];
+  int64 amount = 4;
+  urdr.v1.Resend resend = 5;
 }
 
 message TransferResponse {
-  uint64 version = 1;
-  string token = 2;
-  string from_id = 3;
-  string to_id = 4;
+  string from_id = 1 [(urdr.v1.stream) = {}];
+  string to_id = 2 [(urdr.v1.stream) = {}];
+  uint64 version = 3 [(urdr.v1.version) = true];
+  string token = 4 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 5;
 }
 
 // Deposits up to a limit loaded from outside the stream.
 message LimitedDepositRequest {
   string account_id = 1;
-  int64 amount = 2;
-  string command_id = 3;
+  string command_id = 2;
+  int64 amount = 3;
 }
 
 // Deposits after another command on the same account.
@@ -155,7 +148,7 @@ message Receipt {
 }
 
 message AccountEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events).stream_type = "account";
 
   oneof event {
     Opened opened = 1;

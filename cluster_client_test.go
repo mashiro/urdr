@@ -16,7 +16,6 @@ type blockedPulls struct {
 	entered chan string
 }
 
-func (blockedPulls) StreamTypes() []string { return []string{"cart"} }
 func (blockedPulls) StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
 	return &v1.StartSubscriberResponse{}, nil
 }
@@ -25,10 +24,17 @@ func (blockedPulls) GetState(context.Context, *v1.GetStateRequest) (*v1.GetState
 	return nil, context.Canceled
 }
 
+func (blockedPulls) ReadEmission(context.Context, *v1.ReadEmissionRequest) (*v1.ReadEmissionResponse, error) {
+	return &v1.ReadEmissionResponse{}, nil
+}
+
 func (blockedPulls) Shards() int { return 0 }
 func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return &v1.ApplyStateResponse{}, nil
 }
+
+func (blockedPulls) PositionInfo() *v1.PositionInfo { return nil }
+func (blockedPulls) Epoch() string                  { return "epoch" }
 
 func (b blockedPulls) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	b.entered <- req.GetSubscriber()
@@ -68,15 +74,17 @@ type batchPullClient struct {
 	acks []string
 }
 
-func (*batchPullClient) StreamTypes() []string { return []string{"cart"} }
-func (*batchPullClient) Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error) {
-	return v1.PullResponse_builder{
+func (*batchPullClient) PositionInfo() *v1.PositionInfo { return nil }
+func (*batchPullClient) Epoch() string                  { return "epoch" }
+
+func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
+	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{
 		GrantId: "grant",
 		Records: []*v1.ClusterRecord{
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:1")}.Build(),
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:2")}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Epoch: "e", Shard: 2, Key: "a"}.String()}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Epoch: "e", Shard: 2, Key: "ab"}.String()}.Build(),
 		},
-	}.Build(), nil
+	}.Build()}.Build(), nil
 }
 
 func (c *batchPullClient) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckResponse, error) {
@@ -92,15 +100,15 @@ func TestRemoteBatchRetry(t *testing.T) {
 	var count int
 	var failure error
 	r.batch = func(_ context.Context, records []store.Record) (int, error) {
-		if len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 {
+		if len(records) != 2 || records[0].Shard != 2 || records[0].Position == records[1].Position {
 			t.Fatalf("unexpected records: %+v", records)
 		}
 		return count, failure
 	}
-	batch, _ := client.Pull(t.Context(), nil)
+	batch, _ := client.PullDelivery(t.Context(), nil)
 	var records []store.Record
-	for _, e := range batch.GetRecords() {
-		rec, err := celltail.Decode(e, app.types)
+	for _, e := range batch.GetGrant().GetRecords() {
+		rec, err := celltail.Decode(e)
 		if err != nil {
 			t.Fatal(err)
 		}

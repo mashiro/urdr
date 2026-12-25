@@ -51,7 +51,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, u := f.unluckyLedger(t)
+	ledger := f.unluckyLedger(t)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
 
@@ -77,7 +77,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	}
 	failing := status.GetReactors()[0].GetFailing()
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.Token)}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetEventKey() != last.Token {
+	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetPosition() != endOf(t, last.Token) {
 		t.Errorf("page = %v, want the last event", page)
 	}
 	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "secret", StreamId: "1"}.Build())
@@ -112,7 +112,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetActor() != "ops" ||
-		failing == "" || rs[0].GetEventKey() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
+		failing == "" || rs[0].GetPosition() != failing {
 		t.Errorf("requests = %v, want the skip by ops", rs)
 	}
 	// The app learns of a skip in another process from the database.
@@ -123,25 +123,6 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	_, err = client.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
-	u.fixed.Store(true)
-	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: failing}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSucceeded(t, client, retried.GetRequestId())
-	if err := ledger.Await(ctx, last.Token); err != nil {
-		t.Fatal(err)
-	}
-	if got := ledgerRows(t, f.db); got != 3 {
-		t.Errorf("ledger rows = %d, want 3", got)
-	}
-	r, err := client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: retried.GetRequestId()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.GetRequest().GetActor() != "ops" {
-		t.Errorf("request = %v, want it requested by ops", r)
-	}
 }
 
 func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
@@ -160,24 +141,26 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 
 	// Every RPC is listed, so that a new one has to be classified.
 	changes := map[protoreflect.Name]bool{
-		"GetApplication":         false,
-		"GetStatus":              false,
-		"GetActivity":            false,
-		"ResumeReactor":          true,
-		"SkipFailedEvent":        true,
-		"PauseReactor":           true,
-		"ListSkippedEvents":      false,
-		"RetrySkippedEvent":      true,
-		"ListRequests":           false,
-		"GetRequest":             false,
-		"CancelRequest":          true,
-		"ListStreams":            false,
-		"ReadStream":             false,
-		"GetEvent":               false,
-		"GetStreamState":         false,
-		"WatchEvents":            false,
-		"ListScheduledCommands":  false,
-		"CancelScheduledCommand": true,
+		"GetApplication":           false,
+		"GetStatus":                false,
+		"GetActivity":              false,
+		"ResumeReactor":            true,
+		"SkipFailedEvent":          true,
+		"PauseReactor":             true,
+		"SetReactorHandlerVersion": true,
+		"ListParkedStreams":        false,
+		"ListPendingSends":         false,
+		"ListRunningErasures":      false,
+		"ListRequests":             false,
+		"ListStreams":              false,
+		"ReadStream":               false,
+		"GetEvent":                 false,
+		"GetStreamState":           false,
+		"WatchEvents":              false,
+		"ListScheduledCommands":    false,
+		"CancelScheduledCommand":   true,
+		"RebookScheduledCommand":   true,
+		"ReviewScheduledCommands":  false,
 	}
 	srv := httptest.NewServer(admin.Standalone(f.cell, admin.WithReadOnly()))
 	t.Cleanup(srv.Close)
@@ -327,5 +310,22 @@ func TestStandaloneKeepsTheFirstRegistrationAcrossRestarts(t *testing.T) {
 	})
 	if !next.FirstSeenAt.Equal(first.FirstSeenAt) || !next.LastSeenAt.After(first.LastSeenAt) {
 		t.Fatalf("new registration = %v to %v, first seen at %v", next.FirstSeenAt, next.LastSeenAt, first.FirstSeenAt)
+	}
+}
+
+func TestStandaloneRequiresARecordedStream(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	token := endOf(t, deposits(t, f, 1).Token)
+	client := standaloneClient(t, f)
+	req := urdrv1.GetEventRequest_builder{Position: token}.Build()
+	_, err := client.GetEvent(t.Context(), req)
+	wantCode(t, err, connect.CodeNotFound)
+	run(t, f.app)
+	awaitRecorded(t, client)
+	got, err := client.GetEvent(t.Context(), req)
+	if err != nil || got.GetEvent().GetEvent().GetPosition() != token {
+		t.Fatal(got, err)
 	}
 }

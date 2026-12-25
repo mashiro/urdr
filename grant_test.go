@@ -1,7 +1,6 @@
 package urdr_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -9,17 +8,18 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 // grantControl exercises both serialization orders. A grant won before a
-// pause can be acknowledged. A retry must use the new generation and skips.
+// pause can be acknowledged. A retry must use the new generation and skip.
 func grantControl(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "one", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pos := out.GetToken()
+	pos := tokens.End(t, out.GetToken())
 	j, err := c.ShardOf(pos)
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			}
 		}
 		fail := func(generation uint64, version int64) error {
-			_, e := c.ApplyState(ctx, v.ApplyStateRequest_builder{Subscriber: sub, Shard: int32(j), Generation: generation, Changes: []*v.StateChange{
+			_, e := c.ApplyState(ctx, v.ApplyStateRequest_builder{Subscriber: sub, Shard: int32(j), Generation: &generation, Changes: []*v.StateChange{
 				cellstate.Put(cellstate.Failing(sub), cellstate.Failure{Generation: generation, Position: pos, Error: "broken"}, version),
 			}}.Build())
 			return e
@@ -93,8 +93,8 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			if err := fail(0, 1); connect.CodeOf(err) != connect.CodeAborted {
 				t.Fatal("old failure accepted", err)
 			}
-			if _, _, _, err := cellstate.FailureAt(ctx, c, sub, pos); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-				t.Fatal("old failure remained active", err)
+			if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: sub}.Build()); err != nil || f.HasFailure() || d.HasFailure() {
+				t.Fatal("old failure remained active", f, err)
 			}
 			continue
 		}
@@ -104,43 +104,31 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		if i == 2 {
 			race()
 		}
-		if _, err := cellstate.SkipFailed(ctx, c, sub, pos, "operator"); err != nil {
+		if _, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: sub, Position: pos, Actor: "operator"}.Build()); err != nil {
 			t.Fatal(err)
 		}
+		afterSkip := i == 3
 		if i == 2 {
 			<-done
-		} else {
+			// PostgreSQL can skip the locked lane while SkipFailure updates
+			// it. Once the update commits, the next pull must see the skip.
+			afterSkip = pullErr == nil && d.GetGrant().GetGrantId() == ""
+		}
+		if afterSkip {
 			d, pullErr = pull()
 		}
 		if pullErr != nil || d.GetGrant().GetGrantId() == "" || d.GetGeneration() != 2 {
 			t.Fatal(d, pullErr)
 		}
 		if d.HasFailure() {
-			var f cellstate.Failure
-			if i == 3 || len(d.GetSkipped()) != 0 || cellstate.Decode(d.GetFailure(), &f) != nil || f.Position != pos || f.Generation != 2 {
+			if afterSkip || len(d.GetSkipped()) != 0 || d.GetFailure().GetPosition() != pos {
 				t.Fatal("inconsistent pre-skip grant", d)
 			}
 		} else if len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0 {
 			t.Fatal("missing manual skip", d)
 		}
-		checkCount := func(want int) {
-			t.Helper()
-			ps, err := c.SubscriberProgress(ctx, []string{sub})
-			if err != nil || len(ps) != 1 || ps[0].Skipped != want {
-				t.Fatalf("progress %v, %v, want %d", ps, err, want)
-			}
-		}
-		checkCount(1)
-		if err := cellstate.Retry(ctx, c, sub, pos, func(context.Context) error { return nil }); err != nil {
-			t.Fatal(err)
-		}
-		checkCount(0)
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		if err := cellstate.ForgetRetry(ctx, c, sub, pos); err != nil {
-			t.Fatal(err)
-		}
-		checkCount(0)
 	}
 }

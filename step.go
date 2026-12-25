@@ -36,12 +36,12 @@ import (
 // failed, also when its fn succeeded and the step's write failed. A step
 // called with its own name inside its fn is FailedPrecondition, since it
 // would wait for itself. The reactor cleans up steps separately after Ack
-// for an event whose successful reaction called a step. A crash between
-// Ack and cleanup can leave step records behind. A reaction that calls none (a version of
+// for an event whose successful reaction called a step, and for one that
+// SkipFailed or WithGiveUpAfter gave up on. A crash between Ack and cleanup
+// can leave step records behind. A reaction that calls none (a version of
 // the application whose handler no longer calls them) leaves those
 // recorded before, until the stream is deleted or the rows are deleted
-// by hand. Those of an event the reaction gave up on (Skip, SkipFailed,
-// WithGiveUpAfter) stay until a Retry of it succeeds.
+// by hand.
 //
 // A step is still done at least once: a process that stops after fn's
 // effect and before the step is recorded does it again, as does one whose
@@ -216,27 +216,20 @@ func resultName(typ string) string {
 // runs the step (run). A call of a name another call has claimed waits
 // until that one is done, or ctx ends, and then looks again: it finds the
 // step recorded, or, when the other one failed, claims the name itself.
-// The event's steps are those its round read; the first call of a
-// reaction that was given none (a retry of a skipped event) reads them
-// from the database, once for the reaction; a test's are the ones it gave.
+// The first call of a reaction that was given no steps
+// reads the recorded ones from the database, once for the reaction.
 func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error) {
 	for {
 		c.stepMu.Lock()
 		if c.steps == nil {
 			steps := map[string]store.Step{}
-			if c.test != nil {
-				for name, st := range c.test.recorded {
-					steps[name] = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: st.Type, Data: st.Data}
-				}
-			} else {
-				recorded, err := c.readSteps(ctx)
-				if err != nil {
-					c.stepMu.Unlock()
-					return store.Step{}, false, err
-				}
-				for _, st := range recorded {
-					steps[st.Name] = st
-				}
+			recorded, err := c.readSteps(ctx)
+			if err != nil {
+				c.stepMu.Unlock()
+				return store.Step{}, false, err
+			}
+			for _, st := range recorded {
+				steps[st.Name] = st
 			}
 			c.steps, c.running, c.written = steps, map[string]chan struct{}{}, len(steps) > 0
 		}
@@ -277,14 +270,14 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 		close(c.running[name])
 		delete(c.running, name)
 	}()
-	if c.test != nil {
-		c.test.run(name)
+	if c.effects != nil {
+		c.effects.StartStep(name)
 	}
 	outer, _ := ctx.Value(stepKey{}).(*stepScope)
 	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
 		return nil, store.Step{}, err
 	}
-	st = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: typ, Data: data}
+	st = store.Step{Reactor: c.reactor, Name: name, Type: typ, Data: data}
 	if !late {
 		if st, err = c.record(ctx, st); err != nil {
 			return nil, store.Step{}, err
@@ -294,11 +287,10 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 	return data, st, nil
 }
 
-// keep records the late steps of a reaction that does not finish: one that
-// failed, or gave up on its event. A step that cannot be written is run
-// again when the reaction is, which is what a late step allows, and so
-// are those done after it, which are not written: a remote command's
-// response is not recorded without its request.
+// keep records the late steps of a reaction that failed and will run again. A
+// step that cannot be written is run again too, which is what a late step allows, and so are those done after
+// it, which are not written: a remote command's response is not recorded
+// without its request.
 func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Lock()
 	late := c.late
@@ -306,7 +298,7 @@ func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Unlock()
 	for _, st := range late {
 		if _, err := c.record(ctx, st); err != nil {
-			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "event_key", c.key, "step", st.Name, "err", err)
+			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "position", c.eventRecord.Position, "step", st.Name, "err", err)
 			return
 		}
 	}
@@ -323,11 +315,10 @@ func (c *cause) unlate(name string) {
 // record records a step that ran, and returns the one recorded: another
 // process's when it recorded the step first. It is written even when ctx
 // has ended, within store.RecordTimeout: the step is done, and doing it
-// again is what recording avoids. A test's step is only kept for the
-// reaction.
+// again is what recording avoids.
 func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
-	if c.test != nil {
-		return st, nil
+	if c.effects != nil {
+		return c.effects.RecordStep(ctx, st)
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()

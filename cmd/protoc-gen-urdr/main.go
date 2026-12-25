@@ -1,58 +1,103 @@
 // Command protoc-gen-urdr writes the line urdr asks for each command RPC,
-// and the methods that serve them. Mark a command RPC with its stream id
-// field (and its command id field, if any):
+// and the methods that serve them. Mark a command RPC, and the field of its
+// request that holds the stream's id:
 //
 //	rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-//	  option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+//	  option (urdr.v1.command) = true;
+//	}
+//	message AddItemRequest {
+//	  string cart_id = 1 [(urdr.v1.stream) = {}];
 //	}
 //
-// Retrying a command uses the same ordered stream IDs and command ID.
+// The field's rule says which streams the command takes: existing ones
+// (urdr.WithExistingStream), new ones (urdr.WithNewStream), or, without a
+// rule, any. With new and new_if_empty, an empty id makes a new one
+// (urdr.WithNewID). A command on two streams marks two fields, and the
+// first in the message is the first stream.
+//
+// The request also marks the string field holding the command id
+// (urdr.v1.command_id) and the uint64 field holding the version the client
+// expects the stream at (urdr.v1.expected_version). A field named as a mark
+// but without it is an error, unless the mark is false.
+//
+// A request with a command id also has a field of the type urdr.v1.Resend, and
+// its response one of the type urdr.v1.Decision, under any name:
+//
+//	message AddItemRequest {
+//	  string cart_id = 1 [(urdr.v1.stream) = {}];
+//	  string command_id = 2 [(urdr.v1.command_id) = true];
+//	  urdr.v1.Resend resend = 3;
+//	}
+//	message AddItemResponse {
+//	  urdr.v1.Decision decision = 1;
+//	}
+//
+// The generated client fills in the first and checks the second, so that a
+// request sent again never runs twice or on other streams.
 //
 // For each service with commands it writes, in the service's Go package,
 // for each command:
 //
 //   - New<Service><RPC>Command, binding the request to a stream and a handler, with
-//     the id fields the option names (and urdr.WithNewID when the option
-//     says new_id, and urdr.WithExpectedVersion with the request's field the
-//     option's expected_version names), and New<Service><RPC>CommandWith for a handler with an input
-//     (urdr.NewCommandWith); both take the command's other options. With
-//     the option's second_stream_id, the request's field naming a second
-//     stream, they take two streams and a handler deciding on both
-//     (urdr.NewCommand2, urdr.NewCommand2With);
-//   - Respond<Service><RPC>, when the response has a uint64 version and a
-//     string consistency token (named version and token, or as the
-//     option's version and token say): the RPC, answering with
-//     them, and with the stream's id when the response has a string field
-//     named as the request's stream id field (or as the option's id says);
-//     for a command on two streams, they are the first stream's, and a
-//     response string field named as the second stream's request field
-//     gets the second stream's id;
+//     the urdr options for the request's fields and the stream's rule, and
+//     New<Service><RPC>CommandWith for a handler with an input
+//     (urdr.NewCommandWith); both take the command's other options. When
+//     the request marks two streams, they take two streams and a handler
+//     deciding on both (urdr.NewCommand2, urdr.NewCommand2With);
+//   - Respond<Service><RPC>, when the response marks the fields for the
+//     stream's version (urdr.v1.version) and the command token
+//     (urdr.v1.token): the RPC, answering with them, and with the stream's
+//     id when the response marks a field (urdr.v1.stream). For a command on
+//     two streams the version is the first stream's, and the response marks
+//     a field for each id, in the request's order, or none;
+//   - New<Service><RPC>Client, when the request has a command id: the client
+//     of the RPC that can safely send a request again (urdr.CommandClient). It
+//     takes the client of the server's urdr.v1.CommandService;
+//   - New<Service><RPC>Remote, for the same RPCs: the command as a reactor of
+//     another application sends it (urdr.RemoteCommand);
+//   - Serve<Service><RPC>, for the same RPCs: lets a server's CommandService
+//     serve the RPC (urdr.ServeCommands), and Forward<Service><RPC>, the same
+//     for a gateway in front of that server;
 //
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
 // queries, with Bind<Service>Commands filling it from the commands when
-// each has a Respond<Service><RPC>. For a message marked (urdr.v1.events) = true, a
+// each has a Respond<Service><RPC>. For a message marked (urdr.v1.events), a
 // stream type's event union, it writes on each event and its builder a
 // method named after the union wrapping the event in it, e.g.
-// ItemAdded_builder{...}.CartEvent(); an event whose message is in another
+// ItemAdded_builder{...}.CartEvent(), and, when the mark names a
+// stream_type, New<Stream>Stream registering it, <Stream>StreamType and each
+// event's name as <Union>_<Event>_name, <Stream> being the union's name
+// without its ending "Event"; an event whose message is in another
 // Go package gets none, as Go adds methods only in a type's own package. It
 // writes code for the Opaque API: pass it default_api_level=API_OPAQUE too. For every service, with commands or not, it writes
 // Serve<Service>(implementation) in the service's Connect package
 // (<package>connect, as protoc-gen-connect-go names it), for App.Serve.
 //
-// A query RPC is marked with the request's field naming the stream whose
-// state answers it, or with its field holding the position to wait for:
+// A query RPC is marked too. Its request marks the stream whose state
+// answers it, or the string field holding the command token to wait for:
 //
 //	rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-//	  option (urdr.v1.query) = {stream_id: "cart_id"};
+//	  option (urdr.v1.query) = true;
+//	}
+//	message GetCartRequest {
+//	  string cart_id = 1 [(urdr.v1.stream).existing = true];
 //	}
 //	rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-//	  option (urdr.v1.query) = {after: "after"};
+//	  option (urdr.v1.query) = true;
+//	}
+//	message GetSkuTotalsRequest {
+//	  string sku = 1;
+//	  string after = 2 [(urdr.v1.after) = true];
 //	}
 //
+// A token marked (urdr.v1.after) waits until a group or reactor has passed the
+// command's events, and one marked (urdr.v1.applied) until a tracked View has
+// the evidence that it applied them.
+//
 // For each, it writes New<Service><RPC>Query (urdr.StateQuery, setting the
-// response's version field when it has one, or urdr.AwaitQuery), and for
-// the service <Service>Queries, a struct of handlers whose methods serve
+// response's version field when it has one, urdr.AwaitQuery or
+// urdr.AppliedQuery), and for the service <Service>Queries, a struct of handlers whose methods serve
 // the query RPCs, with Bind<Service>Queries filling it.
 //
 // Use it with buf as a local plugin, next to protoc-gen-go:
@@ -65,22 +110,27 @@ package main
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/runtime/protoimpl"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/gofeaturespb"
 	"google.golang.org/protobuf/types/pluginpb"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 const (
 	urdrPkg    = protogen.GoImportPath("github.com/mashiro/urdr")
+	connectPkg = protogen.GoImportPath("github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect")
 	contextPkg = protogen.GoImportPath("context")
+	errorPkg   = protogen.GoImportPath("connectrpc.com/connect/v2")
 	protoPkg   = protogen.GoImportPath("google.golang.org/protobuf/proto")
 )
 
@@ -103,103 +153,204 @@ func main() {
 
 // command is a command RPC and its options.
 type command struct {
-	service   *protogen.Service
-	method    *protogen.Method
-	streamID  *protogen.Field
-	commandID *protogen.Field
-	// second is the request's field naming a second stream, for a command
-	// on two streams, if it has one.
-	second *protogen.Field
+	service *protogen.Service
+	method  *protogen.Method
+	// streamID is the request's field naming the stream; second the one
+	// naming a second stream, for a command on two, if it has one.
+	streamID, second *protogen.Field
+	// rule and secondRule say which streams the command takes.
+	rule, secondRule *urdrv1.StreamOptions
+	commandID        *protogen.Field
 	// expected is the request's field for the version the client expects
 	// the stream at, if it has one.
 	expected *protogen.Field
-	// version (uint64) and token (string) are the response's fields, if it has both.
+	// version (uint64) and token (string) are the response's fields, both or
+	// neither.
 	version, token *protogen.Field
 	// id is the response's field for the stream id, if it has one;
-	// secondID the one for the second stream's id, named as the request's
-	// field naming it.
+	// secondID the one for the second stream's.
 	id, secondID *protogen.Field
-	// newID is whether a request naming no stream id creates a stream.
-	newID bool
+}
+
+// newID is whether an empty id makes a new one.
+func newID(rule *urdrv1.StreamOptions) bool { return rule.GetNew() || rule.GetNewIfEmpty() }
+
+// streamsOf returns the request's fields marked (urdr.v1.stream), in the
+// order the message declares them.
+func streamsOf(msg *protogen.Message) ([]*protogen.Field, error) {
+	var fields []*protogen.Field
+	for _, f := range msg.Fields {
+		if !proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream) {
+			continue
+		}
+		if _, err := scalarField(msg, string(f.Desc.Name()), protoreflect.StringKind); err != nil {
+			return nil, err
+		}
+		if rule := streamRule(f); rule.HasRule() && !rule.GetExisting() && !newID(rule) {
+			return nil, fmt.Errorf("%s: %s = false says nothing: leave the rule out", f.Desc.FullName(),
+				rule.ProtoReflect().WhichOneof(rule.ProtoReflect().Descriptor().Oneofs().ByName("rule")).Name())
+		}
+		fields = append(fields, f)
+	}
+	return fields, nil
+}
+
+// streamRule returns the options of a field marked (urdr.v1.stream).
+func streamRule(f *protogen.Field) *urdrv1.StreamOptions {
+	return proto.GetExtension(f.Desc.Options(), urdrv1.E_Stream).(*urdrv1.StreamOptions)
 }
 
 func commandsOf(s *protogen.Service) ([]command, error) {
 	var commands []command
 	for _, m := range s.Methods {
-		opts, ok := m.Desc.Options().(*descriptorpb.MethodOptions)
-		if !ok || !proto.HasExtension(opts, urdrv1.E_Command) {
+		if !marked(m.Desc, urdrv1.E_Command) {
 			continue
 		}
-		o := proto.GetExtension(opts, urdrv1.E_Command).(*urdrv1.CommandOptions)
 		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
 			return nil, fmt.Errorf("%s: a command is a unary RPC", m.Desc.FullName())
 		}
-		c := command{service: s, method: m, newID: o.GetNewId()}
-		var err error
-		if c.streamID, err = scalarField(m.Input, o.GetStreamId(), protoreflect.StringKind); err != nil {
-			return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
+		c := command{service: s, method: m}
+		streams, err := streamsOf(m.Input)
+		if err != nil {
+			return nil, fmt.Errorf("%s: (urdr.v1.stream): %w", m.Desc.FullName(), err)
 		}
-		if o.GetSecondStreamId() != "" {
-			if c.second, err = scalarField(m.Input, o.GetSecondStreamId(), protoreflect.StringKind); err != nil {
-				return nil, fmt.Errorf("%s: second_stream_id: %w", m.Desc.FullName(), err)
-			}
-			if c.second == c.streamID {
-				return nil, fmt.Errorf("%s: second_stream_id names the stream_id field again", m.Desc.FullName())
-			}
+		if len(streams) == 0 || len(streams) > 2 {
+			return nil, fmt.Errorf("%s: a command's request marks one or two fields (urdr.v1.stream), and %s marks %d",
+				m.Desc.FullName(), m.Input.Desc.FullName(), len(streams))
+		}
+		c.streamID, c.rule = streams[0], streamRule(streams[0])
+		if len(streams) == 2 {
+			c.second, c.secondRule = streams[1], streamRule(streams[1])
 			if c.second.Oneof != nil && c.second.Oneof == c.streamID.Oneof {
-				return nil, fmt.Errorf("%s: stream_id and second_stream_id are in the same oneof", m.Desc.FullName())
+				return nil, fmt.Errorf("%s: its two streams are in the same oneof", m.Desc.FullName())
 			}
 		}
-		if o.GetCommandId() != "" {
-			if c.commandID, err = scalarField(m.Input, o.GetCommandId(), protoreflect.StringKind); err != nil {
-				return nil, fmt.Errorf("%s: command_id: %w", m.Desc.FullName(), err)
-			}
+		if c.commandID, err = markedField(m.Input, urdrv1.E_CommandId, protoreflect.StringKind); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if o.GetExpectedVersion() != "" {
-			if c.expected, err = scalarField(m.Input, o.GetExpectedVersion(), protoreflect.Uint64Kind); err != nil {
-				return nil, fmt.Errorf("%s: expected_version: %w", m.Desc.FullName(), err)
-			}
+		if err := c.checkResend(); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if c.version, err = responseField(m.Output, o.GetVersion(), "version", protoreflect.Uint64Kind); err != nil {
-			return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
+		if c.expected, err = markedField(m.Input, urdrv1.E_ExpectedVersion, protoreflect.Uint64Kind); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if c.token, err = responseField(m.Output, o.GetToken(), "token", protoreflect.StringKind); err != nil {
-			return nil, fmt.Errorf("%s: token: %w", m.Desc.FullName(), err)
+		if c.expected != nil && c.rule.GetNew() {
+			return nil, fmt.Errorf("%s: %s is the version of a stream that %s says is new, and a new one has none",
+				m.Desc.FullName(), c.expected.Desc.FullName(), c.streamID.Desc.Name())
 		}
-		if c.id, err = responseField(m.Output, o.GetId(), string(c.streamID.Desc.Name()), protoreflect.StringKind); err != nil {
-			return nil, fmt.Errorf("%s: id: %w", m.Desc.FullName(), err)
+		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if c.second != nil {
-			// The second stream's id is answered in the response's field
-			// named as the request's; the id option may not name it.
-			if c.secondID, err = responseField(m.Output, "", string(c.second.Desc.Name()), protoreflect.StringKind); err != nil {
-				return nil, err
-			}
+		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		coords := []struct {
-			name  string
-			field *protogen.Field
-		}{
-			{"version", c.version},
-			{"token", c.token},
-			{"id", c.id},
-			{"second stream's id", c.secondID},
-		}
-		for i := range coords {
-			for j := i + 1; j < len(coords); j++ {
-				a, b := coords[i], coords[j]
-				if a.field == nil || b.field == nil {
-					continue
-				}
-				if a.field == b.field || (a.field.Oneof != nil && a.field.Oneof == b.field.Oneof) {
-					return nil, fmt.Errorf("%s: %s and %s must be distinct fields outside the same oneof",
-						m.Desc.FullName(), a.name, b.name)
-				}
-			}
+		if err := c.readResponse(); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		commands = append(commands, c)
 	}
 	return commands, nil
+}
+
+// checkResend requires the fields that make a command with an id safe to send
+// again: the client's record in the request, and the server's in the response.
+func (c *command) checkResend() error {
+	in, out := c.method.Input, c.method.Output
+	resend, err := onlyField(in, (*urdrv1.Resend)(nil))
+	if err != nil {
+		return err
+	}
+	answer, err := onlyField(out, (*urdrv1.Decision)(nil))
+	if err != nil {
+		return err
+	}
+	switch {
+	case c.commandID == nil && resend:
+		return fmt.Errorf("%s has a urdr.v1.Resend, which needs a field (urdr.v1.command_id)", in.Desc.FullName())
+	case c.commandID != nil && !resend:
+		return fmt.Errorf("%s has a command id, so it needs a field of the type urdr.v1.Resend (import \"urdr/v1/decision.proto\")", in.Desc.FullName())
+	case c.commandID != nil && !answer:
+		return fmt.Errorf("%s answers a command with an id, so it needs a field of the type urdr.v1.Decision (import \"urdr/v1/decision.proto\")", out.Desc.FullName())
+	}
+	return nil
+}
+
+// onlyField reports whether a message has a field of the type, which urdr
+// finds by it. Another field of the type, a list or a member of a oneof would
+// leave the one that urdr sets in doubt.
+func onlyField(msg *protogen.Message, typ proto.Message) (bool, error) {
+	name := typ.ProtoReflect().Descriptor().FullName()
+	found := false
+	for _, f := range msg.Fields {
+		if f.Message == nil || f.Message.Desc.FullName() != name {
+			continue
+		}
+		if found || f.Desc.IsList() || f.Oneof != nil && !f.Oneof.Desc.IsSynthetic() {
+			return false, fmt.Errorf("%s: a command's message has one plain field of the type %s", f.Desc.FullName(), name)
+		}
+		found = true
+	}
+	return found, nil
+}
+
+// readResponse finds the response's marked fields. They are set together, by
+// Respond<Service><RPC>, so a response marks none, or its version and token
+// and perhaps its ids.
+func (c *command) readResponse() error {
+	msg := c.method.Output
+	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied); err != nil {
+		return err
+	}
+	var err error
+	if c.version, err = markedField(msg, urdrv1.E_Version, protoreflect.Uint64Kind); err != nil {
+		return err
+	}
+	if c.token, err = markedField(msg, urdrv1.E_Token, protoreflect.StringKind); err != nil {
+		return err
+	}
+	asked := []*protogen.Field{c.streamID}
+	if c.second != nil {
+		asked = append(asked, c.second)
+	}
+	ids, err := streamsOf(msg)
+	if err != nil {
+		return fmt.Errorf("(urdr.v1.stream): %w", err)
+	}
+	for _, f := range ids {
+		if streamRule(f).HasRule() {
+			return fmt.Errorf("%s: a response's stream takes no rule", f.Desc.FullName())
+		}
+	}
+	for _, f := range msg.Fields {
+		for _, a := range asked {
+			if f.Desc.Name() == a.Desc.Name() && f.Desc.Kind() == protoreflect.StringKind && !slices.Contains(ids, f) {
+				return fmt.Errorf("%s stays empty without (urdr.v1.stream) = {}", f.Desc.FullName())
+			}
+		}
+	}
+	switch {
+	case len(ids) != 0 && len(ids) != len(asked):
+		return fmt.Errorf("%s marks %d fields (urdr.v1.stream), and the request %d", msg.Desc.FullName(), len(ids), len(asked))
+	case (c.version == nil) != (c.token == nil), len(ids) != 0 && c.version == nil:
+		return fmt.Errorf("%s marks its fields (urdr.v1.version) and (urdr.v1.token) together", msg.Desc.FullName())
+	}
+	if len(ids) != 0 {
+		c.id = ids[0]
+	}
+	if len(ids) == 2 {
+		c.secondID = ids[1]
+	}
+	oneofs := map[*protogen.Oneof]bool{}
+	for _, f := range append(ids, c.version, c.token) {
+		if f == nil || f.Oneof == nil || f.Oneof.Desc.IsSynthetic() {
+			continue
+		}
+		if oneofs[f.Oneof] {
+			return fmt.Errorf("%s: two marked fields are in the oneof %s", msg.Desc.FullName(), f.Oneof.Desc.Name())
+		}
+		oneofs[f.Oneof] = true
+	}
+	return nil
 }
 
 // query is a query RPC and its options.
@@ -207,9 +358,11 @@ type query struct {
 	service *protogen.Service
 	method  *protogen.Method
 	// streamID is the request's field naming the stream, for a query on
-	// its state; after the request's position field, for a query on a
-	// reactor.
+	// its state; after the request's token field, for a query that waits.
 	streamID, after *protogen.Field
+	// applied is whether the token waits for a tracked View's evidence, and
+	// not for a reactor to pass.
+	applied bool
 	// version is the response's field for the stream's version, if it has
 	// one.
 	version *protogen.Field
@@ -218,42 +371,82 @@ type query struct {
 func queriesOf(s *protogen.Service) ([]query, error) {
 	var queries []query
 	for _, m := range s.Methods {
-		opts, ok := m.Desc.Options().(*descriptorpb.MethodOptions)
-		if !ok || !proto.HasExtension(opts, urdrv1.E_Query) {
+		if !marked(m.Desc, urdrv1.E_Query) {
 			continue
 		}
-		if proto.HasExtension(opts, urdrv1.E_Command) {
+		if marked(m.Desc, urdrv1.E_Command) {
 			return nil, fmt.Errorf("%s: an RPC is a command or a query, not both", m.Desc.FullName())
 		}
-		o := proto.GetExtension(opts, urdrv1.E_Query).(*urdrv1.QueryOptions)
 		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
 			return nil, fmt.Errorf("%s: a query is a unary RPC", m.Desc.FullName())
 		}
 		q := query{service: s, method: m}
-		var err error
+		streams, err := streamsOf(m.Input)
+		if err != nil {
+			return nil, fmt.Errorf("%s: (urdr.v1.stream): %w", m.Desc.FullName(), err)
+		}
+		if len(streams) == 0 {
+			q.after, q.applied, err = tokenField(m.Input)
+		} else {
+			err = onlyFor(m.Input, "a query without a stream", urdrv1.E_After, urdrv1.E_Applied)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
+		if err := onlyFor(m.Input, "a command's request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
+		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
+		if err := onlyFor(m.Output, "a command", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_Token); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
+		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
+		if answered, err := streamsOf(m.Output); err != nil || len(answered) != 0 {
+			return nil, fmt.Errorf("%s: %s marks a stream, which a query does not answer with", m.Desc.FullName(), m.Output.Desc.FullName())
+		}
 		switch {
-		case o.GetStreamId() != "" && o.GetAfter() != "":
-			return nil, fmt.Errorf("%s: a query names stream_id or after, not both", m.Desc.FullName())
-		case o.GetStreamId() != "":
-			if q.streamID, err = scalarField(m.Input, o.GetStreamId(), protoreflect.StringKind); err != nil {
-				return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
+		case len(streams) > 1:
+			return nil, fmt.Errorf("%s: a query answers from one stream, and %s marks %d", m.Desc.FullName(), m.Input.Desc.FullName(), len(streams))
+		case len(streams) == 1:
+			q.streamID = streams[0]
+			if !streamRule(q.streamID).GetExisting() {
+				return nil, fmt.Errorf("%s: %s must set (urdr.v1.stream).existing = true: a query answers NotFound for any other stream",
+					m.Desc.FullName(), q.streamID.Desc.FullName())
 			}
-			if q.version, err = responseField(m.Output, o.GetVersion(), "version", protoreflect.Uint64Kind); err != nil {
-				return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
+			if q.version, err = markedField(m.Output, urdrv1.E_Version, protoreflect.Uint64Kind); err != nil {
+				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 			}
-		case o.GetAfter() != "":
-			if o.GetVersion() != "" {
-				return nil, fmt.Errorf("%s: version is for a query on a stream's state (stream_id)", m.Desc.FullName())
-			}
-			if q.after, err = scalarField(m.Input, o.GetAfter(), protoreflect.StringKind); err != nil {
-				return nil, fmt.Errorf("%s: after: %w", m.Desc.FullName(), err)
-			}
+		case q.after == nil:
+			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)", m.Desc.FullName())
 		default:
-			return nil, fmt.Errorf("%s: a query names stream_id or after", m.Desc.FullName())
+			if err := onlyFor(m.Output, "a query on a stream", urdrv1.E_Version); err != nil {
+				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+			}
 		}
 		queries = append(queries, q)
 	}
 	return queries, nil
+}
+
+// tokenField returns the field for the token that a query waits for, or nil,
+// and whether it needs the evidence that the events were applied.
+func tokenField(msg *protogen.Message) (field *protogen.Field, applied bool, err error) {
+	field, err = markedField(msg, urdrv1.E_Applied, protoreflect.StringKind)
+	if err != nil {
+		return nil, false, err
+	}
+	if field == nil {
+		field, err = markedField(msg, urdrv1.E_After, protoreflect.StringKind)
+		return field, false, err
+	}
+	if slices.ContainsFunc(msg.Fields, func(f *protogen.Field) bool { return marked(f.Desc, urdrv1.E_After) }) {
+		return nil, false, fmt.Errorf("%s marks both %s and %s: a query waits for one of them", msg.Desc.FullName(), markName(urdrv1.E_After), markName(urdrv1.E_Applied))
+	}
+	return field, true, nil
 }
 
 func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*protogen.Field, error) {
@@ -269,14 +462,132 @@ func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*p
 	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
 }
 
-// responseField requires an explicitly named field. A default name only
-// selects a field if it exists and has the expected scalar type.
-func responseField(msg *protogen.Message, named, fallback string, kind protoreflect.Kind) (*protogen.Field, error) {
-	if named != "" {
-		return scalarField(msg, named, kind)
+// fieldMarks are the field options that are plain marks.
+var fieldMarks = []*protoimpl.ExtensionInfo{
+	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_Version, urdrv1.E_Token,
+}
+
+// markName is a field option as a proto writes it, e.g. (urdr.v1.after).
+func markName(mark *protoimpl.ExtensionInfo) string {
+	return "(" + string(mark.TypeDescriptor().FullName()) + ")"
+}
+
+// marked is whether an RPC or a field has the mark, a bool option, set.
+func marked(d protoreflect.Descriptor, mark *protoimpl.ExtensionInfo) bool {
+	return proto.GetExtension(d.Options(), mark).(bool)
+}
+
+// markedField returns the message's field with the mark, or nil without one.
+// A field named as the mark but without it is an error, as the message would
+// silently lose what the field promises. One that marks a stream, or sets the
+// mark to false, means something else.
+func markedField(msg *protogen.Message, mark *protoimpl.ExtensionInfo, kind protoreflect.Kind) (*protogen.Field, error) {
+	var found, forgotten *protogen.Field
+	for _, f := range msg.Fields {
+		stream := proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream)
+		switch {
+		case !marked(f.Desc, mark):
+			if f.Desc.Name() == mark.TypeDescriptor().Name() && !stream && !proto.HasExtension(f.Desc.Options(), mark) {
+				forgotten = f
+			}
+		case found != nil:
+			return nil, fmt.Errorf("%s marks two fields %s", msg.Desc.FullName(), markName(mark))
+		case stream:
+			return nil, fmt.Errorf("%s is marked both (urdr.v1.stream) and %s", f.Desc.FullName(), markName(mark))
+		default:
+			found = f
+		}
 	}
-	field, _ := scalarField(msg, fallback, kind)
-	return field, nil
+	if found != nil {
+		return scalarField(msg, string(found.Desc.Name()), kind)
+	}
+	if forgotten != nil {
+		return nil, fmt.Errorf("%s has no effect without %s = true; set it to false for a field of the application's own",
+			forgotten.Desc.FullName(), markName(mark))
+	}
+	return nil, nil
+}
+
+// onlyFor refuses marks that have no effect in this message, being for what.
+func onlyFor(msg *protogen.Message, what string, marks ...*protoimpl.ExtensionInfo) error {
+	for _, f := range msg.Fields {
+		for _, mark := range marks {
+			if marked(f.Desc, mark) {
+				return fmt.Errorf("%s: %s is for %s", f.Desc.FullName(), markName(mark), what)
+			}
+		}
+	}
+	return nil
+}
+
+// checkMarkedRPCs refuses an RPC that is neither a command nor a query but
+// whose request or response marks a field: the marks would have no effect.
+// A message that a command or a query of the service uses too may.
+func checkMarkedRPCs(s *protogen.Service) error {
+	bound := map[*protogen.Message]bool{}
+	for _, m := range s.Methods {
+		if marked(m.Desc, urdrv1.E_Command) || marked(m.Desc, urdrv1.E_Query) {
+			bound[m.Input], bound[m.Output] = true, true
+		}
+	}
+	for _, m := range s.Methods {
+		for _, msg := range []*protogen.Message{m.Input, m.Output} {
+			if bound[msg] {
+				continue
+			}
+			if f := anyMarked(msg); f != nil {
+				return fmt.Errorf("%s: %s is marked, and the RPC is marked neither (urdr.v1.command) nor (urdr.v1.query)", m.Desc.FullName(), f.Desc.FullName())
+			}
+		}
+	}
+	return nil
+}
+
+// anyMarked returns a field of the message with a mark, or nil.
+func anyMarked(msg *protogen.Message) *protogen.Field {
+	for _, f := range msg.Fields {
+		if proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream) || slices.ContainsFunc(fieldMarks, func(mark *protoimpl.ExtensionInfo) bool { return marked(f.Desc, mark) }) {
+			return f
+		}
+	}
+	return nil
+}
+
+// checkMarkedMessages refuses marks in the file's messages that are not the
+// request or response of a command or a query of the package, where they
+// would have no effect. A package that shows no service may hold the
+// messages of one that was not given to this run, so its marks stay.
+func checkMarkedMessages(gen *protogen.Plugin, file *protogen.File) error {
+	bound, services := map[protoreflect.FullName]bool{}, false
+	for _, f := range gen.Files {
+		if f.Desc.Package() != file.Desc.Package() {
+			continue
+		}
+		for _, s := range f.Services {
+			services = true
+			for _, m := range s.Methods {
+				if marked(m.Desc, urdrv1.E_Command) || marked(m.Desc, urdrv1.E_Query) {
+					bound[m.Input.Desc.FullName()], bound[m.Output.Desc.FullName()] = true, true
+				}
+			}
+		}
+	}
+	if !services {
+		return nil
+	}
+	var walk func([]*protogen.Message) error
+	walk = func(msgs []*protogen.Message) error {
+		for _, m := range msgs {
+			if f := anyMarked(m); f != nil && !bound[m.Desc.FullName()] {
+				return fmt.Errorf("%s is marked, and %s is not the request or response of a command or a query of its package", f.Desc.FullName(), m.Desc.FullName())
+			}
+			if err := walk(m.Messages); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(file.Messages)
 }
 
 // checkHandlerNames checks the command and query bindings together.
@@ -316,6 +627,9 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 	}
 	var services []service
 	for _, s := range file.Services {
+		if err := checkMarkedRPCs(s); err != nil {
+			return err
+		}
 		commands, err := commandsOf(s)
 		if err != nil {
 			return err
@@ -331,6 +645,9 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 			return err
 		}
 		services = append(services, service{s, commands, queries})
+	}
+	if err := checkMarkedMessages(gen, file); err != nil {
+		return err
 	}
 	unions, err := unionsOf(file)
 	if err != nil {
@@ -365,8 +682,51 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 	}
 	for _, u := range unions {
 		genUnion(g, file, u)
+		genStream(g, u)
 	}
 	return nil
+}
+
+// streamType returns the name of the stream type a union holds the events
+// of (stream_type), or empty.
+func streamType(u *protogen.Message) string {
+	return proto.GetExtension(u.Desc.Options(), urdrv1.E_Events).(*urdrv1.EventsOptions).GetStreamType()
+}
+
+// streamName is the Go name of a union's stream type: the union's without
+// its ending "Event", e.g. Cart for CartEvent.
+func streamName(u *protogen.Message) string {
+	if name := strings.TrimSuffix(u.GoIdent.GoName, "Event"); name != "" {
+		return name
+	}
+	return u.GoIdent.GoName
+}
+
+// genStream writes, for a union with a stream type, the function registering
+// it and the constants for its name and its events' names.
+func genStream(g *protogen.GeneratedFile, u *protogen.Message) {
+	typ := streamType(u)
+	if typ == "" {
+		return
+	}
+	name, union := streamName(u), g.QualifiedGoIdent(u.GoIdent)
+	g.P("// ", name, "StreamType is the stream type of the events in ", union, ".")
+	g.P("const ", name, "StreamType = ", strconv.Quote(typ))
+	g.P()
+	g.P("// The events of ", union, " by the names a subscriber asks for them with")
+	g.P("// (subscriber.Events).")
+	g.P("const (")
+	for _, f := range u.Fields {
+		g.P(f.GoIdent.GoName, "_name = ", strconv.Quote(typ+"."+string(f.Desc.Name())))
+	}
+	g.P(")")
+	g.P()
+	stream := g.QualifiedGoIdent(urdrPkg.Ident("Stream"))
+	g.P("// New", name, "Stream registers the stream type ", strconv.Quote(typ), " with the state S (urdr.NewStream).")
+	g.P("func New", name, "Stream[S ", urdrPkg.Ident("State"), "[S, *", union, "]](urdrApp *", urdrPkg.Ident("App"), ") *", stream, "[S, *", union, "] {")
+	g.P("return ", urdrPkg.Ident("NewStream"), "[S, *", union, "](urdrApp, ", name, "StreamType)")
+	g.P("}")
+	g.P()
 }
 
 // unionsOf returns the file's messages marked (urdr.v1.events), checking
@@ -374,6 +734,7 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 // message of its own type.
 func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 	var unions []*protogen.Message
+	streams, types := map[string]*protogen.Message{}, map[string]*protogen.Message{}
 	var walk func([]*protogen.Message) error
 	walk = func(msgs []*protogen.Message) error {
 		for _, m := range msgs {
@@ -381,7 +742,7 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 				return err
 			}
 			opts, ok := m.Desc.Options().(*descriptorpb.MessageOptions)
-			if !ok || !proto.GetExtension(opts, urdrv1.E_Events).(bool) {
+			if !ok || !proto.HasExtension(opts, urdrv1.E_Events) {
 				continue
 			}
 			if len(m.Oneofs) != 1 || m.Oneofs[0].Desc.IsSynthetic() || len(m.Oneofs[0].Fields) != len(m.Fields) {
@@ -391,6 +752,9 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 			for _, f := range m.Fields {
 				if f.Message == nil {
 					return fmt.Errorf("%s.%s: an event is a message", m.Desc.FullName(), f.Desc.Name())
+				}
+				if f.Desc.Kind() == protoreflect.GroupKind {
+					return fmt.Errorf("%s.%s: an event is a message without message_encoding = DELIMITED", m.Desc.FullName(), f.Desc.Name())
 				}
 				if seen[f.Message.Desc.FullName()] {
 					return fmt.Errorf("%s: %s is more than one of its events", m.Desc.FullName(), f.Message.Desc.FullName())
@@ -405,6 +769,19 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 						return fmt.Errorf("%s: wrapping method %s conflicts with %s", m.Desc.FullName(), name, conflict)
 					}
 				}
+			}
+			if typ := streamType(m); typ != "" {
+				if !cellatomic.ValidName(typ) {
+					return fmt.Errorf("%s: invalid stream_type %q", m.Desc.FullName(), typ)
+				}
+				if other := streams[streamName(m)]; other != nil {
+					return fmt.Errorf("%s and %s: both stream types take the Go name %s", other.Desc.FullName(), m.Desc.FullName(), streamName(m))
+				}
+				streams[streamName(m)] = m
+				if other := types[typ]; other != nil {
+					return fmt.Errorf("%s and %s: both have the stream_type %q, which an App registers once", other.Desc.FullName(), m.Desc.FullName(), typ)
+				}
+				types[typ] = m
 			}
 			unions = append(unions, m)
 		}
@@ -500,14 +877,15 @@ func genServe(gen *protogen.Plugin, file *protogen.File) {
 func genCommand(g *protogen.GeneratedFile, c command) {
 	req := g.QualifiedGoIdent(c.method.Input.GoIdent)
 	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
-	parts := []string{"its " + string(c.streamID.Desc.Name())}
-	if c.second != nil {
-		parts[0] = "its " + string(c.streamID.Desc.Name()) + ", the second's its " + string(c.second.Desc.Name())
-		if c.newID {
-			parts[0] += " (new ones when they are empty)"
+	idOf := func(f *protogen.Field, rule *urdrv1.StreamOptions) string {
+		if newID(rule) {
+			return "its " + string(f.Desc.Name()) + " (a new one when it is empty)"
 		}
-	} else if c.newID {
-		parts[0] += " (a new one when it is empty)"
+		return "its " + string(f.Desc.Name())
+	}
+	parts := []string{idOf(c.streamID, c.rule)}
+	if c.second != nil {
+		parts[0] += ", the second's " + idOf(c.second, c.secondRule)
 	}
 	if c.commandID != nil {
 		parts = append(parts, "its command id is its "+string(c.commandID.Desc.Name()))
@@ -519,6 +897,21 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 		}
 		parts = append(parts, "the version it expects the "+stream+" at is its "+string(c.expected.Desc.Name()))
 	}
+	rules := []struct {
+		*urdrv1.StreamOptions
+		stream, option, newID string
+	}{
+		{c.rule, "the stream", "Stream", "WithNewID"},
+		{c.secondRule, "the second stream", "SecondStream", "WithNewSecondID"},
+	}
+	for _, r := range rules {
+		switch {
+		case r.GetExisting():
+			parts = append(parts, r.stream+" must exist")
+		case r.GetNew():
+			parts = append(parts, r.stream+" must not exist")
+		}
+	}
 	idDoc := "// " + strings.Join(parts[:len(parts)-1], ", ")
 	if len(parts) > 1 {
 		idDoc += " and "
@@ -529,14 +922,23 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if c.commandID != nil {
 		commandGetter, _ := c.commandID.MethodName("Get")
 		commandSetter, _ := c.commandID.MethodName("Set")
-		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")")
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")",
+			g.QualifiedGoIdent(urdrPkg.Ident("WithTargetRules"))+"[*"+req+"]("+strconv.Quote(targetRules(c))+")")
 	}
 	if c.expected != nil {
 		expectedGetter, _ := c.expected.MethodName("Get")
 		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithExpectedVersion"))+"((*"+req+")."+expectedGetter+")")
 	}
-	if c.newID {
-		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNewID"))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")
+	for _, r := range rules {
+		if newID(r.StreamOptions) {
+			given = append(given, g.QualifiedGoIdent(urdrPkg.Ident(r.newID))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")
+		}
+		switch {
+		case r.GetExisting():
+			given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithExisting"+r.option))+"[*"+req+"]")
+		case r.GetNew():
+			given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNew"+r.option))+"[*"+req+"]")
+		}
 	}
 	opts := "urdrOpts"
 	if len(given) > 0 {
@@ -576,8 +978,7 @@ func genCommand1(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts
 	g.P()
 }
 
-// genCommand2 writes the constructors of a command on two streams
-// (second_stream_id).
+// genCommand2 writes the constructors of a command on two streams.
 func genCommand2(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts string) {
 	m := c.method
 	req := g.QualifiedGoIdent(m.Input.GoIdent)
@@ -623,13 +1024,13 @@ func genRespond(g *protogen.GeneratedFile, c command) {
 	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the ", stream, " version")
 	switch {
 	case c.id != nil && c.secondID != nil:
-		g.P("// and id, the second stream's id, and the consistency token.")
+		g.P("// and id, the second stream's id, and the command token.")
 	case c.id != nil:
-		g.P("// and id, and the consistency token.")
+		g.P("// and id, and the command token.")
 	case c.secondID != nil:
-		g.P("// and the second stream's id, and the consistency token.")
+		g.P("// and the second stream's id, and the command token.")
 	default:
-		g.P("// and the consistency token.")
+		g.P("// and the command token.")
 	}
 	types, state := "S any", "S"
 	if c.second != nil {
@@ -715,15 +1116,36 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 	g.P()
 }
 
+// handler is the Go type that answers the query.
+func (q query) handler(g *protogen.GeneratedFile) string {
+	typ := "Handler"
+	if q.applied {
+		typ = "AppliedHandler"
+	}
+	return g.QualifiedGoIdent(urdrPkg.Ident(typ)) + "[*" + g.QualifiedGoIdent(q.method.Input.GoIdent) + ", *" + g.QualifiedGoIdent(q.method.Output.GoIdent) + "]"
+}
+
 func genQuery(g *protogen.GeneratedFile, q query) {
 	m := q.method
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
-	handler := g.QualifiedGoIdent(urdrPkg.Ident("Handler")) + "[*" + req + ", *" + resp + "]"
+	handler := q.handler(g)
 	name := "New" + q.service.GoName + m.GoName + "Query"
+	if q.applied {
+		getter, _ := q.after.MethodName("Get")
+		g.P("// ", name, " answers ", m.GoName, " from the public generation of a tracked")
+		g.P("// View, once it has applied the command whose token is in its ", q.after.Desc.Name())
+		g.P("// (urdr.AppliedQuery).")
+		g.P("func ", name, "[Tx any](urdrView *", urdrPkg.Ident("TrackedView"), "[Tx], urdrRead func(ctx ", contextPkg.Ident("Context"),
+			", tx Tx, q *", req, ") (*", resp, ", error), urdrOptions ...", urdrPkg.Ident("AppliedOption"), "[Tx, *", req, ", *", resp, "]) ", handler, " {")
+		g.P("return ", urdrPkg.Ident("AppliedQuery"), "(urdrView, (*", req, ").", getter, ", urdrRead, urdrOptions...)")
+		g.P("}")
+		g.P()
+		return
+	}
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
-		g.P("// ", name, " answers ", m.GoName, " after the reactor")
-		g.P("// has reached the consistency token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
+		g.P("// ", name, " answers ", m.GoName, " after the group or reactor")
+		g.P("// has reached the command token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
 		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
 		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
 		g.P("}")
@@ -754,8 +1176,7 @@ func genQueries(g *protogen.GeneratedFile, s *protogen.Service, queries []query)
 	g.P("// implementation, which adds the other RPCs.")
 	g.P("type ", name, " struct {")
 	for _, q := range queries {
-		m := q.method
-		g.P(m.GoName, "Handler ", urdrPkg.Ident("Handler"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "]")
+		g.P(q.method.GoName, "Handler ", q.handler(g))
 	}
 	g.P("}")
 	g.P()
@@ -763,8 +1184,7 @@ func genQueries(g *protogen.GeneratedFile, s *protogen.Service, queries []query)
 	for _, q := range queries {
 		m := q.method
 		param := lowerInitial(m.GoName) + "Query"
-		params = append(params, fmt.Sprintf("%s %s[*%s, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Handler")),
-			g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)))
+		params = append(params, param+" "+q.handler(g))
 		fields = append(fields, fmt.Sprintf("%sHandler: %s,", m.GoName, param))
 	}
 	g.P("// Bind", name, " serves the query RPCs of ", s.GoName, " with the queries.")
@@ -802,16 +1222,69 @@ func lowerInitial(name string) string {
 	return strings.ToLower(name[:n]) + name[n:]
 }
 
-// genRemote binds delivery identity to the proto's declared command-id field.
+// targetRules names the request's fields that hold the stream ids. A field
+// keeps its number when it is renamed.
+func targetRules(c command) string {
+	rules := "field " + strconv.Itoa(int(c.streamID.Desc.Number()))
+	if c.second != nil {
+		rules += "," + strconv.Itoa(int(c.second.Desc.Number()))
+	}
+	return rules
+}
+
+// genRemote binds the clients of a command to the proto's declared command-id
+// field.
 func genRemote(g *protogen.GeneratedFile, c command) {
 	if c.commandID == nil {
 		return
 	}
 	m := c.method
+	getter, _ := c.commandID.MethodName("Get")
 	setter, _ := c.commandID.MethodName("Set")
-	name := "New" + c.service.GoName + m.GoName + "Remote"
+	procedure := strconv.Quote(fmt.Sprintf("/%s/%s", c.service.Desc.FullName(), m.Desc.Name()))
+	request, response := []any{"*", m.Input.GoIdent}, []any{"*", m.Output.GoIdent}
+	types := slices.Concat([]any{"["}, request, []any{", "}, response, []any{"]"})
+	line := func(parts ...any) {
+		var out []any
+		for _, p := range parts {
+			if list, ok := p.([]any); ok {
+				out = append(out, list...)
+			} else {
+				out = append(out, p)
+			}
+		}
+		g.P(out...)
+	}
+	accessors := []any{"(*", m.Input.GoIdent, ").", getter, ", (*", m.Input.GoIdent, ").", setter}
+	rpc := c.service.GoName + m.GoName
+	name := "New" + rpc + "Client"
+	g.P("// ", name, " returns the client of the RPC that can send a request")
+	g.P("// again without running it twice. commands is the client of the server's")
+	g.P("// CommandService, which has to serve this RPC (Serve", rpc, ").")
+	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ") *", urdrPkg.Ident("CommandClient"), types, " {")
+	line("return ", urdrPkg.Ident("NewCommandClient"), types, "(", procedure, ", commands, ", accessors, ")")
+	g.P("}")
+	g.P()
+	name = "New" + rpc + "Remote"
 	g.P("// ", name, " sends this command from a reactor with durable retries.")
-	g.P("func ", name, "(call func(", contextPkg.Ident("Context"), ", *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error), opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
-	g.P("return ", urdrPkg.Ident("NewRemoteCommand"), "(", strconv.Quote(string(m.Desc.FullName())), ", call, (*", m.Input.GoIdent, ").", setter, ", opts...)")
+	g.P("// commands is as for New", rpc, "Client.")
+	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
+	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")
+	g.P("}")
+	g.P()
+	name = "Serve" + rpc
+	g.P("// ", name, " lets the clients of the RPC send a request again. Pass it")
+	g.P("// to urdr.ServeCommands. handler is what serves the RPC and has to run")
+	g.P("// command, which needs urdr.WithAuthorization.")
+	line("func ", name, "[S any](command *", urdrPkg.Ident("Command"), "[S, ", request, "], handler ", urdrPkg.Ident("Handler"), types, ") ", urdrPkg.Ident("CommandRPC"), " {")
+	line("return ", urdrPkg.Ident("ServeCommand"), "(", procedure, ", command, handler)")
+	g.P("}")
+	g.P()
+	name = "Forward" + rpc
+	g.P("// ", name, " is Serve", rpc, " for a gateway. commands is the client of")
+	g.P("// the CommandService of the server that has the command. authorize checks the")
+	g.P("// callers of the gateway.")
+	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", authorize func(", contextPkg.Ident("Context"), ", ", request, ") *", errorPkg.Ident("Error"), ") ", urdrPkg.Ident("CommandRPC"), " {")
+	line("return ", urdrPkg.Ident("ForwardCommand"), types, "(", procedure, ", commands, authorize)")
 	g.P("}")
 }

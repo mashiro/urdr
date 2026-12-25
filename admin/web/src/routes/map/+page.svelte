@@ -62,9 +62,9 @@
 	</div>
 
 	{#each app.streamTypes as t (t.name)}
-		{@const commands = commandsOf(t.name)}
-		{@const reactors = reactorsOf(t.name)}
-		{@const color = streamColor(types, t.name)}
+		{const commands = $derived(commandsOf(t.name))}
+		{const reactors = $derived(reactorsOf(t.name))}
+		{const color = $derived(streamColor(types, t.name))}
 		<section aria-label="Stream type {t.name}" class="grid grid-cols-1 items-stretch gap-3 lg:grid-cols-[minmax(0,0.9fr)_1rem_minmax(0,1.2fr)_1rem_minmax(0,1.4fr)]">
 			<Card.Root class="gap-2 py-4">
 				<Card.Header class="px-4">
@@ -125,7 +125,7 @@
 				</Card.Header>
 				<Card.Content class="flex flex-col gap-1.5 px-4">
 					{#each reactors as r (r.name)}
-						{@const s = worst(r.name)}
+						{const s = $derived(worst(r.name))}
 						<a href={links.reactor(r.name)} class="hover:bg-muted flex items-center gap-2 rounded-md px-1.5 py-1 text-sm">
 							<ZapIcon class="text-muted-foreground size-4 shrink-0" />
 							<span class="truncate font-mono">{r.name}</span>

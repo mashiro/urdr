@@ -38,18 +38,20 @@ const (
 	AdminServicePauseReactorProcedure = "/urdr.v1.AdminService/PauseReactor"
 	// AdminServiceResumeReactorProcedure is the procedure name of the AdminService's ResumeReactor RPC.
 	AdminServiceResumeReactorProcedure = "/urdr.v1.AdminService/ResumeReactor"
-	// AdminServiceListSkippedEventsProcedure is the procedure name of the AdminService's
-	// ListSkippedEvents RPC.
-	AdminServiceListSkippedEventsProcedure = "/urdr.v1.AdminService/ListSkippedEvents"
-	// AdminServiceRetrySkippedEventProcedure is the procedure name of the AdminService's
-	// RetrySkippedEvent RPC.
-	AdminServiceRetrySkippedEventProcedure = "/urdr.v1.AdminService/RetrySkippedEvent"
+	// AdminServiceSetReactorHandlerVersionProcedure is the procedure name of the AdminService's
+	// SetReactorHandlerVersion RPC.
+	AdminServiceSetReactorHandlerVersionProcedure = "/urdr.v1.AdminService/SetReactorHandlerVersion"
+	// AdminServiceListParkedStreamsProcedure is the procedure name of the AdminService's
+	// ListParkedStreams RPC.
+	AdminServiceListParkedStreamsProcedure = "/urdr.v1.AdminService/ListParkedStreams"
+	// AdminServiceListPendingSendsProcedure is the procedure name of the AdminService's
+	// ListPendingSends RPC.
+	AdminServiceListPendingSendsProcedure = "/urdr.v1.AdminService/ListPendingSends"
+	// AdminServiceListRunningErasuresProcedure is the procedure name of the AdminService's
+	// ListRunningErasures RPC.
+	AdminServiceListRunningErasuresProcedure = "/urdr.v1.AdminService/ListRunningErasures"
 	// AdminServiceListRequestsProcedure is the procedure name of the AdminService's ListRequests RPC.
 	AdminServiceListRequestsProcedure = "/urdr.v1.AdminService/ListRequests"
-	// AdminServiceGetRequestProcedure is the procedure name of the AdminService's GetRequest RPC.
-	AdminServiceGetRequestProcedure = "/urdr.v1.AdminService/GetRequest"
-	// AdminServiceCancelRequestProcedure is the procedure name of the AdminService's CancelRequest RPC.
-	AdminServiceCancelRequestProcedure = "/urdr.v1.AdminService/CancelRequest"
 	// AdminServiceListStreamsProcedure is the procedure name of the AdminService's ListStreams RPC.
 	AdminServiceListStreamsProcedure = "/urdr.v1.AdminService/ListStreams"
 	// AdminServiceReadStreamProcedure is the procedure name of the AdminService's ReadStream RPC.
@@ -67,6 +69,12 @@ const (
 	// AdminServiceCancelScheduledCommandProcedure is the procedure name of the AdminService's
 	// CancelScheduledCommand RPC.
 	AdminServiceCancelScheduledCommandProcedure = "/urdr.v1.AdminService/CancelScheduledCommand"
+	// AdminServiceRebookScheduledCommandProcedure is the procedure name of the AdminService's
+	// RebookScheduledCommand RPC.
+	AdminServiceRebookScheduledCommandProcedure = "/urdr.v1.AdminService/RebookScheduledCommand"
+	// AdminServiceReviewScheduledCommandsProcedure is the procedure name of the AdminService's
+	// ReviewScheduledCommands RPC.
+	AdminServiceReviewScheduledCommandsProcedure = "/urdr.v1.AdminService/ReviewScheduledCommands"
 )
 
 var (
@@ -112,18 +120,32 @@ var (
 			Procedure:  AdminServiceResumeReactorProcedure,
 		}
 	})
-	adminServiceListSkippedEventsSpec = sync.OnceValue(func() connect.Spec {
+	adminServiceSetReactorHandlerVersionSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListSkippedEvents"),
-			Procedure:  AdminServiceListSkippedEventsProcedure,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("SetReactorHandlerVersion"),
+			Procedure:  AdminServiceSetReactorHandlerVersionProcedure,
 		}
 	})
-	adminServiceRetrySkippedEventSpec = sync.OnceValue(func() connect.Spec {
+	adminServiceListParkedStreamsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("RetrySkippedEvent"),
-			Procedure:  AdminServiceRetrySkippedEventProcedure,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListParkedStreams"),
+			Procedure:  AdminServiceListParkedStreamsProcedure,
+		}
+	})
+	adminServiceListPendingSendsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListPendingSends"),
+			Procedure:  AdminServiceListPendingSendsProcedure,
+		}
+	})
+	adminServiceListRunningErasuresSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListRunningErasures"),
+			Procedure:  AdminServiceListRunningErasuresProcedure,
 		}
 	})
 	adminServiceListRequestsSpec = sync.OnceValue(func() connect.Spec {
@@ -131,20 +153,6 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListRequests"),
 			Procedure:  AdminServiceListRequestsProcedure,
-		}
-	})
-	adminServiceGetRequestSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetRequest"),
-			Procedure:  AdminServiceGetRequestProcedure,
-		}
-	})
-	adminServiceCancelRequestSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("CancelRequest"),
-			Procedure:  AdminServiceCancelRequestProcedure,
 		}
 	})
 	adminServiceListStreamsSpec = sync.OnceValue(func() connect.Spec {
@@ -196,6 +204,20 @@ var (
 			Procedure:  AdminServiceCancelScheduledCommandProcedure,
 		}
 	})
+	adminServiceRebookScheduledCommandSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("RebookScheduledCommand"),
+			Procedure:  AdminServiceRebookScheduledCommandProcedure,
+		}
+	})
+	adminServiceReviewScheduledCommandsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ReviewScheduledCommands"),
+			Procedure:  AdminServiceReviewScheduledCommandsProcedure,
+		}
+	})
 )
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
@@ -206,26 +228,28 @@ type AdminServiceClient interface {
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// How many events were stored lately, by stream type, case and time.
 	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
-	// Gives up on the event a reactor partition
-	// fails on, stopped on it or retrying it, and goes on after it.
+	// Gives up on the event a reactor fails on, and goes on after it. The
+	// reactor never handles the event again.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// Makes a reactor begin no more reactions, in every process running it,
 	// until ResumeReactor; the events wait for it.
 	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
 	// Makes a paused reactor go on from where it was.
 	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
-	// The events a reactor gave up on.
-	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
-	// Requests that a skipped event be applied, or reacted to, again, by a
-	// process running the reactor.
-	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RetrySkippedEvent made, and the
-	// resumes, skips, pauses and unschedules done, newest first.
+	// Hands a reactor to the processes registering this handler version. Use
+	// it after a rollback, once every process runs the older release.
+	SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error)
+	// The streams that wait for a reactor to handle a failed event of theirs,
+	// while it goes on with the others.
+	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
+	// Tracked sends that still need a decision, ordered by shard and key.
+	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
+	// The erasures that have not ended (Stream.BeginErasure). Each names the
+	// tracked Views that it erases from besides the Cell. One without any erases
+	// in the Cell alone, whatever handlers keep elsewhere.
+	ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error)
+	// What operators did to the reactors and scheduled commands, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
-	// A request, by its id.
-	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
-	// Cancels a request no process runs yet.
-	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
 	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
@@ -243,8 +267,18 @@ type AdminServiceClient interface {
 	WatchEvents(context.Context, *v1.WatchEventsRequest) (AdminServiceWatchEventsClientStream, error)
 	// The commands scheduled to run later, the soonest first.
 	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
-	// Deletes a scheduled command that has not run, so that it never runs.
+	// Cancels a scheduled command, so that it never runs. FailedPrecondition
+	// once its firing is committed, unless the request gives up on it.
 	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
+	// Replaces a command that a restore holds by one that runs, under another
+	// key. It closes the held one instead when the Cell has its decision. A
+	// reservation that the restore removed can be replaced too. The ledger of the
+	// timers has to show that the command never fired and that nothing canceled
+	// or replaced it. Repeating the call returns the same new key.
+	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
+	// Compares the commands scheduled before the last restore with the ledger of
+	// the timers, by key. FailedPrecondition without a ledger.
+	ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error)
 }
 
 // NewAdminServiceClient constructs a client for the urdr.v1.AdminService service. Multiple service
@@ -281,26 +315,28 @@ type AdminServiceHandler interface {
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// How many events were stored lately, by stream type, case and time.
 	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
-	// Gives up on the event a reactor partition
-	// fails on, stopped on it or retrying it, and goes on after it.
+	// Gives up on the event a reactor fails on, and goes on after it. The
+	// reactor never handles the event again.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// Makes a reactor begin no more reactions, in every process running it,
 	// until ResumeReactor; the events wait for it.
 	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
 	// Makes a paused reactor go on from where it was.
 	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
-	// The events a reactor gave up on.
-	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
-	// Requests that a skipped event be applied, or reacted to, again, by a
-	// process running the reactor.
-	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RetrySkippedEvent made, and the
-	// resumes, skips, pauses and unschedules done, newest first.
+	// Hands a reactor to the processes registering this handler version. Use
+	// it after a rollback, once every process runs the older release.
+	SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error)
+	// The streams that wait for a reactor to handle a failed event of theirs,
+	// while it goes on with the others.
+	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
+	// Tracked sends that still need a decision, ordered by shard and key.
+	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
+	// The erasures that have not ended (Stream.BeginErasure). Each names the
+	// tracked Views that it erases from besides the Cell. One without any erases
+	// in the Cell alone, whatever handlers keep elsewhere.
+	ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error)
+	// What operators did to the reactors and scheduled commands, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
-	// A request, by its id.
-	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
-	// Cancels a request no process runs yet.
-	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
 	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
@@ -318,8 +354,18 @@ type AdminServiceHandler interface {
 	WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error
 	// The commands scheduled to run later, the soonest first.
 	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
-	// Deletes a scheduled command that has not run, so that it never runs.
+	// Cancels a scheduled command, so that it never runs. FailedPrecondition
+	// once its firing is committed, unless the request gives up on it.
 	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
+	// Replaces a command that a restore holds by one that runs, under another
+	// key. It closes the held one instead when the Cell has its decision. A
+	// reservation that the restore removed can be replaced too. The ledger of the
+	// timers has to show that the command never fired and that nothing canceled
+	// or replaced it. Repeating the call returns the same new key.
+	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
+	// Compares the commands scheduled before the last restore with the ledger of
+	// the timers, by key. FailedPrecondition without a ledger.
+	ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error)
 }
 
 // RegisterAdminServiceHandler registers svc as the urdr.v1.AdminService implementation on server.
@@ -332,11 +378,11 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceSkipFailedEventSpec(), Handler: adapter.skipFailedEvent},
 		connect.Method{Spec: adminServicePauseReactorSpec(), Handler: adapter.pauseReactor},
 		connect.Method{Spec: adminServiceResumeReactorSpec(), Handler: adapter.resumeReactor},
-		connect.Method{Spec: adminServiceListSkippedEventsSpec(), Handler: adapter.listSkippedEvents},
-		connect.Method{Spec: adminServiceRetrySkippedEventSpec(), Handler: adapter.retrySkippedEvent},
+		connect.Method{Spec: adminServiceSetReactorHandlerVersionSpec(), Handler: adapter.setReactorHandlerVersion},
+		connect.Method{Spec: adminServiceListParkedStreamsSpec(), Handler: adapter.listParkedStreams},
+		connect.Method{Spec: adminServiceListPendingSendsSpec(), Handler: adapter.listPendingSends},
+		connect.Method{Spec: adminServiceListRunningErasuresSpec(), Handler: adapter.listRunningErasures},
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
-		connect.Method{Spec: adminServiceGetRequestSpec(), Handler: adapter.getRequest},
-		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
 		connect.Method{Spec: adminServiceListStreamsSpec(), Handler: adapter.listStreams},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
@@ -344,6 +390,8 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceWatchEventsSpec(), Handler: adapter.watchEvents},
 		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
 		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
+		connect.Method{Spec: adminServiceRebookScheduledCommandSpec(), Handler: adapter.rebookScheduledCommand},
+		connect.Method{Spec: adminServiceReviewScheduledCommandsSpec(), Handler: adapter.reviewScheduledCommands},
 	)
 }
 
@@ -389,24 +437,24 @@ func (UnimplementedAdminServiceHandler) ResumeReactor(context.Context, *v1.Resum
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ResumeReactor is not implemented")
 }
 
-func (UnimplementedAdminServiceHandler) ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListSkippedEvents is not implemented")
+func (UnimplementedAdminServiceHandler) SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.SetReactorHandlerVersion is not implemented")
 }
 
-func (UnimplementedAdminServiceHandler) RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RetrySkippedEvent is not implemented")
+func (UnimplementedAdminServiceHandler) ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListParkedStreams is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListPendingSends is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListRunningErasures is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListRequests is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetRequest is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelRequest is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error) {
@@ -435,6 +483,14 @@ func (UnimplementedAdminServiceHandler) ListScheduledCommands(context.Context, *
 
 func (UnimplementedAdminServiceHandler) CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelScheduledCommand is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RebookScheduledCommand is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ReviewScheduledCommands is not implemented")
 }
 
 type adminServiceClient struct {
@@ -489,17 +545,33 @@ func (c *adminServiceClient) ResumeReactor(ctx context.Context, req *v1.ResumeRe
 	return &res, nil
 }
 
-func (c *adminServiceClient) ListSkippedEvents(ctx context.Context, req *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error) {
-	var res v1.ListSkippedEventsResponse
-	if err := c.client.CallUnary(ctx, adminServiceListSkippedEventsSpec(), req, &res); err != nil {
+func (c *adminServiceClient) SetReactorHandlerVersion(ctx context.Context, req *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error) {
+	var res v1.SetReactorHandlerVersionResponse
+	if err := c.client.CallUnary(ctx, adminServiceSetReactorHandlerVersionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
 }
 
-func (c *adminServiceClient) RetrySkippedEvent(ctx context.Context, req *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error) {
-	var res v1.RetrySkippedEventResponse
-	if err := c.client.CallUnary(ctx, adminServiceRetrySkippedEventSpec(), req, &res); err != nil {
+func (c *adminServiceClient) ListParkedStreams(ctx context.Context, req *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error) {
+	var res v1.ListParkedStreamsResponse
+	if err := c.client.CallUnary(ctx, adminServiceListParkedStreamsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ListPendingSends(ctx context.Context, req *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error) {
+	var res v1.ListPendingSendsResponse
+	if err := c.client.CallUnary(ctx, adminServiceListPendingSendsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ListRunningErasures(ctx context.Context, req *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error) {
+	var res v1.ListRunningErasuresResponse
+	if err := c.client.CallUnary(ctx, adminServiceListRunningErasuresSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -508,22 +580,6 @@ func (c *adminServiceClient) RetrySkippedEvent(ctx context.Context, req *v1.Retr
 func (c *adminServiceClient) ListRequests(ctx context.Context, req *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error) {
 	var res v1.ListRequestsResponse
 	if err := c.client.CallUnary(ctx, adminServiceListRequestsSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) GetRequest(ctx context.Context, req *v1.GetRequestRequest) (*v1.GetRequestResponse, error) {
-	var res v1.GetRequestResponse
-	if err := c.client.CallUnary(ctx, adminServiceGetRequestSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) CancelRequest(ctx context.Context, req *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error) {
-	var res v1.CancelRequestResponse
-	if err := c.client.CallUnary(ctx, adminServiceCancelRequestSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -580,6 +636,22 @@ func (c *adminServiceClient) ListScheduledCommands(ctx context.Context, req *v1.
 func (c *adminServiceClient) CancelScheduledCommand(ctx context.Context, req *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
 	var res v1.CancelScheduledCommandResponse
 	if err := c.client.CallUnary(ctx, adminServiceCancelScheduledCommandSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) RebookScheduledCommand(ctx context.Context, req *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
+	var res v1.RebookScheduledCommandResponse
+	if err := c.client.CallUnary(ctx, adminServiceRebookScheduledCommandSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ReviewScheduledCommands(ctx context.Context, req *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error) {
+	var res v1.ReviewScheduledCommandsResponse
+	if err := c.client.CallUnary(ctx, adminServiceReviewScheduledCommandsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -659,24 +731,48 @@ func (h adminServiceHandler) resumeReactor(ctx context.Context, _ connect.Spec, 
 	return stream.Send(res)
 }
 
-func (h adminServiceHandler) listSkippedEvents(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ListSkippedEventsRequest
+func (h adminServiceHandler) setReactorHandlerVersion(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SetReactorHandlerVersionRequest
 	if err := stream.Receive(&req); err != nil {
 		return err
 	}
-	res, err := h.svc.ListSkippedEvents(ctx, &req)
+	res, err := h.svc.SetReactorHandlerVersion(ctx, &req)
 	if err != nil {
 		return err
 	}
 	return stream.Send(res)
 }
 
-func (h adminServiceHandler) retrySkippedEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.RetrySkippedEventRequest
+func (h adminServiceHandler) listParkedStreams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListParkedStreamsRequest
 	if err := stream.Receive(&req); err != nil {
 		return err
 	}
-	res, err := h.svc.RetrySkippedEvent(ctx, &req)
+	res, err := h.svc.ListParkedStreams(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) listPendingSends(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListPendingSendsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListPendingSends(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) listRunningErasures(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListRunningErasuresRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListRunningErasures(ctx, &req)
 	if err != nil {
 		return err
 	}
@@ -689,30 +785,6 @@ func (h adminServiceHandler) listRequests(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.ListRequests(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) getRequest(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.GetRequestRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.GetRequest(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) cancelRequest(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.CancelRequestRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.CancelRequest(ctx, &req)
 	if err != nil {
 		return err
 	}
@@ -793,6 +865,30 @@ func (h adminServiceHandler) cancelScheduledCommand(ctx context.Context, _ conne
 		return err
 	}
 	res, err := h.svc.CancelScheduledCommand(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) rebookScheduledCommand(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RebookScheduledCommandRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RebookScheduledCommand(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) reviewScheduledCommands(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReviewScheduledCommandsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReviewScheduledCommands(ctx, &req)
 	if err != nil {
 		return err
 	}

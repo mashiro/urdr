@@ -34,8 +34,6 @@
 				return [{ label: 'Reactors' }];
 			case '/reactors/[name]':
 				return [{ label: 'Reactors', href: links.reactors() }, { label: p.name ?? '', mono: true }];
-			case '/skipped':
-				return [{ label: 'Skipped events' }];
 			case '/streams': {
 				const q = page.url.searchParams;
 				const type = q.get('type');
@@ -48,8 +46,8 @@
 					];
 				return type ? [{ label: 'Streams', href: links.streams() }, { label: type, mono: true }] : [{ label: 'Streams' }];
 			}
-			case '/events/[key]':
-				return [{ label: 'Streams', href: links.streams() }, { label: `Event ${p.key ?? ''}`, mono: true }];
+			case '/events/[position]':
+				return [{ label: 'Streams', href: links.streams() }, { label: `Event ${p.position ?? ''}`, mono: true }];
 			case '/requests':
 				return [{ label: 'Requests' }];
 			case '/scheduled':

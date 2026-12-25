@@ -11,6 +11,7 @@ modules:
       use: [FILE]
       ignore: [proto/buf]
   - path: examples/cart/proto
+  - path: examples/orders/proto
   - path: examples/starter/proto
   - path: testdata/proto
 lint:

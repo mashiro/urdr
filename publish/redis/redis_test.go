@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"connectrpc.com/connect/v2"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/mashiro/urdr/publish"
@@ -160,6 +161,8 @@ func TestPublishFailsWithoutRedis(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 	if err := urdrredis.New(c, "events").Publish(t.Context(), []publish.Message{message(1, "cart-1")}); err == nil {
 		t.Error("publishing to a Redis that is not there succeeded")
+	} else if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Errorf("expected a destination failure, got %v", err)
 	}
 }
 

@@ -2,6 +2,7 @@ package cellstate
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,38 +11,82 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Delivery returns only the skipped indexes in this grant. Retried skips
-// still suppress redelivery until the original grant passes.
-func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, skipped func(string) bool) *v.PullDeliveryResponse {
-	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation, Failure: failure}
-	if skipped != nil {
+// Delivery tells a worker about the failure entry of the shard or of the parked
+// stream it is granted. A skip holds in every generation.
+func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry) (*v.PullDeliveryResponse, error) {
+	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation}
+	if failure.GetVersion() != 0 {
+		var f Failure
+		if err := Decode(failure, &f); err != nil {
+			return nil, err
+		}
+		if f.Reserved() {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "a View omission is awaiting confirmation")
+		}
+		if f.active(generation) {
+			d.Failure = f.message(generation)
+		}
 		for i, rec := range grant.GetRecords() {
-			if skipped(rec.GetPosition()) {
+			if f.skips(rec.GetPosition()) {
 				d.Skipped = append(d.Skipped, uint32(i))
 			}
 		}
 	}
-	return d.Build()
+	return d.Build(), nil
 }
 
-// Failure is a subscriber's current failure on one shard.
+// Failure is an event that a subscriber keeps failing on. One of them can stop
+// a shard. A parked stream has its own, with Stream and Next.
 type Failure struct {
+	Case             string `json:",omitempty"`
+	Reservation      string `json:",omitempty"`
 	Generation       uint64
 	Position, Error  string
 	Since, UpdatedAt time.Time
+	// Failures counts them in a row on this event.
+	Failures int `json:",omitempty"`
+	// Waits counts the checks of an event that waits for a View. Its handler
+	// has not run since, so Failures is zero then.
+	Waits   int       `json:",omitempty"`
+	RetryAt time.Time `json:",omitzero"`
+	// Stopped ends the retries until a new generation.
+	Stopped bool `json:",omitempty"`
+	// Skipped holds the positions of skipped events that the subscriber has
+	// not passed yet. A shard can have several: after a skip it can fail on
+	// an earlier event, of a stream that was parked before.
+	Skipped []string `json:",omitempty"`
+	// ByOperator holds the ones among Skipped that an operator skipped. A worker
+	// gave up on the others, or their update turned out to be applied, or another
+	// subscriber skipped them.
+	ByOperator []string `json:",omitempty"`
+	// Stream has unread events from version Next. Without an Error it is
+	// catching up.
+	Stream store.StreamRef `json:",omitzero"`
+	Next   uint64          `json:",omitempty"`
 }
 
-// Skipped records an event that needs an explicit retry.
-type Skipped struct {
-	Position, Error string
-	RecordedAt      time.Time
+// message is what callers of a Cell see of a failure. An unpaused subscriber
+// has retried the failures of generations before this one at once.
+func (f Failure) message(generation uint64) *v.DeliveryFailure {
+	m := v.DeliveryFailure_builder{StreamType: f.Stream.Type, StreamId: f.Stream.ID, Version: f.Next}
+	if f.Position != "" && !f.skips(f.Position) {
+		m.Position, m.Error, m.Failures, m.Waiting = f.Position, f.Error, uint32(f.Failures), f.Waits > 0
+		m.SinceMicros, m.UpdatedMicros = f.Since.UnixMicro(), f.UpdatedAt.UnixMicro()
+	}
+	retry := f.RetryAt
+	if f.Generation < generation && !f.UpdatedAt.IsZero() {
+		retry = f.UpdatedAt
+	} else if f.Stopped {
+		retry = time.Time{}
+	}
+	if !retry.IsZero() {
+		m.RetryMicros = retry.UnixMicro()
+	}
+	return m.Build()
 }
 
-// Failing is the single active failure key of this subscriber on a shard.
+// Failing is the key of the failure that stops this subscriber on a shard.
 func Failing(name string) string { return "failing/" + Component(name) }
-
-// SkipKey identifies one durable skip by its scoped position.
-func SkipKey(name, pos string) string { return "skipped/" + Component(name) + "/" + pos }
 
 // StepRoot groups the steps a reactor may need to recover on restart.
 func StepRoot(name string) string { return "step/" + Component(name) + "/" }
@@ -49,107 +94,173 @@ func StepRoot(name string) string { return "step/" + Component(name) + "/" }
 // StepPrefix groups completed effects of one event.
 func StepPrefix(name, pos string) string { return StepRoot(name) + pos + "/" }
 
-// ListSkipped pages in shard and key order, resuming after an opaque position.
-func ListSkipped(ctx context.Context, c Storage, name, after string, limit int) ([]Skipped, string, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	j := 0
-	prefix := SkipKey(name, "")
-	if after != "" {
-		var err error
-		j, err = c.ShardOf(after)
-		if err != nil {
-			return nil, "", err
-		}
-		after = prefix + after
-	}
-	var out []Skipped
-	for ; j < c.Shards(); j++ {
-		for {
-			count := min(128, limit-len(out)+1)
-			entries, err := Scan(ctx, c, j, prefix, after, count)
-			if err != nil {
-				return nil, "", err
-			}
-			for _, e := range entries {
-				after = e.GetKey()
-				var sk SkipRecord
-				if err := Decode(e, &sk); err != nil {
-					return nil, "", err
-				}
-				if sk.Retried {
-					continue
-				}
-				if len(out) == limit {
-					return out, out[len(out)-1].Position, nil
-				}
-				out = append(out, sk.Skipped)
-			}
-			if len(entries) < count {
-				break
-			}
-		}
-		after = ""
-	}
-	return out, "", nil
-}
-
-// FailureAt reads the named failure, or the first failing shard when
-// the operator did not supply a position.
-func FailureAt(ctx context.Context, c Storage, name, pos string) (Failure, int, int64, error) {
+// failureAt reads the failure at pos, or the first one of the current
+// generation when pos is empty. A named one can be older: it is listed until
+// its next attempt. It gets the current generation. The entry that holds it is
+// nil when there is none. Without parked it reads only the failures that stop a
+// shard.
+func failureAt(ctx context.Context, c Storage, name, pos string, parked bool) (f Failure, j int, found *v.StateEntry, paused bool, err error) {
 	first, end := 0, c.Shards()
 	if pos != "" {
-		j, err := c.ShardOf(pos)
-		if err != nil {
-			return Failure{}, 0, 0, err
+		if first, err = c.ShardOf(pos); err != nil {
+			return Failure{}, 0, nil, false, err
 		}
-		first, end = j, j+1
+		end = first + 1
 	}
 	for j := first; j < end; j++ {
-		var f Failure
 		res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Subscriber: name, Keys: []string{Failing(name)}}.Build())
 		if err != nil {
-			return Failure{}, 0, 0, err
+			return Failure{}, 0, nil, false, err
 		}
 		if res.GetPaused() {
-			break
+			return Failure{}, 0, nil, true, nil
 		}
 		if len(res.GetEntries()) != 1 {
-			return Failure{}, 0, 0, connect.NewError(connect.CodeDataLoss, "incomplete failure read")
+			return Failure{}, 0, nil, false, connect.NewError(connect.CodeDataLoss, "incomplete failure read")
 		}
-		e := res.GetEntries()[0]
-		n := int64(e.GetVersion())
-		if n == 0 {
-			continue
+		look := func(e *v.StateEntry) error {
+			var next Failure
+			if e.GetVersion() == 0 || found != nil {
+				return nil
+			}
+			if err := Decode(e, &next); err != nil {
+				return err
+			}
+			if pos == "" && next.active(res.GetGeneration()) && next.Waits == 0 || pos != "" && next.Position == pos && !next.skips(pos) {
+				next.Generation = res.GetGeneration()
+				f, found = next, e
+			}
+			return nil
 		}
-		if err := Decode(e, &f); err != nil {
-			return Failure{}, 0, 0, err
+		if err := look(res.GetEntries()[0]); err != nil {
+			return Failure{}, 0, nil, false, err
 		}
-		if f.Generation == res.GetGeneration() && (pos == "" || f.Position == pos) {
-			return f, j, n, nil
+		if found == nil && parked {
+			if err := Walk(ctx, c, j, ParkedRoot(name), look); err != nil {
+				return Failure{}, 0, nil, false, err
+			}
+		}
+		if found != nil {
+			return f, j, found, false, nil
 		}
 	}
-	return Failure{}, 0, 0, connect.Errorf(connect.CodeFailedPrecondition, "%s is not failing at that position", name)
+	return Failure{}, 0, nil, false, nil
 }
 
-// SkipFailed moves the current failure to the skip list in one transaction.
-func SkipFailed(ctx context.Context, c Storage, name, pos, actor string) (string, error) {
+// ReadFailure implements the call of a Cell that keeps its failures here.
+func ReadFailure(ctx context.Context, c Storage, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
+	f, _, found, _, err := failureAt(ctx, c, r.GetSubscriber(), "", !r.GetShardsOnly())
+	if err != nil {
+		return nil, err
+	}
+	out := v.ReadFailureResponse_builder{}
+	if found != nil {
+		out.Failure = f.message(f.Generation)
+	}
+	return out.Build(), nil
+}
+
+// Reserved reports a pending operator decision on this failure. A new
+// worker generation must not restart this event until the decision commits.
+func (f Failure) Reserved() bool { return f.Reservation != "" }
+
+// active reports a failure of the current generation that nobody skipped.
+func (f Failure) active(generation uint64) bool {
+	return f.Position != "" && f.Generation == generation && !f.skips(f.Position)
+}
+
+// skips reports whether the event at pos was skipped.
+func (f Failure) skips(pos string) bool { return slices.Contains(f.Skipped, pos) }
+
+func (f *Failure) markSkipped(actor string) {
+	f.Skipped, f.Stopped, f.RetryAt = append(f.Skipped, f.Position), false, f.UpdatedAt
+	if actor != GiveUpActor {
+		f.ByOperator = append(f.ByOperator, f.Position)
+	}
+}
+
+// GiveUpActor is the actor of a skip that no operator asked for.
+const GiveUpActor = "urdr"
+
+// SkipFailure implements the call of a Cell that keeps its failures here. The
+// next grant goes on after the event. The Cell has refused a position that it
+// could not have issued.
+func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	return skip(ctx, c, r, nil)
+}
+
+func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSkip) (*v.SkipFailureResponse, error) {
+	name, pos := r.GetSubscriber(), r.GetPosition()
 	for {
-		f, j, version, err := FailureAt(ctx, c, name, pos)
-		if err != nil {
-			return "", err
+		if op != nil {
+			found, err := op.confirm(ctx, c)
+			if err != nil || found {
+				return v.SkipFailureResponse_builder{Position: pos}.Build(), err
+			}
 		}
-		sk := Skipped{Position: f.Position, Error: f.Error, RecordedAt: time.Now().UTC()}
-		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: f.Generation, Changes: []*v.StateChange{Delete(Failing(name), version), Put(SkipKey(name, f.Position), sk, 0), Instant(j, store.RequestSkipFailed, name, f.Position, actor)}}.Build())
+		f, j, entry, paused, err := failureAt(ctx, c, name, pos, true)
+		if err != nil {
+			return nil, err
+		}
+		if paused {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber is paused")
+		}
+		if entry == nil {
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "%s is not failing at that position", name)
+		}
+		if r.HasGeneration() && r.GetGeneration() != f.Generation {
+			return nil, connect.NewError(connect.CodeAborted, "subscriber generation changed")
+		}
+		request := skipRequest(j, name, f, r.GetActor())
+		if op != nil {
+			if err := op.prepare(ctx, c, f); err != nil {
+				return nil, err
+			}
+			request.Operation = op.record.Operation
+		}
+		// The Cell recorded the failure, so by its clock that time has passed. The
+		// clock here can be ahead.
+		f.markSkipped(r.GetActor())
+		changes := append([]*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion()))}, request.records()...)
+		if op != nil {
+			changes = append(changes, Put(op.key(), op.record, 0))
+		}
+		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: changes, SourceEpoch: r.GetSourceEpoch()}.Build())
+		done := v.SkipFailureResponse_builder{Position: f.Position}.Build()
+		if err == nil {
+			if op != nil {
+				return done, op.ledger.FinishActionSkip(ctx, op.record.Ledger, op.record.ActionSkip)
+			}
+			return done, nil
+		}
 		if connect.CodeOf(err) != connect.CodeAborted {
-			return f.Position, err
+			return nil, err
+		}
+		if op != nil {
+			continue
+		}
+		// The write may have taken effect all the same. A worker can have passed
+		// the event since, so only the record of the request tells.
+		var stored Request
+		if _, err := Get(ctx, c, j, request.key(), &stored); err != nil {
+			return nil, err
+		}
+		if stored.ID == request.ID && stored.Name == name && stored.Position == f.Position && stored.Actor == request.Actor {
+			return done, nil
+		}
+		// Someone else may have skipped the event at the same time.
+		var now Failure
+		if _, err := Get(ctx, c, j, entry.GetKey(), &now); err != nil {
+			return nil, err
+		}
+		if now.skips(f.Position) {
+			return done, nil
 		}
 		pos = f.Position
 	}
 }
 
-// ForgetSteps removes effects only after acknowledgement or a successful retry.
+// ForgetSteps removes effects only after acknowledgement.
 func ForgetSteps(ctx context.Context, c Storage, name, pos string) error {
 	j, err := c.ShardOf(pos)
 	if err != nil {
@@ -172,87 +283,6 @@ func ForgetSteps(ctx context.Context, c Storage, name, pos string) error {
 			return nil
 		}
 	}
-}
-
-// SkipRecord keeps the skip visible to redelivery until both the original
-// grant and the manual retry have completed, in either order.
-type SkipRecord struct {
-	Skipped
-	Lease   time.Time
-	Retried bool
-}
-
-// Retry claims one skipped event across all workers and operator clients.
-func Retry(ctx context.Context, c Storage, name, pos string, handler func(context.Context) error) error {
-	j, err := c.ShardOf(pos)
-	if err != nil {
-		return err
-	}
-	key := SkipKey(name, pos)
-	var sk SkipRecord
-	var n int64
-	renew := func() error {
-		sk.Lease = time.Now().UTC().Add(store.RequestClaim)
-		if err := Apply(ctx, c, j, Put(key, sk, n)); err != nil {
-			return err
-		}
-		n++
-		return nil
-	}
-	for {
-		n, err = Get(ctx, c, j, key, &sk)
-		if err != nil {
-			return err
-		}
-		if n == 0 || sk.Retried {
-			return connect.NewError(connect.CodeNotFound, "event was not skipped").WithCause(store.ErrNotSkipped)
-		}
-		if time.Now().Before(sk.Lease) {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(30 * time.Millisecond):
-			}
-			continue
-		}
-		if err = renew(); connect.CodeOf(err) != connect.CodeAborted {
-			break
-		}
-	}
-	if err != nil {
-		return err
-	}
-	err = withClaim(ctx, handler, renew)
-	sk.Lease = time.Time{}
-	sk.Retried = err == nil
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
-	defer cancel()
-	if e := Apply(finish, c, j, Put(key, sk, n)); e != nil {
-		return e
-	}
-	if err != nil {
-		return err
-	}
-	return ForgetSteps(ctx, c, name, pos)
-}
-
-// ForgetRetry removes a successful retry only after acknowledgement.
-func ForgetRetry(ctx context.Context, c Storage, name, pos string) error {
-	j, err := c.ShardOf(pos)
-	if err != nil {
-		return err
-	}
-	key := SkipKey(name, pos)
-	var sk SkipRecord
-	n, err := Get(ctx, c, j, key, &sk)
-	if err != nil || n == 0 || !sk.Retried {
-		return err
-	}
-	err = Apply(ctx, c, j, Delete(key, n))
-	if connect.CodeOf(err) == connect.CodeAborted {
-		return nil
-	}
-	return err
 }
 
 // StepPosition extracts the scoped event position from a recorded step.

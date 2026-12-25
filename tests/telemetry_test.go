@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -346,7 +347,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	if delivery.SpanKind() != trace.SpanKindProducer {
 		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
 	}
-	if attr(delivery, "urdr.event_key").AsString() != res.Token {
+	if attr(delivery, "urdr.position").AsString() != endOf(t, res.Token) {
 		t.Errorf("delivery attributes = %v", delivery.Attributes())
 	}
 	links := delivery.Links()
@@ -473,7 +474,7 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.failNext(faultReject, 1)
-	if err := withdraw.ScheduleAt(t.Context(), "w", time.Now(), expecting(withdrawReq("1", 1), 3)); err != nil {
+	if _, err := scheduleNew(t.Context(), withdraw, "w", time.Now(), expecting(withdrawReq("1", 1), 3)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, app)
@@ -534,9 +535,9 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	// SERIALIZABLE may repeat a callback after rolling its transaction back.
 	// Every attempt must still belong only to the handled event.
 	if len(reacted) == 0 || len(projected) == 0 ||
-		slices.ContainsFunc(reacted, func(key string) bool { return key != res.Token }) ||
-		slices.ContainsFunc(projected, func(key string) bool { return key != res.Token }) {
-		t.Errorf("reacted to %v and projected %v, want only %s", reacted, projected, res.Token)
+		slices.ContainsFunc(reacted, func(key string) bool { return key != endOf(t, res.Token) }) ||
+		slices.ContainsFunc(projected, func(key string) bool { return key != endOf(t, res.Token) }) {
+		t.Errorf("reacted to %v and projected %v, want only %s", reacted, projected, endOf(t, res.Token))
 	}
 	mu.Unlock()
 	var spans []string
@@ -636,13 +637,52 @@ func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 	}
 }
 
+// The database keeps no record of what a handler skips, so the counter has to
+// include it, beside what WithGiveUpAfter skips.
+func TestSkippedEventsAreCounted(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	tr := newTraced(t)
+	for name, err := range map[string]error{"decides": urdr.Skip(errors.New("not mine")), "expires": errors.New("down")} {
+		urdr.React(urdr.NewReactor(tr.app, name, urdr.WithGiveUpAfter(time.Millisecond)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+			return err
+		})
+	}
+	tr.migrate(t)
+	if _, err := tr.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, tr.app)
+	urdrtest.Settle(t, tr.app)
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.events.skipped" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				name, _ := dp.Attributes.Value("urdr.reactor")
+				got[name.AsString()] = dp.Value
+			}
+		}
+	}
+	// A crash or a lost grant can count an event again.
+	if len(got) != 2 || got["decides"] < 1 || got["expires"] < 1 {
+		t.Errorf("counted %v, want the event for each reactor", got)
+	}
+}
+
 type observeScans struct {
 	urdr.Cell
 	due atomic.Int64
 }
 
 func (c *observeScans) ScanState(ctx context.Context, r *urdrv1.ScanStateRequest) (*urdrv1.ScanStateResponse, error) {
-	if r.GetPrefix() == "due/" && r.GetPoller() == "" {
+	if strings.HasPrefix(r.GetPrefix(), "due/") && r.GetPoller() == "" {
 		c.due.Add(1)
 	}
 	return c.Cell.ScanState(ctx, r)
@@ -665,11 +705,11 @@ func TestMetricsDoNotScanSchedules(t *testing.T) {
 			return nil, ctx.Err()
 		}
 		return s.Deposit(ctx, r)
-	}, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	}, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.ScheduleAt(t.Context(), "due", time.Now().Add(-time.Second), depositReq("a", 1)); err != nil {
+	if _, err := scheduleNew(t.Context(), cmd, "due", time.Now().Add(-time.Second), depositReq("a", 1)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, app)

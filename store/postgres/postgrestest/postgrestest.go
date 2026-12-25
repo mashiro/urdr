@@ -109,8 +109,50 @@ func URL(t testing.TB) string {
 // *pgxpool.Pool whose database is dropped in t.Cleanup.
 func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	t.Helper()
+	return poolFrom(t, nil, maxConns...)
+}
+
+// Backup copies the database of pool while nothing uses it, and returns a
+// function that restores the copy. Each call opens another database with the
+// contents at the backup.
+func Backup(t testing.TB, pool *pgxpool.Pool) (restore func() *pgxpool.Pool) {
+	t.Helper()
+	backup := poolFrom(t, pool)
+	return func() *pgxpool.Pool {
+		t.Helper()
+		return poolFrom(t, backup)
+	}
+}
+
+// create makes a database, which is a copy of the one that from uses unless
+// from is nil.
+func create(admin, from *pgxpool.Pool) (string, error) {
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", err
+	}
+	name := "urdr_test_" + hex.EncodeToString(suffix[:])
+	statement := "CREATE DATABASE " + name
+	ctx := context.Background()
+	if from != nil {
+		source := from.Config().ConnConfig.Database
+		statement += " TEMPLATE " + source
+		// PostgreSQL copies only a database without connections.
+		from.Reset()
+		if _, err := admin.Exec(ctx, `SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname=$1`, source); err != nil {
+			return "", err
+		}
+	}
+	_, err := admin.Exec(ctx, statement)
+	return name, err
+}
+
+func poolFrom(t testing.TB, from *pgxpool.Pool, maxConns ...int32) *pgxpool.Pool {
+	t.Helper()
 	baseURL := URL(t)
 
+	// This can end the test, so take a place only afterwards.
+	adminPool := getAdminPool(t, baseURL)
 	hold(t)
 	released := false
 	release := func() {
@@ -120,18 +162,10 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 		}
 	}
 
-	ctx := context.Background()
-	adminPool := getAdminPool(t, baseURL)
-
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
+	dbName, err := create(adminPool, from)
+	if err != nil {
 		release()
-		t.Fatalf("postgrestest: rand: %v", err)
-	}
-	dbName := "urdr_test_" + hex.EncodeToString(suffix[:])
-	if _, err := adminPool.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s", dbName)); err != nil {
-		release()
-		t.Fatalf("postgrestest: create database %s: %v", dbName, err)
+		t.Fatalf("postgrestest: create database: %v", err)
 	}
 
 	u, err := url.Parse(baseURL)
@@ -150,7 +184,7 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	} else {
 		cfg.MaxConns = 12
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		release()
 		t.Fatalf("postgrestest: connect %s: %v", dbName, err)
@@ -164,10 +198,10 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	return pool
 }
 
-// Open creates a fresh PostgreSQL cell and closes it after the test.
-func Open(t testing.TB, types ...string) urdr.Cell {
+// Open creates a fresh PostgreSQL Cell with the given options and closes it after the test.
+func Open(t testing.TB, opts ...postgres.Option) urdr.Cell {
 	t.Helper()
-	c, err := postgres.NewCell(t.Context(), Pool(t), types)
+	c, err := postgres.NewCell(t.Context(), Pool(t), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

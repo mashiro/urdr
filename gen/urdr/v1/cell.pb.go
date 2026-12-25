@@ -20,57 +20,22 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type PositionFormat int32
-
-const (
-	PositionFormat_POSITION_FORMAT_UNSPECIFIED  PositionFormat = 0
-	PositionFormat_POSITION_FORMAT_SEQUENCE     PositionFormat = 1
-	PositionFormat_POSITION_FORMAT_VERSIONSTAMP PositionFormat = 2
-)
-
-// Enum value maps for PositionFormat.
-var (
-	PositionFormat_name = map[int32]string{
-		0: "POSITION_FORMAT_UNSPECIFIED",
-		1: "POSITION_FORMAT_SEQUENCE",
-		2: "POSITION_FORMAT_VERSIONSTAMP",
-	}
-	PositionFormat_value = map[string]int32{
-		"POSITION_FORMAT_UNSPECIFIED":  0,
-		"POSITION_FORMAT_SEQUENCE":     1,
-		"POSITION_FORMAT_VERSIONSTAMP": 2,
-	}
-)
-
-func (x PositionFormat) Enum() *PositionFormat {
-	p := new(PositionFormat)
-	*p = x
-	return p
-}
-
-func (x PositionFormat) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (PositionFormat) Descriptor() protoreflect.EnumDescriptor {
-	return file_urdr_v1_cell_proto_enumTypes[0].Descriptor()
-}
-
-func (PositionFormat) Type() protoreflect.EnumType {
-	return &file_urdr_v1_cell_proto_enumTypes[0]
-}
-
-func (x PositionFormat) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
+// PositionInfo is all that a client needs to check, compare and resume from the
+// event positions of a Cell without another call. A position has the source, the
+// epoch in which the event was committed, the shard and a key. The events of one
+// shard are in the order of their keys, compared byte by byte. The key means
+// nothing to a client: keys can have different lengths, and the keys of two
+// successive events tell nothing about the distance. A source has up to 512
+// bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
+// client refuses a Cell that claims more.
 type PositionInfo struct {
-	state             protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Source string                 `protobuf:"bytes,1,opt,name=source,proto3"`
-	xxx_hidden_Shards uint32                 `protobuf:"varint,2,opt,name=shards,proto3"`
-	xxx_hidden_Format PositionFormat         `protobuf:"varint,3,opt,name=format,proto3,enum=urdr.v1.PositionFormat"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Source     string                 `protobuf:"bytes,1,opt,name=source,proto3"`
+	xxx_hidden_Shards     uint32                 `protobuf:"varint,2,opt,name=shards,proto3"`
+	xxx_hidden_Epoch      string                 `protobuf:"bytes,40,opt,name=epoch,proto3"`
+	xxx_hidden_PastEpochs *[]*PastEpoch          `protobuf:"bytes,41,rep,name=past_epochs,json=pastEpochs,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *PositionInfo) Reset() {
@@ -112,11 +77,20 @@ func (x *PositionInfo) GetShards() uint32 {
 	return 0
 }
 
-func (x *PositionInfo) GetFormat() PositionFormat {
+func (x *PositionInfo) GetEpoch() string {
 	if x != nil {
-		return x.xxx_hidden_Format
+		return x.xxx_hidden_Epoch
 	}
-	return PositionFormat_POSITION_FORMAT_UNSPECIFIED
+	return ""
+}
+
+func (x *PositionInfo) GetPastEpochs() []*PastEpoch {
+	if x != nil {
+		if x.xxx_hidden_PastEpochs != nil {
+			return *x.xxx_hidden_PastEpochs
+		}
+	}
+	return nil
 }
 
 func (x *PositionInfo) SetSource(v string) {
@@ -127,8 +101,12 @@ func (x *PositionInfo) SetShards(v uint32) {
 	x.xxx_hidden_Shards = v
 }
 
-func (x *PositionInfo) SetFormat(v PositionFormat) {
-	x.xxx_hidden_Format = v
+func (x *PositionInfo) SetEpoch(v string) {
+	x.xxx_hidden_Epoch = v
+}
+
+func (x *PositionInfo) SetPastEpochs(v []*PastEpoch) {
+	x.xxx_hidden_PastEpochs = &v
 }
 
 type PositionInfo_builder struct {
@@ -136,7 +114,10 @@ type PositionInfo_builder struct {
 
 	Source string
 	Shards uint32
-	Format PositionFormat
+	// The epoch of new events. Each restore starts another one.
+	Epoch string
+	// The earlier epochs, oldest first.
+	PastEpochs []*PastEpoch
 }
 
 func (b0 PositionInfo_builder) Build() *PositionInfo {
@@ -145,7 +126,81 @@ func (b0 PositionInfo_builder) Build() *PositionInfo {
 	_, _ = b, x
 	x.xxx_hidden_Source = b.Source
 	x.xxx_hidden_Shards = b.Shards
-	x.xxx_hidden_Format = b.Format
+	x.xxx_hidden_Epoch = b.Epoch
+	x.xxx_hidden_PastEpochs = &b.PastEpochs
+	return m0
+}
+
+// PastEpoch tells which events a restore kept of the epoch that it ended.
+type PastEpoch struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Epoch string                 `protobuf:"bytes,1,opt,name=epoch,proto3"`
+	xxx_hidden_Ends  [][]byte               `protobuf:"bytes,2,rep,name=ends,proto3"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *PastEpoch) Reset() {
+	*x = PastEpoch{}
+	mi := &file_urdr_v1_cell_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PastEpoch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PastEpoch) ProtoMessage() {}
+
+func (x *PastEpoch) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cell_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *PastEpoch) GetEpoch() string {
+	if x != nil {
+		return x.xxx_hidden_Epoch
+	}
+	return ""
+}
+
+func (x *PastEpoch) GetEnds() [][]byte {
+	if x != nil {
+		return x.xxx_hidden_Ends
+	}
+	return nil
+}
+
+func (x *PastEpoch) SetEpoch(v string) {
+	x.xxx_hidden_Epoch = v
+}
+
+func (x *PastEpoch) SetEnds(v [][]byte) {
+	x.xxx_hidden_Ends = v
+}
+
+type PastEpoch_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Epoch string
+	// The key of the last event on each shard, empty for a shard without events.
+	Ends [][]byte
+}
+
+func (b0 PastEpoch_builder) Build() *PastEpoch {
+	m0 := &PastEpoch{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Epoch = b.Epoch
+	x.xxx_hidden_Ends = b.Ends
 	return m0
 }
 
@@ -157,7 +212,7 @@ type DescribeCellRequest struct {
 
 func (x *DescribeCellRequest) Reset() {
 	*x = DescribeCellRequest{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[1]
+	mi := &file_urdr_v1_cell_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -169,7 +224,7 @@ func (x *DescribeCellRequest) String() string {
 func (*DescribeCellRequest) ProtoMessage() {}
 
 func (x *DescribeCellRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[1]
+	mi := &file_urdr_v1_cell_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -193,16 +248,17 @@ func (b0 DescribeCellRequest_builder) Build() *DescribeCellRequest {
 }
 
 type DescribeCellResponse struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamTypes []string               `protobuf:"bytes,1,rep,name=stream_types,json=streamTypes,proto3"`
-	xxx_hidden_Positions   *PositionInfo          `protobuf:"bytes,2,opt,name=positions,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Positions             *PositionInfo          `protobuf:"bytes,1,opt,name=positions,proto3"`
+	xxx_hidden_SupportsAckPrefix     bool                   `protobuf:"varint,2,opt,name=supports_ack_prefix,json=supportsAckPrefix,proto3"`
+	xxx_hidden_SupportsParkedStreams bool                   `protobuf:"varint,3,opt,name=supports_parked_streams,json=supportsParkedStreams,proto3"`
+	unknownFields                    protoimpl.UnknownFields
+	sizeCache                        protoimpl.SizeCache
 }
 
 func (x *DescribeCellResponse) Reset() {
 	*x = DescribeCellResponse{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[2]
+	mi := &file_urdr_v1_cell_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -214,7 +270,7 @@ func (x *DescribeCellResponse) String() string {
 func (*DescribeCellResponse) ProtoMessage() {}
 
 func (x *DescribeCellResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[2]
+	mi := &file_urdr_v1_cell_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -225,13 +281,6 @@ func (x *DescribeCellResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *DescribeCellResponse) GetStreamTypes() []string {
-	if x != nil {
-		return x.xxx_hidden_StreamTypes
-	}
-	return nil
-}
-
 func (x *DescribeCellResponse) GetPositions() *PositionInfo {
 	if x != nil {
 		return x.xxx_hidden_Positions
@@ -239,12 +288,30 @@ func (x *DescribeCellResponse) GetPositions() *PositionInfo {
 	return nil
 }
 
-func (x *DescribeCellResponse) SetStreamTypes(v []string) {
-	x.xxx_hidden_StreamTypes = v
+func (x *DescribeCellResponse) GetSupportsAckPrefix() bool {
+	if x != nil {
+		return x.xxx_hidden_SupportsAckPrefix
+	}
+	return false
+}
+
+func (x *DescribeCellResponse) GetSupportsParkedStreams() bool {
+	if x != nil {
+		return x.xxx_hidden_SupportsParkedStreams
+	}
+	return false
 }
 
 func (x *DescribeCellResponse) SetPositions(v *PositionInfo) {
 	x.xxx_hidden_Positions = v
+}
+
+func (x *DescribeCellResponse) SetSupportsAckPrefix(v bool) {
+	x.xxx_hidden_SupportsAckPrefix = v
+}
+
+func (x *DescribeCellResponse) SetSupportsParkedStreams(v bool) {
+	x.xxx_hidden_SupportsParkedStreams = v
 }
 
 func (x *DescribeCellResponse) HasPositions() bool {
@@ -261,16 +328,20 @@ func (x *DescribeCellResponse) ClearPositions() {
 type DescribeCellResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	StreamTypes []string
-	Positions   *PositionInfo
+	Positions         *PositionInfo
+	SupportsAckPrefix bool
+	// The server understands park and blocked of AckRequest, and has the calls
+	// for failures and skipped events.
+	SupportsParkedStreams bool
 }
 
 func (b0 DescribeCellResponse_builder) Build() *DescribeCellResponse {
 	m0 := &DescribeCellResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_StreamTypes = b.StreamTypes
 	x.xxx_hidden_Positions = b.Positions
+	x.xxx_hidden_SupportsAckPrefix = b.SupportsAckPrefix
+	x.xxx_hidden_SupportsParkedStreams = b.SupportsParkedStreams
 	return m0
 }
 
@@ -283,7 +354,7 @@ type ReadSubscriberProgressRequest struct {
 
 func (x *ReadSubscriberProgressRequest) Reset() {
 	*x = ReadSubscriberProgressRequest{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[3]
+	mi := &file_urdr_v1_cell_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -295,7 +366,7 @@ func (x *ReadSubscriberProgressRequest) String() string {
 func (*ReadSubscriberProgressRequest) ProtoMessage() {}
 
 func (x *ReadSubscriberProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[3]
+	mi := &file_urdr_v1_cell_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -342,7 +413,7 @@ type SubscriberProgress struct {
 
 func (x *SubscriberProgress) Reset() {
 	*x = SubscriberProgress{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[4]
+	mi := &file_urdr_v1_cell_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -354,7 +425,7 @@ func (x *SubscriberProgress) String() string {
 func (*SubscriberProgress) ProtoMessage() {}
 
 func (x *SubscriberProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[4]
+	mi := &file_urdr_v1_cell_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -436,7 +507,7 @@ type ReadSubscriberProgressResponse struct {
 
 func (x *ReadSubscriberProgressResponse) Reset() {
 	*x = ReadSubscriberProgressResponse{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[5]
+	mi := &file_urdr_v1_cell_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -448,7 +519,7 @@ func (x *ReadSubscriberProgressResponse) String() string {
 func (*ReadSubscriberProgressResponse) ProtoMessage() {}
 
 func (x *ReadSubscriberProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[5]
+	mi := &file_urdr_v1_cell_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -490,15 +561,21 @@ var File_urdr_v1_cell_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\n" +
-	"\x12urdr/v1/cell.proto\x12\aurdr.v1\x1a\x13urdr/v1/admin.proto\"o\n" +
+	"\x12urdr/v1/cell.proto\x12\aurdr.v1\x1a\x13urdr/v1/admin.proto\"\x89\x01\n" +
 	"\fPositionInfo\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x16\n" +
-	"\x06shards\x18\x02 \x01(\rR\x06shards\x12/\n" +
-	"\x06format\x18\x03 \x01(\x0e2\x17.urdr.v1.PositionFormatR\x06format\"\x15\n" +
-	"\x13DescribeCellRequest\"n\n" +
-	"\x14DescribeCellResponse\x12!\n" +
-	"\fstream_types\x18\x01 \x03(\tR\vstreamTypes\x123\n" +
-	"\tpositions\x18\x02 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\"A\n" +
+	"\x06shards\x18\x02 \x01(\rR\x06shards\x12\x14\n" +
+	"\x05epoch\x18( \x01(\tR\x05epoch\x123\n" +
+	"\vpast_epochs\x18) \x03(\v2\x12.urdr.v1.PastEpochR\n" +
+	"pastEpochs\"5\n" +
+	"\tPastEpoch\x12\x14\n" +
+	"\x05epoch\x18\x01 \x01(\tR\x05epoch\x12\x12\n" +
+	"\x04ends\x18\x02 \x03(\fR\x04ends\"\x15\n" +
+	"\x13DescribeCellRequest\"\xb3\x01\n" +
+	"\x14DescribeCellResponse\x123\n" +
+	"\tpositions\x18\x01 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\x12.\n" +
+	"\x13supports_ack_prefix\x18\x02 \x01(\bR\x11supportsAckPrefix\x126\n" +
+	"\x17supports_parked_streams\x18\x03 \x01(\bR\x15supportsParkedStreams\"A\n" +
 	"\x1dReadSubscriberProgressRequest\x12 \n" +
 	"\vsubscribers\x18\x01 \x03(\tR\vsubscribers\"z\n" +
 	"\x12SubscriberProgress\x12\x16\n" +
@@ -507,21 +584,16 @@ const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x03 \x01(\rR\terrorCode\"_\n" +
 	"\x1eReadSubscriberProgressResponse\x12=\n" +
-	"\vsubscribers\x18\x01 \x03(\v2\x1b.urdr.v1.SubscriberProgressR\vsubscribers*q\n" +
-	"\x0ePositionFormat\x12\x1f\n" +
-	"\x1bPOSITION_FORMAT_UNSPECIFIED\x10\x00\x12\x1c\n" +
-	"\x18POSITION_FORMAT_SEQUENCE\x10\x01\x12 \n" +
-	"\x1cPOSITION_FORMAT_VERSIONSTAMP\x10\x022\xc9\x01\n" +
+	"\vsubscribers\x18\x01 \x03(\v2\x1b.urdr.v1.SubscriberProgressR\vsubscribers2\xc9\x01\n" +
 	"\x0fCellInfoService\x12K\n" +
 	"\fDescribeCell\x12\x1c.urdr.v1.DescribeCellRequest\x1a\x1d.urdr.v1.DescribeCellResponse\x12i\n" +
 	"\x16ReadSubscriberProgress\x12&.urdr.v1.ReadSubscriberProgressRequest\x1a'.urdr.v1.ReadSubscriberProgressResponseB\x81\x01\n" +
 	"\vcom.urdr.v1B\tCellProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_cell_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_urdr_v1_cell_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_urdr_v1_cell_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_urdr_v1_cell_proto_goTypes = []any{
-	(PositionFormat)(0),                    // 0: urdr.v1.PositionFormat
-	(*PositionInfo)(nil),                   // 1: urdr.v1.PositionInfo
+	(*PositionInfo)(nil),                   // 0: urdr.v1.PositionInfo
+	(*PastEpoch)(nil),                      // 1: urdr.v1.PastEpoch
 	(*DescribeCellRequest)(nil),            // 2: urdr.v1.DescribeCellRequest
 	(*DescribeCellResponse)(nil),           // 3: urdr.v1.DescribeCellResponse
 	(*ReadSubscriberProgressRequest)(nil),  // 4: urdr.v1.ReadSubscriberProgressRequest
@@ -530,8 +602,8 @@ var file_urdr_v1_cell_proto_goTypes = []any{
 	(*Progress)(nil),                       // 7: urdr.v1.Progress
 }
 var file_urdr_v1_cell_proto_depIdxs = []int32{
-	0, // 0: urdr.v1.PositionInfo.format:type_name -> urdr.v1.PositionFormat
-	1, // 1: urdr.v1.DescribeCellResponse.positions:type_name -> urdr.v1.PositionInfo
+	1, // 0: urdr.v1.PositionInfo.past_epochs:type_name -> urdr.v1.PastEpoch
+	0, // 1: urdr.v1.DescribeCellResponse.positions:type_name -> urdr.v1.PositionInfo
 	7, // 2: urdr.v1.SubscriberProgress.progress:type_name -> urdr.v1.Progress
 	5, // 3: urdr.v1.ReadSubscriberProgressResponse.subscribers:type_name -> urdr.v1.SubscriberProgress
 	2, // 4: urdr.v1.CellInfoService.DescribeCell:input_type -> urdr.v1.DescribeCellRequest
@@ -556,14 +628,13 @@ func file_urdr_v1_cell_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_cell_proto_rawDesc), len(file_urdr_v1_cell_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   6,
+			NumEnums:      0,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_urdr_v1_cell_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_cell_proto_depIdxs,
-		EnumInfos:         file_urdr_v1_cell_proto_enumTypes,
 		MessageInfos:      file_urdr_v1_cell_proto_msgTypes,
 	}.Build()
 	File_urdr_v1_cell_proto = out.File

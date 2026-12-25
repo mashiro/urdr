@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb_test
 
 import (
@@ -13,7 +11,7 @@ import (
 // An open error names the package and the domain and wraps the cause. The
 // layout is checked before any database is contacted.
 func TestOpenErrorNamesDomain(t *testing.T) {
-	_, err := foundationdb.Open("/nonexistent.cluster", "work", "work-east-1", 0, "task")
+	_, err := foundationdb.OpenDomain("/nonexistent.cluster", "work", "work-east-1", 0)
 	if err == nil || !strings.HasPrefix(err.Error(), `foundationdb: open domain "work": `) {
 		t.Fatalf("Open error = %v", err)
 	}

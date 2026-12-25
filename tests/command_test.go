@@ -15,6 +15,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -34,7 +35,7 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 1 {
 		t.Errorf("version = %d, want 1", got)
 	}
-	first := res.Token
+	first := endOf(t, res.Token)
 	if first == "" {
 		t.Error("token = \"\", want the event's token")
 	}
@@ -46,8 +47,8 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 2 {
 		t.Errorf("version = %d, want 2", got)
 	}
-	if n, ok := f.cell.ComparePositions(first, res.Token); !ok || n >= 0 {
-		t.Errorf("position %s should follow %s", res.Token, first)
+	if n, ok := f.cell.ComparePositions(first, endOf(t, res.Token)); !ok || n >= 0 {
+		t.Errorf("position %s should follow %s", endOf(t, res.Token), first)
 	}
 }
 
@@ -156,8 +157,8 @@ func TestNoEventsIsASuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Version != 0 || res.Token != "" {
-		t.Errorf("result = %+v, want version 0 and no token", res)
+	if res.Version != 0 || len(tokens.Ends(t, res.Token)) != 0 {
+		t.Errorf("result = %+v, want version 0 and a token without events", res)
 	}
 }
 
@@ -425,7 +426,7 @@ func TestMaxAttemptsBelowOneIsRefused(t *testing.T) {
 			t.Error("WithMaxAttempts(0) did not panic")
 		}
 	}()
-	urdr.New(urdrtest.NewCluster(accountTypes...), urdr.WithMaxAttempts(0))
+	urdr.New(urdrtest.NewCluster(), urdr.WithMaxAttempts(0))
 }
 
 func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testing.T) {
@@ -451,8 +452,8 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != 1 || again.Token != "" || again.State.Balance != 5 || again.Version != first.Version {
-		t.Errorf("repeat = %+v, want version 1, no token and the balance of 5", again)
+	if again.Version != 1 || len(tokens.Ends(t, again.Token)) != 0 || again.Token != first.Token || again.State.Balance != 5 || again.Version != first.Version {
+		t.Errorf("repeat = %+v, want version 1, the first token, without events, and the balance of 5", again)
 	}
 }
 
@@ -477,7 +478,7 @@ func TestARepeatedCommandTheHandlerNowRejectsReplaysItsSuccess(t *testing.T) {
 	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +514,7 @@ func TestARepeatedCommandSkipsItsLoader(t *testing.T) {
 		func(a Account, ctx context.Context, req *testv1.OpenRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
 			return a.OpenAccount(ctx, req)
 		},
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +550,7 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 		command := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId,
 			func(_ Account, _ context.Context, _ *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
 				return nil, rejection
-			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
+			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"))
 		if err := app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -558,7 +559,7 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 		if !errors.As(err, &got) {
 			t.Fatalf("error = %v", err)
 		}
-		if got.Code() != rejection.Code() || got.Message() != rejection.Message() || len(got.Details()) != 2 {
+		if got.Code() != rejection.Code() || got.Message() != rejection.Message() || len(got.Details()) != 3 || got.Details()[2].Type != "urdr.v1.Decision" {
 			t.Fatalf("attempt %d: error = %v, details = %v", i, got, got.Details())
 		}
 		for j, want := range rejection.Details() {

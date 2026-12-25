@@ -26,8 +26,11 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"sync"
 
+	"connectrpc.com/connect/v2"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/mashiro/urdr/publish"
@@ -92,7 +95,12 @@ func (p *publisher) Publish(ctx context.Context, messages []publish.Message) err
 	}()
 	select {
 	case <-done:
-		return failed
+		// A bad record can be isolated by splitting the batch.
+		if failed == nil || ctx.Err() != nil || errors.Is(failed, kerr.MessageTooLarge) ||
+			errors.Is(failed, kerr.RecordListTooLarge) || errors.Is(failed, kerr.InvalidRecord) {
+			return failed
+		}
+		return connect.NewError(connect.CodeUnavailable, failed.Error()).WithCause(failed)
 	case <-ctx.Done():
 		return ctx.Err()
 	}

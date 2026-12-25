@@ -255,11 +255,12 @@ type EventService struct {
 var _ urdrv1connect.EventServiceHandler = (*EventService)(nil)
 
 // NewEventService returns an EventService exposing the stream types. It
-// panics if a stream type is exposed twice.
+// panics if a stream type is unregistered or exposed twice.
 func NewEventService(app *App, streams ...Exposed) *EventService {
 	exposed := map[string]publication{}
 	for _, s := range streams {
 		x := s.published()
+		app.requireStream(x.typ)
 		if _, ok := exposed[x.typ]; ok {
 			panic(fmt.Sprintf("urdr: stream type %q is exposed twice", x.typ))
 		}
@@ -396,7 +397,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		links = append(links, trace.Link{SpanContext: sc})
 	}
 	_, span := s.app.telemetry.tracer.Start(ctx, "urdr.deliver "+r.Stream.Type, trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Position())))
+		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), positionAttr(r.Position)))
 	defer func() {
 		if err != nil {
 			fail(span, err)

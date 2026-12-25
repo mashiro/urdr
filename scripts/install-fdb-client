@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Install the pinned client in a disposable Linux container or CI runner.
+set -euo pipefail
+. ./tools/fleet/fdb-release.sh
+case "$(dpkg --print-architecture)" in
+    amd64) client=amd64 sha=$fdb_client_amd64 ;;
+    arm64) client=aarch64 sha=$fdb_client_arm64 ;;
+    *) echo "Unsupported architecture" >&2; exit 1 ;;
+esac
+deb=$(mktemp)
+trap 'rm -f "$deb"' EXIT
+url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
+. ./scripts/fdb-download.sh
+fdb_download "$url/foundationdb-clients_${fdb_version}-1_$client.deb" "$sha" "$deb"
+dpkg-deb -x "$deb" /
+ldconfig

@@ -23,7 +23,7 @@ func TestStatusReportsHowFarReactorsAre(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, _ := f.unluckyLedger(t)
+	ledger := f.unluckyLedger(t)
 
 	deposits(t, f, 1, 13, 2)
 	// Not running yet: everything is behind.
@@ -56,7 +56,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, u := f.unluckyLedger(t)
+	ledger := f.unluckyLedger(t)
 	run(t, f.app)
 	client := adminClient(t, f)
 
@@ -76,33 +76,15 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
-	skipped, err := client.ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: "ledger"}.Build())
+	requests, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skipped.GetEvents()) != 1 {
-		t.Fatalf("skipped = %v", skipped)
+	if rs := requests.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetError() == "" {
+		t.Fatalf("requests = %v, want the skip with its error", rs)
 	}
-	failing, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", EventKey: skipped.GetEvents()[0].GetEventKey()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := awaitRequest(t, client, failing.GetRequestId()); r.GetState() != urdrv1.RequestState_REQUEST_STATE_FAILED || r.GetError() == "" {
-		t.Errorf("request = %v, want it failed on the event", r)
-	}
-	u.fixed.Store(true)
-	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", EventKey: skipped.GetEvents()[0].GetEventKey()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSucceeded(t, client, retried.GetRequestId())
-	if err := ledger.Await(ctx, last.Token); err != nil {
-		t.Fatal(err)
-	}
-	if got := ledgerRows(t, f.db); got != 3 {
-		t.Errorf("ledger rows = %d, want 3", got)
+	if got := ledgerRows(t, f.db); got != 2 {
+		t.Errorf("ledger rows = %d, want 2", got)
 	}
 
 	page, err := client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "1", After: 1, Limit: 1}.Build())

@@ -4,10 +4,23 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
 	"testing"
 
 	"github.com/mashiro/urdr/store"
 )
+
+// collect gathers records from an iterator into a slice.
+func collect[R any](records iter.Seq2[R, error]) ([]R, error) {
+	var rs []R
+	for r, err := range records {
+		if err != nil {
+			return nil, err
+		}
+		rs = append(rs, r)
+	}
+	return rs, nil
+}
 
 func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 	t.Parallel()
@@ -19,11 +32,11 @@ func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 		}
 	}
 	ref := store.StreamRef{Type: "cart", ID: "1"}
-	all, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1}))
+	all, err := collect(st.Load(ctx, ref, store.Range{After: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1, DataOnly: true}))
+	bare, err := collect(st.Load(ctx, ref, store.Range{After: 1, DataOnly: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,30 +88,5 @@ func TestLoadingStopsReadingWhenTheLoopEnds(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("a canceled load gave %d pairs, want 1", n)
-	}
-}
-
-// The state at a version the process keeps the stream's events of is built
-// from them: the events up to a version do not change. The latest state,
-// and a version beyond the events kept, are read.
-
-func TestHistoryScopesAnOlderLocalCause(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db, _ := tracedStore(t)
-	first, err := db.AppendBatch(ctx, keyedAppend("1", 0, "first", "added"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.AppendBatch(ctx, keyedAppend("1", 1, "second", "added")); err != nil {
-		t.Fatal(err)
-	}
-	cause := first[0].Key().String()
-	if _, err = db.TestPool().Exec(ctx, "UPDATE urdr_events SET caused_by=$1 WHERE version=2", cause); err != nil {
-		t.Fatal(err)
-	}
-	got, err := store.Collect(db.Load(ctx, store.StreamRef{Type: "cart", ID: "1"}, store.Range{After: 1}))
-	if err != nil || len(got) != 1 || got[0].Metadata.CausedBy != store.ScopePosition(db.TestSource(), cause) {
-		t.Fatalf("history = %+v, %v", got, err)
 	}
 }

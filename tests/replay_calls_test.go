@@ -100,6 +100,6 @@ func savers(f *fixture) (
 		},
 		urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 	move = urdr.NewCommand2(savings, (*testv1.TransferRequest).GetFromId, savings, (*testv1.TransferRequest).GetToId, transfer,
-		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"))
 	return deposit, move
 }

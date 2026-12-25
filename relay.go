@@ -9,7 +9,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 )
@@ -26,13 +25,19 @@ func (*Relay) follower() {}
 
 const publishTimeout = 30 * time.Second
 
-// NewRelay registers a broker relay on app.
+// NewRelay registers a broker relay on app. Its progress is stored under name, as
+// NewReactor's is. It publishes nothing until Publish names streams.
+// WithMaxParked(0) sends one message at a time per shard and waits for
+// acceptance before the next send.
 func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
 	}
 	l := &Relay{pub: pub, streams: map[string]publication{}}
 	l.r = NewReactor(app, name, opts...)
+	if l.r.destination == nil {
+		l.r.destination = NewDestination(l.r.workers, 10000)
+	}
 	l.r.relay = l
 	return l
 }
@@ -42,6 +47,7 @@ func Publish(l *Relay, streams ...Exposed) {
 	l.r.app.register("adding a stream type to " + l.r.name)
 	for _, s := range streams {
 		x := s.published()
+		l.r.app.requireStream(x.typ)
 		if _, ok := l.streams[x.typ]; ok {
 			panic(fmt.Sprintf("urdr: relay %q publishes stream type %q twice", l.r.name, x.typ))
 		}
@@ -56,21 +62,28 @@ func Publish(l *Relay, streams ...Exposed) {
 	}
 }
 
-// Await waits until the relay has published every event named in token.
+// Await waits until the relay has published every event of the command that
+// returned token, as Reactor.Await does.
 func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
 
-func (l *Relay) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
-	return l.r.Skipped(ctx, after, limit)
+// Parked is Reactor.Parked for the relay.
+func (l *Relay) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
+	return l.r.Parked(ctx, after, limit)
 }
 
-func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
 func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 	return l.r.SkipFailed(ctx, position)
 }
 
 func (l *Relay) Pause(ctx context.Context) error  { return l.r.Pause(ctx) }
 func (l *Relay) Resume(ctx context.Context) error { return l.r.Resume(ctx) }
-func (l *Relay) Err() error                       { return l.r.Err() }
+
+// SetHandlerVersion is Reactor.SetHandlerVersion for the relay.
+func (l *Relay) SetHandlerVersion(ctx context.Context, n int) error {
+	return l.r.SetHandlerVersion(ctx, n)
+}
+
+func (l *Relay) Err() error { return l.r.Err() }
 
 func message(x publication, rec store.Record) (publish.Message, bool, error) {
 	data, c, ok, err := x.encode(rec)
@@ -89,12 +102,16 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 		headers = append(headers, publish.Header{Key: publish.HeaderTraceparent, Value: rec.TraceContext})
 	}
 	return publish.Message{
-		ID:      rec.Position(),
+		ID:      rec.Position,
 		Key:     rec.Stream.String(),
 		Value:   value,
 		Headers: headers,
 	}, true, nil
 }
+
+// rejectedBatch asks the worker to isolate an input error. The publisher
+// has not yet tried any of these messages individually.
+type rejectedBatch struct{ error }
 
 func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
 	return func(ctx context.Context, records []store.Record) (int, error) {
@@ -121,15 +138,10 @@ func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
 		if len(messages) == 0 {
 			return end, failed
 		}
-		err := l.publish(ctx, messages)
-		if err != nil && len(messages) > 1 && ctx.Err() == nil {
-			for k, m := range messages {
-				if err = l.publish(ctx, []publish.Message{m}); err != nil {
-					return at[k], l.failure(records[at[k]], err)
-				}
+		if err := l.publish(ctx, messages); err != nil {
+			if len(messages) > 1 && !unavailable(err) {
+				return at[0], rejectedBatch{err}
 			}
-		}
-		if err != nil {
 			return at[0], l.failure(records[at[0]], err)
 		}
 		return end, failed
@@ -137,14 +149,11 @@ func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
 }
 
 func (l *Relay) failure(rec store.Record, err error) error {
-	pos := rec.RemotePosition
-	if pos == "" {
-		pos = rec.Key().String()
-	}
-	return engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, pos, rec.Stream, rec.Version, err)}
+	return fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, rec.Position, rec.Stream, rec.Version, err)
 }
 
 func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
 	t := l.r.app.telemetry
@@ -152,5 +161,5 @@ func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err er
 	ctx, span := t.tracer.Start(ctx, "urdr.publish "+l.r.name, trace.WithSpanKind(trace.SpanKindProducer),
 		trace.WithAttributes(append(who, attribute.Int("urdr.messages", len(messages)))...))
 	defer func() { t.endReaction(ctx, span, who, int64(len(messages)), err) }()
-	return l.pub.Publish(ctx, messages)
+	return l.r.destination.attempt(parent, func() error { return l.pub.Publish(ctx, messages) })
 }

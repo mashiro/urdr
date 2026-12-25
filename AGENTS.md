@@ -1,234 +1,212 @@
-# AGENTS.md
+# Working on urdr
 
-Guidance for coding agents working on urdr. Read [README.md](README.md)
-first; [docs/SPEC.md](docs/SPEC.md) says what urdr does and why,
-[docs/API.md](docs/API.md) is the developer API, and
-[docs/OPERATIONS.md](docs/OPERATIONS.md) says what failures leave behind
-and how to back up and restore. The code and those documents must agree.
+## Starting and resuming work
 
-## Decisions the owner made
+- At task start, after a context summary or on reassignment, reread this
+  file and check the relevant design section. When delegating, give each
+  worker a distinct scope and point to this revision of the instructions
+  if their checkout is older.
+- Resume from the current diff and the last verified step. Reuse results
+  for unchanged behavior across worktrees. Record gaps honestly and check
+  only what is missing or affected.
+- Keep one short task note under `$(git rev-parse --git-path urdr-progress)`.
+  Existing command output counts as evidence. Before pausing or handing
+  off, summarize the revision, results and next step once. Include that
+  summary in the handoff so it survives worktree removal. No separate
+  reports, transcripts or approval between steps are required.
 
-Follow these unless the owner says otherwise:
+## Coordinating workers
 
-- **Design for large-scale commerce.** A shop must be able to start on one
-  node and grow within one FoundationDB cluster without rewriting its
-  business logic. Independent shops own their storage and workers.
-- **CQRS convenience over strict event sourcing.** When a design choice is
-  between an event-sourcing purist mechanism and something easier to use,
-  pick the easier one. Dynamic Consistency Boundaries (DCB) were left out
-  on purpose; a command on two streams (`NewCommand2`) and `urdr.Unique`
-  cover cross-stream consistency. Do not add heavy event-sourcing
-  machinery (tag-based consistency, archiving tiers, crypto-shredding)
-  unless asked.
-- **Breaking changes are welcome.** urdr is in development with no users
-  and no release. Change the public API, the `urdr.Cell` contract,
-  `urdrtest` or the generated code whenever the result is better; add no
-  compatibility shims or deprecations. Update every caller and the docs in
-  the same change.
-- **Proto-first.** Commands, events and queries are defined in
-  `.proto`; do not generate proto from Go types. Generating needs no Buf
-  Schema Registry: the plugins are `go tool`s, protovalidate's
-  `validate.proto` is kept in `proto/buf/validate`, and `urdr proto`
-  writes urdr's protos and `validate.proto` for an application. Add no BSR
-  dependency. When `go.mod`'s `buf.build/gen/go/bufbuild/protovalidate`
-  module changes, replace `validate.proto` (and its `LICENSE`) with the
-  one of the commit in the module's version, from
-  github.com/bufbuild/protovalidate.
-- **One event store per App.** Design around FoundationDB, using one
-  domain in one cluster, or one PostgreSQL database. Keep database
-  optimizations in their adapters. Use sharded logs (default 64 shards)
-  with per-shard positions and stateless application processes.
-- **Ask before pushing.** Work on a branch and commit there; do not push,
-  open pull requests or change remotes unless the owner asks.
+The integrator owns turnaround time. Compare elapsed time with similar
+tasks at handoffs and when work runs long. Use existing logs and progress
+to distinguish implementation, builds, tests, retries and waiting. Account
+for overlap. Avoid adding reporting work for the worker.
 
-## Scaling one event store
+Address the cause during the task. For example, unblock a dependency,
+reduce competing builds or move repeated setup into an existing task.
+Share the change with affected workers and check the next comparable run.
+Keep the verification order and final checks intact.
 
-- FoundationDB splits and moves ranges when storage is added. Scale
-  PostgreSQL by increasing capacity on the database host. Applications
-  handle any routing between independent shops. Use durable delivery,
-  idempotency and compensation for effects across shops.
-- For storage and delivery changes explain contention on a hot stream,
-  shared bottlenecks, loss of storage and adding capacity. Moving between
-  databases requires an offline export and import outside urdr.
-- Report throughput, latency and recovery only for tested configurations.
-  Distinguish goals from guarantees the implementation provides today.
+## Project
 
-## Application data belongs to the application
+urdr is a Go framework for building CQRS applications for large-scale
+commerce. A shop should be able to start on one node and grow within one
+FoundationDB cluster without rewriting its business logic. Independent
+shops own their storage and workers.
 
-- urdr owns the event log, command outcomes, delivery, retries and durable
-  progress for its workers. It exposes typed events and stable event
-  identities to application handlers.
-- The application decides how to store its own data. It may use the same
-  database as urdr, a separate database of any kind, or no database at all.
-  Sharing a database is always optional. Sharing a development container
-  says nothing about which database or transaction a handler uses.
-- Keep application storage behind the handler. urdr must not need the
-  application's connection string, driver, SQL dialect, schema or credentials.
-  Do not add application database adapters to urdr to support this boundary.
-- Distinguish delivery from the effects of a handler. A crash after an
-  external write but before acknowledgement can cause redelivery. Explain
-  how to handle duplicates and what a successful wait guarantees. Never
-  promise an atomic commit across independent systems.
+Application developers define commands, events and queries in `.proto`
+and write typed Go handlers. urdr handles concurrency, event storage,
+retries and durable delivery. Prefer the design that makes CQRS easier to
+use, even when it departs from strict event sourcing. When the right
+choice depends on the use case, leave it to the application.
 
-## Performance tests
+Read [README.md](README.md) first. [SPEC.md](docs/SPEC.md) defines the
+requirements and scope, [API.md](docs/API.md) describes the developer API,
+and [OPERATIONS.md](docs/OPERATIONS.md) covers failures and recovery.
+Keep the code and these documents in agreement.
 
-Use the [EC2 Fleet and SSM CLI](tools/fleet/README.md) for distributed
-performance measurements. Keep otelop enabled. Send application traces
-and metrics, generator metrics and all nodes' host metrics to the
-receiver over OTLP. Drain exporters and stop otelop before retrieving
-the original `otelop-0/otelop.duckdb`. Keep it with the run results,
-report its path and inspect it read-only.
+## Design decisions
 
-`mise run test:fleet` checks the CLI and load scripts offline.
-`mise run build:fleet` builds the controller. Follow the Fleet guide
-for cloud permissions, resource costs, cleanup and evidence checks.
+- **Design for FoundationDB.** Each App uses one `urdr.Cell` for its event
+  log, command outcomes and worker progress. A Cell can use one FoundationDB
+  domain in one cluster or one PostgreSQL database. Keep the same handlers
+  and correctness guarantees on both. Keep database-specific optimizations
+  in the adapters.
+- **Keep application processes stateless.** Workers share a sharded log
+  with a position per shard. When changing storage or delivery, explain
+  what happens when one stream gets hot, storage fails or capacity grows.
+  Identify shared bottlenecks. Aim for high throughput and low latency
+  while preserving atomic commits and recovery after a crash.
+- **Keep consistency rules simple.** Check stream versions and commit the
+  decision atomically. Use `NewCommand2` for a command on two streams and
+  `Unique` for cross-stream claims. Stay within the
+  [scope of the specification](docs/SPEC.md#not-in-scope) unless asked.
+- **Applications own their read models.** A handler may use the same
+  database, a different one or none. The application owns the driver,
+  connections and schema. A crash after an external write but before
+  acknowledgement can cause redelivery. Keep deduplication in the handler.
 
-## Commands
+## Who builds what
 
-The development tools are in `mise.toml`, including otelop for telemetry
-(the `otelop-inspect` skill). Docker Compose runs the database services
-defined in `compose.yaml` (PostgreSQL and Redis). Run tasks with mise;
-they are scripts in `mise-tasks/`.
+- **The urdr project builds the CLI.** Plan for users to download a
+  prebuilt `urdr` binary. They should be able to run `urdr new` without
+  compiling the CLI or choosing a database driver. Keep `cmd/urdr` free of
+  both database adapters and buildable with `CGO_ENABLED=0`.
+- **Application developers build their application.** They select a
+  direct adapter by import. A PostgreSQL application builds without cgo
+  or the FoundationDB client. Only the direct FoundationDB adapter needs
+  cgo and the [native client](docs/FOUNDATIONDB.md). An HTTP client can
+  use either backend without linking its driver.
+- **Framework contributors build and test all adapters.** Repository-wide
+  builds, lint and tests require cgo and the FoundationDB client and
+  headers. Docker runs disposable test services. Run `mise install` for
+  the tools in `mise.toml` and `mise tasks` to list the scripts in
+  `mise-tasks/`.
 
-- `mise run check`: everything (lint, generated-code check, breaking-change
-  check, console check, tests). Run it before calling a change done.
-- `mise run test [packages]`: runs `go test ./...` against disposable
-  PostgreSQL and Redis containers on ephemeral loopback ports. Each
-  adapter runs its contract's tests (`celltest` and `publish/publishtest`)
-  beside its own. `tests/` runs on PostgreSQL by default and uses the same
-  cases on each Cell. Merges coverage to `coverage.out`. To reuse running
-  services, set `URDR_TEST_POSTGRES_URL` or `URDR_TEST_REDIS_URL`. Direct
-  `go test` invocations can use
-  `scripts/with-test-db postgres redis -- go test ./...`.
-- `mise run test:redis` runs the `publish/redis` tests.
-- `mise run lint:fdb`: with cgo and the FoundationDB 8.0.1 headers
-  installed, vets the code built with `-tags=fdb` (`backend`,
-  `cmd/urdr`, `examples/backend`, `store/foundationdb`, `internal/fdbcell`,
-  `tools/fleet/fdbload` and the root package) and its tests without
-  connecting to a database; skipped otherwise. `mise run check` runs it.
-  On macOS the FoundationDB 8.0.1 client package is enough (headers in
-  `/usr/local/include/foundationdb`, `libfdb_c.dylib` in `/usr/local/lib`):
-  the Go binding adds those paths, so `-tags=fdb` builds, vets and tests
-  run on the Mac without extra flags.
-- FoundationDB tests need cgo, the native client and a disposable 8.0.1
-  cluster. Point `URDR_TEST_FDB_CLUSTER_FILE` at its cluster file and run
-  `go test -tags=fdb ./backend/... ./examples/backend/...`; each run uses
-  new domains. `store/foundationdb`,
-  `internal/fdbcell` and the root package's tests use fresh databases at
-  `/tmp/4500.cluster` and `/tmp/4501.cluster`;
-  [proofs/foundationdb](proofs/foundationdb/README.md) runs them in a
-  container. The macOS client package has no server: run the release's
-  Linux `fdbserver` in a container with the public address
-  `127.0.0.1:<port>` and `-l 0.0.0.0:<port>`, publish it on the host's
-  loopback at the same port, write the cluster file
-  (`cell:c4500@127.0.0.1:4500`) and run `configure new single ssd` with
-  the Mac's `fdbcli`. `TestRecovery`, `TestSourceScope` and
-  `TestTypedPacket` in `internal/fdbcell` connect to PostgreSQL on the
-  Unix socket `/var/run/postgresql`, which macOS lacks; run them in the
-  container.
-- `mise run bench [flags]`: runs benchmarks (`tests/bench_test.go`) on
-  PostgreSQL (`mise run db:up`).
-- `mise run load [k6 flags]`: builds the dedicated server in `tests/load`
-  on a fresh PostgreSQL database and drives it with `tests/load/cart.js`.
-  Use this for local smoke tests. Set `LOAD_CELL=1` to use the PostgreSQL
-  cell for the event log. Its OTLP service name is `urdr-load`. Telemetry
-  is off by default (`OTEL_SDK_DISABLED=true`); pass
-  `OTEL_SDK_DISABLED=false` when inspecting traces with `otelop`. Set
-  `LOAD_ADDR` when something else serves `127.0.0.1:8080`, and pass
-  `-e COMMAND_IDS=1` to send a command id with each command. At full
-  rate the traces can overflow otelop; sample them
-  (`OTEL_TRACES_SAMPLER=parentbased_traceidratio`) when comparing runs.
-- `mise run crash [rounds]`: repeatedly kills a child process running
-  commands, reactions, and timers on PostgreSQL (`tests/crash_load_test.go`).
-- `mise run build`: builds `urdr` and `protoc-gen-urdr` into `bin/`.
-- `mise run gen`: regenerates Go code after a `.proto` change.
-  `mise run gen:check` fails if committed code differs.
-- `mise run lint:go`, `mise run lint:proto`, `mise run lint:breaking`,
-  `mise run lint:tidy`.
-- `mise run tidy`: `go mod tidy` after dependency changes.
-- `mise run console:build`: regenerates the console's TypeScript client and
-  builds into `admin/dist`. `mise run console:check` fails if committed
-  build differs.
+## Ground rules
 
-## Module
+- Work on a branch and commit there. Do not push, open pull requests,
+  change remotes, or create tags, releases or release automation unless
+  the owner asks.
+- urdr has no users and no release. Change the public API, the `urdr.Cell`
+  contract or the generated code when the result is better, and update
+  every caller in the same change. Add no compatibility shims or
+  deprecations.
 
-The repository is one Go module, `github.com/mashiro/urdr`, tagged
-`v0.x.y`. Do not split it into several modules. `admin/web/go.mod` holds
-no Go code and keeps `node_modules` out of the module.
+## Checking a change
 
-- Contracts and implementations follow `image` / `image/png`:
-  - `urdr.Cell` with `store/postgres`, `store/foundationdb`,
-    `urdrtest.NewCluster`, the HTTP client and `celltest`.
-  - `publish` with `publish/kafka` and `publish/redis` and
-    `publish/publishtest`.
-- `backend` opens an App on `store/postgres` or `store/foundationdb`
-  chosen at startup. Its types and the foundationdb options build
-  without the `fdb` tag; only the FoundationDB opener has a tagged
-  implementation, and the untagged one returns an error wrapping
-  `errors.ErrUnsupported`. A build without the tag must need neither cgo
-  nor the FoundationDB binding (`CGO_ENABLED=0 go build ./backend`).
-- Keep heavy dependencies (`pgx/v5`, `go-redis`, `franz-go`, OTel SDK) in
-  the packages that need them, never in `urdr` core, `store` or
-  `publish`.
-- After a dependency changes, run `mise run tidy`.
+### Implementation, review and intermediate merges
+
+- For protocol changes, follow [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation).
+  **Quint comes first.** Define transitions and invariants, then run
+  `mise run test:proofs protocol/ModelName` for the affected model.
+  Verify the normal case and the intended invariant violation for each
+  fault before writing Go tests or implementation. Keep the output.
+  Quint is the only model source.
+- For behavior changes, demonstrate a failing Go assertion, fix it, run
+  the same case and refactor. A build failure does not count. Keep the
+  model, faults and Go changes together. For documentation alone, check
+  the diff and any changed references.
+- Use existing fixtures and commands with the smallest useful filter,
+  such as `go test -run '^TestName$' ./package`. Start with memory for
+  shared logic. Exercise a specific database or HTTP when the change
+  depends on it. Extend shared tests so final integration covers the
+  matrix. Avoid custom runners, repeated load tests and broad mutation
+  sweeps unless the task requires them.
+- Reviewers and integrators focus on new risks and interactions. Do not
+  repeat a worker's checks simply because a commit was merged. Continue
+  independent work while a check runs.
+- When changing GitHub Actions workflows, run `arbitre` from the repository
+  root to lint the workflows and their lockfile.
+- Use `mise run test:cells memory --run '^TestName$'` for application
+  tests. Substitute `postgres` or `foundationdb` as needed. For a Cell
+  contract, use e.g. `mise run test:cells memory --run '^TestMemoryCell$/^direct$/^short$' .`.
+  Always include `--run` during development. The task handles services,
+  shared caches and cleanup.
+- To run FoundationDB tests without that container, see
+  [Run tests against a local cluster](docs/FOUNDATIONDB.md#run-tests-against-a-local-cluster).
+
+### Final integration only
+
+The integrator runs `mise run check` once on the final revision. It
+includes lint, generated-code and console checks, the default Go tests
+and all Quint models. For Cell, delivery or `store/foundationdb` changes,
+also run `mise run test:cells` for all three Cells. CI also runs
+`mise run test:fleet` and `scripts/check-database-deps`. After a failure,
+rerun the affected check and finish any checks that did not run.
+
+### Where tests go
+
+- Behavior every Cell or publisher shares goes in `celltest` or
+  `publish/publishtest`. Application-level cases go in `tests/`, which
+  runs unchanged on PostgreSQL, memory and FoundationDB.
+- Map [Quint models](proofs/README.md) to the code and tests they cover.
+- Do not add a check that neither `mise run check` nor CI runs.
+- Wait for background work with `urdrtest.Run` and `urdrtest.Settle`, not
+  with sleeps.
+- Test delivery and replay with a handler that has no access to urdr's
+  database or transaction. Cover restart and redelivery when changing
+  acknowledgement or retries.
 
 ## Generated code
 
-`gen/`, `examples/cart/gen/`, `examples/starter/gen/` and `internal/gen/`
-are generated by `buf generate` (see `buf.gen.yaml`). Never edit them by
-hand; run `mise run gen`. `examples/starter/` is generated from
-`cmd/urdr/starter/app` by `mise run gen`. Use Go's Opaque protobuf API
-(`default_api_level=API_OPAQUE`): `X_builder{...}.Build()`, getters, and
-`Which…()`.
+Never edit generated files. Change the source and run the task:
 
-The web console's `admin/web/src/gen/` and `admin/dist/` are generated by
-`mise run console:build` and committed.
+| Files | Source | Task |
+| --- | --- | --- |
+| `gen/`, `internal/gen/`, `examples/*/gen/` | `.proto` files | `mise run gen` |
+| `examples/starter/` | `cmd/urdr/starter/app` | `mise run gen` |
+| `admin/web/src/gen/`, `admin/dist/` | `proto/urdr/v1`, `admin/web` | `mise run console:build` |
 
-## How the API is designed
+- Define commands, events and queries in `.proto`. Do not generate proto
+  from Go types.
+- Do not depend on the Buf Schema Registry to generate code. When the
+  `buf.build/gen/go/bufbuild/protovalidate` version in `go.mod` changes,
+  copy `validate.proto` and its `LICENSE` into `proto/buf/validate` from
+  the matching commit of github.com/bufbuild/protovalidate.
+- Use the Opaque API: `X_builder{...}.Build()`, getters and `Which…()`.
 
-- Generics carry the types: no reflection, no naming conventions, and no
-  `proto.Message` or `any` in what an application calls.
-- Messages are named by pointer type (`*cartv1.AddItemRequest`); field
-  accessors are method expressions (`(*cartv1.AddItemRequest).GetCartId`).
-- Each stream type's events are one `oneof` union; `exhaustive` checks all
-  switches.
-- Options are named `With…`. Name `app.Serve` options for what they serve.
-- Use `Unique` for cross-stream claims. Applications own their read models.
-  Deliver events with `Observe` or `ObserveBatch` and rebuild with `Replay`
-  or `ReplayBatch`. Keep destination storage and deduplication in the app.
-- Misusing registration panics; runtime failures are errors with Connect
-  codes.
+## Dependencies
 
-## Making a change
+- Keep one Go module. `admin/web/go.mod` only keeps `node_modules` out of
+  it.
+- Keep `pgx`, `go-redis`, `franz-go`, the OpenTelemetry SDK and the
+  FoundationDB binding out of `urdr`, `store` and `publish`.
+- No package, command or example imports both PostgreSQL and FoundationDB,
+  except tests and `tools/fleet/fdbload`.
+- Run `mise run tidy` after a dependency changes.
 
-- An API change updates in the same commit or series: code, tests,
-  `docs/API.md`, `docs/SPEC.md`, `docs/OPERATIONS.md`, `cmd/protoc-gen-urdr`,
-  `examples/cart`, and `cmd/urdr/starter`.
-- Contract behavior is tested in `celltest` and `publish/publishtest`.
-  Run the same `tests/` suite with `URDR_TEST_CELL=postgres`, `memory` and
-  `foundationdb`. The last requires `go test -tags=fdb` and
-  `URDR_TEST_FDB_CLUSTER_FILE`. All three use isolated PostgreSQL databases
-  for application data via `postgrestest.Pool`.
-- A Cell checks expected stream versions and commits decisions atomically.
-  Conditional state changes protect durable steps and timers. A subscriber
-  advances a shard only by acknowledging its current grant.
-- When changing event delivery or replay APIs, test an application
-  handler with no access to urdr's database or transaction. Cover restart
-  and redelivery when changing acknowledgement or retry behavior. A test
-  that writes through the event store's transaction cannot prove independence.
-- Tests of background work use `urdrtest.Run` and `urdrtest.Settle`
-  instead of sleeping.
-- Keep `mise run check` passing.
+## API conventions
 
-## Writing
+- Applications pass typed functions and messages, never `reflect` values
+  or a bare `proto.Message` or `any`.
+- Name messages by pointer type (`*cartv1.AddItemRequest`) and fields by
+  method expression (`(*cartv1.AddItemRequest).GetCartId`).
+- Name options `With…`. The exceptions in `urdr` are `app.Serve` options,
+  named for what they serve, and the run options `Only` and `Except`.
+- Panic when registration is misused. Return runtime failures as errors
+  with Connect codes.
+- An API change also updates `docs/`, `cmd/protoc-gen-urdr`,
+  `examples/cart` and `cmd/urdr/starter` where they are affected.
 
-- Code comments and docs are in plain English; doc comments begin with the
-  documented identifier.
-- Commit messages follow Conventional Commits (`<type>(<scope>): <summary>`).
-- For agent commits, use the Git identity of the agent doing the work
-  for both author and committer.
-- Add a `Co-Authored-By` trailer for the person who requested the work
-  only if you can verify their Git name and email. If in doubt, omit the trailer.
-  Never infer the requester from repository ownership or commit history.
+## Performance measurements
+
+- Use `mise run load` for local smoke tests and the
+  [EC2 Fleet CLI](tools/fleet/README.md) for distributed measurements.
+  Follow its guide for permissions, cost, telemetry and cleanup.
+- Keep the original `otelop.duckdb` with the results and open it read-only.
+- Report throughput, latency and recovery only for tested configurations.
+
+## Writing and commits
+
+- Write code comments, docs, commits and pull requests in plain English.
+  Doc comments begin with the documented identifier.
+- Describe urdr on its own terms. Do not mention other frameworks.
+- Separate what urdr guarantees today from goals. Never promise an atomic
+  commit across independent systems.
+- Use Conventional Commits (`<type>(<scope>): <summary>`).
+- Commit as the agent doing the work, as both author and committer.
+- Add a `Co-Authored-By` trailer for the person who requested the work only
+  if you can verify their Git name and email.
 - Keep agent attribution out of commit messages, pull requests and
-  comments, including session links, project thread links and generated footers.
+  comments, including session links and generated footers.

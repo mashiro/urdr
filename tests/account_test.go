@@ -1,9 +1,11 @@
 package urdr_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,9 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/backend"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/store/postgres"
@@ -80,8 +84,6 @@ func maxConns(n int32) poolOption {
 	return func(cfg *pgxpool.Config) { cfg.MaxConns = n }
 }
 
-var accountTypes = []string{"account", "late", "ledger", "mirror", "other", "pointer", "savings"}
-
 // testStore opens the same Cell for each App. Only application tables use
 // the pool directly. The memory and FDB suites keep those tables in PostgreSQL.
 func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
@@ -91,7 +93,26 @@ func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cel
 
 func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
 	t.Helper()
-	pool := postgrestest.Pool(t)
+	pool, c, _ := openTestCell(t, shards, retention, 0, opts...)
+	return pool, func() urdr.Cell { return c }
+}
+
+// openTestCell returns the Cell with a function that starts another epoch, as an
+// operator does after a restore, and opens it again. c is then from before. A
+// lifetime of 0 is the default one of tokens. restart takes the ledger of the
+// timers, if the Cell has one.
+func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(recovery.TimerLedger) urdr.Cell) {
+	t.Helper()
+	pool, c, open := openRecoveryCell(t, shards, retention, lifetime, opts...)
+	return pool, c, func(ledger recovery.TimerLedger) urdr.Cell {
+		t.Helper()
+		return open(func(s recovery.Storage) { resumeTestBackup(t, s, ledger) })
+	}
+}
+
+func openRecoveryCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(func(recovery.Storage)) urdr.Cell) {
+	t.Helper()
+	pool = postgrestest.Pool(t)
 	if len(opts) > 0 {
 		cfg := pool.Config().Copy()
 		for _, opt := range opts {
@@ -105,16 +126,32 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 		pool = custom
 		t.Cleanup(pool.Close)
 	}
-	var c urdr.Cell
 	var err error
+	var reopen func() (urdr.Cell, error)
+	var storage func() (recovery.Storage, error)
+	epochs := sync.OnceValue(func() recovery.EpochDirectory { return recovery.EpochDirectory(t.TempDir()) })
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
-		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention}, accountTypes...)
+		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention, TokenLifetime: lifetime})
+		c = m
+		reopen = func() (urdr.Cell, error) { return m.Reopen() }
+		storage = func() (recovery.Storage, error) { return m.Recovery(epochs()), nil }
 	case "foundationdb":
 		id := "test-" + rand.Text()
-		c, err = backend.FoundationDB{ClusterFile: os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), Domain: id, Source: id, Shards: shards, StreamTypes: accountTypes, Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(retention)}}.OpenCell(t.Context())
+		file := os.Getenv("URDR_TEST_FDB_CLUSTER_FILE")
+		reopen = func() (urdr.Cell, error) {
+			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention), foundationdb.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
+		}
+		storage = func() (recovery.Storage, error) {
+			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards, epochs())
+		}
+		c, err = reopen()
 	case "postgres", "":
-		c, err = postgres.NewCell(t.Context(), pool, accountTypes, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
+		reopen = func() (urdr.Cell, error) {
+			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention), postgres.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
+		}
+		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool, epochs()) }
+		c, err = reopen()
 	default:
 		t.Fatal("unknown URDR_TEST_CELL")
 	}
@@ -126,7 +163,43 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 			t.Error(err)
 		}
 	})
-	return pool, func() urdr.Cell { return c }
+	return pool, c, func(recoverCell func(recovery.Storage)) urdr.Cell {
+		t.Helper()
+		s, err := storage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The PostgreSQL recovery handle borrows the pool used by reopen.
+		recoverCell(s)
+		c, err := reopen()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+}
+
+func resumeTestBackup(t *testing.T, s recovery.Storage, ledger recovery.TimerLedger) {
+	t.Helper()
+	if err := s.Isolate(t.Context(), recovery.NewEpoch()); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.Inspect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
+	for _, q := range report.Questions {
+		a.Evidence[q] = "nothing was lost"
+	}
+	if ledger != nil {
+		if a.Timers, _, err = recovery.ReviewTimers(t.Context(), s, ledger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Resume(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // fixture is an app on a fresh database with the account stream, its
@@ -172,7 +245,7 @@ func newFixtureFor(db *pgxpool.Pool, another func() urdr.Cell, opts ...urdr.Opti
 }
 
 func accountFixture(db *pgxpool.Pool, another func() urdr.Cell, app *urdr.App) *fixture {
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	accounts := testv1.NewAccountStream[Account](app)
 	return &fixture{
 		another:  another,
 		db:       db,
@@ -180,12 +253,12 @@ func accountFixture(db *pgxpool.Pool, another func() urdr.Cell, app *urdr.App) *
 		accounts: accounts,
 		// From protoc-gen-urdr: with its command id, and a new account id
 		// when the request names none.
-		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount),
+		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount, urdr.WithAuthorization(urdr.AllowEveryone[*testv1.OpenRequest])),
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"), urdr.WithAuthorization(urdr.AllowEveryone[*testv1.DepositRequest])),
 		// From protoc-gen-urdr: with its command id and the version it
 		// expects.
-		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw),
+		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw, urdr.WithAuthorization(urdr.AllowEveryone[*testv1.WithdrawRequest])),
 	}
 }
 
@@ -265,27 +338,18 @@ func countEvents(t *testing.T, c urdr.Cell) int {
 // nextPosition constructs a well-formed position not yet in the log.
 func nextPosition(t *testing.T, position string) string {
 	t.Helper()
-	source, local, err := store.PositionSource(position)
+	at, err := store.ParsePosition(position)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(local) == 15 && local[:2] == "v1" {
-		b := []byte(local)
-		b[len(b)-1]++
-		return store.ScopePosition(source, string(b))
-	}
-	k, err := store.ParseEventKey(local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k.Seq++
-	return store.ScopePosition(source, k.String())
+	last := len(at.Key) - 1
+	at.Key = at.Key[:last] + string([]byte{at.Key[last] + 1})
+	return at.String()
 }
 
-func localToken(token string) string {
-	_, local, err := store.PositionSource(token)
-	if err != nil {
-		return token
-	}
-	return local
+// unknownCursor is a cursor at an event that the empty log of a cell lacks.
+func unknownCursor(cell urdr.Cell) string {
+	source := cell.PositionInfo().GetSource()
+	pos := store.Position{Source: source, Epoch: cell.Epoch(), Key: "unknown"}.String()
+	return logposition.New(source, cell.Shards(), logposition.Started(cell.Epoch())).Cursor(map[int]string{0: pos})
 }

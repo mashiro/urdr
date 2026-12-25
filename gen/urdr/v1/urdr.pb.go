@@ -219,7 +219,7 @@ type Event struct {
 	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
 	xxx_hidden_StreamId   string                 `protobuf:"bytes,2,opt,name=stream_id,json=streamId,proto3"`
 	xxx_hidden_Version    uint64                 `protobuf:"varint,3,opt,name=version,proto3"`
-	xxx_hidden_EventKey   string                 `protobuf:"bytes,4,opt,name=event_key,json=eventKey,proto3"`
+	xxx_hidden_Position   string                 `protobuf:"bytes,4,opt,name=position,proto3"`
 	xxx_hidden_RecordedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=recorded_at,json=recordedAt,proto3"`
 	xxx_hidden_Event      *anypb.Any             `protobuf:"bytes,6,opt,name=event,proto3"`
 	xxx_hidden_Metadata   *Metadata              `protobuf:"bytes,7,opt,name=metadata,proto3"`
@@ -273,9 +273,9 @@ func (x *Event) GetVersion() uint64 {
 	return 0
 }
 
-func (x *Event) GetEventKey() string {
+func (x *Event) GetPosition() string {
 	if x != nil {
-		return x.xxx_hidden_EventKey
+		return x.xxx_hidden_Position
 	}
 	return ""
 }
@@ -313,8 +313,8 @@ func (x *Event) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *Event) SetEventKey(v string) {
-	x.xxx_hidden_EventKey = v
+func (x *Event) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 func (x *Event) SetRecordedAt(v *timestamppb.Timestamp) {
@@ -371,8 +371,9 @@ type Event_builder struct {
 	StreamId string
 	// The event's version in its stream.
 	Version uint64
-	// The event's opaque, source-scoped sharded log key.
-	EventKey   string
+	// The event's opaque identity, including its source: the same each time it
+	// is sent. It has no order.
+	Position   string
 	RecordedAt *timestamppb.Timestamp
 	// The stream type's event union, or its translated external union.
 	Event *anypb.Any
@@ -387,7 +388,7 @@ func (b0 Event_builder) Build() *Event {
 	x.xxx_hidden_StreamType = b.StreamType
 	x.xxx_hidden_StreamId = b.StreamId
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_EventKey = b.EventKey
+	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_RecordedAt = b.RecordedAt
 	x.xxx_hidden_Event = b.Event
 	x.xxx_hidden_Metadata = b.Metadata
@@ -528,13 +529,13 @@ const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\x06shards\x18\x04 \x03(\rR\x06shards\"Q\n" +
 	"\x11SubscribeResponse\x12$\n" +
 	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x16\n" +
-	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"\x94\x02\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"\x93\x02\n" +
 	"\x05Event\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
 	"\tstream_id\x18\x02 \x01(\tR\bstreamId\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1b\n" +
-	"\tevent_key\x18\x04 \x01(\tR\beventKey\x12;\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x04 \x01(\tR\bposition\x12;\n" +
 	"\vrecorded_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"recordedAt\x12*\n" +
 	"\x05event\x18\x06 \x01(\v2\x14.google.protobuf.AnyR\x05event\x12-\n" +

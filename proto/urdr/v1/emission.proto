@@ -1,0 +1,581 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+import "google/protobuf/timestamp.proto";
+import "urdr/v1/erasure.proto";
+import "urdr/v1/group.proto";
+
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
+// CellEmissionService controls which events writers may store. The Cell checks
+// every decision against the active contract in the transaction that commits
+// it. Each change of what writers may do makes a new contract version.
+//
+// A change of a contract that has events is an operation: Begin closes the
+// affected events and finds the end of every shard, and Activate or Abort opens
+// them again. The Cell runs one operation at a time.
+//
+// An operation can also hand the work of Views and Actions over to other
+// contracts and owners. FreezeGroups then ends the grants of the former owners,
+// MoveGroups checks and copies what they leave, and Activate installs the new
+// owners together with the contract.
+service CellEmissionService {
+  // ReadEmission returns the active contract with the source and its epoch.
+  rpc ReadEmission(ReadEmissionRequest) returns (ReadEmissionResponse);
+  // ExtendEmission adds the declared stream types, event cases and required
+  // processing that no stored event can contradict. It leaves out the rest,
+  // which needs an operation, and returns the contract that is then active.
+  rpc ExtendEmission(ExtendEmissionRequest) returns (ExtendEmissionResponse);
+  // BeginEmissionChange closes the events that the change affects. The other
+  // events of the Cell stay open. Repeating a call returns the operation.
+  rpc BeginEmissionChange(BeginEmissionChangeRequest) returns (BeginEmissionChangeResponse);
+  // RebuildClaims records one page of the claims that the new rules make for
+  // stored events. AlreadyExists when two streams claim one value.
+  rpc RebuildClaims(RebuildClaimsRequest) returns (RebuildClaimsResponse);
+  // FreezeGroups stops new grants and renewals of the groups that the operation
+  // changes, and then ends their grants. FailedPrecondition while one of them
+  // has work to finish, an effect without a known outcome or a grant that has
+  // not expired: call it again. The operation goes back to CLOSED, and the
+  // groups go on, when their last worker left something to finish.
+  rpc FreezeGroups(FreezeGroupsRequest) returns (FreezeGroupsResponse);
+  // MoveGroups copies one page of what the frozen groups have parked and skipped
+  // to those that split off.
+  rpc MoveGroups(MoveGroupsRequest) returns (MoveGroupsResponse);
+  // ActivateEmission makes the new contract the active one and opens its events.
+  // FailedPrecondition while an owner still has events before the change.
+  rpc ActivateEmission(ActivateEmissionRequest) returns (ActivateEmissionResponse);
+  // AbortEmission opens the events again under the former contract.
+  rpc AbortEmission(AbortEmissionRequest) returns (AbortEmissionResponse);
+
+  // The next calls move the public generation of a tracked View. A switch is
+  // an operation like a change of the contract, so only one of either runs at a
+  // time. The application's database decides whether the new generation becomes
+  // public. The caller reads that decision before it calls Activate or Abort.
+
+  // ReadView returns which generation of a View the Cell lets become public,
+  // and what depends on it.
+  rpc ReadView(ReadViewRequest) returns (ReadViewResponse);
+  // BeginViewSwitch closes the events of the Actions that need the public
+  // generation, and stops both generations at one position on every shard.
+  // Repeating a call returns the operation.
+  rpc BeginViewSwitch(BeginViewSwitchRequest) returns (BeginViewSwitchResponse);
+  // PrepareViewSwitch records that everything up to the cut is done.
+  // FailedPrecondition while a generation or an Action still has work.
+  rpc PrepareViewSwitch(PrepareViewSwitchRequest) returns (PrepareViewSwitchResponse);
+  // ActivateViewSwitch follows a committed publication. The Actions depend on
+  // the new generation from then on, and all work goes on.
+  rpc ActivateViewSwitch(ActivateViewSwitchRequest) returns (ActivateViewSwitchResponse);
+  // AbortViewSwitch follows a committed abort. All work goes on as before.
+  rpc AbortViewSwitch(AbortViewSwitchRequest) returns (AbortViewSwitchResponse);
+  // RetireView ends a generation for good. FailedPrecondition for the one that
+  // the Actions depend on.
+  rpc RetireView(RetireViewRequest) returns (RetireViewResponse);
+
+  // ReadOperations returns the operations that began and have not ended.
+  rpc ReadOperations(ReadOperationsRequest) returns (ReadOperationsResponse);
+
+  // ReserveOmission keeps switches and new dependencies of a View out while an
+  // operator rules out one of its updates. FailedPrecondition while a switch
+  // runs, for a generation that is not the serving one, and while an Action
+  // that depends on the View is not done with the event. A repeated call
+  // returns the reservation as it is, also after its end, and never makes
+  // another one.
+  rpc ReserveOmission(ReserveOmissionRequest) returns (ReserveOmissionResponse);
+  // ReleaseOmission ends the reservation as completed or aborted. Repeating the
+  // same end succeeds.
+  rpc ReleaseOmission(ReleaseOmissionRequest) returns (ReleaseOmissionResponse);
+
+  // The next calls erase a stream in the Cell and in every tracked View that
+  // applies its events. Any number of them can run beside each other, one for a
+  // stream. A repeated call of any stage returns the operation as it is.
+
+  // BeginErasure closes the stream to commands and lists the Views. While the
+  // operation runs, no other subscriber can start before the events of the
+  // stream type, and nothing else changes the generations of these Views.
+  // Unavailable while a switch or an omission of one of them runs.
+  rpc BeginErasure(BeginErasureRequest) returns (BeginErasureResponse);
+  // ReadyErasure records that the application has a way to erase the stream in
+  // a View. With rebuild it closes the events of the Actions that need the
+  // public generation, if the View has one. It is Unavailable while another operation closes events.
+  rpc ReadyErasure(ReadyErasureRequest) returns (ReadyErasureResponse);
+  // DecideErasure makes the erasure irrevocable. FailedPrecondition while a
+  // participant is not ready or a subscriber is not done with the stream. From
+  // then on only the reads of one stream still have its events.
+  rpc DecideErasure(DecideErasureRequest) returns (DecideErasureResponse);
+  // ConfirmErasure follows the committed erasure in the database of a View.
+  rpc ConfirmErasure(ConfirmErasureRequest) returns (ConfirmErasureResponse);
+  // FinishErasure erases the stream in the Cell after all participants.
+  rpc FinishErasure(FinishErasureRequest) returns (FinishErasureResponse);
+  // AbortErasure rules out that the erasure is decided. FailedPrecondition
+  // after it was.
+  rpc AbortErasure(AbortErasureRequest) returns (AbortErasureResponse);
+  // ReleaseErasure opens the stream again after an abort.
+  rpc ReleaseErasure(ReleaseErasureRequest) returns (ReleaseErasureResponse);
+  rpc ReadErasure(ReadErasureRequest) returns (ReadErasureResponse);
+  // ListErasures returns the operations that have not ended.
+  rpc ListErasures(ListErasuresRequest) returns (ListErasuresResponse);
+}
+
+// EmissionPermit is what a writer or worker believes about the contract. The
+// Cell compares it in the transaction that writes or grants work.
+message EmissionPermit {
+  // The epoch of the source that the contract was read from.
+  string source_epoch = 1;
+  // The contract version. Zero says that the client knows no contract. It can
+  // write only stream types that the contract does not have.
+  uint64 version = 2;
+  // Identifies the event union, conversion and claim rules that the writer uses
+  // for the stream type. Unset in a request for work.
+  string rules = 3;
+}
+
+// EmissionContract says which events writers may store and who must process
+// them. Its lists are sorted.
+message EmissionContract {
+  repeated EmissionType types = 1;
+  repeated RequiredProcessing required = 2;
+  // The namespaces whose claims were rebuilt.
+  repeated ClaimGeneration generations = 3;
+}
+
+// EmissionType is what every writer of a stream type agrees on.
+message EmissionType {
+  string stream_type = 1;
+  string event_union = 2;
+  // The version of the upcaster, or empty without one.
+  string conversion = 3;
+  repeated EmissionCase cases = 4;
+  // The upcaster may turn any case into any other. A rule for one case then
+  // holds for the whole stream type.
+  bool any_case = 5;
+  repeated ClaimRule claims = 6;
+}
+
+// EmissionCase is an event case as it is stored.
+message EmissionCase {
+  // The field number in the event union.
+  int32 number = 1;
+  string name = 2;
+  // The field numbers of the cases that the upcaster may turn it into. Empty
+  // when it stays what it is.
+  repeated int32 becomes = 3;
+}
+
+// ClaimRule is how a stream type claims values in a namespace.
+message ClaimRule {
+  string namespace = 1;
+  string version = 2;
+}
+
+// ClaimGeneration is the number of the operation that rebuilt a namespace.
+message ClaimGeneration {
+  string namespace = 1;
+  uint64 generation = 2;
+}
+
+// RequiredProcessing is work that the business cannot omit. It stays in the
+// contract when its handler is gone from the code, until an operation ends it.
+message RequiredProcessing {
+  // The View or Action that owns the work, and the contract it registered. The
+  // contract is empty when the last owner went back to a release without the
+  // handler. Nobody may store the events then.
+  string subscriber = 1;
+  string contract_id = 2;
+  // Empty for a View.
+  string processing_id = 3;
+  string stream_type = 4;
+  // The names of the cases it handles, after conversion.
+  repeated string cases = 5;
+  // The operation whose cut starts the obligation. Zero when it starts with
+  // the first event of the stream type.
+  uint64 since_operation = 6;
+  // The operation whose cut ends the obligation. Zero while it holds.
+  uint64 until_operation = 7;
+}
+
+// ClosedEvents are the events of a stream type that nobody may store for now.
+message ClosedEvents {
+  string stream_type = 1;
+  // The field numbers of the stored cases. Empty closes the stream type.
+  repeated int32 numbers = 2;
+}
+
+// EmissionCut is the last event of a shard, or empty without one.
+message EmissionCut {
+  int32 shard = 1;
+  string position = 2;
+}
+
+message EmissionOperation {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The events are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // The events are closed after the cut.
+    STAGE_CLOSED = 2;
+    // The groups get no new grants. Some that they have can still be valid.
+    STAGE_FREEZING = 3;
+    // No grant of the groups is valid any more.
+    STAGE_FROZEN = 4;
+    STAGE_ACTIVATED = 5;
+    STAGE_ABORTED = 6;
+  }
+  // The caller chooses the ID. It never starts another operation.
+  string id = 1;
+  // Operations count up. The number of the last one stays after it ended.
+  uint64 number = 2;
+  Stage stage = 3;
+  // Identifies the contract to activate.
+  string contract_id = 4;
+  repeated ClosedEvents closed = 5;
+  // The end of every shard after the events were closed. An event that a slow
+  // writer stored in time is at or before it.
+  repeated EmissionCut cut = 6;
+  // The namespaces to rebuild before activation. No one can claim, release or
+  // look up their values meanwhile.
+  repeated string namespaces = 7;
+  // The stream types whose events make claims there.
+  repeated string claiming_types = 8;
+  // Where RebuildClaims goes on, and whether it is done.
+  string rebuild_cursor = 9;
+  bool rebuilt = 10;
+  // Those that must have processed everything through the cut.
+  repeated string draining = 11;
+  // The contract version since the operation ended.
+  uint64 version = 12;
+  repeated GroupMove groups = 13;
+  // Where MoveGroups goes on, and whether it is done.
+  string move_cursor = 14;
+  bool moved = 15;
+  google.protobuf.Timestamp begun_at = 90;
+}
+
+// GroupChange is what becomes of the work of one View or Action.
+message GroupChange {
+  string subscriber = 1;
+  // The contract that the group has afterwards.
+  GroupContract contract = 2;
+  // The Actions that take over some of its processing IDs, with their progress.
+  // None of them may exist yet.
+  repeated NewGroup split = 3;
+}
+message NewGroup {
+  string subscriber = 1;
+  GroupContract contract = 2;
+}
+
+// GroupMove is a GroupChange with the contract that it replaces.
+message GroupMove {
+  GroupChange change = 1;
+  string from_contract_id = 2;
+}
+
+// EmissionState is one version of what writers may do. It never changes.
+message EmissionState {
+  uint64 version = 1;
+  // Identifies the active contract.
+  string contract_id = 2;
+  repeated ClosedEvents closed = 3;
+  repeated string closed_namespaces = 4;
+  // The number of the last operation, and its ID while it runs.
+  uint64 operation_number = 5;
+  string operation_id = 6;
+}
+
+message ReadEmissionRequest {
+  // Also return this operation.
+  string operation_id = 1;
+}
+message ReadEmissionResponse {
+  string source = 1;
+  string source_epoch = 2;
+  EmissionState state = 3;
+  EmissionContract contract = 4;
+  // Unset when the operation does not exist.
+  EmissionOperation operation = 5;
+}
+
+message ExtendEmissionRequest {
+  string source_epoch = 1;
+  // What the App registers. It can be a part of the Cell's contract.
+  EmissionContract declared = 2;
+}
+message ExtendEmissionResponse {
+  EmissionState state = 1;
+  EmissionContract contract = 2;
+}
+
+message BeginEmissionChangeRequest {
+  string source_epoch = 1;
+  string operation_id = 2;
+  EmissionContract declared = 3;
+  // The obligations that the business ends. A handler that is gone from
+  // declared does not end one.
+  repeated EndedProcessing ended = 4;
+  repeated GroupChange groups = 5;
+  string actor = 90;
+}
+message EndedProcessing {
+  string subscriber = 1;
+  // Empty for a View.
+  string processing_id = 2;
+  string stream_type = 3;
+}
+message BeginEmissionChangeResponse {
+  EmissionOperation operation = 1;
+}
+
+// EmissionStage names a running operation. A stage never applies to another one.
+message EmissionStage {
+  string source_epoch = 1;
+  string operation_id = 2;
+  uint64 number = 3;
+  // Who asks, for the history of the operator requests.
+  string actor = 90;
+}
+
+message StreamClaims {
+  string stream_type = 1;
+  string stream_id = 2;
+  string namespace = 3;
+  repeated string values = 4;
+}
+message RebuildClaimsRequest {
+  EmissionStage stage = 1;
+  // The cursor of the operation. Aborted when it has moved.
+  string cursor = 2;
+  // At most 256 values in total. Repeating a page changes nothing.
+  repeated StreamClaims claims = 3;
+  string next_cursor = 4;
+  bool done = 5;
+}
+message RebuildClaimsResponse {
+  EmissionOperation operation = 1;
+}
+
+message FreezeGroupsRequest {
+  EmissionStage stage = 1;
+}
+message FreezeGroupsResponse {
+  EmissionOperation operation = 1;
+}
+
+message MoveGroupsRequest {
+  EmissionStage stage = 1;
+  // The cursor of the operation. Another one changes nothing.
+  string cursor = 2;
+}
+message MoveGroupsResponse {
+  EmissionOperation operation = 1;
+}
+
+message ActivateEmissionRequest {
+  EmissionStage stage = 1;
+}
+message ActivateEmissionResponse {
+  EmissionOperation operation = 1;
+}
+
+message AbortEmissionRequest {
+  EmissionStage stage = 1;
+}
+message AbortEmissionResponse {
+  EmissionOperation operation = 1;
+}
+
+// ViewState is what the Cell keeps of a tracked View apart from the lanes of its
+// generations. Every change of it is one transaction with the operation.
+message ViewState {
+  string view = 1;
+  // The subscriber of the generation that may be public. The first one that the
+  // Cell accepted is, until a switch activates another one.
+  string serving = 2;
+  // The Actions with a handler that waits for the View, sorted. A handover
+  // changes them together with the contracts.
+  repeated string dependents = 3;
+  // The switch that runs.
+  string operation_id = 4;
+  // The generations that ended for good.
+  repeated string retired = 5;
+  // The IDs of the omissions in progress.
+  repeated string omissions = 6;
+  // What each generation omitted, if it did. A dependency can only start after
+  // the omissions of the serving one.
+  repeated ViewOmissions omitted = 7;
+  // The IDs of the erasures in progress that erase in the tables of the View.
+  repeated string erasures = 80;
+  // The generations that an erasure made useless. They get no more events, and
+  // only a rebuild replaces the serving one.
+  repeated string void = 81;
+}
+
+message ViewOmissions {
+  // The subscriber of the generation.
+  string subscriber = 1;
+  // The last omitted event on each shard that has one.
+  repeated EmissionCut last = 2;
+}
+
+message ViewSwitch {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The events of the dependents are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // Both generations stop at the cut.
+    STAGE_CUT = 2;
+    // Everything up to the cut is done. The application may compare and publish.
+    STAGE_PREPARED = 3;
+    STAGE_ACTIVATED = 4;
+    STAGE_ABORTED = 5;
+  }
+  // The caller chooses the ID. It never starts another operation.
+  string id = 1;
+  // The number that this operation took from those of all operations.
+  uint64 number = 2;
+  Stage stage = 3;
+  string view = 4;
+  // The subscribers of the two generations and the IDs of their records in the
+  // application's database.
+  string from = 5;
+  string to = 6;
+  string from_generation = 7;
+  string to_generation = 8;
+  // The former generation is lost. Nothing waits for it, and the dependents
+  // stop until the new one is public.
+  bool rebuild = 9;
+  // The Actions that need the public generation.
+  repeated string dependents = 10;
+  repeated ClosedEvents closed = 11;
+  // The end of every shard after the events were closed. No later event depends
+  // on the former generation.
+  repeated EmissionCut last_dependent = 12;
+  // The position at which both generations stop. It is never before the one
+  // above.
+  repeated EmissionCut cut = 13;
+  // The epoch in which it began. After a restore it can only be aborted.
+  string epoch = 14;
+  google.protobuf.Timestamp begun_at = 90;
+}
+
+message ReadViewRequest {
+  string view = 1;
+  // Also return this operation.
+  string operation_id = 2;
+}
+message ReadViewResponse {
+  string source_epoch = 1;
+  // Unset when no generation of the View has started.
+  ViewState state = 2;
+  // Unset when the operation does not exist or is one of another View.
+  ViewSwitch operation = 3;
+}
+
+message BeginViewSwitchRequest {
+  string source_epoch = 1;
+  string operation_id = 2;
+  string view = 3;
+  // The subscriber that must be the serving one.
+  string from = 4;
+  string to = 5;
+  bool rebuild = 6;
+  // The last operation number that the application's database knows. A restored
+  // Cell can have forgotten it, so the new number is greater than both.
+  uint64 after_number = 7;
+  string actor = 90;
+}
+message BeginViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message PrepareViewSwitchRequest {
+  EmissionStage stage = 1;
+}
+message PrepareViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message ActivateViewSwitchRequest {
+  EmissionStage stage = 1;
+}
+message ActivateViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message AbortViewSwitchRequest {
+  EmissionStage stage = 1;
+}
+message AbortViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message RetireViewRequest {
+  string source_epoch = 1;
+  string view = 2;
+  string subscriber = 3;
+}
+message RetireViewResponse {}
+
+// ViewOmission is one update that an operator rules out.
+message ViewOmission {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    STAGE_RESERVED = 1;
+    // The omission has taken effect.
+    STAGE_COMPLETED = 2;
+    // Nothing was omitted, and nothing will be under this ID.
+    STAGE_ABORTED = 3;
+  }
+  string operation_id = 1;
+  string view = 2;
+  string subscriber = 3;
+  // The ID of the generation in the application's database.
+  string generation = 4;
+  string position = 5;
+  Stage stage = 6;
+  // When it was reserved. Unset for one that never was.
+  google.protobuf.Timestamp begun_at = 90;
+}
+
+// OmissionList names the omissions that are reserved in a Cell, of all Views.
+message OmissionList {
+  repeated string operation_ids = 1;
+}
+
+message ReadOperationsRequest {}
+message ReadOperationsResponse {
+  // The operation that runs, if one does. Only one of these is set.
+  EmissionOperation change = 1;
+  ViewSwitch view_switch = 2;
+  // The omissions that are reserved, in the order of their reservation.
+  repeated ViewOmission omissions = 3;
+  // The erasures that run, in the order of their beginning. One that holds back
+  // events of dependent Actions is only here.
+  repeated StreamErasure erasures = 90;
+}
+
+message ReserveOmissionRequest {
+  string source_epoch = 1;
+  string operation_id = 2;
+  string subscriber = 3;
+  string generation = 4;
+  string position = 5;
+}
+message ReserveOmissionResponse {
+  ViewOmission omission = 1;
+}
+
+message ReleaseOmissionRequest {
+  string source_epoch = 1;
+  // It must name the reservation as it was made. An abort of an ID that has
+  // none is recorded, so that a late reservation cannot begin.
+  string operation_id = 2;
+  string subscriber = 3;
+  string generation = 4;
+  string position = 5;
+  // Whether the omission took effect. Without it the operation was aborted.
+  bool completed = 6;
+}
+message ReleaseOmissionResponse {
+  ViewOmission omission = 1;
+}

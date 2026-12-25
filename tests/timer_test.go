@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http/httptest"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,20 +18,32 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// timers returns the commands scheduled under reactors' timers, by timer.
+// timers returns the timers of handlers that wait for their time, by
+// owner/command/id.
 func timers(t *testing.T, s urdr.Cell) map[string]store.Scheduled {
+	t.Helper()
+	out := map[string]store.Scheduled{}
+	for _, sc := range schedules(t, s) {
+		if sc.Timer.Kind != store.TimerDirect && !sc.Firing {
+			out[sc.Timer.Owner+"/"+sc.Timer.Command+"/"+sc.Timer.ID] = sc
+		}
+	}
+	return out
+}
+
+// firings returns the commands whose firing is committed.
+func firings(t *testing.T, s urdr.Cell) []store.Scheduled {
+	t.Helper()
+	return slices.DeleteFunc(schedules(t, s), func(sc store.Scheduled) bool { return !sc.Firing })
+}
+
+func schedules(t *testing.T, s urdr.Cell) []store.Scheduled {
 	t.Helper()
 	all, err := cellstate.Schedules(context.Background(), s, store.ScheduleFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]store.Scheduled{}
-	for _, sc := range all {
-		if sc.Timer != "" {
-			out[sc.Timer] = sc
-		}
-	}
-	return out
+	return all
 }
 
 // amount decodes the deposit a timer sends.
@@ -84,8 +95,8 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	if len(got) != 1 || amount(t, got[remindA]) != 7 || got[remindA].Key == set.Key {
 		t.Fatalf("timers = %+v, want %s replaced by one depositing 7 under another command id", got, remindA)
 	}
-	if got[remindA].Origin.CausedBy != second.Token {
-		t.Errorf("caused by %s, want the second deposit %s", got[remindA].Origin.CausedBy, second.Token)
+	if got[remindA].Origin.CausedBy != endOf(t, second.Token) {
+		t.Errorf("caused by %s, want the second deposit %s", got[remindA].Origin.CausedBy, endOf(t, second.Token))
 	}
 	res, err := f.withdraw.Execute(ctx, withdrawReq("a", 1))
 	if err != nil {
@@ -224,74 +235,9 @@ func anotherProcess(f *fixture) *fixture {
 		app:      app,
 		accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test")),
 		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)),
-	}
-}
-
-// Reacting again to the event that set a timer, once the timer was
-// canceled or sent its command, sets it no more: here by retrying the
-// events, which the reaction skipped after setting the timers, and which
-// it now reacts to by canceling another timer first.
-func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	var retrying atomic.Bool
-	var reactions atomic.Int32
-	r := urdr.NewReactor(f.app, "reminder")
-	urdr.React(r, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		if re.Event.GetDeposited().GetAmount() != 5 {
-			if re.Event.WhichEvent() == testv1.AccountEvent_Withdrawn_case {
-				return f.deposit.Cancel(ctx, re, "remind/"+re.ID)
-			}
-			return nil
-		}
-		if retrying.Load() {
-			// Changed since: another timer is changed first.
-			if err := f.deposit.Cancel(ctx, re, "other"); err != nil {
-				return err
-			}
-		}
-		id, at := "remind/"+re.ID, time.Now().Add(time.Hour)
-		if re.ID == "ran" {
-			id, at = "now", time.Now()
-		}
-		err := f.deposit.Schedule(ctx, re, id, at, depositReq(re.ID, 1))
-		reactions.Add(1)
-		if err != nil || retrying.Load() {
-			return err
-		}
-		return urdr.Skip(errors.New("later"))
-	})
-	f.migrate(t)
-	stop := runContext(ctx, t, f.app)
-	canceled := depositsToA(t, f, 5)
-	if _, err := f.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
-		t.Fatal(err)
-	}
-	sent, err := f.deposit.Execute(ctx, depositReq("ran", 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "one timer is canceled and the other sends its command", func() bool {
-		return scheduled(t, f) == 0 && f.balance(t, "ran") == 6
-	})
-	// Stopped, so that a timer set again would stay to be seen.
-	stop()
-
-	retrying.Store(true)
-	for _, tok := range []string{canceled.Token, sent.Token} {
-		if err := r.Retry(ctx, tok); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := reactions.Load(); n != 4 {
-		t.Errorf("reactions = %d, want each event's twice", n)
-	}
-	if got := scheduled(t, f); got != 0 {
-		t.Errorf("scheduled = %d, want neither timer set again", got)
+			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId), urdr.WithTargetRules[*testv1.WithdrawRequest]("test")),
 	}
 }
 
@@ -360,7 +306,7 @@ func TestAdminServiceListsAReactorsTimers(t *testing.T) {
 	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
 	t.Cleanup(srv.Close)
 	client := adminClientAt(srv.URL)
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", time.Now().Add(time.Hour), depositReq("a", 1)); err != nil {
+	if _, err := scheduleNew(ctx, f.deposit, "bonus-1", time.Now().Add(time.Hour), depositReq("a", 1)); err != nil {
 		t.Fatal(err)
 	}
 	depositsToA(t, f, 5)
@@ -383,7 +329,7 @@ func TestAdminServiceListsAReactorsTimers(t *testing.T) {
 		reactor string
 		want    []string
 	}{
-		{"", []string{" ", "reminder remind/a", "reminder/x% remind/a"}},
+		{"", []string{" bonus-1", "reminder remind/a", "reminder/x% remind/a"}},
 		{"reminder", []string{"reminder remind/a"}},
 		{"reminder/x%", []string{"reminder/x% remind/a"}},
 		{"remind", nil},

@@ -1,0 +1,65 @@
+package foundationdb
+
+import (
+	"connectrpc.com/connect/v2"
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+)
+
+// delivery uses the same conflict-read lane that issued the grant. An
+// operator who changes a failure or epoch must write this lane too. A grant
+// that retries a parked stream passes its entry.
+func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.PullResponse, parked *v.StateEntry) (*v.PullDeliveryResponse, error) {
+	failure := parked
+	if parked == nil && l.Failed {
+		entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
+		if err != nil {
+			return nil, err
+		}
+		failure = entries[0]
+	}
+	return cellstate.Delivery(p, l.Epoch, failure)
+}
+
+// indexDelivery updates the summary in the same transaction as the state
+// change.
+func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]cellstate.DeliveryChange) error {
+	for name, delta := range changes {
+		if !valid(name) {
+			return invalid()
+		}
+		key := g.key(j, "lane", name)
+		l, err := readLane(tx.Get(key).MustGet())
+		if err != nil {
+			return err
+		}
+		if l.Generation == 0 {
+			// Only an operator who cleared the lane leaves failures without
+			// one. The next start clears them.
+			if delta.Known {
+				return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
+			}
+			l.Generation = 1
+			l.Unstarted = true
+		}
+		if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
+			return err
+		}
+		if err := g.checkSettled(tx, j, delta.Settled); err != nil {
+			return err
+		}
+		if delta.Revoke {
+			l.Active = nil
+		}
+		l.Lane = delta.Apply(l.Lane, g.clockNow())
+		if l.Parked < 0 {
+			return gap()
+		}
+		if l.Unstarted || delta.Parked > 0 {
+			g.setBack(tx, j, name)
+		}
+		tx.Set(key, encodeLane(l))
+	}
+	return nil
+}

@@ -2,22 +2,48 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
+import "urdr/v1/decision.proto";
+import "urdr/v1/emission.proto";
+import "urdr/v1/group.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // Storage protocol for an application with independently deployed business types.
 service ClusterService {
+  // Identity names the log that this Cell owns. The source never changes. A
+  // restore of the database starts a new epoch.
+  rpc Identity(IdentityRequest) returns (IdentityResponse);
   rpc ReadHistory(ReadHistoryRequest) returns (ReadHistoryResponse);
   rpc ReadStreamPage(ReadStreamPageRequest) returns (ReadStreamPageResponse);
   rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
   rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
-  rpc Pull(PullRequest) returns (PullResponse);
   rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
+  // Return a grant without advancing or counting a failed event.
+  rpc ReleaseGrant(ReleaseGrantRequest) returns (ReleaseGrantResponse);
   rpc Ack(AckRequest) returns (AckResponse);
+  // Passed tells how far a subscriber is with everything one command wrote.
+  // It refuses a token that this database did not issue, that names a deleted
+  // stream or that is from before the database was restored.
   rpc Passed(PassedRequest) returns (PassedResponse);
+  // PassedEvent tells whether a subscriber is done with one event, or whether
+  // the event was deleted before its checkpoint.
+  rpc PassedEvent(PassedEventRequest) returns (PassedEventResponse);
   rpc CaptureReplay(CaptureReplayRequest) returns (CaptureReplayResponse);
   rpc ReadReplay(ReadReplayRequest) returns (ReadReplayResponse);
+}
+
+message IdentityRequest {}
+message IdentityResponse {
+  string source = 1;
+  string epoch = 2;
+  // How long the outcome of an explicit command ID is kept. Unset for ever.
+  google.protobuf.Duration outcome_retention = 16;
+  // The Resend.decide_before of a request that is prepared now. Unset when
+  // outcomes are kept for ever.
+  google.protobuf.Timestamp decide_before = 17;
 }
 
 message StreamSnapshot {
@@ -74,6 +100,9 @@ message ClusterRecord {
 message DecidedEvent {
   string event_case = 1;
   bytes data = 2;
+  // The field number of event_case in the event union. Required for a stream
+  // type of the emission contract. The data must hold only this field.
+  int32 event_number = 30;
 }
 
 message LookupDecisionRequest {
@@ -88,12 +117,39 @@ message LookupDecisionRequest {
   // When history_after_version == 0, ask storage to include the latest snapshot
   // for this state_version in the miss history response.
   string snapshot_state_version = 8;
+  // When set, the Cell must own the log of this source.
+  string source = 16;
+  // The epoch that the request was first sent in, when the caller knows it.
+  // Without an outcome, the Cell refuses an epoch before the current one,
+  // because a restore may have removed the outcome.
+  string epoch = 17;
+  // The Resend.decide_before of a prepared request. Without an outcome, the
+  // Cell refuses a lookup from then on, because it may have forgotten it.
+  google.protobuf.Timestamp decide_before = 18;
+  // Set for a prepared request. The Cell then returns an outcome for as long as
+  // it has it, also after it expired.
+  bool prepared = 19;
+  // Ask for a proof of a matching decision even if a target was erased.
+  // Only a prepared lookup may ask. Execution never uses this proof.
+  bool reconcile_erased = 20;
+}
+
+// ErasedDecision accompanies STREAM_DELETED on a matching reconciliation.
+// It cannot reconstruct the token, the rejection body or the stream state.
+message ErasedDecision {
+  string epoch = 1;
+  repeated uint64 versions = 2;
+  bool rejected = 3;
 }
 
 message LookupDecisionResponse {
   CommitDecisionResponse outcome = 1;
   // Optional on a miss. The same access rules as ReadHistory apply.
   ReadHistoryResponse history = 2;
+  // The command_id of a prepared request, when the Cell checked decide_before
+  // and found that nothing was decided. A server that does not know prepared
+  // requests leaves it out, and its miss proves nothing about one.
+  string undecided_command_id = 16;
 }
 
 message CommitDecisionRequest {
@@ -116,18 +172,37 @@ message CommitDecisionRequest {
   bool ephemeral_outcome = 14;
   // Optional encoded stream state at expected_version + len(events) to persist atomically.
   StreamSnapshot snapshot = 15;
+  // The source and epoch that the caller decided for. The Cell commits only
+  // when both are its own. Empty values are not checked.
+  string source = 16;
+  string epoch = 17;
+  // Set for a prepared request, which its sender may send again at any time.
+  // A Cell that forgets outcomes commits it only before decide_before, and
+  // keeps the outcome until then at least.
+  bool prepared = 18;
+  google.protobuf.Timestamp decide_before = 19;
+  // The command_id of a prepared request on the way to a Cell server, which
+  // has command_id empty then. A server that would ignore prepared and
+  // decide_before finds no command ID and refuses the request.
+  string prepared_command_id = 20;
+  // Set for the command of a committed firing. It can run again for as long as
+  // the firing is there, so the Cell never forgets the outcome.
+  bool firing = 21;
+  // Aborted when the contract has another version or the source another epoch.
+  EmissionPermit emission = 30;
 }
 
 message CommitDecisionResponse {
   uint64 version = 1;
+  // Names the events that the command wrote, for Passed. A command that wrote
+  // none has one too. A replay answers with the token of the first commit.
   string token = 2;
   bytes rejection = 3;
   bool replayed = 4;
+  // The epoch in which the outcome was first committed.
+  string epoch = 16;
 }
 
-message PullRequest {
-  string subscriber = 1;
-}
 message PullResponse {
   // A shorter renewal budget, in milliseconds. Zero uses the worker default.
   int64 max_age_millis = 3;
@@ -141,23 +216,88 @@ message RenewGrantRequest {
 message RenewGrantResponse {
   string grant_id = 1;
 }
+message ReleaseGrantRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+}
+message ReleaseGrantResponse {}
 message AckRequest {
   // Last completed position, inclusive. Empty acknowledges the entire grant.
   // The next grant starts after the acknowledged prefix.
   string through_position = 3;
+  // urdr.Connect sends the grant ID here instead of grant_id unless the whole
+  // grant was handled. A server that ignores through_position, park or blocked
+  // then has no grant to acknowledge.
+  string prefix_grant_id = 4;
   string subscriber = 1;
   string grant_id = 2;
+  // Park the streams of these events, which must be in the acknowledged part.
+  // Such an event and the later ones of its stream are delivered again, in
+  // order, while the other streams of the shard go on.
+  repeated ParkedEvent park = 5;
+  // The event that stops the shard because no more streams may be parked. An
+  // empty through_position then acknowledges nothing. The shard waits before
+  // it is granted again.
+  ParkedEvent blocked = 6;
+  // Failed retries of one event before its parked stream waits for an
+  // operator. Without a value the retries never stop.
+  optional uint32 max_retries = 7;
+  // The longest wait between two retries. Zero uses 30 seconds.
+  int64 max_backoff_millis = 8;
+}
+// ParkedEvent is an event whose handler failed or has to wait.
+message ParkedEvent {
+  string position = 1;
+  string error = 2;
+  // The handler did not run, because a View has not applied the event yet.
+  // The error says for what it waits. It does not count as a failed attempt.
+  bool waiting = 70;
 }
 message AckResponse {}
 message PassedRequest {
   string subscriber = 1;
+  // The whole token of a command, not the position of an event.
   string token = 2;
 }
 message PassedResponse {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    // The subscriber still has to handle or skip some of the events.
+    STATUS_WAITING = 1;
+    // The subscriber is done with every event. This does not say that a
+    // handler wrote anything for them.
+    STATUS_PASSED = 2;
+    // The command wrote no events.
+    STATUS_NO_WRITES = 3;
+    // The subscriber started after some of the events and never gets them.
+    STATUS_OUT_OF_RANGE = 4;
+  }
+  Status status = 1;
+  // What the command wrote, one entry per stream, from the token that the Cell
+  // has just verified. A caller that needs the events reads the streams.
+  repeated WrittenRange written = 50;
+}
+// WrittenRange is the events that one command appended to one stream.
+message WrittenRange {
+  string stream_type = 1;
+  string stream_id = 2;
+  // Both versions are included.
+  uint64 first_version = 3;
+  uint64 last_version = 4;
+}
+message PassedEventRequest {
+  string subscriber = 1;
+  string position = 2;
+}
+message PassedEventResponse {
   bool passed = 1;
 }
 message CaptureReplayRequest {
   string stream_type = 1;
+  // Where a reader goes on from: at most one position for each shard. The Cell
+  // refuses the whole request with INVALID_ARGUMENT if it could not have issued
+  // one of them. Only its storage can tell. It need not look for the events.
+  repeated string resume_positions = 2;
 }
 message ReplayCut {
   string source = 1;
@@ -175,8 +315,14 @@ message ReadReplayRequest {
   string end_position = 5;
   uint32 limit = 6;
 }
+// ReadReplayResponse has events in the order of the shard, after the position
+// that the request goes on from and not beyond its end. It leaves out the events
+// of a stream whose erasure is decided. A client fails if they
+// are out of place, or if next_position is not a step ahead.
 message ReadReplayResponse {
   repeated ClusterRecord records = 1;
+  // Where the next page goes on from. It can be past the last record, and is
+  // the end position of the request when done.
   string next_position = 2;
   bool done = 3;
 }
@@ -187,25 +333,143 @@ service CellSubscribersService {
   rpc PullDelivery(PullDeliveryRequest) returns (PullDeliveryResponse);
   rpc StartSubscriber(StartSubscriberRequest) returns (StartSubscriberResponse);
   rpc PauseSubscriber(PauseSubscriberRequest) returns (PauseSubscriberResponse);
+  // SetHandlerVersion moves a subscriber to any handler version, including
+  // an older one after a rollback. StartSubscriber only raises it.
+  rpc SetHandlerVersion(SetHandlerVersionRequest) returns (SetHandlerVersionResponse);
+  // ReadFailure returns an event the subscriber fails on, for the status.
+  rpc ReadFailure(ReadFailureRequest) returns (ReadFailureResponse);
+  // ListParked pages through the parked streams of every shard.
+  rpc ListParked(ListParkedRequest) returns (ListParkedResponse);
+  // SkipFailure gives up on a failed event, for an operator or for a worker
+  // that has retried it long enough. In one transaction it marks the event,
+  // records the request and makes the shard or the parked stream due. The next
+  // grant that holds the event lists it as skipped. The call also succeeds,
+  // without another record, when someone else skips the event at the same
+  // time. FailedPrecondition when the subscriber is paused or does not fail on
+  // the event.
+  rpc SkipFailure(SkipFailureRequest) returns (SkipFailureResponse);
+}
+
+// DeliveryFailure is an event whose handler keeps failing. It stops its shard
+// or, once parked, only its stream.
+message DeliveryFailure {
+  string stream_type = 1;
+  string stream_id = 2;
+  // The version of the event. The later events of the stream wait too.
+  uint64 version = 3;
+  // Empty while a parked stream catches up or after a skip, as are the next
+  // four fields.
+  string position = 4;
+  string error = 5;
+  // How often the event failed in a row, since when and when last.
+  uint32 failures = 6;
+  int64 since_micros = 7;
+  int64 updated_micros = 8;
+  // When it is tried again. Zero when it waits for an operator. A resume or
+  // another handler version makes it due at once. Nothing is retried
+  // during a pause, whatever this says.
+  int64 retry_micros = 9;
+  // The event waits for a View, as ParkedEvent.waiting tells. ReadFailure
+  // leaves such an event out.
+  bool waiting = 70;
+}
+
+message ReadFailureRequest {
+  string subscriber = 1;
+  // Leave out parked streams, for a subscriber whose progress counts none.
+  bool shards_only = 2;
+}
+message ReadFailureResponse {
+  // The first one in shard order. Unset when there is none, or during a pause.
+  DeliveryFailure failure = 1;
+}
+
+message ListParkedRequest {
+  string subscriber = 1;
+  // The next cursor of the preceding page.
+  string after = 2;
+  // Zero uses 100. A page has at most 1000 and can end early at a byte limit.
+  uint32 limit = 3;
+}
+message ListParkedResponse {
+  repeated DeliveryFailure streams = 1;
+  // Opaque. Empty on the last page.
+  string next = 2;
+}
+
+message SkipFailureRequest {
+  string subscriber = 1;
+  // Empty skips what ReadFailure returns.
+  string position = 2;
+  string actor = 3;
+  // The generation of the worker's grant. When set, the call returns Aborted
+  // after a pause and resume or a new handler version.
+  optional uint64 generation = 4;
+  // The epoch of the worker's grant. When set, the call fails with
+  // FailedPrecondition after a restore.
+  string source_epoch = 30;
+}
+message SkipFailureResponse {
+  // The position of the skipped event.
+  string position = 1;
 }
 
 message PullDeliveryRequest {
   string subscriber = 1;
+  // Only the subscriber's current handler version receives grants.
+  uint64 handler_version = 2;
+  // How many streams the subscriber may park on each shard.
+  uint32 max_parked = 3;
+  string contract_id = 4;
+  // Aborted when the contract has another version or the source another epoch.
+  EmissionPermit emission = 30;
 }
 message PullDeliveryResponse {
   PullResponse grant = 1;
   uint64 generation = 2;
-  StateEntry failure = 3;
-  // Zero-based indexes in grant.records, including retried skips until Ack.
+  // The failure this grant retries, on the shard or on a parked stream. Unset
+  // when it was skipped or belongs to an earlier generation.
+  DeliveryFailure failure = 3;
+  // Zero-based indexes in grant.records of the events that SkipFailure gave up
+  // on. The worker leaves them out and acknowledges them with the others.
   repeated uint32 skipped = 4;
+  // The subscriber is at another handler version or contract, or a group has
+  // lost its position on a shard. The grant is empty. A Reactor that has lost
+  // one gets FailedPrecondition. Only StartSubscriber places it again.
+  bool superseded = 5;
+  // How many streams this grant may park.
+  uint32 park_room = 6;
 }
 
 message StartSubscriberRequest {
   string subscriber = 1;
-  // Only the first registration chooses the initial checkpoint.
-  bool from_now = 2;
+  // Only the first registration chooses the initial checkpoint. Without a
+  // choice it is the beginning of each shard.
+  oneof start {
+    bool from_now = 2;
+    // Copy the acknowledged position of this subscriber on every shard.
+    // FailedPrecondition when a shard has events and it has not started.
+    string from_subscriber = 4;
+  }
+  // A higher version than the current one revokes every outstanding grant.
+  // Their events are delivered again once the leases expire. A lower
+  // version changes nothing.
+  uint64 handler_version = 3;
+  GroupContract contract = 5;
+  // The contract the App registers for from_subscriber, empty for a Reactor.
+  // A copy from a subscriber with another contract fails, because that
+  // position belongs to other handlers. A subscriber that has not started has
+  // neither, so the App can try again. Unset when the App does not know it.
+  optional string from_contract_id = 6;
+  // Latest confirmed omission on each affected shard when a tracked View
+  // restores its evidence from the ledger. No lane advances.
+  repeated string restored_omissions = 7;
 }
-message StartSubscriberResponse {}
+message StartSubscriberResponse {
+  // The current version after this call.
+  uint64 handler_version = 1;
+  string contract_id = 2;
+}
 
 message PauseSubscriberRequest {
   string subscriber = 1;
@@ -215,12 +479,27 @@ message PauseSubscriberRequest {
 }
 message PauseSubscriberResponse {}
 
+message SetHandlerVersionRequest {
+  string subscriber = 1;
+  uint64 handler_version = 2;
+  string actor = 3;
+}
+message SetHandlerVersionResponse {}
+
 // CellInspectService is for operators. External event consumers use audited replay.
 service CellInspectService {
   rpc ReadEvent(ReadEventRequest) returns (ReadEventResponse);
   rpc ReadLatest(ReadLatestRequest) returns (ReadLatestResponse);
   rpc ListStreams(Inspection.ListStreamsRequest) returns (Inspection.ListStreamsResponse);
   rpc ReadActivity(ReadActivityRequest) returns (ReadActivityResponse);
+  // ReadAudit also answers while the audit is missing, has expired or stopped
+  // the Cell.
+  rpc ReadAudit(ReadAuditRequest) returns (ReadAuditResponse);
+}
+
+message ReadAuditRequest {}
+message ReadAuditResponse {
+  AuditStatus audit = 1;
 }
 
 message Inspection {
@@ -248,6 +527,8 @@ message ReadLatestRequest {
   uint32 limit = 2;
   // When set, read a forward page on one shard through a captured cut.
   ReadReplayRequest page = 3;
+  // As in CaptureReplayRequest.
+  repeated string resume_positions = 4;
 }
 
 message ReadLatestResponse {
@@ -274,6 +555,326 @@ service CellStateService {
   rpc GetState(GetStateRequest) returns (GetStateResponse);
   rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
   rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
+  // ApplyDelivery changes the steps of an event that a Reactor handles, in the
+  // transaction that checks its grant. FailedPrecondition once the grant is not
+  // valid any more, and Aborted when an entry has another version, as for
+  // ApplyState. RecordEffect records the steps of an Action.
+  rpc ApplyDelivery(ApplyDeliveryRequest) returns (ApplyDeliveryResponse);
+  // Order a tracked send and its outcome against revocation of the grant.
+  rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
+  // Record what destinations decided about sends that had no record before.
+  // It takes the grant of the event, or an operator while the subscriber is
+  // paused and has no grant. It replaces nothing.
+  rpc RecordFixedSends(RecordFixedSendsRequest) returns (RecordFixedSendsResponse);
+  // How far one shard of a subscriber was delivered.
+  rpc ReadDelivered(ReadDeliveredRequest) returns (ReadDeliveredResponse);
+  // Record what the destination decided about an unresolved send of a paused
+  // subscriber. It starts no attempt, acknowledges nothing and replaces no
+  // decision.
+  rpc ReconcileEffect(ReconcileEffectRequest) returns (ReconcileEffectResponse);
+  // Change one timer, its due index and the record of the change together.
+  // ApplyState refuses these entries.
+  rpc ChangeTimer(ChangeTimerRequest) returns (ChangeTimerResponse);
+}
+
+// TimerName identifies a timer in a Cell. It does not depend on a group, a
+// process or a release.
+message TimerName {
+  // What owns the timer. Each kind is a namespace of its own.
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // The reactor that owner names.
+    KIND_REACTOR = 1;
+    // The processing ID that owner names.
+    KIND_ACTION = 2;
+    // A direct reservation. It has no owner.
+    KIND_DIRECT = 3;
+  }
+  Kind kind = 1;
+  string owner = 2;
+  // The full name of the command message.
+  string command = 3;
+  string id = 4;
+}
+
+// ScheduledRequest fixes what a timer sends and when.
+message ScheduledRequest {
+  bytes request = 1;
+  // How the command chose its streams, and the streams that it chose.
+  string target_rules = 2;
+  repeated StreamName targets = 3;
+  // The digest under which the decision of the command is recorded.
+  bytes input_digest = 4;
+  google.protobuf.Timestamp due = 5;
+  string trace_parent = 6;
+  string caused_by = 7;
+  string correlation_id = 8;
+  string actor = 9;
+}
+
+message StreamName {
+  string type = 1;
+  string id = 2;
+}
+
+message ChangeTimerRequest {
+  // The epoch that the change comes from. When set, the call fails with
+  // FailedPrecondition after a restore.
+  string source_epoch = 1;
+  TimerName timer = 2;
+  oneof change {
+    TimerReaction reaction = 3;
+    TimerReservation reserve = 4;
+    TimerReservation cancel = 5;
+    TimerFiring claim = 6;
+    TimerFiring settle = 7;
+    TimerDecision decide = 8;
+  }
+  // Required once the Cell names a ledger. See TimerEvidence.
+  TimerEvidence evidence = 9;
+}
+
+// TimerEvidence tells what the caller recorded in the ledger outside of the
+// database. The Cell changes nothing before the notes that it asks for are
+// recorded.
+message TimerEvidence {
+  // The permanent ID of the ledger.
+  string ledger = 1;
+  repeated TimerNote recorded = 2;
+}
+
+// TimerNote is one fact that has to be in the ledger before the Cell commits a
+// change.
+message TimerNote {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // The operation is about to be scheduled.
+    KIND_RESERVED = 1;
+    // The operation is about to end without firing, or without another attempt.
+    KIND_CANCELED = 2;
+    // The successor is about to replace the operation after a restore.
+    KIND_REBOOKED = 3;
+  }
+  Kind kind = 1;
+  string operation_id = 2;
+  // The epoch of the operation.
+  string epoch = 3;
+  // The position of the event that scheduled it, or the reservation ID.
+  string origin = 4;
+  string successor = 5;
+}
+
+// TimerReaction is the last change that a delivered event declares. The Cell
+// checks the grant and the contract in the transaction of the change. Only
+// one stream may change the timer, and its versions order the changes.
+message TimerReaction {
+  string subscriber = 1;
+  string grant_id = 2;
+  string position = 3;
+  // The handler that declares the change. Empty for a reactor.
+  string processing_id = 4;
+  // Absent for a cancellation.
+  ScheduledRequest schedule = 5;
+}
+
+// TimerReservation schedules or cancels one direct reservation.
+message TimerReservation {
+  // The epoch in which the caller made the reservation.
+  string epoch = 1;
+  string reservation_id = 2;
+  // The generation that the caller expects of the name. Ignored for a
+  // cancellation.
+  uint64 generation = 3;
+  // A cancellation needs no due time.
+  ScheduledRequest schedule = 4;
+}
+
+// TimerFiring commits the right to fire, or changes the request that waits
+// since then.
+message TimerFiring {
+  string operation_id = 1;
+  // The version of the waiting request. Zero commits the right to fire a
+  // timer that still waits for its time.
+  uint64 version = 2;
+  // For settle: try again then. Absent once the command was decided.
+  google.protobuf.Timestamp retry_at = 3;
+}
+
+// TimerDecision is what an operator decides about one operation.
+message TimerDecision {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Cancel a timer whose firing was not committed.
+    KIND_CANCEL = 1;
+    // Stop to try a committed firing. An earlier attempt may have run it.
+    KIND_GIVE_UP = 2;
+    // Replace an operation from before a restore by one of this epoch.
+    KIND_REBOOK = 3;
+    // Close a firing from before a restore whose decision the Cell has.
+    KIND_LINK = 4;
+  }
+  Kind kind = 1;
+  string operation_id = 2;
+  string actor = 3;
+  // Why it is safe to rebook.
+  string evidence = 4;
+  // To rebook a direct reservation that a restore removed: what the ledger has
+  // about it.
+  TimerReservation lost = 5;
+}
+
+message ChangeTimerResponse {
+  // The version of the waiting request after a claim or a retry.
+  uint64 firing_version = 1;
+  // The outcome of a direct reservation, also for a repeated call.
+  TimerBooking booking = 2;
+  // The due time that the first declaration of an event recorded.
+  google.protobuf.Timestamp due = 3;
+  // The operation that replaces the one a decision names.
+  string operation_id = 4;
+  // Set when nothing was changed yet. Record these notes and repeat the call
+  // with them.
+  repeated TimerNote missing = 5;
+}
+
+// TimerBooking is the recorded fate of one direct reservation.
+message TimerBooking {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // Nothing was recorded under the reservation.
+    STATE_UNUSED = 1;
+    STATE_SCHEDULED = 2;
+    STATE_CANCELED = 3;
+    // The right to fire is committed. The command may still have to run.
+    STATE_FIRING = 4;
+    // The command was decided, or it can never run.
+    STATE_FIRED = 5;
+    // An operator gave up on the firing. An attempt may have run the command.
+    STATE_GIVEN_UP = 6;
+    // After a restore, an operator replaced it by a reservation with the
+    // same ID in a later epoch.
+    STATE_REBOOKED = 7;
+  }
+  State state = 1;
+  // The generation of the name that the reservation produced last.
+  uint64 generation = 2;
+  // The generation of the name now.
+  uint64 current_generation = 3;
+  google.protobuf.Timestamp due = 4;
+  // Whether it is from before a restore and waits for an operator.
+  bool held = 5;
+  // The epoch of the reservation that replaced it.
+  string rebooked_epoch = 6;
+}
+
+// EffectSend fixes a prepared command before the first communication.
+message EffectSend {
+  string position = 1;
+  string processing_id = 2;
+  string name = 3;
+  optional bytes item = 4;
+  string destination = 5;
+  string procedure = 6;
+  bytes request = 7;
+  Resend resend = 8;
+}
+
+message EffectRecord {
+  EffectSend send = 1;
+  uint64 attempt = 2;
+  // Absence means the destination might already have decided.
+  Decision decision = 3;
+}
+
+// ActionStep identifies one durable choice. An absent value reads the
+// result without reserving it. An empty value records an empty result.
+message ActionStep {
+  string position = 1;
+  string processing_id = 2;
+  string name = 3;
+  optional bytes item = 4;
+  string result_type = 5;
+  optional bytes value = 6;
+}
+
+message RecordEffectRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+  string source_epoch = 3;
+  EffectSend send = 4;
+  // Start after this attempt, or report its decision. Zero starts the first.
+  uint64 after = 5;
+  Decision decision = 6;
+  // Mutually exclusive with a send, attempt and decision.
+  ActionStep step = 7;
+}
+
+message RecordEffectResponse {
+  // A step request returns the stored choice, or no value for a miss.
+  optional bytes step_value = 3;
+  EffectRecord record = 1;
+  // Only the caller that advanced the attempt may send it.
+  bool started = 2;
+}
+
+// FixedSend is a send that got a decision. Without one there is nothing to
+// record.
+message FixedSend {
+  EffectSend send = 1;
+  Decision decision = 2;
+}
+
+message RecordFixedSendsRequest {
+  string subscriber = 1;
+  string source_epoch = 2;
+  string position = 3;
+  string processing_id = 4;
+  repeated FixedSend sends = 5;
+  // These are all sends of the handler for the event, so the event can be
+  // skipped or deleted. A later call cannot name others.
+  bool complete = 6;
+  oneof authority {
+    string grant_id = 7;
+    Operator operator = 8;
+  }
+
+  message Operator {
+    string contract_id = 1;
+    // The generation of the pause.
+    uint64 generation = 2;
+    string actor = 3;
+  }
+}
+message RecordFixedSendsResponse {}
+
+message ReadDeliveredRequest {
+  string subscriber = 1;
+  int32 shard = 2;
+}
+
+message ReadDeliveredResponse {
+  // The events after after_position through end_position may have been
+  // delivered and are not acknowledged. Both can be empty. Parked streams wait
+  // before after_position.
+  string after_position = 1;
+  string end_position = 2;
+}
+
+message ReconcileEffectRequest {
+  string subscriber = 1;
+  string source_epoch = 2;
+  // GetStateResponse.generation of the pause that the operator relies on.
+  uint64 generation = 3;
+  // The send and its last attempt as the Cell has them.
+  EffectSend send = 4;
+  uint64 attempt = 5;
+  // The destination's final decision about that request.
+  Decision decision = 6;
+  string actor = 7;
+}
+
+message ReconcileEffectResponse {
+  EffectRecord record = 1;
 }
 
 message StateEntry {
@@ -302,6 +903,7 @@ message GetStateResponse {
   repeated StateEntry entries = 1;
   uint64 generation = 2;
   bool paused = 3;
+  uint64 handler_version = 4;
 }
 
 message ScanStateRequest {
@@ -314,6 +916,9 @@ message ScanStateRequest {
   // page while the queue is idle or another worker is polling the shard.
   // Leave unset for a current snapshot, including administrative reads.
   string poller = 5;
+  // Names the workers that can do the same work. A worker receives an empty
+  // page only on behalf of another one of its group.
+  string poller_group = 6;
 }
 message ScanStateResponse {
   repeated StateEntry entries = 1;
@@ -323,11 +928,30 @@ message ApplyStateRequest {
   int32 shard = 1;
   // Apply all changes in order, or abort the entire call.
   repeated StateChange changes = 2;
-  // When set, require an unpaused subscriber at this generation.
+  // The subscriber that the generation belongs to.
   string subscriber = 3;
-  uint64 generation = 4;
+  // When set, require an unpaused subscriber at this generation.
+  optional uint64 generation = 4;
+  // The epoch that the changes come from. When set, the call fails with
+  // FailedPrecondition after a restore.
+  string source_epoch = 30;
+  // A fixed View may reserve or resolve a failed position only under this contract.
+  string omission_contract = 61;
 }
 message ApplyStateResponse {}
+
+message ApplyDeliveryRequest {
+  // The epoch of the grant. The call fails with FailedPrecondition after a
+  // restore.
+  string source_epoch = 1;
+  string subscriber = 2;
+  string grant_id = 3;
+  // The event. Its shard holds the steps.
+  string position = 4;
+  // Apply all in order, or none.
+  repeated StateChange changes = 5;
+}
+message ApplyDeliveryResponse {}
 
 // CellAtomicService records one command on one or two streams. The first
 // stream owns the outcome, including the versions of both streams.
@@ -353,9 +977,12 @@ message UniqueChange {
 }
 message CommitAtomicResponse {
   repeated uint64 versions = 1;
+  // Names the events written to both streams, as in CommitDecisionResponse.
   string token = 2;
   bytes rejection = 3;
   bool replayed = 4;
+  // As in CommitDecisionResponse.
+  string epoch = 16;
 }
 message LookupAtomicRequest {
   LookupDecisionRequest first = 1;
@@ -364,6 +991,8 @@ message LookupAtomicRequest {
 }
 message LookupAtomicResponse {
   CommitAtomicResponse outcome = 1;
+  // As in LookupDecisionResponse.
+  string undecided_command_id = 16;
 }
 message LookupUniqueRequest {
   string namespace = 1;
@@ -386,6 +1015,9 @@ message SweepUniqueResponse {
 message DeleteStreamRequest {
   string stream_type = 1;
   string stream_id = 2;
+  // Also require these reactors even if they have not started yet.
   repeated string reactors = 3;
+  // Only for this deletion, allow these subscribers to miss unread events.
+  repeated string ignored_subscribers = 4;
 }
 message DeleteStreamResponse {}

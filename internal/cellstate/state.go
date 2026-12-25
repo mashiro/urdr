@@ -24,8 +24,23 @@ func Validate(shards int, j int32, keys ...string) error {
 	return nil
 }
 
+// CheckApply validates the changes of an ApplyState call. Effects and timers
+// have calls of their own, which check who may change them and keep their
+// entries consistent.
+func CheckApply(shards int, r *v.ApplyStateRequest) error {
+	keys := Keys(r)
+	for _, k := range keys {
+		for _, owned := range []string{EffectPrefix, SettledPrefix, OutstandingPrefix, TimerPrefix, timedPrefix, duePrefix} {
+			if strings.HasPrefix(k, owned) {
+				return connect.Errorf(connect.CodeFailedPrecondition, "%s entries have a call of their own", owned)
+			}
+		}
+	}
+	return Validate(shards, r.GetShard(), keys...)
+}
+
 // Keys collects the distinct keys in request order.
-func Keys(r *v.ApplyStateRequest) []string {
+func Keys(r interface{ GetChanges() []*v.StateChange }) []string {
 	var keys []string
 	seen := make(map[string]bool)
 	for _, change := range r.GetChanges() {
@@ -50,9 +65,15 @@ func Entries(keys []string, current map[string]*v.StateEntry) []*v.StateEntry {
 // Update stages changes in order. The caller commits only after every
 // condition holds against the snapshot and any preceding changes.
 func Update(current map[string]*v.StateEntry, r *v.ApplyStateRequest) (map[string]*v.StateEntry, error) {
+	if r.GetOmissionContract() != "" && (r.GetSubscriber() == "" || !r.HasGeneration()) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "an omission needs a subscriber and generation")
+	}
 	next := map[string]*v.StateEntry{}
 	for _, change := range r.GetChanges() {
 		k := change.GetKey()
+		if strings.HasPrefix(k, ActionStepPrefix) && !change.GetDelete() {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "Action steps require a delivery grant")
+		}
 		old, ok := next[k]
 		if !ok {
 			old = current[k]

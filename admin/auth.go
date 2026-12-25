@@ -76,10 +76,9 @@ func userFrom(ctx context.Context) (User, bool) {
 //
 // The user it authenticates is who acts (urdr.WithActor) in the admin
 // server's interceptors and in what AdminService records, and a user who is
-// not an operator is refused AdminService's changes (rebuilding, resuming,
-// skipping, pausing, retrying and canceling) with PermissionDenied; the
-// other
-// services the admin server serves are theirs to check (urdr.ActorFrom).
+// not an operator is refused AdminService's changes (pausing, resuming,
+// skipping, setting a handler version and unscheduling) with
+// PermissionDenied; the other services the admin server serves are theirs to check (urdr.ActorFrom).
 // It panics on the zero Auth.
 func Authenticate(a Auth) urdr.AdminOption {
 	if a.authenticate == nil {
@@ -112,9 +111,9 @@ var changes = []string{
 	urdrv1connect.AdminServiceSkipFailedEventProcedure,
 	urdrv1connect.AdminServicePauseReactorProcedure,
 	urdrv1connect.AdminServiceResumeReactorProcedure,
-	urdrv1connect.AdminServiceRetrySkippedEventProcedure,
-	urdrv1connect.AdminServiceCancelRequestProcedure,
+	urdrv1connect.AdminServiceSetReactorHandlerVersionProcedure,
 	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,
+	urdrv1connect.AdminServiceRebookScheduledCommandProcedure,
 }
 
 // BasicAuth authenticates with HTTP Basic authentication the users of two

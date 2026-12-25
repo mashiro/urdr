@@ -2,8 +2,8 @@
 // @generated from file urdr/v1/cell.proto (package urdr.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Progress } from "./admin_pb";
 import { file_urdr_v1_admin } from "./admin_pb";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,9 +12,18 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/cell.proto.
  */
 export const file_urdr_v1_cell: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiVwoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SJwoGZm9ybWF0GAMgASgOMhcudXJkci52MS5Qb3NpdGlvbkZvcm1hdCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0IlYKFERlc2NyaWJlQ2VsbFJlc3BvbnNlEhQKDHN0cmVhbV90eXBlcxgBIAMoCRIoCglwb3NpdGlvbnMYAiABKAsyFS51cmRyLnYxLlBvc2l0aW9uSW5mbyI0Ch1SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVxdWVzdBITCgtzdWJzY3JpYmVycxgBIAMoCSJdChJTdWJzY3JpYmVyUHJvZ3Jlc3MSDgoGc291cmNlGAEgASgJEiMKCHByb2dyZXNzGAIgASgLMhEudXJkci52MS5Qcm9ncmVzcxISCgplcnJvcl9jb2RlGAMgASgNIlIKHlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXNwb25zZRIwCgtzdWJzY3JpYmVycxgBIAMoCzIbLnVyZHIudjEuU3Vic2NyaWJlclByb2dyZXNzKnEKDlBvc2l0aW9uRm9ybWF0Eh8KG1BPU0lUSU9OX0ZPUk1BVF9VTlNQRUNJRklFRBAAEhwKGFBPU0lUSU9OX0ZPUk1BVF9TRVFVRU5DRRABEiAKHFBPU0lUSU9OX0ZPUk1BVF9WRVJTSU9OU1RBTVAQAjLJAQoPQ2VsbEluZm9TZXJ2aWNlEksKDERlc2NyaWJlQ2VsbBIcLnVyZHIudjEuRGVzY3JpYmVDZWxsUmVxdWVzdBodLnVyZHIudjEuRGVzY3JpYmVDZWxsUmVzcG9uc2USaQoWUmVhZFN1YnNjcmliZXJQcm9ncmVzcxImLnVyZHIudjEuUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QaJy51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_urdr_v1_admin]);
+  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiZgoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SDQoFZXBvY2gYKCABKAkSJwoLcGFzdF9lcG9jaHMYKSADKAsyEi51cmRyLnYxLlBhc3RFcG9jaCIoCglQYXN0RXBvY2gSDQoFZXBvY2gYASABKAkSDAoEZW5kcxgCIAMoDCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0In4KFERlc2NyaWJlQ2VsbFJlc3BvbnNlEigKCXBvc2l0aW9ucxgBIAEoCzIVLnVyZHIudjEuUG9zaXRpb25JbmZvEhsKE3N1cHBvcnRzX2Fja19wcmVmaXgYAiABKAgSHwoXc3VwcG9ydHNfcGFya2VkX3N0cmVhbXMYAyABKAgiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzczLJAQoPQ2VsbEluZm9TZXJ2aWNlEksKDERlc2NyaWJlQ2VsbBIcLnVyZHIudjEuRGVzY3JpYmVDZWxsUmVxdWVzdBodLnVyZHIudjEuRGVzY3JpYmVDZWxsUmVzcG9uc2USaQoWUmVhZFN1YnNjcmliZXJQcm9ncmVzcxImLnVyZHIudjEuUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QaJy51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_urdr_v1_admin]);
 
 /**
+ * PositionInfo is all that a client needs to check, compare and resume from the
+ * event positions of a Cell without another call. A position has the source, the
+ * epoch in which the event was committed, the shard and a key. The events of one
+ * shard are in the order of their keys, compared byte by byte. The key means
+ * nothing to a client: keys can have different lengths, and the keys of two
+ * successive events tell nothing about the distance. A source has up to 512
+ * bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
+ * client refuses a Cell that claims more.
+ *
  * @generated from message urdr.v1.PositionInfo
  */
 export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
@@ -29,9 +38,18 @@ export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
   shards: number;
 
   /**
-   * @generated from field: urdr.v1.PositionFormat format = 3;
+   * The epoch of new events. Each restore starts another one.
+   *
+   * @generated from field: string epoch = 40;
    */
-  format: PositionFormat;
+  epoch: string;
+
+  /**
+   * The earlier epochs, oldest first.
+   *
+   * @generated from field: repeated urdr.v1.PastEpoch past_epochs = 41;
+   */
+  pastEpochs: PastEpoch[];
 };
 
 /**
@@ -40,6 +58,32 @@ export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
  */
 export const PositionInfoSchema: GenMessage<PositionInfo> = /*@__PURE__*/
   messageDesc(file_urdr_v1_cell, 0);
+
+/**
+ * PastEpoch tells which events a restore kept of the epoch that it ended.
+ *
+ * @generated from message urdr.v1.PastEpoch
+ */
+export type PastEpoch = Message<"urdr.v1.PastEpoch"> & {
+  /**
+   * @generated from field: string epoch = 1;
+   */
+  epoch: string;
+
+  /**
+   * The key of the last event on each shard, empty for a shard without events.
+   *
+   * @generated from field: repeated bytes ends = 2;
+   */
+  ends: Uint8Array[];
+};
+
+/**
+ * Describes the message urdr.v1.PastEpoch.
+ * Use `create(PastEpochSchema)` to create a new message.
+ */
+export const PastEpochSchema: GenMessage<PastEpoch> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cell, 1);
 
 /**
  * @generated from message urdr.v1.DescribeCellRequest
@@ -52,21 +96,29 @@ export type DescribeCellRequest = Message<"urdr.v1.DescribeCellRequest"> & {
  * Use `create(DescribeCellRequestSchema)` to create a new message.
  */
 export const DescribeCellRequestSchema: GenMessage<DescribeCellRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 1);
+  messageDesc(file_urdr_v1_cell, 2);
 
 /**
  * @generated from message urdr.v1.DescribeCellResponse
  */
 export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
   /**
-   * @generated from field: repeated string stream_types = 1;
-   */
-  streamTypes: string[];
-
-  /**
-   * @generated from field: urdr.v1.PositionInfo positions = 2;
+   * @generated from field: urdr.v1.PositionInfo positions = 1;
    */
   positions?: PositionInfo | undefined;
+
+  /**
+   * @generated from field: bool supports_ack_prefix = 2;
+   */
+  supportsAckPrefix: boolean;
+
+  /**
+   * The server understands park and blocked of AckRequest, and has the calls
+   * for failures and skipped events.
+   *
+   * @generated from field: bool supports_parked_streams = 3;
+   */
+  supportsParkedStreams: boolean;
 };
 
 /**
@@ -74,7 +126,7 @@ export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
  * Use `create(DescribeCellResponseSchema)` to create a new message.
  */
 export const DescribeCellResponseSchema: GenMessage<DescribeCellResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 2);
+  messageDesc(file_urdr_v1_cell, 3);
 
 /**
  * @generated from message urdr.v1.ReadSubscriberProgressRequest
@@ -91,7 +143,7 @@ export type ReadSubscriberProgressRequest = Message<"urdr.v1.ReadSubscriberProgr
  * Use `create(ReadSubscriberProgressRequestSchema)` to create a new message.
  */
 export const ReadSubscriberProgressRequestSchema: GenMessage<ReadSubscriberProgressRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 3);
+  messageDesc(file_urdr_v1_cell, 4);
 
 /**
  * @generated from message urdr.v1.SubscriberProgress
@@ -118,7 +170,7 @@ export type SubscriberProgress = Message<"urdr.v1.SubscriberProgress"> & {
  * Use `create(SubscriberProgressSchema)` to create a new message.
  */
 export const SubscriberProgressSchema: GenMessage<SubscriberProgress> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 4);
+  messageDesc(file_urdr_v1_cell, 5);
 
 /**
  * @generated from message urdr.v1.ReadSubscriberProgressResponse
@@ -135,33 +187,7 @@ export type ReadSubscriberProgressResponse = Message<"urdr.v1.ReadSubscriberProg
  * Use `create(ReadSubscriberProgressResponseSchema)` to create a new message.
  */
 export const ReadSubscriberProgressResponseSchema: GenMessage<ReadSubscriberProgressResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 5);
-
-/**
- * @generated from enum urdr.v1.PositionFormat
- */
-export enum PositionFormat {
-  /**
-   * @generated from enum value: POSITION_FORMAT_UNSPECIFIED = 0;
-   */
-  UNSPECIFIED = 0,
-
-  /**
-   * @generated from enum value: POSITION_FORMAT_SEQUENCE = 1;
-   */
-  SEQUENCE = 1,
-
-  /**
-   * @generated from enum value: POSITION_FORMAT_VERSIONSTAMP = 2;
-   */
-  VERSIONSTAMP = 2,
-}
-
-/**
- * Describes the enum urdr.v1.PositionFormat.
- */
-export const PositionFormatSchema: GenEnum<PositionFormat> = /*@__PURE__*/
-  enumDesc(file_urdr_v1_cell, 0);
+  messageDesc(file_urdr_v1_cell, 6);
 
 /**
  * CellInfoService exposes read-only configuration and delivery progress.

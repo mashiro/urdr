@@ -4,8 +4,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,7 +16,8 @@ import (
 var examplesStarter = starterData{Module: "github.com/mashiro/urdr/examples/starter", Name: "starter"}
 
 // readTree returns the files under dir, by their slash path, leaving out
-// the directories skip names.
+// the files and directories whose path matches one of the patterns in skip
+// (path.Match).
 func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -27,12 +30,19 @@ func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			for _, s := range skip {
-				if rel == s {
-					return filepath.SkipDir
-				}
+		if slices.ContainsFunc(skip, func(pattern string) bool {
+			ok, err := pathpkg.Match(pattern, rel)
+			if err != nil {
+				t.Fatal(err)
 			}
+			return ok
+		}) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -54,7 +64,7 @@ func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 	want := filepath.Join("..", "..", "examples", "starter")
 	if os.Getenv("URDR_UPDATE_STARTER") != "" {
-		for path := range readTree(t, want, "gen") {
+		for path := range readTree(t, want, "gen", ".env.local", ".env.*.local") {
 			if err := os.Remove(filepath.Join(want, filepath.FromSlash(path))); err != nil {
 				t.Fatal(err)
 			}
@@ -68,7 +78,7 @@ func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 	if err := writeStarter(dir, "starter/app", examplesStarter); err != nil {
 		t.Fatal(err)
 	}
-	got, have := readTree(t, dir), readTree(t, want, "gen")
+	got, have := readTree(t, dir), readTree(t, want, "gen", ".env.local", ".env.*.local")
 	for path, data := range got {
 		if have[path] != data {
 			t.Errorf("examples/starter/%s is not what urdr new writes; run mise run gen", path)
@@ -84,19 +94,46 @@ func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 func TestNewWritesAnApplication(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "todo")
-	if code, stdout, stderr := urdr(t, "new", dir); code != 0 || !strings.Contains(stdout, "go get tool") {
+	code, stdout, stderr := urdr(t, "new", dir)
+	if code != 0 {
 		t.Fatalf("exit %d: %s%s", code, stdout, stderr)
+	}
+	var steps []string
+	for line := range strings.Lines(stdout) {
+		if strings.HasPrefix(line, "  ") {
+			command, _, _ := strings.Cut(line, "#")
+			steps = append(steps, strings.TrimSpace(command))
+		}
+	}
+	want := []string{
+		"mise install", "go get tool", "buf generate", "go mod tidy",
+		"go test ./...", "golangci-lint run", "go run ./cmd/server",
+	}
+	if !slices.Equal(steps, want) {
+		t.Errorf("urdr new steps = %q, want %q", steps, want)
+	}
+	if code, help, stderr := urdr(t, "new", "--help"); code != 0 || strings.Contains(help, "authentication") {
+		t.Errorf("urdr new --help: exit %d: %s%s", code, help, stderr)
 	}
 	files := readTree(t, dir)
 	for _, path := range []string{
-		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md",
+		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md", ".env",
 		"AGENTS.md", "CLAUDE.md",
-		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
+		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
 		if _, ok := files[path]; !ok {
 			t.Errorf("%s not written", path)
 		}
+	}
+	if !strings.Contains(files[".env"], "\nADDR=127.0.0.1:8080\n") {
+		t.Error("starter must listen on loopback by default")
+	}
+	if ignore := strings.Fields(files[".gitignore"]); slices.Contains(ignore, ".env") || slices.Contains(ignore, "/.env") || !slices.Contains(ignore, ".env.local") || !slices.Contains(ignore, ".env.*.local") {
+		t.Errorf("git must keep .env and ignore the .local files: %q", ignore)
+	}
+	if _, ok := files["tasks/auth.go"]; ok {
+		t.Error("starter includes an authentication implementation")
 	}
 	// The module is named after the directory without --module.
 	if !strings.HasPrefix(files["go.mod"], "module todo\n") || !strings.Contains(files["tasks/tasks.go"], `"todo/gen/tasks/v1"`) {

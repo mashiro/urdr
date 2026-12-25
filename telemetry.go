@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
@@ -28,6 +29,7 @@ type telemetry struct {
 	duration metric.Float64Histogram
 	applied  metric.Int64Counter
 	failed   metric.Int64Counter
+	skipped  metric.Int64Counter
 }
 
 func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
@@ -44,6 +46,7 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 		metric.WithExplicitBucketBoundaries(durationBuckets...))
 	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by reactors."))
 	t.failed, _ = meter.Int64Counter("urdr.reactions.failed", metric.WithDescription("Reactions that failed and will be retried."))
+	t.skipped, _ = meter.Int64Counter("urdr.events.skipped", metric.WithDescription("Events reactors went on after without success, because the handler returned Skip, an operator skipped the event or WithGiveUpAfter ran out."))
 	return t
 }
 
@@ -54,11 +57,17 @@ type commandTrace struct {
 	span      trace.Span
 	replayed  bool
 	denied    bool
-	stale     bool
-	attempts  int
-	cached    bool
-	token     string
-	version   uint64
+	// missing is set for a lookup that finds no decision.
+	missing bool
+	// preparing is set for a question about the command's contract.
+	preparing bool
+	// waited is how long other commands of the process held the stream.
+	waited   time.Duration
+	stale    bool
+	attempts int
+	cached   bool
+	token    string
+	version  uint64
 }
 
 func (t *telemetry) startCommand(ctx context.Context, name string, stream store.StreamRef) (context.Context, commandTrace) {
@@ -72,14 +81,20 @@ func (c *commandTrace) outcome(err error) string {
 	switch {
 	case c.replayed:
 		return "replayed"
+	case c.missing:
+		return "undecided"
 	case c.denied && engine.IsDecision(connect.CodeOf(err)):
 		return "denied"
 	case c.stale:
 		return "stale"
+	case err == nil && c.preparing:
+		return "prepared"
 	case err == nil:
 		return "accepted"
-	case engine.IsDecision(connect.CodeOf(err)):
+	case decision.Rejected(err):
 		return "rejected"
+	case ReasonOf(err) == ReasonOverloaded:
+		return "overloaded"
 	default:
 		return connect.CodeOf(err).String()
 	}
@@ -92,6 +107,7 @@ func (c *commandTrace) recordResult(result string) {
 		attribute.String("urdr.token", c.token),
 		attribute.Int("urdr.attempts", c.attempts),
 		attribute.Bool("urdr.cached", c.cached),
+		attribute.Int64("urdr.queue_us", c.waited.Microseconds()),
 	)
 }
 
@@ -143,8 +159,8 @@ func ended(ctx context.Context, span trace.Span) (context.Context, func(error)) 
 	}
 }
 
-func eventKeyAttr(position string) attribute.KeyValue {
-	return attribute.String("urdr.event_key", position)
+func positionAttr(position string) attribute.KeyValue {
+	return attribute.String("urdr.position", position)
 }
 
 // traceparent formats the W3C traceparent header for the span in ctx using a

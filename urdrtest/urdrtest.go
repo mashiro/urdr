@@ -78,15 +78,33 @@ type settings struct {
 	upcasts []func(proto.Message) (proto.Message, bool)
 	actor   string
 	ids     [2]string
+	now     time.Time
 }
 
-// context is the context the handler runs in: the test's, with the actor
-// WithActor gives.
+// context is the context the handler runs in: the test's, with what the
+// options give.
 func (o *settings) context(t testing.TB) context.Context {
-	if o.actor == "" {
-		return t.Context()
+	now := o.now
+	if now.IsZero() {
+		now = time.Now()
 	}
-	return urdr.WithActor(t.Context(), o.actor)
+	ctx := engine.WithDecision(t.Context(), engine.Decision{Now: now, StreamID: o.ids[0]})
+	if o.actor == "" {
+		return ctx
+	}
+	return urdr.WithActor(ctx, o.actor)
+}
+
+// WithNow gives the time the handler decides at (urdr.Now). Without it, that is
+// the time of the test.
+func WithNow(now time.Time) Option {
+	return func(o *settings) { o.now = now }
+}
+
+// WithID gives the id of the stream the handler decides on (urdr.StreamID).
+// The id in the command is not used for it. For two streams, use WithIDs.
+func WithID(id string) Option {
+	return func(o *settings) { o.ids = [2]string{id, ""} }
 }
 
 // WithActor runs the handler as the actor (urdr.ActorFrom), as a request
@@ -96,8 +114,8 @@ func WithActor(actor string) Option {
 }
 
 // WithIDs gives Decide2 and Decide2With the streams' ids, which the
-// handler reads from its state (Both's AID and BID): the ids the command
-// names, or the ones WithNewID would make for it.
+// handler reads from its state (Both's AID and BID), and urdr.StreamID the
+// first: the ids the command names, or the ones WithNewID would make for it.
 func WithIDs(a, b string) Option {
 	return func(o *settings) { o.ids = [2]string{a, b} }
 }
@@ -267,6 +285,30 @@ func (d Decision2[A, EA, B, EB]) ThenRejected(code connect.Code) Decision2[A, EA
 		d.t.Errorf("the command was rejected with %v (%v), want %v", d.Err.Code(), d.Err.Message(), code)
 	}
 	return d
+}
+
+// Given stores events in the stream with the id, after those it has, so that a
+// test of the whole application can start from them. The stream type is the
+// generated constant, such as cartv1.CartStreamType. Migrate the app first.
+//
+//	urdrtest.Given(t, app, cartv1.CartStreamType, "42", added("apple", 2))
+//
+// No command handler or authorization runs, but the events are otherwise like
+// those of a command: they claim unique values, and the app's reactors handle
+// them. Every 256 events are stored as one command and have its limits, such as
+// 1 MiB in all. Given fails the test if the events cannot be stored.
+func Given[E proto.Message](t testing.TB, app *urdr.App, streamType, id string, events ...E) {
+	t.Helper()
+	if len(events) == 0 {
+		return
+	}
+	given := make([]proto.Message, len(events))
+	for i, e := range events {
+		given[i] = e
+	}
+	if err := engine.Appender(app)(t.Context(), streamType, id, given); err != nil {
+		t.Fatalf("storing the events given for %s-%s: %v", streamType, id, err)
+	}
 }
 
 // Run runs the app's background work (all of it, or what opts say, as

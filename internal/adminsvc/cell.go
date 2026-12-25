@@ -10,15 +10,19 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
 
-// CellReader provides the storage reads used by the application admin server.
+// CellReader provides the storage calls used by the application admin server.
 type CellReader interface {
-	cellstate.Storage
+	cellstate.Cell
 	urdrv1connect.CellInspectServiceClient
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
+	LookupDecision(context.Context, *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error)
+	LookupAtomic(context.Context, *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error)
+	ListErasures(context.Context, *v.ListErasuresRequest) (*v.ListErasuresResponse, error)
 }
 
 // Follow sends events after a watch's initial cursor.
@@ -27,7 +31,6 @@ type Follow func(context.Context, func(store.Record, string) error) error
 // CellApp supplies the application's decoder, progress and operator watch.
 type CellApp interface {
 	Reader
-	Decode(*v.ClusterRecord) (store.Record, error)
 	CellStatus(context.Context) (*v.GetStatusResponse, error)
 	OpenWatch(context.Context, *v.WatchEventsRequest) ([]store.Record, string, Follow, error)
 }
@@ -55,11 +58,11 @@ func (s *Service) readCellEvent(ctx context.Context, req *v.GetEventRequest) (*v
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: req.GetEventKey()}.Build())
+	raw, err := s.cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: req.GetPosition()}.Build())
 	if err != nil {
 		return nil, err
 	}
-	rec, err := s.app.Decode(raw.GetRecord())
+	rec, err := celltail.Decode(raw.GetRecord())
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +99,7 @@ func (s *Service) readCellStream(ctx context.Context, reader Events, req *v.Read
 			} else {
 				after = raw.GetVersion()
 			}
-			rec, err := s.app.Decode(raw)
+			rec, err := celltail.Decode(raw)
 			if err != nil {
 				return nil, err
 			}
@@ -119,7 +122,7 @@ func (s *Service) openWatch(ctx context.Context, req *v.WatchEventsRequest) ([]s
 
 // Message encodes a durable status snapshot for the admin service.
 func (s Status) Message() *v.GetStatusResponse {
-	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Overdue: uint32(s.Overdue)}.Build()
+	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Overdue: uint32(s.Overdue), Audit: s.Audit, Operations: s.Operations, Ledgers: s.Ledgers}.Build()
 }
 
 // Halt marks a subscriber stopped by storage. A retrying handler failure
@@ -131,9 +134,15 @@ func (p *Progress) Halt(err error) {
 	}
 }
 
+// StatusCell is what ReadCellStatus reads.
+type StatusCell interface {
+	cellstate.Cell
+	OperationsCell
+}
+
 // ReadCellStatus checks due work on both sides of a checkpoint read so
 // settling cannot miss a timer that completed and appended new work.
-func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([]Progress, error)) (Status, error) {
+func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, progress func() ([]Progress, error)) (Status, error) {
 	before, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
 	if err != nil {
 		return Status{}, err
@@ -147,21 +156,38 @@ func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([
 		if p.Paused || p.Failure.Stopped {
 			continue
 		}
-		f, _, _, err := cellstate.FailureAt(ctx, c, p.Name, "")
-		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			continue
-		}
+		res, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: p.Name, ShardsOnly: p.Parked == 0}.Build())
 		if err != nil {
 			return Status{}, err
 		}
-		p.Failing = f.Position
-		p.Failure = store.Failure{Name: p.Name, Error: f.Error, Since: f.Since, UpdatedAt: f.UpdatedAt}
+		if !res.HasFailure() {
+			continue
+		}
+		f := res.GetFailure()
+		p.Failing = f.GetPosition()
+		p.Failure = store.Failure{Name: p.Name, Error: f.GetError(), Since: time.UnixMicro(f.GetSinceMicros()).UTC(), UpdatedAt: time.UnixMicro(f.GetUpdatedMicros()).UTC()}
 	}
 	after, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{Reactors: ps, Overdue: max(before, after)}, nil
+	audit, err := c.ReadAudit(ctx, &v.ReadAuditRequest{})
+	if err != nil {
+		return Status{}, err
+	}
+	operations, err := Operations(ctx, c)
+	if err != nil {
+		return Status{}, err
+	}
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = p.Name
+	}
+	required, err := ledgers.Read(ctx, c, names)
+	if err != nil {
+		return Status{}, err
+	}
+	return Status{Reactors: ps, Overdue: max(before, after), Audit: audit.GetAudit(), Operations: operations, Ledgers: required}, nil
 }
 
 func countShards(shards int, count func(int) (int, error)) (int, error) {
