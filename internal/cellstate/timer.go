@@ -1066,7 +1066,7 @@ func (w TimerWorker) due(ctx context.Context, c Storage, j int, s *DueSweep) (fo
 	for range dueScans {
 		entries, err := scan(ctx, c, j, DueQueue(c.Epoch()), s.after, duePage, poller, w.Group)
 		if err != nil {
-			return nil, 0, err
+			return found, ready, err
 		}
 		if len(entries) > 0 && end == "" {
 			end = dueKey(c.Epoch(), "~", s.until)
@@ -1077,13 +1077,13 @@ func (w TimerWorker) due(ctx context.Context, c Storage, j int, s *DueSweep) (fo
 				return found, ready, nil
 			}
 			if e.GetKey() <= s.after {
-				return nil, 0, connect.NewError(connect.CodeDataLoss, "invalid state page")
+				return found, ready, connect.NewError(connect.CodeDataLoss, "invalid state page")
 			}
 			s.after = e.GetKey()
 			ready++
 			var entry dueEntry
 			if err := Decode(e, &entry); err != nil {
-				return nil, 0, err
+				return found, ready, err
 			}
 			if w.Runs(entry.Command, entry.Rules) {
 				found = append(found, s.after)
@@ -1105,9 +1105,11 @@ func (w TimerWorker) due(ctx context.Context, c Storage, j int, s *DueSweep) (fo
 // undo, so a command that the worker cannot run stays as it is. The next call
 // goes on behind such commands, and behind one that fails to be read or changed.
 func FireDue(ctx context.Context, c Storage, j int, w TimerWorker, s *DueSweep, observe func(int)) error {
-	found, ready, err := w.due(ctx, c, j, s)
-	if err != nil {
-		return err
+	// A damaged row can be at the end of every sweep. Process the
+	// verified prefix before reporting the error or it could wait forever.
+	found, ready, scanErr := w.due(ctx, c, j, s)
+	if scanErr != nil && len(found) == 0 {
+		return scanErr
 	}
 	observe(ready)
 	left := ready > len(found)
@@ -1120,6 +1122,9 @@ func FireDue(ctx context.Context, c Storage, j int, w TimerWorker, s *DueSweep, 
 		if refused {
 			s.refused, left = true, true
 		}
+	}
+	if scanErr != nil {
+		return scanErr
 	}
 	if !left {
 		s.after = "" // Nothing is in the way of the first page, which has the lease.

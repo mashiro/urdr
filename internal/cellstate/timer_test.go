@@ -1,6 +1,7 @@
 package cellstate
 
 import (
+	"context"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -841,5 +842,51 @@ func TestALostReservationComesBackOnce(t *testing.T) {
 	}
 	if !c.noted(key("one"), v.TimerNote_KIND_REBOOKED) || !c.noted(key("two"), v.TimerNote_KIND_RESERVED) {
 		t.Fatal(c.notes)
+	}
+}
+
+// damagedQueue records which timers the worker tries to claim.
+type damagedQueue struct {
+	Storage
+	reads []string
+}
+
+func (*damagedQueue) Epoch() string { return "one" }
+
+func (q *damagedQueue) ScanState(_ context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	var rows []*v.StateEntry
+	for _, id := range []string{"a", "b", "c"} {
+		key := dueKey(q.Epoch(), id, time.Unix(1, 0))
+		if key <= r.GetAfter() {
+			continue
+		}
+		data := []byte(`{"Command":"credit"}`)
+		if id == "b" {
+			data = []byte("{")
+		}
+		rows = append(rows, v.StateEntry_builder{Key: key, Value: data, Version: 1}.Build())
+	}
+	return v.ScanStateResponse_builder{Entries: rows}.Build(), nil
+}
+
+func (q *damagedQueue) GetState(_ context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
+	key := r.GetKeys()[0]
+	q.reads = append(q.reads, key)
+	return v.GetStateResponse_builder{Entries: []*v.StateEntry{v.StateEntry_builder{Key: key}.Build()}}.Build(), nil
+}
+
+func TestDamagedDueIndex(t *testing.T) {
+	q := &damagedQueue{}
+	w := TimerWorker{Runs: func(command, _ string) bool { return command == "credit" }}
+	var sweep DueSweep
+	poll := func() error { return FireDue(t.Context(), q, 0, w, &sweep, func(int) {}) }
+	if err := poll(); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("damage was not reported: %v", err)
+	}
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(q.reads, []string{"a", "c"}) {
+		t.Fatalf("read %v, want the timers on both sides of the damaged entry", q.reads)
 	}
 }

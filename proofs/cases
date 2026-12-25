@@ -417,6 +417,10 @@ TimerLedger-old former
 TimerLedger-shared once
 TimerLedger-unchecked canceled
 TimerLedger-unseen canceled
+TimerScan-discard before
+TimerScan-normal 3 before after visible
+TimerScan-restart after
+TimerScan-silent visible
 Timers-blind ended
 Timers-claim canceled
 Timers-clear holds
