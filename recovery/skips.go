@@ -45,12 +45,14 @@ const (
 // answer is uncertain, repeat that write before continuing. PrepareSkip
 // may return AlreadyExists only if another identity permanently owns
 // this operation ID and the requested preparation has never succeeded.
+// For each write or visit, verify the supplied ledger ID against the
+// opened storage before using it, even if a scan would be empty.
 type SkipLedger interface {
 	// Identity names this ledger for good. An empty replacement has another one.
 	Identity(context.Context) (string, error)
-	PrepareSkip(context.Context, ViewSkip) error
-	FinishSkip(context.Context, ViewSkip, SkipResult) error
-	VisitSkips(context.Context, func(ViewSkip, SkipResult) error) error
+	PrepareSkip(context.Context, string, ViewSkip) error
+	FinishSkip(context.Context, string, ViewSkip, SkipResult) error
+	VisitSkips(context.Context, string, func(ViewSkip, SkipResult) error) error
 }
 
 // SkipDirectory is a SkipLedger in an existing private directory outside
@@ -90,16 +92,16 @@ func (s ViewSkip) validate() error {
 }
 
 // PrepareSkip binds the operation ID to one event of one generation.
-func (d SkipDirectory) PrepareSkip(ctx context.Context, s ViewSkip) error {
-	return writeSkip(ctx, d, s, Preparing)
+func (d SkipDirectory) PrepareSkip(ctx context.Context, ledger string, s ViewSkip) error {
+	return writeSkip(ctx, d, ledger, s, Preparing)
 }
 
 // FinishSkip fixes the result once for all recovery attempts.
-func (d SkipDirectory) FinishSkip(ctx context.Context, s ViewSkip, r SkipResult) error {
+func (d SkipDirectory) FinishSkip(ctx context.Context, ledger string, s ViewSkip, r SkipResult) error {
 	if r != Applied && r != Omitted {
 		return connect.NewError(connect.CodeInvalidArgument, "expected a final View result")
 	}
-	return writeSkip(ctx, d, s, r)
+	return writeSkip(ctx, d, ledger, s, r)
 }
 
 func (d SkipDirectory) open() (*os.Root, error) {
@@ -109,7 +111,7 @@ func (d SkipDirectory) open() (*os.Root, error) {
 	return os.OpenRoot(string(d))
 }
 
-func writeSkip[T skipIdentity](ctx context.Context, d SkipDirectory, s T, r SkipResult) error {
+func writeSkip[T skipIdentity](ctx context.Context, d SkipDirectory, ledger string, s T, r SkipResult) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -121,6 +123,9 @@ func writeSkip[T skipIdentity](ctx context.Context, d SkipDirectory, s T, r Skip
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := checkLedger(root, ledger); err != nil {
+		return err
+	}
 	key := s.key()
 	if r != Preparing {
 		original, err := readSkip[T](root, key)
@@ -207,11 +212,11 @@ func readSkip[T skipIdentity](root *os.Root, key string) (skipEntry[T], error) {
 
 // VisitSkips visits each operation once, including incomplete attempts.
 // Stop operators before recovery so that the set cannot change during a scan.
-func (d SkipDirectory) VisitSkips(ctx context.Context, visit func(ViewSkip, SkipResult) error) error {
-	return visitSkips(ctx, d, "skip-", visit)
+func (d SkipDirectory) VisitSkips(ctx context.Context, ledger string, visit func(ViewSkip, SkipResult) error) error {
+	return visitSkips(ctx, d, ledger, "skip-", visit)
 }
 
-func visitSkips[T skipIdentity](ctx context.Context, d SkipDirectory, prefix string, visit func(T, SkipResult) error) error {
+func visitSkips[T skipIdentity](ctx context.Context, d SkipDirectory, ledger, prefix string, visit func(T, SkipResult) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -220,6 +225,9 @@ func visitSkips[T skipIdentity](ctx context.Context, d SkipDirectory, prefix str
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := checkLedger(root, ledger); err != nil {
+		return err
+	}
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return err

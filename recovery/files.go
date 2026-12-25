@@ -99,3 +99,15 @@ func readLedgerFile(root *os.Root, key string, value any) (bool, error) {
 	}
 	return true, nil
 }
+
+func checkLedger(root *os.Root, want string) error {
+	var id string
+	found, err := readLedgerFile(root, ledgerKey, &id)
+	if err != nil {
+		return err
+	}
+	if !found || id == "" || id != want {
+		return connect.NewError(connect.CodeFailedPrecondition, "Action work ledger changed")
+	}
+	return nil
+}

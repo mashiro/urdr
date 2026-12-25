@@ -2465,7 +2465,10 @@ an omission was requested after a backup.
 
 A skip ledger has a stable identity, which the contract of an Action or of a
 tracked View fixes. A copy of the whole directory keeps it, so a ledger can move
-to another path. An empty directory gets a new one. After a restore the Cell
+to another path. Stop writers before moving it. An empty directory gets
+a new identity. Each skip write and scan checks the open directory against
+the registered identity. If a mount changes during an omission, restore the
+original directory before retrying with the same operation ID. After a restore the Cell
 refuses another ledger for the same Action, its replacement and the groups
 split from it, for the same generation, and for a generation that is new or takes
 over from the public one. Give the original ledger back then. A refused

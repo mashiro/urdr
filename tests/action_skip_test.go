@@ -24,11 +24,11 @@ type interruptedSkip struct {
 	lose atomic.Bool
 }
 
-func (d *interruptedSkip) FinishActionSkip(ctx context.Context, s recovery.ActionSkip) error {
+func (d *interruptedSkip) FinishActionSkip(ctx context.Context, id string, s recovery.ActionSkip) error {
 	if d.lose.Swap(false) {
 		return errLostSkip
 	}
-	return d.SkipDirectory.FinishActionSkip(ctx, s)
+	return d.SkipDirectory.FinishActionSkip(ctx, id, s)
 }
 
 // staleSkip simulates a contract change after the caller checked the owner
@@ -110,7 +110,7 @@ func TestStandbyCannotSkip(t *testing.T) {
 		}
 		// A repeat after the worker has passed must not confirm on another ledger.
 		wantCode(t, standby.SkipFailed(ctx, pos), connect.CodeFailedPrecondition)
-		if err := other.VisitActionSkips(ctx, func(recovery.ActionSkip, bool) error {
+		if err := other.VisitActionSkips(ctx, skipLedgerID(t, other), func(recovery.ActionSkip, bool) error {
 			return errors.New("standby wrote a skip")
 		}); err != nil {
 			t.Fatal(err)
@@ -167,7 +167,7 @@ func TestDurableActionSkip(t *testing.T) {
 			}
 			stop()
 			var saved recovery.ActionSkip
-			if err := ledger.VisitActionSkips(ctx, func(s recovery.ActionSkip, done bool) error {
+			if err := ledger.VisitActionSkips(ctx, skipLedgerID(t, ledger), func(s recovery.ActionSkip, done bool) error {
 				if !done || s.Position != pos || len(s.Processing) != 1 || s.Processing[0] != "mail" {
 					t.Fatal(s, done)
 				}
@@ -222,7 +222,7 @@ func TestAnUnconfirmedSkipStopsOnlyItsOwnerAfterRestore(t *testing.T) {
 	}
 	ledger := recovery.SkipDirectory(t.TempDir())
 	s := recovery.ActionSkip{Source: c.PositionInfo().GetSource(), Epoch: c.Epoch(), Operation: "operator", Group: "notices", Position: endOf(t, out.Token), Processing: []string{"mail"}}
-	if err := ledger.PrepareActionSkip(ctx, s); err != nil {
+	if err := ledger.PrepareActionSkip(ctx, skipLedgerID(t, ledger), s); err != nil {
 		t.Fatal(err)
 	}
 	after := restart(nil)
@@ -260,4 +260,13 @@ func TestAnotherSkipLedgerIsRefusedAfterARestore(t *testing.T) {
 	if err := migrate(after, path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func skipLedgerID(t *testing.T, ledger recovery.ActionSkipLedger) string {
+	t.Helper()
+	id, err := ledger.Identity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

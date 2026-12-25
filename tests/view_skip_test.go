@@ -20,12 +20,16 @@ import (
 type lostSkipReply struct {
 	recovery.SkipDirectory
 	losePrepare, loseFinish atomic.Bool
+	replacement             recovery.SkipDirectory
 }
 
 var errLostSkip = errors.New("lost operator reply")
 
-func (d *lostSkipReply) PrepareSkip(ctx context.Context, s recovery.ViewSkip) error {
-	if err := d.SkipDirectory.PrepareSkip(ctx, s); err != nil {
+func (d *lostSkipReply) PrepareSkip(ctx context.Context, id string, s recovery.ViewSkip) error {
+	if d.replacement != "" {
+		return d.replacement.PrepareSkip(ctx, id, s)
+	}
+	if err := d.SkipDirectory.PrepareSkip(ctx, id, s); err != nil {
 		return err
 	}
 	if d.losePrepare.Swap(false) {
@@ -34,8 +38,8 @@ func (d *lostSkipReply) PrepareSkip(ctx context.Context, s recovery.ViewSkip) er
 	return nil
 }
 
-func (d *lostSkipReply) FinishSkip(ctx context.Context, s recovery.ViewSkip, result recovery.SkipResult) error {
-	if err := d.SkipDirectory.FinishSkip(ctx, s, result); err != nil {
+func (d *lostSkipReply) FinishSkip(ctx context.Context, id string, s recovery.ViewSkip, result recovery.SkipResult) error {
+	if err := d.SkipDirectory.FinishSkip(ctx, id, s, result); err != nil {
 		return err
 	}
 	if d.loseFinish.Swap(false) {
@@ -79,6 +83,15 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 				return err == nil && f.GetFailure().GetPosition() == pos
 			})
 			skip := func(id string) (urdr.ViewResult, error) { return p.view.SkipFailed(ctx, pos, id, "operator") }
+			// The directory changes after registration, just before writing.
+			d.replacement = recovery.SkipDirectory(t.TempDir())
+			if _, err := d.replacement.Identity(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := skip("op"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				t.Fatalf("prepared a skip on an unrelated ledger: %v", err)
+			}
+			d.replacement = ""
 			if _, err := skip("op"); !errors.Is(err, errLostSkip) {
 				t.Fatal(err)
 			}
@@ -277,7 +290,7 @@ func TestConflictingLedgerEntryLeavesTheFailureAvailable(t *testing.T) {
 	}, urdr.WithMaxRetries(0))
 	d := recovery.SkipDirectory(t.TempDir())
 	unrelated := recovery.ViewSkip{Source: "another", Epoch: recovery.NewEpoch(), View: "ledger", Generation: "id", Position: "previous", Operation: "used"}
-	if err := d.PrepareSkip(ctx, unrelated); err != nil {
+	if err := d.PrepareSkip(ctx, skipLedgerID(t, d), unrelated); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.view.AllowOmissions(t.Context(), d); err != nil {

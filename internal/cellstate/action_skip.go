@@ -74,7 +74,7 @@ func (op *actionSkip) confirm(ctx context.Context, c Storage) (bool, error) {
 	if stored.Ledger != s.Ledger || stored.Contract == "" {
 		return false, ProtectedGroup()
 	}
-	return true, op.ledger.FinishActionSkip(ctx, stored.ActionSkip)
+	return true, op.ledger.FinishActionSkip(ctx, op.record.Ledger, stored.ActionSkip)
 }
 
 func skippable(g *v.GroupContract, f Failure) []string {
@@ -103,7 +103,7 @@ func (op *actionSkip) prepare(ctx context.Context, c Storage, f Failure) error {
 	if ContractID(registered[0]) != op.record.Contract {
 		return ProtectedGroup()
 	}
-	return op.ledger.PrepareActionSkip(ctx, op.record.ActionSkip)
+	return op.ledger.PrepareActionSkip(ctx, op.record.Ledger, op.record.ActionSkip)
 }
 
 func validSkipDecision(g *v.GroupContract, r *v.ApplyStateRequest, change *v.StateChange, f Failure, audit Request, ids []string) bool {

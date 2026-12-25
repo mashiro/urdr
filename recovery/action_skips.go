@@ -21,12 +21,14 @@ type ActionSkip struct {
 // ActionSkipLedger records the intent before the Cell marks an event skipped,
 // then records confirmation after the Cell commits. Keep it outside all backups.
 // An intent alone stops recovery until an operator determines the outcome.
+// For each write or visit, verify the supplied ledger ID against the
+// opened storage before using it, even if a scan would be empty.
 type ActionSkipLedger interface {
 	// Identity names this ledger for good. An empty replacement has another one.
 	Identity(context.Context) (string, error)
-	PrepareActionSkip(context.Context, ActionSkip) error
-	FinishActionSkip(context.Context, ActionSkip) error
-	VisitActionSkips(context.Context, func(ActionSkip, bool) error) error
+	PrepareActionSkip(context.Context, string, ActionSkip) error
+	FinishActionSkip(context.Context, string, ActionSkip) error
+	VisitActionSkips(context.Context, string, func(ActionSkip, bool) error) error
 }
 
 func (s ActionSkip) key() string {
@@ -53,19 +55,19 @@ func (s ActionSkip) validate() error {
 }
 
 // PrepareActionSkip reserves a stable operation ID for the entire event.
-func (d SkipDirectory) PrepareActionSkip(ctx context.Context, s ActionSkip) error {
-	return writeSkip(ctx, d, s, Preparing)
+func (d SkipDirectory) PrepareActionSkip(ctx context.Context, ledger string, s ActionSkip) error {
+	return writeSkip(ctx, d, ledger, s, Preparing)
 }
 
 // FinishActionSkip records a committed skip, including an automatic give-up.
-func (d SkipDirectory) FinishActionSkip(ctx context.Context, s ActionSkip) error {
-	return writeSkip(ctx, d, s, Omitted)
+func (d SkipDirectory) FinishActionSkip(ctx context.Context, ledger string, s ActionSkip) error {
+	return writeSkip(ctx, d, ledger, s, Omitted)
 }
 
 // VisitActionSkips calls visit with each request and whether the Cell decision
 // is confirmed. Fence writers before scanning for recovery.
-func (d SkipDirectory) VisitActionSkips(ctx context.Context, visit func(ActionSkip, bool) error) error {
-	return visitSkips(ctx, d, "action-skip-", func(s ActionSkip, result SkipResult) error {
+func (d SkipDirectory) VisitActionSkips(ctx context.Context, ledger string, visit func(ActionSkip, bool) error) error {
+	return visitSkips(ctx, d, ledger, "action-skip-", func(s ActionSkip, result SkipResult) error {
 		if result != Preparing && result != Omitted {
 			return invalidSkip()
 		}

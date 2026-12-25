@@ -30,7 +30,7 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 	// here. The original operator may still be running in the current epoch.
 	var state *v.ReadViewResponse
 	var releases []*v.ReleaseOmissionRequest
-	err := t.skips.VisitSkips(ctx, func(s recovery.ViewSkip, result recovery.SkipResult) error {
+	err := t.skips.VisitSkips(ctx, t.r.contract.GetSkipLedger(), func(s recovery.ViewSkip, result recovery.SkipResult) error {
 		if s.Source != g.Source || s.View != g.View {
 			return nil
 		}

@@ -229,7 +229,7 @@ func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSki
 		done := v.SkipFailureResponse_builder{Position: f.Position}.Build()
 		if err == nil {
 			if op != nil {
-				return done, op.ledger.FinishActionSkip(ctx, op.record.ActionSkip)
+				return done, op.ledger.FinishActionSkip(ctx, op.record.Ledger, op.record.ActionSkip)
 			}
 			return done, nil
 		}

@@ -26,11 +26,11 @@ func TestRecoverViewOmissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := recovery.ViewSkip{Source: c.PositionInfo().GetSource(), Epoch: c.Epoch(), Operation: id, View: "ledger", Generation: "lost", Position: endOf(t, out.Token)}
-			if err := ledger.PrepareSkip(ctx, s); err != nil {
+			if err := ledger.PrepareSkip(ctx, skipLedgerID(t, ledger), s); err != nil {
 				t.Fatal(err)
 			}
 			if result != recovery.Preparing {
-				if err := ledger.FinishSkip(ctx, s, result); err != nil {
+				if err := ledger.FinishSkip(ctx, skipLedgerID(t, ledger), s, result); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -55,7 +55,7 @@ func TestRecoverViewOmissions(t *testing.T) {
 		if err := owner().app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Errorf("unconfirmed omission: %v", err)
 		}
-		if err := ledger.FinishSkip(ctx, unknown, recovery.Applied); err != nil {
+		if err := ledger.FinishSkip(ctx, skipLedgerID(t, ledger), unknown, recovery.Applied); err != nil {
 			t.Fatal(err)
 		}
 		owner().migrated(t)
@@ -114,10 +114,10 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := recovery.ViewSkip{Source: c.PositionInfo().GetSource(), Epoch: c.Epoch(), Operation: "operator", View: "ledger", Generation: id, Position: pos}
-			if err := ledger.PrepareSkip(ctx, s); err != nil {
+			if err := ledger.PrepareSkip(ctx, skipLedgerID(t, ledger), s); err != nil {
 				t.Fatal(err)
 			}
-			if err := ledger.FinishSkip(ctx, s, result); err != nil {
+			if err := ledger.FinishSkip(ctx, skipLedgerID(t, ledger), s, result); err != nil {
 				t.Fatal(err)
 			}
 			// An erasure is final, whatever the operator did before.
@@ -180,7 +180,7 @@ func TestRecoverReservedOmission(t *testing.T) {
 		if _, err := c.ReserveOmission(ctx, v.ReserveOmissionRequest_builder{SourceEpoch: s.Epoch, OperationId: s.Operation, Subscriber: "ledger@v1", Generation: s.Generation, Position: s.Position}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		if err := ledger.PrepareSkip(ctx, s); err != nil {
+		if err := ledger.PrepareSkip(ctx, skipLedgerID(t, ledger), s); err != nil {
 			t.Fatal(err)
 		}
 		after := restore()
@@ -195,7 +195,7 @@ func TestRecoverReservedOmission(t *testing.T) {
 			t.Fatalf("unfinished decision: %v", err)
 		}
 		checkOmissions(t, after, "pin", false)
-		if err := ledger.FinishSkip(ctx, s, recovery.Omitted); err != nil {
+		if err := ledger.FinishSkip(ctx, skipLedgerID(t, ledger), s, recovery.Omitted); err != nil {
 			t.Fatal(err)
 		}
 		owner().migrated(t)

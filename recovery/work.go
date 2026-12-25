@@ -124,18 +124,6 @@ func (f workFile) decode(name string) (ActionWork, error) {
 	return w, nil
 }
 
-func checkLedger(root *os.Root, want string) error {
-	var id string
-	found, err := readLedgerFile(root, ledgerKey, &id)
-	if err != nil {
-		return err
-	}
-	if !found || id == "" || id != want {
-		return connect.NewError(connect.CodeFailedPrecondition, "Action work ledger changed")
-	}
-	return nil
-}
-
 // RecordWork publishes one immutable fact. A new owner can confirm the same
 // fact without replacing the original owner's name or contract.
 func (d WorkDirectory) RecordWork(ctx context.Context, w ActionWork) error {

@@ -87,7 +87,7 @@ func (t *TrackedView[Tx]) SkipFailed(ctx context.Context, position, operation, a
 		return 0, err
 	}
 	if result == recovery.Preparing {
-		if err := t.skips.PrepareSkip(ctx, skip); err != nil {
+		if err := t.skips.PrepareSkip(ctx, t.r.contract.GetSkipLedger(), skip); err != nil {
 			if connect.CodeOf(err) == connect.CodeAlreadyExists {
 				if releaseErr := o.ReleaseConflict(ctx, c); releaseErr != nil {
 					return 0, releaseErr
@@ -119,7 +119,7 @@ func (t *TrackedView[Tx]) SkipFailed(ctx context.Context, position, operation, a
 		}); err != nil {
 			return 0, err
 		}
-		if err := t.skips.FinishSkip(ctx, skip, result); err != nil {
+		if err := t.skips.FinishSkip(ctx, t.r.contract.GetSkipLedger(), skip, result); err != nil {
 			return 0, err
 		}
 		if _, err := o.Change(ctx, c, result); err != nil {

@@ -1992,7 +1992,10 @@ to the Cell.
 Call `action.RecordSkips(ctx, recovery.SkipDirectory(path))` before startup
 to retain operator and automatic skips outside the backup, and check its
 error. All owners of these processing IDs must use the same ledger. The
-registration fixes the ledger's stable `Identity`. A restart, a
+registration fixes the ledger's stable `Identity`. Implementations of
+`recovery.ActionSkipLedger` and `recovery.SkipLedger` receive the expected
+identity after the context on every write and scan. Check it against the
+storage opened for that operation, even on an empty scan. A restart, a
 replacement owner and a group split from a protected Action are refused
 with another ledger or without one. An Action without a ledger can adopt one
 in a replacement. The Cell cannot compare the ledger of a new group with

@@ -79,7 +79,7 @@ func (r *Reactor) loadActionSkips(ctx context.Context) error {
 		handlers[h.GetProcessingId()] = true
 	}
 	index := skipIndex{}
-	err = r.actionLedger.VisitActionSkips(ctx, func(s recovery.ActionSkip, confirmed bool) error {
+	err = r.actionLedger.VisitActionSkips(ctx, id, func(s recovery.ActionSkip, confirmed bool) error {
 		if s.Source != source || s.Epoch == epoch {
 			return nil
 		}

@@ -389,6 +389,10 @@ SkipCounts-normal 384 counted
 SkipCounts-parked counted
 SkipCounts-request counted
 SkipCounts-resend counted
+SkipDirectory-finish written
+SkipDirectory-normal 8 written readBack
+SkipDirectory-prepare written
+SkipDirectory-scan readBack
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
