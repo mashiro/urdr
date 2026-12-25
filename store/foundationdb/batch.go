@@ -6,7 +6,7 @@ import (
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -27,6 +27,7 @@ type answer struct {
 type job struct {
 	ctx  context.Context
 	r    *v.CommitDecisionRequest
+	rows []*v.RowChange
 	size int
 }
 type groupResults []answer
@@ -59,10 +60,10 @@ func (g *gateway) commitPacket(ctx context.Context, commands []*v.CommitDecision
 	if h, ok := ctx.Value(timingKey{}).(*timing); ok {
 		holder = h
 	}
-	return g.commitPacketWithContexts(ctxs, commands, holder)
+	return g.commitPacketWithContexts(ctxs, commands, make([][]*v.RowChange, len(commands)), holder)
 }
 
-func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v.CommitDecisionRequest, holder *timing) ([]*v.CommitDecisionResponse, []error) {
+func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v.CommitDecisionRequest, rows [][]*v.RowChange, holder *timing) ([]*v.CommitDecisionResponse, []error) {
 	out := make([]*v.CommitDecisionResponse, len(commands))
 	errs := make([]error, len(commands))
 	if len(commands) == 0 {
@@ -76,7 +77,11 @@ func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v
 			continue
 		}
 		liveIdx = append(liveIdx, i)
-		liveJobs = append(liveJobs, &job{ctx: ctxs[i], r: r, size: decisionSize(r)})
+		size := decisionSize(r)
+		for _, row := range rows[i] {
+			size += cellatomic.RowCopies(row)
+		}
+		liveJobs = append(liveJobs, &job{ctx: ctxs[i], r: r, rows: rows[i], size: size})
 	}
 	if len(liveJobs) == 0 {
 		return out, errs
@@ -95,22 +100,11 @@ func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v
 			i := liveIdx[k]
 			out[i], errs[i] = a.out, a.err
 		}
-		var wg sync.WaitGroup
-		for _, i := range liveIdx {
-			if emission.IsOutdating(errs[i]) {
-				wg.Go(func() {
-					callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
-					defer cancel()
-					out[i], errs[i] = g.commitOutdating(callCtx, commands[i])
-				})
-			}
-		}
-		wg.Wait()
 	} else if len(liveJobs) == 1 {
 		i := liveIdx[0]
 		callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
 		defer cancel()
-		out[i], errs[i] = g.CommitDecision(withTiming(callCtx, holder), commands[i])
+		out[i], errs[i] = g.commitOne(withTiming(callCtx, holder), commands[i], rows[i])
 	} else {
 		// Concurrent transactions cannot share the packet's one timing.
 		var wg sync.WaitGroup
@@ -119,7 +113,7 @@ func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v
 			wg.Go(func() {
 				callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
 				defer cancel()
-				out[i], errs[i] = g.CommitDecision(withTiming(callCtx, nil), r)
+				out[i], errs[i] = g.commitOne(withTiming(callCtx, nil), r, rows[i])
 			})
 		}
 		wg.Wait()

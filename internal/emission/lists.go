@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -14,7 +13,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/store"
 )
 
 // maxListVersions limits the versions of one list that commands keep up. One
@@ -29,12 +27,6 @@ type Outdated struct {
 	Stream int
 	List   string
 }
-
-// errOutdates tells a path that stores only events to use CommitAtomic.
-var errOutdates = connect.NewError(connect.CodeInternal, "the command makes rows outdated")
-
-// IsOutdating reports that error.
-func IsOutdating(err error) bool { return errors.Is(err, errOutdates) }
 
 func compareLists(a, b *v.ListVersion) int {
 	return cmp.Or(cmp.Compare(a.GetStreamType(), b.GetStreamType()), cmp.Compare(a.GetList(), b.GetList()), cmp.Compare(a.GetVersion(), b.GetVersion()))
@@ -100,18 +92,20 @@ func (d *Definition) knows(r *v.CommitDecisionRequest) bool {
 	return r.GetEmission().GetLists() == d.listsID[r.GetStreamType()]
 }
 
-func (d *Definition) storedRows(r *v.CommitAtomicRequest) (rows []*v.RowChange, outdated []Outdated) {
-	for i, w := range r.GetDecisions() {
+// Rows returns the rows of decisions with where they are stored, without the
+// lists that the contract does not have, and the rows that become outdated.
+func (d *Definition) Rows(decisions []*v.CommitDecisionRequest, changes []*v.RowChange) (rows []*v.RowChange, outdated []Outdated) {
+	for i, w := range decisions {
 		if len(w.GetEvents()) == 0 {
 			continue
 		}
 		for _, l := range d.lists[w.GetStreamType()] {
-			n := slices.IndexFunc(r.GetRows(), func(c *v.RowChange) bool {
+			n := slices.IndexFunc(changes, func(c *v.RowChange) bool {
 				return int(c.GetStreamIndex()) == i && c.GetList() == l.GetList() && c.GetVersion() == l.GetVersion()
 			})
 			switch {
 			case n >= 0:
-				row := proto.CloneOf(r.GetRows()[n])
+				row := proto.CloneOf(changes[n])
 				row.SetList(storedList(l))
 				rows = append(rows, row)
 			case !d.knows(w):
@@ -182,10 +176,7 @@ func listKey(l *v.ListVersion) string { return fmt.Sprint("list/", l.GetNumber()
 // changeLists installs other lists while the rest of the contract and a running
 // operation stay as they are.
 func changeLists(tx Tx, change func(next *v.EmissionContract) error) error {
-	if err := tx.Stop(); err != nil {
-		return err
-	}
-	state, active, err := current(tx.Get)
+	state, active, err := stopped(tx)
 	if err != nil {
 		return err
 	}
@@ -316,14 +307,12 @@ func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 			complete = fill.GetDone()
 		}
 		out.SetReady(l.GetReady())
-		for _, c := range r.GetRows() {
-			row := proto.CloneOf(c.GetRow())
-			row.SetList(storedList(l))
-			if err := tx.StoreRow(store.StreamRef{Type: r.GetStreamType(), ID: c.GetStreamId()}, c.GetVersion(), row, r.HasFill()); err != nil {
-				return err
-			}
+		rows := make([]*v.StreamRow, len(r.GetRows()))
+		for i, row := range r.GetRows() {
+			rows[i] = proto.CloneOf(row)
+			rows[i].GetRow().SetList(storedList(l))
 		}
-		return nil
+		return tx.StoreRows(r.GetStreamType(), rows, r.HasFill())
 	})
 	if err != nil || !complete {
 		return out, err

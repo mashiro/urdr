@@ -478,12 +478,32 @@ func checkRowOperation(t *testing.T, e *emissionCell) {
 	}
 	e.read()
 	e.wantList("1", []string{"a/2"})
+	again, err := e.begin("require", declare(orders(), owner))
+	if err != nil || again.GetNumber() != op.GetNumber() {
+		t.Fatalf("the operation after a list changed = %v, %v", again, err)
+	}
 	e.drain(owner)
 	e.must(e.activate(op))
 	e.read()
 	e.wantList("1", []string{"a/2"})
 	e.must(e.placeAs(listed(), "a", 2))
 	e.wantList("1", []string{"a/2"}, "a=3")
+}
+
+// checkRowsBesideWaiting declares a stream type that waits for its owner beside
+// one with a list.
+func checkRowsBesideWaiting(t *testing.T, e *emissionCell) {
+	declared := listed("1")
+	waits := proto.CloneOf(orders())
+	waits.SetStreamType("parcel")
+	declared.SetTypes(append(declared.GetTypes(), waits))
+	declared.SetRequired([]*v.RequiredProcessing{v.RequiredProcessing_builder{Subscriber: "nobody", ContractId: "none", ProcessingId: "nobody", StreamType: "parcel", Cases: []string{"paid"}}.Build()})
+	declared.SetLists(append(declared.GetLists(), v.ListVersion_builder{StreamType: "parcel", List: "parcels", Version: "1"}.Build()))
+	e.extend(declared)
+	if len(e.contract.GetTypes()) != 1 || len(e.contract.GetLists()) != 1 {
+		t.Fatalf("the contract is %v", e.contract)
+	}
+	e.wantRows("1", "")
 }
 
 // checkManyOutdated has more outdated rows than a page tells.

@@ -605,6 +605,8 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	case m == emission.Erased:
 		t.tx.Set(key, append(head, erasingMark...))
 		t.tx.Set(t.g.erasingKey(ref), nil)
+		rows := t.tx.GetRange(tupleChildren(t.g.streamKey("row-of", ref)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+		return t.g.clearRows(t.tx, ref, rows.GetSliceOrPanic())
 	case head == nil:
 		t.tx.Clear(key)
 	default:

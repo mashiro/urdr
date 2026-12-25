@@ -57,21 +57,36 @@ func (g *gateway) markKey(list, id string) fdb.Key {
 	return append(g.markPrefix(list), tuple.Tuple{id}.Pack()...)
 }
 
-// stageRows replaces what the lists have of the command's streams, and marks the
-// rows that the command does not make. It reads only keys of these streams, whose
-// heads the command has read as well, so that it conflicts with nothing else.
-func (g *gateway) stageRows(tx fdb.Transaction, r *v.CommitAtomicRequest, outdated []emission.Outdated) error {
-	writes := make([]rowWrite, len(r.GetRows()))
-	for i, row := range r.GetRows() {
-		writes[i] = g.readRow(tx, streamRef(r.GetDecisions()[row.GetStreamIndex()]), row)
+// rowsWrite is what the lists have after one command, with the reads of what
+// they had.
+type rowsWrite struct {
+	rows []rowWrite
+	// marks has the rows that the command does not make.
+	marks []fdb.Key
+}
+
+// readRows reads only keys of the command's streams, whose heads the command has
+// read as well, so that it conflicts with nothing else.
+func (g *gateway) readRows(tx fdb.Transaction, contract *emission.Definition, rows []*v.RowChange, ds ...*v.CommitDecisionRequest) rowsWrite {
+	var w rowsWrite
+	stored, outdated := contract.Rows(ds, rows)
+	for _, row := range stored {
+		w.rows = append(w.rows, g.readRow(tx, streamRef(ds[row.GetStreamIndex()]), row))
 	}
-	for _, w := range writes {
-		if err := g.writeRow(tx, w); err != nil {
+	for _, o := range outdated {
+		w.marks = append(w.marks, g.markKey(o.List, ds[o.Stream].GetStreamId()))
+	}
+	return w
+}
+
+func (g *gateway) writeRows(tx fdb.Transaction, w rowsWrite) error {
+	for _, row := range w.rows {
+		if err := g.writeRow(tx, row); err != nil {
 			return err
 		}
 	}
-	for _, o := range outdated {
-		tx.Set(g.markKey(o.List, r.GetDecisions()[o.Stream].GetStreamId()), nil)
+	for _, key := range w.marks {
+		tx.Set(key, nil)
 	}
 	return nil
 }
@@ -121,25 +136,36 @@ func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 	return nil
 }
 
-// StoreRow conflicts with every command and with the deletion of the stream.
-func (t *emissionTx) StoreRow(ref store.StreamRef, version uint64, row *v.RowChange, mark bool) error {
-	raw := t.tx.Get(t.g.streamKey("head", ref)).MustGet()
-	now, err := t.g.headNumber(raw)
-	if err != nil {
-		return err
+// StoreRows conflicts with every command on the streams and with their deletion.
+// It starts all reads together, so that this time is short.
+func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error {
+	heads, writes := make([]fdb.FutureByteSlice, len(rows)), make([]rowWrite, len(rows))
+	for i, r := range rows {
+		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
+		heads[i], writes[i] = t.tx.Get(t.g.streamKey("head", ref)), t.g.readRow(t.tx, ref, r.GetRow())
 	}
-	key := t.g.markKey(row.GetList(), ref.ID)
-	switch {
-	case gone(raw) || now == 0:
-		row = v.RowChange_builder{List: row.GetList(), Indexes: row.GetIndexes()}.Build()
-	case now != version:
-		if mark {
-			t.tx.Set(key, nil)
+	for i, r := range rows {
+		raw, w := heads[i].MustGet(), writes[i]
+		now, err := t.g.headNumber(raw)
+		if err != nil {
+			return err
 		}
-		return nil
+		key := t.g.markKey(w.row.GetList(), w.ref.ID)
+		switch {
+		case gone(raw) || now == 0:
+			w.row = v.RowChange_builder{List: w.row.GetList(), Indexes: w.row.GetIndexes()}.Build()
+		case now != r.GetVersion():
+			if mark {
+				t.tx.Set(key, nil)
+			}
+			continue
+		}
+		t.tx.Clear(key)
+		if err := t.g.writeRow(t.tx, w); err != nil {
+			return err
+		}
 	}
-	t.tx.Clear(key)
-	return t.g.writeRow(t.tx, t.g.readRow(t.tx, ref, row))
+	return nil
 }
 
 func (e emissionStore) DropRows(ctx context.Context, list string) (bool, error) {
@@ -190,10 +216,14 @@ func (g *gateway) clearRows(tx fdb.Transaction, ref store.StreamRef, rows []fdb.
 	return nil
 }
 
+// dropPage limits the rows that one transaction removes. It reads them, and they
+// can be large.
+const dropPage = 64
+
 // dropRows removes a page of a list on a shard.
 func (g *gateway) dropRows(tx fdb.Transaction, j int, list string) (more bool, err error) {
 	prefix := g.key(j, "row", list)
-	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Limit: widePageSize}).GetSliceOrPanic()
+	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Limit: dropPage}).GetSliceOrPanic()
 	for _, row := range rows {
 		fields, err := tuple.Unpack(row.Key[len(prefix):])
 		if err != nil || len(fields) != 5 {
@@ -208,7 +238,7 @@ func (g *gateway) dropRows(tx fdb.Transaction, j int, list string) (more bool, e
 		tx.Clear(row.Key)
 		tx.Clear(g.streamKey("row-of", store.StreamRef{Type: typ, ID: id}, list, index))
 	}
-	return len(rows) == widePageSize, nil
+	return len(rows) == dropPage, nil
 }
 
 // ListRows reads a page at one version of the database.

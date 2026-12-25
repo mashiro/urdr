@@ -343,6 +343,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
+		var former []*v1.RowChange
 		stale := expected != 0 && versions[0] != expected && denial == nil
 		if denial != nil {
 			err = denial
@@ -352,6 +353,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			}
 			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
 		} else if err = c.required(refs, versions); err == nil {
+			former = c.formerRows(refs, versions, state)
 			events, next, err = c.decide(ctx, state, cmd, input)
 		}
 		var snaps []store.SnapshotWrite
@@ -378,7 +380,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		}
 		var pair *v1.CommitAtomicRequest
 		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) {
-			if pair, err = c.atomicRequest(req, refs, versions, events, state, next); err != nil {
+			if pair, err = c.atomicRequest(req, refs, versions, events, former, next); err != nil {
 				return zero, err
 			}
 		}

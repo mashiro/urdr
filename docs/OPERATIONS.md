@@ -862,8 +862,9 @@ the rows of both releases side by side, and each release reads its own.
 1. Deploy the new release next to the old one. `urdr.Run` makes the rows of the
    stored events before it serves, so a load balancer that waits for `/readyz`
    sends no request too early. The time depends on the number of streams of the
-   type. To do it ahead of the deployment, call `ops.PrepareLists` in a job.
-   Several processes can do it at once, and one that stops loses nothing.
+   type. To do it ahead of the deployment, call `App.Migrate` and then
+   `ops.PrepareLists` in a job. Several processes can do it at once, and one
+   that stops loses nothing.
 2. While both releases run, a command stores the rows of its own release and
    records that the stream's row in the other version is outdated. A reader makes such
    rows from the events and stores them, so its page is still exact. This

@@ -143,14 +143,7 @@ func (g *gateway) headNumber(raw []byte) (uint64, error) {
 	return 0, nil
 }
 
-// commitOutdating commits a decision that changes streams of lists which the
-// writer does not make rows of.
-func (g *gateway) commitOutdating(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	out, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{r}}.Build())
-	return oneDecision(out), err
-}
-
-func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest, changes []*v.RowChange) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	j := g.shard(ref)
 	n := uint64(len(r.GetEvents()))
@@ -186,11 +179,15 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		if err != nil {
 			return nil, err
 		}
-		if err := contract.CheckAlone(c.epoch, r); err != nil {
+		if err := contract.CheckDecision(c.epoch, r); err != nil {
 			return nil, err
 		}
 		expires = g.tokenExpiry()
+		rows := g.readRows(tx, contract, changes, r)
 		out, err := g.stageStamped(tx, j, r, head, key, headData, 0, expires)
+		if err == nil {
+			err = g.writeRows(tx, rows)
+		}
 		t.staged = time.Now()
 		if err == nil && g.index != nil {
 			_, count, e := g.splitHead(headData)
@@ -209,9 +206,6 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	t.keep(ctx, timing.commit)
 	if err == nil && confirmed != 0 {
 		g.index.confirm(ref, r.GetCommandId(), confirmed)
-	}
-	if emission.IsOutdating(err) {
-		return g.commitOutdating(ctx, r)
 	}
 	if err != nil {
 		earlier, err := g.refused(ctx, []store.StreamRef{ref}, r, err)

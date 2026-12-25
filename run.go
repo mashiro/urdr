@@ -149,8 +149,10 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 			return err
 		}
 	}
-	if err := app.prepareLists(ctx); err != nil {
+	if waiting, err := app.prepareLists(ctx); err != nil {
 		return err
+	} else if waiting != nil {
+		slog.WarnContext(ctx, "urdr: a list cannot be read before the emission contract has its stream type", "err", waiting)
 	}
 	slog.InfoContext(ctx, "serving", "addr", env.addr)
 	return app.Serve(ctx, env.addr, serve...)

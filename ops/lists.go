@@ -8,9 +8,10 @@ import (
 )
 
 // PrepareLists makes the rows of the stored events for every urdr.List of this
-// release, and returns once a page can be read. Commands go on meanwhile, also
-// those of the former release. Several processes can call it at once, and a call
-// that ends early loses nothing. urdr.Run does it before it serves.
+// release, and returns once a page can be read. Call App.Migrate before. Commands
+// go on meanwhile, also those of the former release. Several processes can call
+// it at once, and a call that ends early loses nothing. urdr.Run does it before it
+// serves.
 func PrepareLists(ctx context.Context, app *urdr.App) error {
 	return operator.Of[operator.App](app).PrepareLists(ctx)
 }

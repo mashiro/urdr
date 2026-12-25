@@ -76,8 +76,10 @@ type Command[S any, C proto.Message] struct {
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
-	rowChanges   func(refs []store.StreamRef, before []uint64, former, state S) ([]*v.RowChange, error)
-	snapshot     func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite
+	// formerRows returns the rows of a state, which Apply can change in place.
+	formerRows func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange
+	rowChanges func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error)
+	snapshot   func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite
 }
 
 type keptStream interface {
@@ -251,8 +253,11 @@ func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id
 		buildUniques: func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
 			return stream.uniqueOps(streams[0], versions[0], events[0])
 		},
-		rowChanges: func(refs []store.StreamRef, before []uint64, former, state S) ([]*v.RowChange, error) {
-			return stream.rowChanges(refs[0], before[0], former, state)
+		formerRows: func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange {
+			return stream.formerRows(refs[0], before[0], state)
+		},
+		rowChanges: func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+			return stream.rowChanges(refs[0], former, state)
 		},
 		snapshot: func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
 			return stream.snapshot(refs[0], before[0], after[0], state)

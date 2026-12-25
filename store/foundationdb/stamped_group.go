@@ -106,6 +106,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		t.read = time.Now()
 		var next uint16
 		answers := make(groupResults, len(jobs))
+		rows := make([]rowsWrite, len(jobs))
+		for i, x := range jobs {
+			rows[i] = g.readRows(tx, contract, x.rows, x.r)
+		}
 		for i, x := range jobs {
 			r := x.r
 			j := shards[i]
@@ -119,11 +123,14 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			}
 			// The other members may commit. What they write makes the reads of
 			// this one conflict with a newer contract.
-			if err := contract.CheckAlone(c.epoch, r); err != nil {
+			if err := contract.CheckDecision(c.epoch, r); err != nil {
 				answers[i].err = err
 				continue
 			}
 			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next, expires)
+			if e == nil {
+				e = g.writeRows(tx, rows[i])
+			}
 			if e != nil {
 				return nil, e
 			}
@@ -199,7 +206,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		wg.Go(func() {
 			callCtx, cancel := context.WithTimeout(x.ctx, packetTimeout)
 			defer cancel()
-			answers[i].out, answers[i].err = g.commitStamped(withTiming(callCtx, nil), x.r)
+			answers[i].out, answers[i].err = g.commitStamped(withTiming(callCtx, nil), x.r, x.rows)
 		})
 	}
 	wg.Wait()

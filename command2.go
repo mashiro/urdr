@@ -92,12 +92,15 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			}
 			return append(ua, ub...), nil
 		},
-		rowChanges: func(refs []store.StreamRef, before []uint64, former, state Both[A, B]) ([]*v.RowChange, error) {
-			ra, err := a.rowChanges(refs[0], before[0], former.A, state.A)
+		formerRows: func(refs []store.StreamRef, before []uint64, state Both[A, B]) []*v.RowChange {
+			return append(a.formerRows(refs[0], before[0], state.A), b.formerRows(refs[1], before[1], state.B)...)
+		},
+		rowChanges: func(refs []store.StreamRef, former []*v.RowChange, state Both[A, B]) ([]*v.RowChange, error) {
+			ra, err := a.rowChanges(refs[0], former[:len(a.lists)], state.A)
 			if err != nil {
 				return nil, err
 			}
-			rb, err := b.rowChanges(refs[1], before[1], former.B, state.B)
+			rb, err := b.rowChanges(refs[1], former[len(a.lists):], state.B)
 			for _, r := range rb {
 				r.SetStreamIndex(1)
 			}

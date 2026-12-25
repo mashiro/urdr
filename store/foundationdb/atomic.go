@@ -106,11 +106,18 @@ func (c *client) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v
 	if c.outcomeRetention > 0 || len(r.GetDecisions()) > 0 && r.GetDecisions()[0].GetEphemeralOutcome() {
 		c.maybePurgeOutcomes()
 	}
-	return c.gateway.CommitAtomic(ctx, r)
+	if len(r.GetDecisions()) != 1 || len(r.GetUniques()) > 0 {
+		return c.gateway.CommitAtomic(ctx, r)
+	}
+	if err := cellatomic.Validate(r); err != nil {
+		return nil, err
+	}
+	out, err := c.commit(ctx, r.GetDecisions()[0], r.GetRows())
+	return cellatomic.Single(out), err
 }
 
-// CommitAtomic uses a separate transaction. It never joins a packet of
-// independent commands. All reads precede the shared versionstamp.
+// CommitAtomic uses a separate transaction. A pair and claims never join a
+// packet of independent commands. All reads precede the shared versionstamp.
 func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
 	if err := cellatomic.Validate(r); err != nil {
 		return nil, err
@@ -177,13 +184,13 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			}
 			versions[i] = current + uint64(counts[i])
 		}
-		stored, outdated := contract.Stored(r)
-		if len(stored.GetUniques()) != 0 {
+		if len(r.GetUniques()) != 0 {
+			stored, _ := contract.Stored(r)
 			if err := g.stageClaims(tx, stored); err != nil {
 				return nil, err
 			}
 		}
-		if err := g.stageRows(tx, stored, outdated); err != nil {
+		if err := g.writeRows(tx, g.readRows(tx, contract, r.GetRows(), ds...)); err != nil {
 			return nil, err
 		}
 		if counts[0]+counts[1] > 0 {

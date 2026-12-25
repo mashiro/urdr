@@ -69,10 +69,12 @@ type Tx interface {
 	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
-	// StoreRow replaces the row of a stream if that has the version, and then it
-	// is not outdated any more. Otherwise it does nothing, or with mark it
-	// records that the row is outdated. row has the name of the stored list.
-	StoreRow(ref store.StreamRef, version uint64, row *v.RowChange, mark bool) error
+	// StoreRows replaces the row of each stream that has the version, and then it
+	// is not outdated any more. Of the others it does nothing, or with mark it
+	// records that the row is outdated. A deleted stream has no row, also before
+	// its events are gone. The rows have the name of the stored list, and the
+	// streams are in the order of their IDs.
+	StoreRows(streamType string, rows []*v.StreamRow, mark bool) error
 	Lanes
 	Streams
 }
@@ -144,6 +146,16 @@ func current(get Get) (*v.EmissionState, *v.EmissionContract, error) {
 	}
 	contract, err := readContract(get, state.GetContractId())
 	return state, contract, err
+}
+
+// stopped is current without writers. Every change locks the state first and
+// then stops the writers, so that no two of them wait for each other.
+func stopped(tx Tx) (*v.EmissionState, *v.EmissionContract, error) {
+	state, active, err := current(tx.Get)
+	if err != nil {
+		return nil, nil, err
+	}
+	return state, active, tx.Stop()
 }
 
 func first() *v.EmissionState { return v.EmissionState_builder{Version: FirstVersion}.Build() }
@@ -252,10 +264,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 		var installed bool
 		err = s.store.Update(ctx, func(tx Tx) error {
 			installed = false
-			if err := tx.Stop(); err != nil {
-				return err
-			}
-			state, active, err := current(tx.Get)
+			state, active, err := stopped(tx)
 			if err != nil {
 				return err
 			}
@@ -343,6 +352,7 @@ func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, er
 			out.SetRequired(append(out.GetRequired(), r))
 		}
 	}
+	out.SetLists(declared.GetLists())
 	return out, nil
 }
 
@@ -453,7 +463,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 		}
 		err = s.store.Update(ctx, func(tx Tx) error {
 			op = nil
-			if err := tx.Stop(); err != nil {
+			if _, _, err := stopped(tx); err != nil {
 				return err
 			}
 			known, state, p, err := begin(tx, id, declared, r)
@@ -549,6 +559,9 @@ func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionCha
 	for _, m := range moves {
 		p.groups = append(p.groups, v.GroupMove_builder{Change: m.change, FromContractId: cellstate.ContractID(m.from)}.Build())
 	}
+	// Lists can change while the operation runs. It takes them over at the end.
+	p.contract.SetLists(nil)
+	p.contract.SetListNumber(0)
 	contract, _, err := ContractID(p.contract)
 	if err != nil {
 		return nil, nil, nil, err
@@ -712,7 +725,6 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
 				return err
 			}
-			// The lists can have changed since the operation began.
 			contract.SetLists(active.GetLists())
 			contract.SetListNumber(active.GetListNumber())
 			id, err := keep(tx, contract)

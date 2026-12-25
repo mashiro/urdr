@@ -10,7 +10,7 @@ import (
 )
 
 // atomicRequest keeps decisions without claims and rows on the single-stream path.
-func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []store.StreamRef, before []uint64, events [][]store.NewEvent, former, next S) (*v.CommitAtomicRequest, error) {
+func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []store.StreamRef, before []uint64, events [][]store.NewEvent, former []*v.RowChange, next S) (*v.CommitAtomicRequest, error) {
 	var changes []*v.UniqueChange
 	var rows []*v.RowChange
 	var snapshots []store.SnapshotWrite
@@ -23,7 +23,7 @@ func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []sto
 		if err != nil {
 			return nil, err
 		}
-		if rows, err = c.rowChanges(refs, before, former, next); err != nil {
+		if rows, err = c.rowChanges(refs, former, next); err != nil {
 			return nil, err
 		}
 		if len(refs) == 1 && len(ops)+len(rows) == 0 {

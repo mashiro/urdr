@@ -37,15 +37,18 @@ func (c *Cluster) putRow(k rowKey, row *v.RowChange) {
 	}
 }
 
-func (tx *emissionTx) StoreRow(ref store.StreamRef, version uint64, row *v.RowChange, mark bool) error {
-	k, now := rowKey{row.GetList(), ref}, uint64(len(tx.c.streams[ref]))
-	switch {
-	case now == 0:
-		tx.rows = append(tx.rows, func() { tx.c.putRow(k, new(v.RowChange)) })
-	case now == version:
-		tx.rows = append(tx.rows, func() { tx.c.putRow(k, row) })
-	case mark:
-		tx.rows = append(tx.rows, func() { tx.c.outdated[k] = true })
+func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error {
+	for _, r := range rows {
+		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
+		k, now := rowKey{r.GetRow().GetList(), ref}, uint64(len(tx.c.streams[ref]))
+		switch {
+		case now == 0 || tx.c.deleted[ref]:
+			tx.rows = append(tx.rows, func() { tx.c.putRow(k, new(v.RowChange)) })
+		case now == r.GetVersion():
+			tx.rows = append(tx.rows, func() { tx.c.putRow(k, r.GetRow()) })
+		case mark:
+			tx.rows = append(tx.rows, func() { tx.c.outdated[k] = true })
+		}
 	}
 	return nil
 }
@@ -107,7 +110,12 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 	}
 	slices.Sort(outdated)
 	for _, id := range outdated {
-		if !page.AddOutdated(id, uint64(len(c.streams[store.StreamRef{Type: typ, ID: id}]))) {
+		ref := store.StreamRef{Type: typ, ID: id}
+		version := uint64(len(c.streams[ref]))
+		if c.deleted[ref] {
+			version = 0
+		}
+		if !page.AddOutdated(id, version) {
 			return &page.Out, nil
 		}
 	}

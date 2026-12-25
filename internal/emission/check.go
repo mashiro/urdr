@@ -207,18 +207,6 @@ func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
 	return nil
 }
 
-// CheckAlone is CheckDecision for a path that stores nothing but the events. It
-// returns errOutdates if the command makes rows outdated.
-func (d *Definition) CheckAlone(epoch string, r *v.CommitDecisionRequest) error {
-	if err := d.CheckDecision(epoch, r); err != nil {
-		return err
-	}
-	if len(r.GetEvents()) > 0 && !d.knows(r) {
-		return errOutdates
-	}
-	return nil
-}
-
 // CheckDecision is Check for one stream without unique values.
 func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) error {
 	if err := CheckVersion(epoch, d.Version(), r.GetEmission()); err != nil {
@@ -264,7 +252,7 @@ func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, [
 			uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
 		}
 	}
-	rows, outdated := d.storedRows(r)
+	rows, outdated := d.Rows(r.GetDecisions(), r.GetRows())
 	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build(), outdated
 }
 

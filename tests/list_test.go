@@ -6,11 +6,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
@@ -244,6 +246,182 @@ func TestARunningAppMakesTheRows(t *testing.T) {
 	})
 }
 
+// tally is a state that Apply changes in place.
+type tally struct{ Deposits map[string]int64 }
+
+func (t tally) Apply(e *testv1.AccountEvent) tally {
+	if t.Deposits == nil {
+		t.Deposits = map[string]int64{}
+	}
+	if e.WhichEvent() == testv1.AccountEvent_Deposited_case {
+		t.Deposits["all"] += e.GetDeposited().GetAmount()
+	}
+	return t
+}
+
+func TestARowOfAStateThatApplyChangesInPlace(t *testing.T) {
+	app := urdr.New(urdrtest.NewCluster())
+	accounts := testv1.NewAccountStream[tally](app)
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, func(_ tally, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.Deposited_builder{Amount: cmd.GetAmount()}.AccountEvent()), nil
+	}, urdr.WithoutAuthorization)
+	list := urdr.NewList(accounts, "accounts", func(t tally, id string) *accountRow {
+		return testv1.ListedAccount_builder{Email: id, Balance: t.Deposits["all"]}.Build()
+	})
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"a 5", "a 10", "a 15"} {
+		if _, err := deposit.Execute(t.Context(), testv1.DepositRequest_builder{AccountId: "a", Amount: 5}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		wantPages(t, list.Page, want)
+	}
+}
+
+// fillPart is a Cell that ends the call after the first rows of stored events.
+type fillPart struct {
+	urdr.Cell
+	stop func()
+}
+
+func (c fillPart) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.StoreRowsResponse, error) {
+	out, err := c.Cell.StoreRows(ctx, r)
+	if len(r.GetRows()) > 0 {
+		c.stop()
+	}
+	return out, err
+}
+
+// Another process goes on where one has stopped between the parts of a page. It
+// does so while commands change the streams.
+func TestAnInterruptedListIsWhole(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old := open(nil)
+		const n = 150
+		for i := range n {
+			urdrtest.Given(t, old.app, testv1.AccountStreamType, fmt.Sprintf("%03d", i), testv1.Opened_builder{Email: "x@a"}.AccountEvent())
+		}
+		// A page of these rows takes several transactions.
+		large := strings.Repeat("x", 60<<10)
+		newList := func(r *deployment) *accountList {
+			return urdr.NewList(r.accounts, "large", func(a Account, id string) *accountRow {
+				return testv1.ListedAccount_builder{AccountId: id, Email: large, Balance: a.Balance}.Build()
+			})
+		}
+		part, stop := context.WithCancel(ctx)
+		first := open(func(c urdr.Cell) urdr.Cell { return fillPart{c, stop} })
+		newList(first)
+		if err := ops.PrepareLists(part, first.app); err == nil {
+			t.Fatal("the first process was not interrupted")
+		}
+		busy, end := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		for w := range 4 {
+			wg.Go(func() {
+				for i := w; busy.Err() == nil; i += 4 {
+					if _, err := old.deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: fmt.Sprintf("%03d", i%n), Amount: 1}.Build()); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		second := open(nil)
+		list := newList(second)
+		err := ops.PrepareLists(ctx, second.app)
+		end()
+		wg.Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int64{}
+		for token := ""; ; {
+			page, err := list.Page(ctx, token, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range page.Items {
+				got[row.GetAccountId()] = row.GetBalance()
+			}
+			if token = page.Next; token == "" {
+				break
+			}
+		}
+		if len(got) != n {
+			t.Fatalf("the list has %d streams of %d", len(got), n)
+		}
+		for id, balance := range got {
+			if state, _, err := old.accounts.State(ctx, id); err != nil || state.Balance != balance {
+				t.Fatalf("%s has %d in the list and %d by its events: %v", id, balance, state.Balance, err)
+			}
+		}
+	})
+}
+
+// slowRepair is a Cell that takes no repaired rows until the test ends.
+type slowRepair struct {
+	urdr.Cell
+	asked chan struct{}
+}
+
+func (c slowRepair) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.StoreRowsResponse, error) {
+	if len(r.GetRows()) == 0 || r.HasFill() {
+		return c.Cell.StoreRows(ctx, r)
+	}
+	select {
+	case c.asked <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestAPageDoesNotWaitForTheNextReader(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		asked := make(chan struct{}, 1)
+		old, r := open(nil), open(func(c urdr.Cell) urdr.Cell { return slowRepair{c, asked} })
+		list, _ := newAccountList(r.fixture)
+		wantPages(t, list.Page)
+		urdrtest.Given(t, old.app, testv1.AccountStreamType, "a", testv1.Opened_builder{Email: "x@a"}.AccountEvent())
+		for range 2 {
+			wantPages(t, list.Page, "x@a 0")
+		}
+		select {
+		case <-asked:
+		case <-ctx.Done():
+			t.Fatal("nobody stores the row")
+		}
+		if err := r.app.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// Before Migrate a stream type with required processing has no owner, and its
+// list is not in the contract.
+func TestPreparingAListBeforeItsStreamType(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		r := open(nil)
+		r.onMoney()
+		list, _ := newAccountList(r.fixture)
+		err := ops.PrepareLists(ctx, r.app)
+		wantCode(t, err, connect.CodeFailedPrecondition)
+		if !strings.Contains(err.Error(), "App.Migrate") {
+			t.Fatal(err)
+		}
+		r.migrate(t)
+		if err := ops.PrepareLists(ctx, r.app); err != nil {
+			t.Fatal(err)
+		}
+		deposit(t, r.fixture, "a", 5)
+		wantPages(t, list.Page) // The account has no email.
+	})
+}
+
 func TestMisusingAListPanics(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
@@ -267,8 +445,8 @@ func TestMisusingAListPanics(t *testing.T) {
 			urdr.NewList(accounts, "two", Account.Row, urdr.Ascending((*accountRow).GetEmail), urdr.Descending((*accountRow).GetBalance))
 		}, "one order"},
 	} {
-		if v := panics(tc.fn); v == nil || !strings.Contains(fmt.Sprint(v), tc.want) {
-			t.Errorf("%s: panic = %v, want one with %q", name, v, tc.want)
+		if got := panics(tc.fn); got == nil || !strings.Contains(fmt.Sprint(got), tc.want) {
+			t.Errorf("%s: panic = %v, want one with %q", name, got, tc.want)
 		}
 	}
 }
