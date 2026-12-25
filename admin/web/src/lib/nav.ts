@@ -6,7 +6,6 @@ import InboxIcon from '@lucide/svelte/icons/inbox';
 import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
 import ListIcon from '@lucide/svelte/icons/list';
 import NetworkIcon from '@lucide/svelte/icons/network';
-import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 import ZapIcon from '@lucide/svelte/icons/zap';
 import type { Component } from 'svelte';
 import { links } from './links.js';
@@ -37,7 +36,6 @@ export const groups: { label: string; pages: Page[] }[] = [
 		label: 'Background work',
 		pages: [
 			{ label: 'Reactors', icon: ZapIcon, href: links.reactors, route: '/reactors', about: 'What reacts to the events' },
-			{ label: 'Skipped events', icon: SkipForwardIcon, href: () => links.skipped(), route: '/skipped', about: 'Events given up on' },
 			{ label: 'Scheduled', icon: CalendarClockIcon, href: () => links.scheduled(), route: '/scheduled', about: 'Commands to run later' }
 		]
 	},
@@ -49,6 +47,6 @@ export const groups: { label: string; pages: Page[] }[] = [
 	},
 	{
 		label: 'Operations',
-		pages: [{ label: 'Requests', icon: InboxIcon, href: () => links.requests(), route: '/requests', about: 'retries, resumes and skips' }]
+		pages: [{ label: 'Requests', icon: InboxIcon, href: () => links.requests(), route: '/requests', about: 'What operators did' }]
 	}
 ];

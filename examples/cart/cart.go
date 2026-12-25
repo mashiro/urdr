@@ -3,6 +3,7 @@ package cart
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -77,19 +78,19 @@ func summarizeCart(id string, c Cart) *cartv1.CartSummary {
 // skuIndex is local to this single-process example. Replay restores it on
 // startup. A multi-process deployment needs a shared durable destination.
 type skuIndex struct {
-	mu       sync.RWMutex
-	versions map[string]uint64
-	counts   map[string]int64
+	mu     sync.RWMutex
+	seen   map[string]bool
+	counts map[string]int64
 }
 
 func (idx *skuIndex) apply(_ context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	for _, e := range batch {
-		if e.Version <= idx.versions[e.ID] {
+		if idx.seen[e.Position] {
 			continue
 		}
-		idx.versions[e.ID] = e.Version
+		idx.seen[e.Position] = true
 		var sku string
 		var delta int64
 		switch e.Event.WhichEvent() {
@@ -112,7 +113,6 @@ type Server struct {
 	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
 	cartv1.CartServiceQueries
-	cell  urdr.Cell
 	carts *urdr.Stream[Cart, *cartv1.CartEvent]
 }
 
@@ -122,16 +122,23 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	carts := cartv1.NewCartStream[Cart](app)
-	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
-	totals := urdr.NewReactor(app, "sku_index")
+	index := &skuIndex{seen: map[string]bool{}, counts: map[string]int64{}}
+	totals := urdr.NewView(app, "sku_index")
 	urdr.ObserveBatch(totals, carts, index.apply)
+
+	notifications := urdr.NewAction(app, "notifications")
+	urdr.On(notifications, carts, (*cartv1.CartEvent).GetItemAdded, "item-added-notice",
+		func(ctx context.Context, a urdr.ActionContext, e *cartv1.ItemAdded) error {
+			// A real destination must deduplicate this key. The log may repeat.
+			slog.InfoContext(ctx, "item added", "cart", a.ID, "sku", e.GetSku(), "key", a.Effect("notice"))
+			return nil
+		})
+	// Everyone may change every cart here. Put your own check in its place.
+	create := cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create, urdr.WithAuthorization(urdr.AllowEveryone[*cartv1.CreateCartRequest]))
+	addItem := cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem, urdr.WithAuthorization(urdr.AllowEveryone[*cartv1.AddItemRequest]))
+	removeItem := cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem, urdr.WithAuthorization(urdr.AllowEveryone[*cartv1.RemoveItemRequest]))
 	server := &Server{
-		cell: s,
-		CartServiceCommands: cartv1.BindCartServiceCommands(
-			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
-			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
-			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
-		),
+		CartServiceCommands: cartv1.BindCartServiceCommands(create, addItem, removeItem),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
 			cartv1.NewCartServiceGetSkuTotalsQuery(totals, index.get),
@@ -139,20 +146,24 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		carts: carts,
 	}
 	return app, urdr.Server{
-		Services:     []urdr.ServeOption{cartv1connect.ServeCartService(server), urdr.ServeEvents(carts)},
+		Services: []urdr.ServeOption{
+			cartv1connect.ServeCartService(server),
+			// What a client can send again after it lost the response.
+			urdr.ServeCommands(
+				cartv1.ServeCartServiceCreateCart(create, server.CreateCart),
+				cartv1.ServeCartServiceAddItem(addItem, server.AddItem),
+				cartv1.ServeCartServiceRemoveItem(removeItem, server.RemoveItem),
+			),
+			urdr.ServeEvents(carts),
+		},
 		Admin:        []urdr.AdminOption{urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")},
 		AfterMigrate: func(ctx context.Context) error { return carts.ReplayBatch(ctx, index.apply) },
 	}
 }
 
-// GetTotals reads current state even when workers are down.
+// GetTotals reads current state, which includes every committed write, even
+// when workers are down.
 func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
-	if token := req.GetAfter(); token != "" {
-		_, err := s.cell.ShardOf(token)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
-		}
-	}
 	state, _, err := s.carts.StateAt(ctx, req.GetCartId(), 0)
 	if err != nil {
 		return nil, err

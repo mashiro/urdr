@@ -1,60 +1,106 @@
 #!/usr/bin/env bash
-#MISE description="Runs k6 against the dedicated load server on a fresh PostgreSQL database"
+#MISE description="Runs the k6 cart workload on a fresh PostgreSQL or FoundationDB Cell"
 #MISE depends=["db:up"]
-#USAGE arg "[flags]..." help="k6 run flags, such as -e VUS=1,16 -e DURATION=1m or -e MODE=aggregate or -e MODE=await (tests/load/cart.js lists its variables)"
+#USAGE arg "[flags]..." help="Optional postgres (default) or foundationdb, then k6 flags such as -e VUS=1,16 -e DURATION=1m or -e MODE=await (see tests/load/cart.js)"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
+
+case "${1:-}" in
+    postgres|foundationdb) cell=$1; shift ;;
+    ''|-*) cell=postgres ;;
+    *) echo "Usage: mise run load [postgres|foundationdb] [k6 flags...]" >&2; exit 2 ;;
+esac
 
 pg_sql() { docker compose -p urdr-postgres-dev exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 
 tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/urdr-load.XXXXXX")
 pid=
-db=
+fdb=
+events=
+reports=
 status=0
+# The EXIT trap also covers failures during setup.
+# shellcheck disable=SC2329
 cleanup() {
-    if [ -n "$pid" ]; then
+    if [[ -n $pid ]]; then
         kill -INT "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
-        pid=
     fi
-    if [ -n "$db" ]; then
-        pg_sql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
-            echo "load: could not drop the database $db" >&2
-        pg_sql -c "DROP DATABASE IF EXISTS ${db}_report WITH (FORCE)" >/dev/null
-        db=
+    if [[ -n $fdb ]]; then
+        docker rm -f "$fdb" >/dev/null || echo "load: could not remove $fdb" >&2
     fi
+    for db in "$reports" "$events"; do
+        if [[ -n $db ]]; then
+            pg_sql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
+                echo "load: could not drop database $db" >&2
+        fi
+    done
+    rm -rf "$tmp"
 }
-trap 'rm -rf "$tmp"; cleanup' EXIT
+trap 'cleanup' EXIT
 trap 'exit 130' INT TERM
-go build -o "$tmp/load" ./tests/load
+
+# The client on the host must reach the server at its advertised address.
+start_fdb() {
+    local port=${URDR_LOAD_FDB_PORT:-14671} version cache
+    if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+        echo "load: invalid URDR_LOAD_FDB_PORT" >&2
+        exit 2
+    fi
+    command -v fdbcli >/dev/null || { echo "load: install the FoundationDB client and fdbcli" >&2; exit 1; }
+    version=$(go env GOVERSION)
+    cache=${URDR_CELL_CACHE:-urdr-v3-go-build-linux}
+    echo "shop:b$port@127.0.0.1:$port" >"$tmp/fdb.cluster"
+    fdb=$(docker run --rm -d -p "127.0.0.1:$port:$port" -e PORT="$port" \
+        -v "$root:/repo:ro" -w /repo -v "$cache:/cache" -e URDR_FDB_CACHE=/cache/fdb \
+        "golang:${version#go}" bash -ec '
+            scripts/install-fdb-server
+            echo "shop:b$PORT@127.0.0.1:$PORT" >/tmp/fdb.cluster
+            exec /tmp/fdbserver -C /tmp/fdb.cluster -p "127.0.0.1:$PORT" -l "0.0.0.0:$PORT" \
+                -d /tmp/data -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB')
+    fdbcli -C "$tmp/fdb.cluster" --timeout 60 --exec "configure new single ssd"
+}
 
 # LOAD_ADDR moves the server when something else serves the default address.
 addr="${LOAD_ADDR:-127.0.0.1:8080}"
 export ADDR=$addr
 serving() {
-    curl -so /dev/null -H 'Content-Type: application/json' -d '{}' "http://$addr/urdrtest.load.v1.LoadService/GetCart"
+    curl --max-time 2 -so /dev/null -H 'Content-Type: application/json' -d '{}' "http://$addr/urdrtest.load.v1.LoadService/GetCart"
 }
-export OTEL_SDK_DISABLED="${OTEL_SDK_DISABLED:-true}"
-db="urdr_load_$(date +%s)_$$"
-pg_sql -c "CREATE DATABASE $db" >/dev/null
-url="postgres://postgres:urdr@127.0.0.1:55432/$db?sslmode=disable&pool_max_conns=64"
 if serving; then
     echo "load: something else serves $addr" >&2
     exit 1
 fi
-pg_sql -c "CREATE DATABASE ${db}_report" >/dev/null
-REPORT_URL="${url/$db/${db}_report}" DATABASE_URL=$url "$tmp/load" 2>"$tmp/load.log" &
+
+export OTEL_SDK_DISABLED="${OTEL_SDK_DISABLED:-true}"
+name="urdr_load_$(date +%s)_$$"
+url="postgres://postgres:urdr@127.0.0.1:55432/$name?sslmode=disable&pool_max_conns=64"
+server=("$tmp/load")
+if [[ $cell == foundationdb ]]; then
+    go build -o "$tmp/load" ./tools/fleet/fdbload
+    start_fdb
+    server+=(k6 -cluster "$tmp/fdb.cluster")
+else
+    go build -o "$tmp/load" ./tests/load
+    pg_sql -c "CREATE DATABASE $name" >/dev/null
+    events=$name
+    export DATABASE_URL=$url
+fi
+pg_sql -c "CREATE DATABASE ${name}_report" >/dev/null
+reports=${name}_report
+REPORT_URL="${url/$name/$reports}" "${server[@]}" 2>"$tmp/load.log" &
 pid=$!
+deadline=$((SECONDS + 60))
 until serving; do
-    if ! kill -0 "$pid" 2>/dev/null; then
+    if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        echo "load: $cell target failed to start on $addr" >&2
         cat "$tmp/load.log" >&2
         exit 1
     fi
     sleep 0.2
 done
-echo "== postgres"
+echo "== $cell"
 k6 run -q -e "BASE_URL=http://$addr" "$@" tests/load/cart.js || status=$?
 grep -E 'level=(WARN|ERROR)| (WARN|ERROR) ' "$tmp/load.log" >&2 || true
-cleanup
 exit "$status"

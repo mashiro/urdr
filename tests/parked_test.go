@@ -12,7 +12,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -103,18 +102,18 @@ func TestAReactorGoesOnWithOtherStreamsWhileOneFails(t *testing.T) {
 		t.Error("a wait for the failed event passed")
 	}
 	p := parkedStreams(t, mail)[0]
-	if p.Type != "account" || p.ID != "bad" || p.Version != 1 || p.Position != stuck || p.Error == "" || p.Failures == 0 || p.Since.IsZero() || p.RetryAt.IsZero() {
+	if p.Type != "account" || p.ID != "bad" || p.Version != 1 || p.Position != endOf(t, stuck) || p.Error == "" || p.Failures == 0 || p.Since.IsZero() || p.RetryAt.IsZero() {
 		t.Errorf("parked = %+v", p)
 	}
 	if mail.Err() == nil {
 		t.Error("Err is nil while the stream fails")
 	}
 	st := reactor(t, f.app, "mail")
-	if st.Parked != 1 || st.Behind != 2 || st.Lag <= 0 || st.Failing != stuck || st.Err == nil {
+	if st.Parked != 1 || st.Behind != 2 || st.Lag <= 0 || st.Failing != endOf(t, stuck) || st.Err == nil {
 		t.Errorf("progress = %+v", st)
 	}
 	list, err := adminClient(t, f).ListParkedStreams(ctx, urdrv1.ListParkedStreamsRequest_builder{Name: "mail"}.Build())
-	if err != nil || len(list.GetStreams()) != 1 || list.GetStreams()[0].GetStreamId() != "bad" || list.GetStreams()[0].GetPosition() != stuck {
+	if err != nil || len(list.GetStreams()) != 1 || list.GetStreams()[0].GetStreamId() != "bad" || list.GetStreams()[0].GetPosition() != endOf(t, stuck) {
 		t.Errorf("admin lists %v, %v", list, err)
 	}
 
@@ -212,18 +211,12 @@ func TestMaxRetriesLeavesTheStreamToAnOperator(t *testing.T) {
 
 	// SkipFailed goes on after the event.
 	m.mend("bad")
-	if err := mail.SkipFailed(ctx, stuck); err != nil {
+	if err := mail.SkipFailed(ctx, endOf(t, stuck)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
 	if got := m.got("bad"); got != "[2]" {
 		t.Errorf("reactions = %v, want only the later event", got)
-	}
-	if err := mail.Retry(ctx, stuck); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.got("bad"); got != "[2 1]" {
-		t.Errorf("reactions = %v after Retry", got)
 	}
 }
 
@@ -239,6 +232,7 @@ func TestMaxBackoffBoundsTheWait(t *testing.T) {
 	stop := run(t, f.app)
 	depositTo(t, f, "bad", 1)
 	eventually(t, "it fails often", func() bool { return len(parkedStreams(t, quick)) == 1 && parkedStreams(t, quick)[0].Failures >= 20 })
+	eventually(t, "it fails with the default too", func() bool { return len(parkedStreams(t, slow)) == 1 })
 	stop()
 	q, s := parkedStreams(t, quick)[0], parkedStreams(t, slow)
 	if len(s) != 1 || s[0].Failures >= q.Failures {
@@ -282,31 +276,5 @@ func TestDeletingAParkedStream(t *testing.T) {
 	urdrtest.Settle(t, f.app)
 	if len(parkedStreams(t, mail)) != 0 {
 		t.Error("the deleted stream stays parked")
-	}
-}
-
-// An operator's retry handled the second event. It stays marked until the
-// parked stream has passed it.
-func TestAParkedStreamKeepsWhatWasRetriedByHand(t *testing.T) {
-	t.Parallel()
-	f := newSingleShardFixture(t)
-	m := newMoodyReactor("bad")
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxBackoff(5*time.Millisecond))
-	urdr.React(mail, f.accounts, m.react)
-	f.migrate(t)
-	depositTo(t, f, "bad", 1)
-	pos := depositTo(t, f, "bad", 2)
-	if _, err := f.cell.SkipEvent(t.Context(), urdrv1.SkipEventRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	if err := cellstate.Retry(t.Context(), f.cell, "mail", 0, pos, func(context.Context) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	run(t, f.app)
-	eventually(t, "the event is retried", func() bool { return m.tried("bad") >= 3 })
-	m.mend("bad")
-	urdrtest.Settle(t, f.app)
-	if got := m.got("bad"); got != "[1]" {
-		t.Errorf("reactions = %s, want the first event only", got)
 	}
 }

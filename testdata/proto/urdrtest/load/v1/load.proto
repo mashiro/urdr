@@ -3,6 +3,7 @@ syntax = "proto3";
 package urdrtest.load.v1;
 
 import "buf/validate/validate.proto";
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 // LoadService defines the operations measured by tests/load/cart.js.
@@ -25,12 +26,17 @@ service LoadService {
 message CreateCartRequest {
   string cart_id = 1 [(urdr.v1.stream).new_if_empty = true];
   string command_id = 2 [(urdr.v1.command_id) = true];
+  // Filled in by the generated client, so that the request can be sent
+  // again safely.
+  urdr.v1.Resend resend = 3;
 }
 
 message CreateCartResponse {
   string cart_id = 1 [(urdr.v1.stream) = {}];
   uint64 version = 2 [(urdr.v1.version) = true];
   string token = 3 [(urdr.v1.token) = true];
+  // The record of the decision that this response is for.
+  urdr.v1.Decision decision = 4;
 }
 
 message AddItemRequest {
@@ -38,11 +44,13 @@ message AddItemRequest {
   string command_id = 2 [(urdr.v1.command_id) = true];
   string sku = 3 [(buf.validate.field).string.min_len = 1];
   int32 quantity = 4 [(buf.validate.field).int32.gt = 0];
+  urdr.v1.Resend resend = 5;
 }
 
 message AddItemResponse {
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 message CartEvent {

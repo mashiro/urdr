@@ -35,9 +35,9 @@ func TestLayoutRejectsOlderBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	layout, _, _ := binding(g.domain, g.source, g.shards)
-	for _, version := range []int{17, 18} {
+	for _, version := range []int{18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44} {
 		_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
-			tx.Set(layout, tuple.Tuple{version, g.source, g.shards, "cart"}.Pack())
+			tx.Set(layout, tuple.Tuple{version, g.source, g.shards}.Pack())
 			return nil, nil
 		})
 		if err != nil {
@@ -61,7 +61,7 @@ func TestLayoutAuditLanePages(t *testing.T) {
 	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
 		for j := range g.shards {
 			for i := 0; i <= auditLanePageSize; i++ {
-				tx.Set(key(j, i), encode(lane{Generation: 1, Checkpoint: 1, Position: "bad"}))
+				tx.Set(key(j, i), encodeLane(lane{Generation: 1, Checkpoint: 1, Position: "bad"}))
 			}
 		}
 		return nil, nil

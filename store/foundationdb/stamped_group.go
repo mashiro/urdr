@@ -9,7 +9,12 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
+
+// closed reports an error that every other write of this process gets too.
+func closed(err error) bool { return errors.Is(err, errAuditHalted) || cellatomic.IsRestored(err) }
 
 // commitStampedGroup shares one stamp across a bounded FIFO prefix of
 // distinct streams. Each event retains a unique ordinal. A retry must
@@ -20,15 +25,17 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		h, o            fdb.FutureByteSlice
 		headData, prior []byte
 	}
-	firstAttempt, hinted := true, false
+	firstAttempt, hinted, wrote := true, false, false
+	var expires time.Time
+	refs := make([]store.StreamRef, len(jobs))
+	for i, x := range jobs {
+		refs[i] = streamRef(x.r)
+	}
 	var t timing
 	var confirmed []uint64
 	var future fdb.FutureKey
-	type position struct {
-		shard int16
-		last  uint16
-	}
-	positions := make([]position, len(jobs))
+	shards := make([]int, len(jobs))
+	lasts := make([]uint16, len(jobs)) // Ordinals of the last events.
 	stage := func(tx fdb.Transaction) (*groupResults, error) {
 		allDone := true
 		for _, x := range jobs {
@@ -42,7 +49,8 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		}
 		t.begin()
 		future = nil
-		hinted = false
+		hinted, wrote = false, false
+		expires = g.tokenExpiry()
 		if firstAttempt && g.hint != nil {
 			if v := g.hint.version(g.clockNow()); v > 0 {
 				tx.SetReadVersion(v)
@@ -55,18 +63,19 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		if g.index != nil {
 			confirmed = make([]uint64, len(jobs))
 		}
-		audit := tx.Snapshot().Get(g.auditKey())
+		admission := g.admit(tx, refs...)
 		reads := make([]read, len(jobs))
 		for i, x := range jobs {
-			ref := streamRef(x.r)
+			ref := refs[i]
 			j := g.shard(ref)
-			positions[i].shard = int16(j)
+			shards[i] = j
 			h, k := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
 		t.issued = time.Now()
-		if string(audit.MustGet()) == "halt" {
-			return nil, errAuditHalted
+		c, err := admission.wait()
+		if err != nil {
+			return nil, err
 		}
 		for i, x := range jobs {
 			a := &reads[i]
@@ -90,28 +99,39 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			}
 			reads[i].prior = a.o.MustGet()
 		}
+		contract, err := g.contract(tx, c)
+		if err != nil {
+			return nil, err
+		}
 		t.read = time.Now()
 		var next uint16
 		answers := make(groupResults, len(jobs))
 		for i, x := range jobs {
 			r := x.r
-			j := int(positions[i].shard)
+			j := shards[i]
 			a := reads[i]
 			if raw := a.prior; raw != nil {
-				out, err := g.outcome(j, raw, r.GetCommand(), r.GetPayload())
+				out, err := g.replay(refs[i], a.headData, raw, r)
 				if err != nil || out != nil {
 					answers[i].out, answers[i].err = out, err
 					continue
 				}
 			}
-			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next)
+			// The other members may commit. What they write makes the reads of
+			// this one conflict with a newer contract.
+			if err := contract.CheckDecision(c.epoch, r); err != nil {
+				answers[i].err = err
+				continue
+			}
+			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next, expires)
 			if e != nil {
 				return nil, e
 			}
+			wrote = true
 			answers[i].out = out
 			if n := len(r.GetEvents()); n > 0 {
 				next += uint16(n)
-				positions[i].last = next - 1
+				lasts[i] = next - 1
 			}
 		}
 		if next > 0 {
@@ -123,16 +143,16 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	groupCtx, cancel := context.WithTimeout(context.Background(), packetTimeout)
 	defer cancel()
 	results, err := run(groupCtx, g.db.Transact, stage)
-	// A caller may already have seen a newer write than the hint.
-	// A version mismatch aborts staging before commit. Try the whole
-	// group with a current view before falling back to individual writes.
-	if hinted && connect.CodeOf(err) == connect.CodeAborted {
+	// Only a commit with writes proves that nothing has changed since the hint.
+	// Replays alone, or a failure, may come from an old view: the stream could
+	// be deleted, and the Cell halted or restored since. Take a current one.
+	if hinted && (err == nil && !wrote || err != nil && connect.CodeOf(err) != connect.CodeUnavailable && groupCtx.Err() == nil) {
 		results, err = run(groupCtx, g.db.Transact, stage)
 	}
 	t.returned = time.Now()
 	// The members that follow a failed group commit one by one. The
 	// packet keeps the timing of the shared attempt and says it split.
-	t.split = err != nil && connect.CodeOf(err) != connect.CodeUnavailable && !errors.Is(err, errAuditHalted)
+	t.split = err != nil && connect.CodeOf(err) != connect.CodeUnavailable && !closed(err)
 	if holder != nil {
 		*holder = t
 	} else {
@@ -156,8 +176,8 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 				g.hint.observe(int64(binary.BigEndian.Uint64(stamp)), g.clockNow())
 			}
 			for i, res := range *results {
-				if res.err == nil && !res.out.GetReplayed() && len(jobs[i].r.GetEvents()) != 0 {
-					res.out.SetToken(g.token(int(positions[i].shard), binary.BigEndian.AppendUint16(stamp, positions[i].last)))
+				if n := len(jobs[i].r.GetEvents()); res.err == nil && !res.out.GetReplayed() && n != 0 {
+					res.out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, g.written(streamRef(jobs[i].r), res.out.GetVersion(), uint16(n), stamp, lasts[i])))
 				}
 			}
 			return *results
@@ -168,7 +188,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	// Retry independently in parallel so unrelated streams can still progress.
 	// Leave uncertain commits and cell-wide halts to normal caller recovery.
 	answers := make(groupResults, len(jobs))
-	if connect.CodeOf(err) == connect.CodeUnavailable || errors.Is(err, errAuditHalted) {
+	if connect.CodeOf(err) == connect.CodeUnavailable || closed(err) {
 		for i := range jobs {
 			answers[i].err = err
 		}

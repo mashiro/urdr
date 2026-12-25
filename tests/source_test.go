@@ -23,15 +23,15 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceA, _, err := store.PositionSource(first.Token)
+	a1, err := store.ParsePosition(endOf(t, first.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceB, _, err := store.PositionSource(second.Token)
+	b1, err := store.ParsePosition(endOf(t, second.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sourceA == sourceB {
+	if a1.Source == b1.Source {
 		t.Fatal("independent databases shared an identity")
 	}
 	wantCode(t, reactor.Await(t.Context(), first.Token), connect.CodeInvalidArgument)
@@ -41,7 +41,7 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	}
 	// Source identity belongs to storage, not to the process that opened it.
 	id := a.cell.PositionInfo().GetSource()
-	if err != nil || id != sourceA {
+	if err != nil || id != a1.Source {
 		t.Fatalf("source changed on reopen: %q %v", id, err)
 	}
 }
@@ -73,6 +73,6 @@ func TestSubscriptionsAndAdminRejectOtherDatabasePositions(t *testing.T) {
 		_, err = other.Receive()
 	}
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: first.Token}.Build())
+	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, first.Token)}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
 }

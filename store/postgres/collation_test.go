@@ -4,12 +4,10 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -83,66 +81,5 @@ func TestListStreamsUsesByteOrder(t *testing.T) {
 		if !slices.Equal(ids, tc.want) || page.GetNextId() != tc.next {
 			t.Errorf("prefix %q after %q: got %q next %q, want %q next %q", tc.prefix, tc.after, ids, page.GetNextId(), tc.want, tc.next)
 		}
-	}
-}
-
-func TestMigrateStreamOrder(t *testing.T) {
-	for _, stage := range []string{"old", "interrupted", "built"} {
-		t.Run(stage, func(t *testing.T) {
-			t.Parallel()
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			pool := englishPool(t)
-			db := postgres.NewTestDatabase(pool)
-			if err := db.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := pool.Exec(ctx, `
-				ALTER TABLE urdr_streams ALTER COLUMN stream_id TYPE text COLLATE "default";
-				UPDATE urdr_meta SET value = '15' WHERE key = 'schema_version';
-				INSERT INTO urdr_streams (stream_type, stream_id, shard, version)
-				VALUES ('account', 'a', 0, 1), ('account', 'B', 0, 2)`); err != nil {
-				t.Fatal(err)
-			}
-			var built uint32
-			switch stage {
-			case "interrupted":
-				// A failed concurrent build leaves an invalid index behind.
-				if _, err := pool.Exec(ctx, `CREATE UNIQUE INDEX CONCURRENTLY urdr_streams_byte_order ON urdr_streams(stream_type)`); err == nil {
-					t.Fatal("expected duplicate stream type")
-				}
-			case "built":
-				if _, err := pool.Exec(ctx, `CREATE UNIQUE INDEX CONCURRENTLY urdr_streams_byte_order ON urdr_streams(stream_type, stream_id COLLATE "C")`); err != nil {
-					t.Fatal(err)
-				}
-				if err := pool.QueryRow(ctx, `SELECT pg_relation_filenode('urdr_streams_byte_order')`).Scan(&built); err != nil {
-					t.Fatal(err)
-				}
-			}
-			results := make(chan error, 2)
-			for range cap(results) {
-				go func() { results <- postgres.NewTestDatabase(pool).Migrate(ctx) }()
-			}
-			for range cap(results) {
-				if err := <-results; err != nil {
-					t.Error(err)
-				}
-			}
-			var indexes int
-			var primary uint32
-			if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_index WHERE indrelid = 'urdr_streams'::regclass),
-					pg_relation_filenode(indexrelid)
-				FROM pg_index WHERE indrelid = 'urdr_streams'::regclass AND indisprimary
-					AND indisvalid AND indcollation[1] = '"C"'::regcollation`).Scan(&indexes, &primary); err != nil {
-				t.Fatal(err)
-			}
-			if indexes != 1 || built != 0 && primary != built {
-				t.Errorf("indexes = %d, primary file = %d, prebuilt file = %d", indexes, primary, built)
-			}
-			items, err := db.Streams(ctx, store.StreamFilter{Type: "account"})
-			if err != nil || len(items) != 2 || items[0].Stream.ID != "B" || items[0].Version != 2 || items[1].Stream.ID != "a" {
-				t.Fatalf("streams after migration = %v, %v", items, err)
-			}
-		})
 	}
 }

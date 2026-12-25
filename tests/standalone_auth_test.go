@@ -51,7 +51,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, _ := f.unluckyLedger(t)
+	ledger := f.unluckyLedger(t)
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
 	if err != nil {
@@ -93,8 +93,6 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Waited for: run after the observer stops below, the rebuild would
-	// start it again.
 	if r := pauseRecord(t, bob); r.GetActor() != "alice" {
 		t.Errorf("request = %v, want it requested by alice", r)
 	}

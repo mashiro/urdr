@@ -32,9 +32,9 @@ var feeDue = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 func newWelcome() welcome {
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	withdraw := urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
+	withdraw := urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw, urdr.WithTargetRules[*testv1.WithdrawRequest]("test"))
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithNewID[*testv1.OpenRequest](func() string { return "new" }))
 	r := urdr.NewReactor(app, "welcome")
 	urdr.ReactTo(r, accounts, (*testv1.AccountEvent).GetOpened, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
@@ -133,21 +133,21 @@ func TestReactRunsAsTheEventsActorAndNamesTheStreamsSent(t *testing.T) {
 	}
 }
 
-func TestReactRejectsACommandNamingNoStream(t *testing.T) {
+func TestReactFailsACommandNamingNoStream(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	reactor := urdr.NewReactor(app, "r")
 	var rejected *connect.Error
+	var err error
 	urdr.React(reactor, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		var err error
 		_, rejected, err = deposit.Send(ctx, re, depositReq("", 1))
-		return err
+		return nil
 	})
 	urdrtest.React(t, reactor, accounts, accountEvent("1", opened))
-	if connect.CodeOf(rejected) != connect.CodeInvalidArgument {
-		t.Errorf("Send rejected it with %v, want InvalidArgument", rejected)
+	if rejected != nil || connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("Send returned the rejection %v and the error %v, want an InvalidArgument error", rejected, err)
 	}
 }
 
@@ -322,7 +322,7 @@ func TestReactWithHistoryUpcasts(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	r, accounts, seen := overdraft(app)
-	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if d := e.GetDeposited(); d != nil {
 			d.SetAmount(d.GetAmount() * 10)
 		}
@@ -352,8 +352,8 @@ func TestScheduleRefusesACommandWithoutAStream(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithNewID[*testv1.OpenRequest](urdr.NewID))
 	r := urdr.NewReactor(app, "timers")
 	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {

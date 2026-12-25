@@ -86,30 +86,38 @@ var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	tasks := tasksv1.NewTaskStream[Task](app)
-	// A reactor runs side effects in the background, at least once per
+	// An Action runs side effects in the background, at least once per
 	// event: here it only logs, where an application would send a mail or
 	// call another service, passing the key for it to drop repeats.
-	notifier := urdr.NewReactor(app, "notifier")
-	urdr.ReactTo(notifier, tasks, (*tasksv1.TaskEvent).GetCompleted,
-		func(ctx context.Context, r urdr.Reaction[*tasksv1.TaskEvent], _ *tasksv1.Completed) error {
-			slog.InfoContext(ctx, "tasks: a task is done", "task", r.ID, "idempotency_key", r.IdempotencyKey("done-notice"))
+	notifier := urdr.NewAction(app, "notifier")
+	urdr.On(notifier, tasks, (*tasksv1.TaskEvent).GetCompleted, "task-completed",
+		func(ctx context.Context, r urdr.ActionContext, _ *tasksv1.Completed) error {
+			slog.InfoContext(ctx, "tasks: a task is done", "task", r.ID, "idempotency_key", r.Effect("done-notice"))
 			return nil
 		})
 
+	// Everyone may change every task. Put your own checks in place of these.
+	create := tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create, urdr.WithAuthorization(urdr.AllowEveryone[*tasksv1.CreateTaskRequest]))
+	rename := tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, urdr.WithAuthorization(urdr.AllowEveryone[*tasksv1.RenameTaskRequest]))
+	complete := tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, urdr.WithAuthorization(urdr.AllowEveryone[*tasksv1.CompleteTaskRequest]))
 	server := &Server{
-		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
-			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete),
-		),
+		TaskServiceCommands: tasksv1.BindTaskServiceCommands(create, rename, complete),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
 		),
 		Tasks: tasks,
 	}
 	return app, urdr.Server{
-		Services: []urdr.ServeOption{tasksv1connect.ServeTaskService(server)},
-		Admin:    []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
+		Services: []urdr.ServeOption{
+			tasksv1connect.ServeTaskService(server),
+			// What a client can send again after it lost the response.
+			urdr.ServeCommands(
+				tasksv1.ServeTaskServiceCreateTask(create, server.CreateTask),
+				tasksv1.ServeTaskServiceRenameTask(rename, server.RenameTask),
+				tasksv1.ServeTaskServiceCompleteTask(complete, server.CompleteTask),
+			),
+		},
+		Admin: []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
 	}
 }
 

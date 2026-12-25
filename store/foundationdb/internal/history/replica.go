@@ -93,31 +93,40 @@ func (r *Replica) Save(ctx context.Context, records []*v.ClusterRecord) error {
 	})
 }
 
+// Read returns optional history copies. A slow or failed query leaves the
+// gateway to read the log.
 func (r *Replica) Read(ctx context.Context, ref store.StreamRef, after uint64, limit int) map[uint64]*v.ClusterRecord {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
 	defer cancel()
+	copies, _ := r.Load(ctx, ref, after, limit)
+	return copies
+}
+
+// Load reads the stored copies with the caller's deadline and reports any
+// failure, including an unreadable record.
+func (r *Replica) Load(ctx context.Context, ref store.StreamRef, after uint64, limit int) (map[uint64]*v.ClusterRecord, error) {
 	rows, err := r.db.Query(ctx, "SELECT body FROM compact_history WHERE source=$1 AND stream_type=$2 AND stream=$3 AND version>$4 ORDER BY version LIMIT $5", r.scope, ref.Type, ref.ID, after, limit)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	copies := make(map[uint64]*v.ClusterRecord)
 	for rows.Next() {
 		var data []byte
-		if rows.Scan(&data) != nil {
-			return nil
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
 		}
 		rec := new(v.ClusterRecord)
 		if proto.Unmarshal(checkedBody(data), rec) != nil || !rec.HasEvent() {
-			return nil
+			return nil, errMismatch
 		}
 		copies[rec.GetVersion()] = rec
 	}
-	if rows.Err() != nil {
-		return nil
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
-	return copies
+	return copies, nil
 }
 
 func checkedBody(data []byte) []byte {

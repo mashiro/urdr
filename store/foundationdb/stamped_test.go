@@ -4,18 +4,21 @@ import (
 	"bytes"
 	"encoding/binary"
 	"slices"
+	"strings"
 	"testing"
 
+	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
 // A directory block lists its newest decision first. Any range of versions
 // must get the stamps that the decisions' transactions gave them.
 func TestBlockPositions(t *testing.T) {
-	g := &gateway{source: "s", blockEntries: 8}
+	g := &gateway{source: "s", shards: 4, blockEntries: 8, log: logposition.New("s", 4, logposition.Started("one"))}
 	var block []byte
 	var stamps []tuple.Versionstamp
 	for i, events := range []int{2, 1, 4, 2} {
@@ -23,13 +26,13 @@ func TestBlockPositions(t *testing.T) {
 		stamp := binary.BigEndian.AppendUint64(nil, uint64(100+i/2))
 		stamp = binary.BigEndian.AppendUint16(stamp, uint16(i%2))
 		for ordinal := 3; ordinal < 3+events; ordinal++ {
-			token := g.token(3, binary.BigEndian.AppendUint16(slices.Clone(stamp), uint16(ordinal)))
-			s, err := g.stamp(3, token)
+			position := g.position(3, binary.BigEndian.AppendUint16(slices.Clone(stamp), uint16(ordinal)))
+			s, err := g.stamp(3, position)
 			if err != nil || !bytes.Equal(s.TransactionVersion[:], stamp) || s.UserVersion != uint16(ordinal) {
-				t.Fatalf("token of ordinal %d = %v, %v", ordinal, s, err)
+				t.Fatalf("position of ordinal %d = %v, %v", ordinal, s, err)
 			}
-			if _, err := g.stamp(2, token); err == nil {
-				t.Fatal("a token of shard 3 is accepted on shard 2")
+			if _, err := g.stamp(2, position); err == nil {
+				t.Fatal("a position of shard 3 is accepted on shard 2")
 			}
 			stamps = append(stamps, s)
 		}
@@ -95,5 +98,35 @@ func TestDecisionIndexNeedsEveryDecision(t *testing.T) {
 	}
 	if d.absent(task, "other", 1) {
 		t.Error("a stream of another type borrowed the decisions")
+	}
+}
+
+func TestPlaceRefusesPositionsItNeverIssued(t *testing.T) {
+	g := &gateway{source: "s", shards: 4, log: logposition.New("s", 4, logposition.Started("one"))}
+	key := "\x00\x00\x00\x00\x00\x00\x01\x02\x00\x03\x00\x04"
+	good := store.Position{Source: "s", Epoch: "one", Shard: 3, Key: key}
+	if j, s, err := g.place(good.String()); err != nil || j != 3 || string(s.Bytes()) != key {
+		t.Fatalf("place = %d, %v, %v", j, s, err)
+	}
+	if got := g.position(3, []byte(key)); got != good.String() {
+		t.Fatalf("position = %s, want %s", got, good)
+	}
+	for name, bad := range map[string]store.Position{
+		"another source":           {Source: "other", Epoch: "one", Shard: 3, Key: key},
+		"another epoch":            {Source: "s", Epoch: "two", Shard: 3, Key: key},
+		"a shard it does not have": {Source: "s", Epoch: "one", Shard: 4, Key: key},
+		"a short key":              {Source: "s", Epoch: "one", Shard: 3, Key: key[:11]},
+		"a long key":               {Source: "s", Epoch: "one", Shard: 3, Key: key + "\x00"},
+		"an uncommitted stamp":     {Source: "s", Epoch: "one", Shard: 3, Key: strings.Repeat("\xff", 10) + "\x00\x01"},
+		"no stamp":                 {Source: "s", Epoch: "one", Shard: 3, Key: strings.Repeat("\x00", 11) + "\x01"},
+	} {
+		if _, _, err := g.place(bad.String()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("%s: %v, want InvalidArgument", name, err)
+		}
+	}
+	for _, bad := range []string{"", "bad", good.String() + "A"} {
+		if _, _, err := g.place(bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("%q: %v, want InvalidArgument", bad, err)
+		}
 	}
 }

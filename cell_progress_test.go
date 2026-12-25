@@ -17,9 +17,9 @@ import (
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -34,23 +34,23 @@ func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Cont
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var tokens []string
+	var written []string
 	for i := range count {
 		out, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: "cart", CommandId: strconv.Itoa(i), Sku: "tea", Quantity: 1}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens = append(tokens, out.Token)
+		written = append(written, out.Token)
 	}
 	urdrtest.Run(t, app)
-	return r, tokens
+	return r, written
 }
 
 func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 	var first, failed atomic.Int32
 	var ready atomic.Bool
 	times := make(chan time.Time, 3)
-	r, tokens := preloadGrant(t, c, 2, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, 2, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if d.Version == 1 {
 			first.Add(1)
 			return nil
@@ -77,11 +77,11 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	if err := r.Await(ctx, tokens[0]); err != nil {
+	if err := r.Await(ctx, written[0]); err != nil {
 		t.Error("completed prefix blocked", err)
 	}
 	ready.Store(true)
-	if err := r.Await(ctx, tokens[1]); err != nil {
+	if err := r.Await(ctx, written[1]); err != nil {
 		t.Fatal(err)
 	}
 	if n := first.Load(); n != 1 {
@@ -97,7 +97,7 @@ func TestSlowGrant(t *testing.T) {
 
 func slowGrant(t *testing.T, c urdr.Cell, delay time.Duration) {
 	var calls atomic.Int32
-	r, tokens := preloadGrant(t, c, 7, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, 7, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -110,7 +110,7 @@ func slowGrant(t *testing.T, c urdr.Cell, delay time.Duration) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 15*delay+2*time.Second)
 	defer cancel()
-	if err := r.Await(ctx, tokens[6]); err != nil {
+	if err := r.Await(ctx, written[6]); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 7 {
@@ -151,7 +151,7 @@ func cellPrefixBounds(t *testing.T, c urdr.Cell) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out.GetToken()
+		return tokens.End(t, out.GetToken())
 	}
 	first := add("1", 0)
 	next := add("2", 1)
@@ -197,14 +197,14 @@ func cellPrefixBounds(t *testing.T, c urdr.Cell) {
 func TestSlowUninterruptibleGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r, tokens := preloadGrant(t, urdrtest.NewCluster(), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		r, written := preloadGrant(t, urdrtest.NewCluster(), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 			time.Sleep(2 * time.Minute)
 			calls.Add(1)
 			return nil
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
 		defer cancel()
-		if err := r.Await(ctx, tokens[2]); err != nil || calls.Load() != 3 {
+		if err := r.Await(ctx, written[2]); err != nil || calls.Load() != 3 {
 			t.Fatal(calls.Load(), err)
 		}
 	})
@@ -215,7 +215,7 @@ func TestSlowUninterruptibleGrant(t *testing.T) {
 func TestSlowMixedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r, tokens := preloadGrant(t, urdrtest.NewCluster(), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		r, written := preloadGrant(t, urdrtest.NewCluster(), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 			calls.Add(1)
 			if d.Version == 101 {
 				time.Sleep(150 * time.Second)
@@ -226,7 +226,7 @@ func TestSlowMixedGrant(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 		defer cancel()
-		if err := r.Await(ctx, tokens[100]); err != nil || calls.Load() != 101 {
+		if err := r.Await(ctx, written[100]); err != nil || calls.Load() != 101 {
 			t.Fatalf("calls %d: %v", calls.Load(), err)
 		}
 	})
@@ -237,7 +237,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls [5]atomic.Int32
-	r, tokens := preloadGrant(t, c, len(calls), func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, len(calls), func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if calls[d.Version-1].Add(1) == 1 && d.Version == 4 {
 			close(entered)
 			select {
@@ -260,7 +260,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	close(release)
 	wait, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
-	if err := r.Await(wait, tokens[2]); err != nil {
+	if err := r.Await(wait, written[2]); err != nil {
 		t.Error("completed prefix not acknowledged while paused", err)
 	}
 	if calls[3].Load() != 1 || calls[4].Load() != 0 {
@@ -269,7 +269,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	if err := r.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Await(ctx, tokens[4]); err != nil {
+	if err := r.Await(ctx, written[4]); err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []int32{1, 1, 1, 2, 1} {
@@ -311,7 +311,7 @@ func appendCartEvent(t *testing.T, c urdr.Cell, version uint64) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out.GetToken()
+	return tokens.End(t, out.GetToken())
 }
 
 func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
@@ -349,46 +349,6 @@ func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	}
 }
 
-func cellRetryRecovery(t *testing.T, c urdr.Cell) {
-	ctx := t.Context()
-	const name = "recover"
-	first, second, third := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2), appendCartEvent(t, c, 3)
-	restart := func() {
-		t.Helper()
-		a := urdr.New(c)
-		urdr.NewReactor(a, name)
-		if err := a.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restart()
-	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
-	if err != nil || len(d.GetGrant().GetRecords()) != 3 {
-		t.Fatal(d, err)
-	}
-	for _, pos := range []string{first, second, third} {
-		if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: name, Position: pos}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if pos != second {
-			if err := cellstate.Retry(ctx, c, name, 0, pos, func(context.Context) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	// Stop immediately after committing the prefix, before ForgetRetry.
-	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: d.GetGrant().GetGrantId(), ThroughPosition: second}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	restart()
-	for _, pos := range []string{first, second, third} {
-		res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: name, Position: pos}.Build())
-		if err != nil || res.HasEvent() != (pos != first) {
-			t.Errorf("skip %s: %v, want removed=%v: %v", pos, res, pos == first, err)
-		}
-	}
-}
-
 type retryGrant struct{ urdr.Cell }
 
 func (g retryGrant) PullDelivery(ctx context.Context, req *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
@@ -403,7 +363,7 @@ func (g retryGrant) PullDelivery(ctx context.Context, req *v.PullDeliveryRequest
 func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	var attempts atomic.Int32
 	entered := make(chan struct{}, 1)
-	r, tokens := preloadGrant(t, retryGrant{c}, 2, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, retryGrant{c}, 2, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if d.Version == 1 {
 			if attempts.Add(1) == 1 {
 				return connect.NewError(connect.CodeAborted, "temporary")
@@ -424,14 +384,14 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := r.Await(ctx, tokens[0]); err != nil {
+	if err := r.Await(ctx, written[0]); err != nil {
 		t.Fatal(err)
 	}
-	if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "prefix"}.Build()); err != nil || f.GetFailure().GetPosition() == tokens[0] {
+	if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "prefix"}.Build()); err != nil || f.GetFailure().GetPosition() == tokens.End(t, written[0]) {
 		t.Fatal("acknowledged failure still active", f, err)
 	}
 	parked, err := c.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "prefix"}.Build())
-	if err != nil || slices.ContainsFunc(parked.GetStreams(), func(f *v.DeliveryFailure) bool { return f.GetPosition() == tokens[0] }) {
+	if err != nil || slices.ContainsFunc(parked.GetStreams(), func(f *v.DeliveryFailure) bool { return f.GetPosition() == tokens.End(t, written[0]) }) {
 		t.Fatal("acknowledged failure still listed", parked, err)
 	}
 }
@@ -492,7 +452,7 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 			t.Error("old server accepted a failure as handled")
 		}
 	}
-	if p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "old", Token: second}.Build()); err != nil || p.GetPassed() {
+	if p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "old", Position: second}.Build()); err != nil || p.GetPassed() {
 		t.Errorf("unfinished event passed: %v, %v", p, err)
 	}
 	if err := client.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {

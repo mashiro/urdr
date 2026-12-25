@@ -2,6 +2,7 @@
 	import PauseIcon from '@lucide/svelte/icons/pause';
 	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
+	import SnowflakeIcon from '@lucide/svelte/icons/snowflake';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
@@ -11,6 +12,7 @@
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import ProgressTable from '#lib/components/console/progress-table.svelte';
+	import Outstanding from '#lib/components/console/outstanding.svelte';
 	import Section from '#lib/components/console/section.svelte';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
@@ -26,7 +28,6 @@
 	const name = $derived(page.params.name ?? '');
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
-	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
 	// A reactor is paused as a whole.
 	const paused = $derived(ps.some((p) => p.paused));
 	const version = $derived(ps[0]?.handlerVersion ?? 0n);
@@ -108,17 +109,13 @@
 		<Badge variant="secondary">{reactor.workers} {reactor.workers === 1 ? 'worker' : 'workers'}</Badge>
 		{#if version}<Badge variant="outline">handler version {version}</Badge>{/if}
 		{#if paused}<Badge variant="outline"><PauseIcon />Paused</Badge>{/if}
-		{#if skipped}
-			<a href={links.skipped(name)}><Badge variant="outline">{count(skipped)} skipped</Badge></a>
-		{/if}
 		{#if !paused && live.status}
 			<div class="ms-auto">
 				<Confirm action="Pause" disabled={pause.busy || pause.denied} onconfirm={onPause}>
 					{#snippet trigger()}<PauseIcon />Pause{/snippet}
 					{#snippet title()}Pause {name}?{/snippet}
 					<span class="font-mono">{name}</span> begins no reaction, in any process, until you resume it: a reaction in
-					progress finishes, and the events wait for it. The commands its timers already scheduled still run, and a retry
-					of a skipped event still reacts. A failure it is retrying is forgotten, and the event tried again once it is
+					progress finishes, and the events wait for it. The commands its timers already scheduled still run. A failure it is retrying is forgotten, and the event tried again once it is
 					resumed.
 				</Confirm>
 			</div>
@@ -143,8 +140,7 @@
 			<Alert.Description>
 				<p>
 					It begins no reaction, in any process, until it is resumed; {count(waiting)}
-					{waiting === 1n ? 'event waits' : 'events wait'} for it. The commands its timers already scheduled still run,
-					and a retry of a skipped event still reacts.
+					{waiting === 1n ? 'event waits' : 'events wait'} for it. The commands its timers already scheduled still run.
 				</p>
 				<div class="flex flex-wrap items-center gap-2">
 					<Confirm action="Resume" disabled={resume.busy || resume.denied} onconfirm={onResume}>
@@ -154,6 +150,18 @@
 						reacts to the events that waited.
 					</Confirm>
 				</div>
+			</Alert.Description>
+		</Alert.Root>
+	{/if}
+	{#if ps.some((p) => p.frozen)}
+		<Alert.Root>
+			<SnowflakeIcon />
+			<Alert.Title><span class="font-mono">{name}</span> is being handed over</Alert.Title>
+			<Alert.Description>
+				<p>
+					It gets no new events until the operation ends. If the process that ran it is gone, complete or abort it with
+					the same ID. <a class="link" href={links.requests(name)}>See its history</a>.
+				</p>
 			</Alert.Description>
 		</Alert.Root>
 	{/if}
@@ -187,8 +195,7 @@
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
 							{#snippet title()}Skip event <span class="font-mono">{p.failing}</span>?{/snippet}
 							<span class="font-mono">{p.name}</span> records it as skipped and goes on with the next event, without
-							storing what the failed reaction scheduled; the commands it sent stay sent. You can retry it later from
-							Skipped events. If it fails on another event since, nothing is skipped.
+							storing what the failed reaction scheduled; the commands it sent stay sent. It never handles the event again. If it fails on another event since, nothing is skipped.
 						</Confirm>
 					</div>
 				{/if}
@@ -205,10 +212,12 @@
 		{/if}
 	</Section>
 
+	{#each ps as p (p.name)}<Outstanding progress={p} />{/each}
+
 	{#if parked}
 		<Section title="Parked streams">
 			<p class="text-muted-foreground">
-				Each has a failed event, and its later events wait for it. The reactor goes on with the other streams. {#if paused}Resuming
+				Each has an event that failed or waits for a View, and its later events wait for it. The reactor goes on with the other streams. {#if paused}Resuming
 					the reactor retries them all.{:else}A stream without a next retry waits until you skip its event, or pause and
 					resume the reactor.{/if}
 			</p>
@@ -242,7 +251,7 @@
 										{#if s.position}<a class="link" href={links.event(s.position)}>{s.version}</a>{:else}{s.version}{/if}
 									</Table.Cell>
 									{#if s.position}
-										<Table.Cell class="text-end font-mono tabular-nums">{count(s.failures)}</Table.Cell>
+										<Table.Cell class="text-end font-mono tabular-nums">{s.waiting ? 'waiting' : count(s.failures)}</Table.Cell>
 										<Table.Cell>{clock(s.since)}</Table.Cell>
 										<Table.Cell>{paused ? 'after a resume' : s.retryAt ? clock(s.retryAt) : 'none'}</Table.Cell>
 										<Table.Cell class="max-w-[24rem] truncate font-mono text-xs" title={s.error}>{s.error}</Table.Cell>
@@ -257,7 +266,7 @@
 												{#snippet trigger()}<SkipForwardIcon />Skip{/snippet}
 												{#snippet title()}Skip event <span class="font-mono">{s.position}</span>?{/snippet}
 												<span class="font-mono">{name}</span> records it as skipped and goes on with the later events of
-												this stream. You can retry it later from Skipped events.
+												this stream. It never handles the event again.
 											</Confirm>
 										</Table.Cell>
 									{:else}

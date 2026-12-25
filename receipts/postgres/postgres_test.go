@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr/receipts/postgres"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
@@ -133,5 +135,22 @@ func TestTransactReturnsOtherErrorsAtOnce(t *testing.T) {
 	})
 	if err == nil || runs != 1 {
 		t.Errorf("error = %v after %d runs, want one after a run", err, runs)
+	}
+}
+
+// The index of the receipts holds the whole position, and PostgreSQL limits an
+// entry to 2704 bytes. Random bytes, because it would compress others.
+func TestTakeAcceptsTheLongestPosition(t *testing.T) {
+	t.Parallel()
+	r := postgres.New(open(t, `CREATE TABLE receipts (position text COLLATE "C" PRIMARY KEY)`), "receipts")
+	source, key := make([]byte, store.MaxSource), make([]byte, store.MaxKey)
+	_, _ = rand.Read(source)
+	_, _ = rand.Read(key)
+	pos := store.Position{Source: string(source), Epoch: store.NewEpoch(), Shard: store.MaxShards - 1, Key: string(key)}.String()
+	if err := r.Transact(t.Context(), func(tx pgx.Tx) error {
+		_, err := r.Take(t.Context(), tx, []string{pos})
+		return err
+	}); err != nil {
+		t.Error(err)
 	}
 }

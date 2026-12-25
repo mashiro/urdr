@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
 
 // Hosts is a group of identical FoundationDB hosts and the fdbserver
@@ -27,6 +29,7 @@ type Stage struct {
 	Storage, App                               int
 	Logs, CommitProxies, GRVProxies, Resolvers int
 	Lanes                                      int
+	Carts, Claimants                           int `json:",omitempty"`
 	Rates                                      []int
 }
 
@@ -167,6 +170,12 @@ func (f FDB) Validate() error {
 			s.Logs > f.Log.Count*f.Log.Transaction ||
 			s.CommitProxies+s.GRVProxies+s.Resolvers+2 > f.Log.Count*f.Log.Stateless {
 			return fmt.Errorf("stage %s recruits roles below the defaults or beyond its processes", s.Name)
+		}
+		if s.Claimants < 0 || s.Claimants > drive.Space || s.Claimants > 0 && (s.Carts != 0 || s.Reuse || i+1 < len(f.Stages) && f.Stages[i+1].Reuse) {
+			return fmt.Errorf("stage %s needs a separate cluster and distinct claimants", s.Name)
+		}
+		if s.Carts < 0 || s.Carts > drive.Space {
+			return fmt.Errorf("invalid cart count in stage %s", s.Name)
 		}
 		if s.Lanes < 1 || len(s.Rates) == 0 || s.Rates[0] < 1 || !slices.IsSorted(s.Rates) || len(slices.Compact(slices.Clone(s.Rates))) != len(s.Rates) {
 			return fmt.Errorf("stage %s needs lanes and ascending rates", s.Name)

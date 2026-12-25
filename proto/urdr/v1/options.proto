@@ -18,7 +18,7 @@ extend google.protobuf.MethodOptions {
   // Marks an RPC as a command. Its request marks one stream, or two.
   bool command = 369840;
   // Marks an RPC as a query. Its request marks the stream whose state
-  // answers it, or the token to await before an application index does.
+  // answers it, or the token to await before the application's tables do.
   bool query = 369841;
 }
 
@@ -49,14 +49,19 @@ extend google.protobuf.FieldOptions {
   // the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
   bool expected_version = 369842;
   // In a query's request without a stream, marks the string field that holds
-  // the consistency token to await (urdr.AwaitQuery).
+  // the command token to await (urdr.AwaitQuery).
   bool after = 369843;
   // In the response of a command or of a query on a stream, marks the uint64
   // field for the stream's version.
   bool version = 369844;
-  // In a command's response, marks the string field for its consistency
-  // token, which a query's after awaits.
+  // In a command's response, marks the string field for the command token,
+  // which a query's after awaits.
   bool token = 369845;
+  // In a query's request without a stream, marks the string field that holds
+  // the token of the command whose events a tracked View must have applied
+  // (urdr.AppliedQuery). It is another promise than after's, which only waits
+  // until a reactor has passed the events.
+  bool applied = 369850;
 }
 
 // How protoc-gen-urdr writes an event union.

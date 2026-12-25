@@ -9,6 +9,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 // beforeGrant commits an operator action after the grant has been staged
@@ -49,7 +50,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 	if err = g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pos := out.GetToken()
+	pos := tokens.End(t, out.GetToken())
 	raw := g.db
 	for _, sub := range []string{"pause", "resume", "skip"} {
 		t.Run(sub, func(t *testing.T) {
@@ -65,7 +66,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 			db.action = func() error {
 				if sub == "skip" {
 					_, e := other.ApplyState(ctx, v.ApplyStateRequest_builder{Subscriber: sub, Changes: []*v.StateChange{
-						cellstate.Delete(cellstate.Failing(sub), 1), cellstate.Put(cellstate.SkipKey(sub, pos), cellstate.Skipped{Position: pos}, 0),
+						cellstate.Put(cellstate.Failing(sub), cellstate.Failure{Position: pos, Skipped: []string{pos}}, 1),
 					}}.Build())
 					return e
 				}
@@ -76,7 +77,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 				return e
 			}
 			g.db = db
-			d, err := g.pullDelivery(ctx, sub, 0, 0, -1)
+			d, err := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: sub, MaxParked: 0}.Build(), -1)
 			if err != nil || db.attempts < 2 {
 				t.Fatal("grant did not retry", d, err, db.attempts)
 			}
@@ -120,11 +121,11 @@ func TestDeletionWinsBeforeParkedCopyCommit(t *testing.T) {
 	if err = g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	d, err := g.pullDelivery(ctx, "old", 0, 1, -1)
+	d, err := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "old", MaxParked: 1}.Build(), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := v.ParkedEvent_builder{Position: out.GetToken(), Error: "broken"}.Build()
+	failed := v.ParkedEvent_builder{Position: tokens.End(t, out.GetToken()), Error: "broken"}.Build()
 	if _, err := g.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: d.GetGrant().GetGrantId(), Park: []*v.ParkedEvent{failed}}.Build()); err != nil {
 		t.Fatal(err)
 	}

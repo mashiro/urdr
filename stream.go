@@ -8,7 +8,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -39,6 +38,7 @@ type Stream[S State[S, E], E proto.Message] struct {
 	typ             string
 	oneof           protoreflect.OneofDescriptor
 	upcast          func(E) E
+	rules           eventRules
 	snapshotEvery   uint64
 	snapshotVersion string
 	marshal         func(S) ([]byte, error)
@@ -65,6 +65,8 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	app.streams[typ] = oneof
 	s := &Stream[S, E]{app: app, typ: typ, oneof: oneof}
 	app.readables = append(app.readables, s)
+	app.emits = append(app.emits, s.declared)
+	app.claims[typ] = s.held
 	app.appenders[typ] = s.append
 	return s
 }
@@ -115,25 +117,48 @@ func unionOf(desc protoreflect.MessageDescriptor) protoreflect.OneofDescriptor {
 	if oneofs.Len() != 1 || oneofs.Get(0).IsSynthetic() || oneofs.Get(0).Fields().Len() != desc.Fields().Len() {
 		panic(fmt.Sprintf("urdr: %s must hold its events in one oneof and nothing else", desc.FullName()))
 	}
+	for i := range oneofs.Get(0).Fields().Len() {
+		// The Cell compares the case with the one field that the data holds.
+		if f := oneofs.Get(0).Fields().Get(i); f.Kind() != protoreflect.MessageKind {
+			panic(fmt.Sprintf("urdr: %s must hold each event as a message, and %s is a %s", desc.FullName(), f.Name(), f.Kind()))
+		}
+	}
 	return oneofs.Get(0)
 }
 
 // Upcast registers fn, which turns events of an older shape into today's each
-// time they are read. The stored events stay as they are.
-func (s *Stream[S, E]) Upcast(fn func(E) E) {
+// time they are read. The stored events stay as they are. fn can get an event
+// that has today's shape.
+//
+// Change version whenever fn returns something else for a stored event. A
+// Cell keeps to one version per stream type, because states, claims and
+// required processing follow from it: with events stored, a new version takes
+// effect by BeginEmissionChange, and snapshots of another one are not used.
+//
+// Without options, the contract assumes that fn can turn any case into any
+// other. WithSameCases and WithCaseChange say more, so that a later change
+// closes fewer events.
+func (s *Stream[S, E]) Upcast(version string, fn func(E) E, opts ...UpcastOption[E]) {
 	s.app.register("Upcast of " + s.typ)
-	s.upcast = fn
+	if fn == nil || !cellatomic.ValidName(version) || len(version) > maxVersionName {
+		panic(fmt.Sprintf("urdr: Upcast of %s requires a version (1-%d UTF-8 bytes) and a function", s.typ, maxVersionName))
+	}
+	var o UpcastOptions[E]
+	for _, opt := range opts {
+		opt(&o)
+	}
+	s.upcast, s.rules.conversion, s.rules.becomes = fn, version, o.becomes
 }
 
 // SnapshotEvery stores the state every n versions, so that reading a long
 // stream does not begin at its first event. Without it, or with n 0, none is
-// stored. Change stateVersion whenever the state type, what Apply does, the
-// encoding or the upcaster changes: an older snapshot is used as it is
-// otherwise.
+// stored. Change stateVersion whenever the state type, what Apply does or the
+// encoding changes: an older snapshot is used as it is otherwise. The version of
+// Upcast counts by itself.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.app.register("SnapshotEvery of " + s.typ)
-	if n > 0 && (stateVersion == "" || len(stateVersion) > 512 || !utf8.ValidString(stateVersion)) {
-		panic(fmt.Sprintf("urdr: SnapshotEvery of %s requires a valid stateVersion (1-512 UTF-8 bytes)", s.typ))
+	if n > 0 && (!cellatomic.ValidName(stateVersion) || len(stateVersion) > maxVersionName) {
+		panic(fmt.Sprintf("urdr: SnapshotEvery of %s requires a valid stateVersion (1-%d UTF-8 bytes)", s.typ, maxVersionName))
 	}
 	s.snapshotEvery = n
 	s.snapshotVersion = stateVersion
@@ -167,20 +192,17 @@ func (s *Stream[S, E]) ref(id string) store.StreamRef {
 	return store.StreamRef{Type: s.typ, ID: id}
 }
 
-func (s *Stream[S, E]) current(e E) E {
-	if s.upcast == nil {
-		return e
-	}
-	return s.upcast(e)
-}
+// conversion names how the stream converts stored events: empty for not at all.
+func (s *Stream[S, E]) conversion() string { return s.rules.conversion }
 
 func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 	return engine.EncodeEvent(s.oneof, e)
 }
 
+// decode returns the event as today's code reads it. Each reader decodes for
+// itself: an upcaster may change its input, so an event that it has seen must
+// not get to it again.
 func (s *Stream[S, E]) decode(r store.Record) (E, error) {
-	// An upcaster may mutate its input. Always start from the stored bytes
-	// when one is registered, even for events returned by Append.
 	if dec, ok := r.Decoded.(E); ok && s.upcast == nil {
 		return dec, nil
 	}
@@ -189,7 +211,15 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	if err := proto.Unmarshal(r.Data, e); err != nil {
 		return zero, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
 	}
-	return s.current(e), nil
+	if s.upcast == nil {
+		return e, nil
+	}
+	before := e.ProtoReflect().WhichOneof(s.oneof)
+	e = s.upcast(e)
+	if !s.rules.allows(before, e.ProtoReflect().WhichOneof(s.oneof)) {
+		return zero, fmt.Errorf("urdr: the upcaster %q changed the case %s of %s version %d in a way that its options do not name", s.rules.conversion, before.Name(), r.Stream, r.Version)
+	}
+	return e, nil
 }
 
 func (s *Stream[S, E]) uniqueOps(ref store.StreamRef, afterVersion uint64, events []store.NewEvent) ([]store.UniqueOp, error) {
@@ -278,7 +308,10 @@ func (s *Stream[S, E]) snapshotStateVersion() string {
 	if s.snapshotEvery == 0 {
 		return ""
 	}
-	return s.snapshotVersion
+	if s.rules.conversion == "" {
+		return s.snapshotVersion
+	}
+	return s.snapshotVersion + "\x1f" + s.rules.conversion
 }
 
 // snapshot returns the snapshot to store with the events that take the
@@ -293,7 +326,7 @@ func (s *Stream[S, E]) snapshot(ref store.StreamRef, before, version uint64, sta
 		slog.Warn("urdr: encoding a snapshot failed", "stream", ref, "err", err)
 		return nil
 	}
-	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotVersion, Snapshot: store.Snapshot{Version: version, Data: data}}}
+	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotStateVersion(), Snapshot: store.Snapshot{Version: version, Data: data}}}
 }
 
 // HistoryPage is a page of a stream's events.
@@ -325,7 +358,8 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	if r.After > math.MaxInt64 {
 		return HistoryPage[E]{Next: from}, nil
 	}
-	return s.remoteHistory(ctx, id, from, r)
+	page, err := s.remoteHistory(ctx, id, from, r)
+	return page, undecided(err)
 }
 
 // State returns a stream's current state and version. A stream without events is
@@ -373,10 +407,19 @@ func WithIgnoredSubscribers(names ...string) DeleteOption {
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every started subscriber in the Cell and every reactor registered
 // in this App has passed its last event, subject to WithIgnoredSubscribers.
+//
+// It erases in the Cell alone. It fails with FailedPrecondition while a scheduled
+// command targets the stream or was scheduled by one of its events, for a stream
+// that a tracked View applies, and when erasures are recorded in a ledger
+// (WithErasureLedger). Use BeginErasure then. A restore of the Cell from an
+// earlier backup brings a deleted stream back.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOption) error {
 	var o deleteOptions
 	for _, opt := range opts {
 		opt(&o)
+	}
+	if s.app.ledger != nil {
+		return connect.NewError(connect.CodeFailedPrecondition, "this App records its erasures in a ledger, which a deletion would get around: use BeginErasure")
 	}
 	var followers []string
 	for _, r := range s.app.reactors {
@@ -389,7 +432,7 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOpti
 	}.Build())
 	end(err)
 	s.app.cache.forgetStream(s.ref(id))
-	return err
+	return undecided(err)
 }
 
 func (s *Stream[S, E]) streamType() string { return s.typ }

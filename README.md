@@ -23,23 +23,36 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 - **Commands over Connect** (connect-go v2): a command loads its stream's
   state, decides events, then checks the versions and appends the events
   in one transaction. PostgreSQL retries serialization conflicts. A
-  command id makes retries return the first outcome. A command can also
-  decide on two streams atomically (`NewCommand2`).
+  command id makes retries return the first outcome. The generated client
+  can [send a request again](docs/API.md#sending-a-command-again) after a
+  lost response, a deployment or a restore without deciding it twice. A
+  command can also decide on two streams atomically (`NewCommand2`).
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, reactors and
   relays share one database across App instances.
 - **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
-  a reactor. The application chooses its database, schema and indexes.
+  a View. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
   `ApplyOnce` does this with receipts in the application's database, and
   `receipts/postgres` implements them for PostgreSQL. See
   [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
+- **[Tracked Views](docs/API.md#tracked-views)** commit each update together with
+  evidence of it in the application's database. A query can wait for that
+  evidence and read in the snapshot that proves it. An Action can wait
+  for it too, and another generation of the View can take over while commands go
+  on.
 - **Queries** read stream state or application data. A query can wait
-  for the reactor to acknowledge a command token.
+  for the View or reactor to acknowledge a command token.
+- **[Actions](docs/API.md#views-and-actions)** deliver events to named handlers
+  with stable keys for external writes. A View and an Action can share an
+  App while keeping independent progress and retries.
 - **Unique** enforces cross-stream claims in the command transaction.
+- **[Emission contract](docs/API.md#emission-contract)**: the Cell checks in
+  the command transaction that a writer agrees with the other releases on
+  event cases, upcaster versions, claim rules and required processing.
 - **Reactors** for side effects and process managers: shard-native
   parallel execution (zero wasted log scanning), at-least-once delivery,
   named `Step` checkpoints, deterministic idempotency keys, timers,
@@ -87,6 +100,7 @@ service CartService {
 message AddItemRequest {
   string cart_id = 1 [(urdr.v1.stream) = {}];
   string command_id = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 5; // filled in by the generated client
   // ...
 }
 
@@ -112,14 +126,17 @@ The [cart example](examples/cart/cart.go) reads current cart state and
 counts units of each SKU in a single-process in-memory index.
 
 ```go
-totals := urdr.NewReactor(app, "sku_index")
+totals := urdr.NewView(app, "sku_index")
 urdr.ObserveBatch(totals, carts, index.apply)
 ```
 
 `GetSkuTotals` accepts a command token in `after` to wait for delivery.
-The example restores its index on startup and folds history for lists.
-For a shared durable index, see the [load application](tests/load/server.go).
-It commits receipts and increments together in a separate database.
+The example restores its index on startup. A separate Action logs a
+notification for each addition. A retry can repeat the log with the same key.
+For a shared durable index, see the [load application](tests/load/target/server.go).
+It commits receipts and increments together in a separate database. The
+[orders example](examples/orders/orders.go) keeps an order list in a second
+database and proves that it is up to date before reading it.
 
 ## Starting an application
 
@@ -145,7 +162,9 @@ cancellation and handle errors yourself.
 
 - [docs/SPEC.md](docs/SPEC.md) — requirements, guarantees, and distributed design.
 - [docs/API.md](docs/API.md) — developer API, options, and compile-time checks.
-- [docs/OPERATIONS.md](docs/OPERATIONS.md) — crashes, outages, and PostgreSQL backups.
+- [docs/OPERATIONS.md](docs/OPERATIONS.md) — crashes, outages, backups and restores.
+- [Third-edition design proposal](docs/design/README.md) — target behavior,
+  implementation evidence, acceptance tests and review history.
 
 ## Developing urdr
 
@@ -156,18 +175,21 @@ CI runs `scripts/check-database-deps` on a runner without the client.
 
 Run `mise install` to install the development tools. [mise](https://mise.jdx.dev/)
 reads `mise.lock` on Linux and macOS (x64 and arm64). CI uses `--locked`. After
-changing `mise.toml`, run `mise lock` and commit the updated lockfile.
+changing `mise.toml`, run `mise lock` and commit the updated lockfile
+and any dependency locks under `.mise/locks/`.
 Use `mise lock --bump github:mashiro/otelop` to update otelop to the
 latest release. Docker Compose manages the databases in `compose.yaml`.
 [tools/sbx](tools/sbx/README.md) describes an optional Docker Sandbox, a
 Linux environment with these tools and its own Docker Engine.
 
 ```sh
-mise run check          # lint, generated code, console check, and default tests
+mise run check          # lint, generated code, console check, default tests and proofs
+mise run test:proofs    # verify the Quint models without a database
 mise run test           # runs tests against disposable PostgreSQL and Redis
 mise run test:cells     # run tests/ on all three Cells plus native FoundationDB tests
 mise run bench          # benchmarks on PostgreSQL
-mise run load           # cart state and item count
+mise run load           # cart state and item count on PostgreSQL
+mise run load foundationdb  # same workload on FoundationDB
 mise run load -e MODE=aggregate  # read SKU counts as projected
 mise run load -e MODE=await      # wait for the write before reading SKU counts
 mise run build:fleet    # build the developer-only AWS Spot test CLI
@@ -183,6 +205,27 @@ Each job uses a disposable Linux Go container and PostgreSQL for application
 data. All three verify the native client against the
 [Fleet release hashes](tools/fleet/fdb-release.sh). The FoundationDB job
 also verifies the server and creates two fresh clusters for native tests.
+
+For a focused run, choose one Cell and pass a Go test pattern. The package
+defaults to `./tests`. Use `.` for the Cell contract and select its direct
+or HTTP subtest by name.
+
+```sh
+mise run test:cells memory --run '^TestHandlerDecidesOnTheStreamsState$'
+mise run test:cells postgres --run '^TestPostgresCell$/^direct$/^short$' .
+mise run test:cells foundationdb --run '^TestFoundationDBCell$/^http$/^short$' .
+```
+
+Filtered runs skip coverage, fail on skipped tests and fail if no test
+matches. Memory and PostgreSQL use the host toolchain and Go cache.
+Application tests use a disposable PostgreSQL instance unless you set
+`URDR_TEST_POSTGRES_URL`. The memory contract in `.` needs no container.
+Filtered FoundationDB runs use the Linux container and share the Docker
+volume `urdr-v3-go-build-linux` across worktrees by default. The volume caches the pinned client and
+server downloads alongside Go builds. Every use checks the release hash.
+A filtered run of the root package, the application suite or the Fleet
+driver alone starts one fresh cluster. The native storage suite and full
+matrix still start both.
 
 CI runs dependency checks, offline Fleet tests, lint and package tests in
 four parallel jobs. They restore the same Go and npm cache. Only the lint
@@ -201,8 +244,8 @@ absolute source paths for debugging, pass `-trimpath=false` directly to
 The Cell jobs restore Go modules and compiled packages from a common cache.
 Only the FoundationDB job on main saves it, since that job builds the most
 packages. Tests run with `-count=1`, even on a cache hit. To reuse these
-caches locally, set `URDR_CELL_CACHE` to a dedicated absolute directory
-writable by Docker. By default, the containers discard their caches.
+caches locally, set `URDR_CELL_CACHE` to a Docker volume name or a dedicated
+absolute directory writable by Docker. Full runs discard caches by default.
 
 Use full version tags in GitHub Actions workflows. After updating an action,
 run [`gh actions-lock`](https://github.com/github/gh-actions-lock)
@@ -212,13 +255,26 @@ commit `.github/workflows/actions.lock` with the workflow changes.
 
 For separate k6, application and database hosts, see the
 [EC2 Fleet and SSM developer CLI](tools/fleet/README.md).
-See [protocol models](proofs/README.md) for the TLA+ models and
+See [Quint models](proofs/README.md) for the protocol checks and design proofs, and
 [FoundationDB history](docs/FDB_HISTORY.md) for the original trials and replay instructions.
 
-`mise run load` runs [a dedicated k6 target](tests/load) on two fresh
-PostgreSQL databases on one server. The application commits SKU totals and
-delivery receipts together in the second database. It has its own [Proto service](testdata/proto/urdrtest/load/v1/load.proto)
-and reports telemetry as `urdr-load` when enabled.
+`mise run load` runs [the cart target](tests/load/target) on a fresh Cell.
+Choose `postgres` (the default) or `foundationdb` before the k6 flags.
+Both use the same [Proto service](testdata/proto/urdrtest/load/v1/load.proto)
+and the same handlers. The application commits SKU totals and delivery
+receipts together in a separate PostgreSQL database. It reports telemetry as
+`urdr-load` when enabled.
+
+```sh
+mise run load postgres     -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=15s
+mise run load foundationdb -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=15s
+```
+
+The FoundationDB target needs the native client, headers and `fdbcli` on
+the host. The task starts a disposable single-process server in Docker
+with 1 GiB of memory and SSD storage. It binds to loopback on port 14671
+(override with `URDR_LOAD_FDB_PORT`). The task removes the server and the
+databases it created on exit. Use these runs for local comparisons only.
 
 Set `REPORT_WRITERS` to limit concurrent report writers. Omit it or set
 it to zero to use one writer per four logical processors, rounded up
@@ -239,7 +295,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `store/` — storage values and the PostgreSQL and FoundationDB adapters.
 - `celltest/` — shared tests of the `urdr.Cell` contract.
 - `publish/` — broker relay contract (`publish/kafka`, `publish/redis`).
-- `receipts/` — receipts of `ApplyOnce` for read models (`receipts/postgres`).
+- `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.
 - `otel/` — OpenTelemetry SDK extension.
@@ -247,4 +303,4 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `urdrtest/` — test helpers for handlers, reactions, and end-to-end runs.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
 - `tests/load/` — standalone k6 server and workloads.
-- `examples/cart/`, `examples/starter/` — example applications.
+- `examples/cart/`, `examples/orders/`, `examples/starter/` — example applications.

@@ -53,17 +53,16 @@ func crashCellBeforeAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := out.Token
 	child.crash(t, crashBeforeCellAck)
-	if got := mails(t, child.mails); len(got) != 1 || got[0] != first {
+	if got := mails(t, child.mails); len(got) != 1 || got[0] != endOf(t, out.Token) {
 		t.Fatal(got)
 	}
-	passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "mailer", Token: first}.Build())
-	if err != nil || passed.GetPassed() {
+	passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "mailer", Token: out.Token}.Build())
+	if err != nil || passed.GetStatus() != v.PassedResponse_STATUS_WAITING {
 		t.Fatal(passed, err)
 	}
 	urdrtest.Run(t, f.app)
-	if err := mailer.Await(ctx, first); err != nil {
+	if err := mailer.Await(ctx, out.Token); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)

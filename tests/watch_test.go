@@ -13,16 +13,15 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/logcursor"
 )
 
-// deposited deposits each amount into account 1 and returns the positions
-// (consistency tokens) of the events.
+// deposited deposits each amount into account 1 and returns the positions of
+// the events.
 func deposited(t *testing.T, f *fixture, amounts ...int64) []string {
 	t.Helper()
 	var keys []string
 	for _, amount := range amounts {
-		keys = append(keys, deposits(t, f, amount).Token)
+		keys = append(keys, endOf(t, deposits(t, f, amount).Token))
 	}
 	return keys
 }
@@ -131,7 +130,7 @@ func TestWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T) {
 	for _, req := range []*urdrv1.WatchEventsRequest{
 		urdrv1.WatchEventsRequest_builder{StreamTypes: []string{"account"}}.Build(),
 		urdrv1.WatchEventsRequest_builder{Latest: 1001}.Build(),
-		urdrv1.WatchEventsRequest_builder{Cursor: logcursor.Cursor{0: 100}.Encode()}.Build(),
+		urdrv1.WatchEventsRequest_builder{Cursor: unknownCursor(f.cell)}.Build(),
 	} {
 		_, err := watch(t, adminClientAt(srv.URL), req).Receive()
 		want := connect.CodeInvalidArgument

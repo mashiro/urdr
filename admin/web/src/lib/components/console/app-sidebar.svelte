@@ -10,17 +10,14 @@ beside each page. -->
 	import { cn } from '#lib/utils.js';
 	import TokenSheet from './token-sheet.svelte';
 
-	type Badge = { n: number; tone: 'bad' | 'warn' | 'plain' };
+	type Badge = { n: number; tone: 'bad' | 'warn' };
 
 	const badges = $derived.by((): Record<string, Badge | undefined> => {
 		const s = live.status;
 		const reactors = s?.reactors ?? [];
-		const skipped = reactors.reduce((n, p) => n + p.skipped, 0);
 		return {
 			'/reactors': reactors.some((p) => p.error) ? { n: reactors.filter((p) => p.error).length, tone: 'warn' } : undefined,
-			'/skipped': skipped ? { n: skipped, tone: 'plain' } : undefined,
-			'/scheduled': s?.overdue ? { n: s.overdue, tone: 'warn' } : undefined,
-			'/requests': live.active.length ? { n: live.active.length, tone: 'plain' } : undefined
+			'/scheduled': s?.overdue ? { n: s.overdue, tone: 'warn' } : undefined
 		};
 	});
 	const readable = $derived(live.readableTypes.length > 0);
@@ -94,8 +91,7 @@ beside each page. -->
 										class={cn(
 											'rounded-full px-1.5 tabular-nums',
 											badge.tone === 'bad' && 'bg-destructive text-white peer-hover/menu-button:text-white peer-data-[active=true]/menu-button:text-white',
-											badge.tone === 'warn' && 'bg-warning text-black peer-hover/menu-button:text-black peer-data-[active=true]/menu-button:text-black',
-											badge.tone === 'plain' && 'bg-sidebar-accent'
+											badge.tone === 'warn' && 'bg-warning text-black peer-hover/menu-button:text-black peer-data-[active=true]/menu-button:text-black'
 										)}
 									>
 										{count(badge.n)}

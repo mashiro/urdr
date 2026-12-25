@@ -4,28 +4,25 @@ import (
 	"bytes"
 	"context"
 	"slices"
-
-	"github.com/mashiro/urdr/internal/cellatomic"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellinspect"
-	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
 func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
-	j, err := logposition.Versionstamp(g.source, g.shards).ShardOf(r.GetPosition())
+	j, stamp, err := g.place(r.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, g.refuse(ctx, err)
 	}
-	stamp, err := g.stamp(j, r.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadEventResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadEventResponse, error) {
 		key := g.key(j, "log", stamp)
 		raw := tx.Get(key).MustGet()
 		if raw == nil {
@@ -35,7 +32,7 @@ func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: raw}, rec); err != nil {
 			return nil, err
 		}
-		if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
+		if !rec.HasEvent() || gone(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) {
 			return nil, connect.NewError(connect.CodeNotFound, "no event at position")
 		}
 		rec.SetPosition(r.GetPosition())
@@ -53,7 +50,7 @@ func (g *gateway) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 	if r.GetAfterId() != "" {
 		first = g.shard(store.StreamRef{Type: typ, ID: r.GetAfterId()})
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.Inspection_ListStreamsResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.Inspection_ListStreamsResponse, error) {
 		var heads []*v.StreamSummary
 		for j := first; j < g.shards; j++ {
 			filter := store.StreamFilter{Type: typ, Prefix: r.GetIdPrefix()}
@@ -123,16 +120,18 @@ type reverseLane struct {
 	rows      []fdb.KeyValue
 	remaining uint64
 	gone      store.StreamRef
+	erased    map[store.StreamRef]bool
 }
 
 func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseScan, error) {
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*reverseScan, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*reverseScan, error) {
 		scan := new(reverseScan)
 		counters := make([]fdb.FutureByteSlice, g.shards)
 		for j := range counters {
 			counters[j] = tx.Get(g.key(j, "counter"))
 		}
 		ranges := make([]fdb.RangeResult, g.shards)
+		erasing := make([]func() (map[store.StreamRef]bool, error), g.shards)
 		for j, f := range counters {
 			n, err := g.total(f.MustGet())
 			if err != nil {
@@ -148,6 +147,7 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 				return nil, err
 			}
 			ranges[j] = tx.GetRange(rng, fdb.RangeOptions{Limit: 1, Reverse: true})
+			erasing[j] = g.erasing(tx, j)
 			gone, err := g.deletingRef(tx, j, f.MustGet())
 			if err != nil {
 				return nil, err
@@ -160,18 +160,22 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 			if len(l.rows) != 1 {
 				return nil, gap()
 			}
+			var err error
+			if l.erased, err = erasing[l.shard](); err != nil {
+				return nil, err
+			}
 			stamp, err := g.decodeLogRow(l.shard, l.prefix, l.rows[0], new(v.ClusterRecord))
 			if err != nil {
 				return nil, err
 			}
-			scan.cuts = append(scan.cuts, v.ReplayCut_builder{Source: g.source, Shard: int32(l.shard), EndPosition: g.token(l.shard, stamp.Bytes())}.Build())
+			scan.cuts = append(scan.cuts, v.ReplayCut_builder{Source: g.source, Shard: int32(l.shard), EndPosition: g.position(l.shard, stamp.Bytes())}.Build())
 		}
 		return scan, nil
 	})
 }
 
 func (l *reverseLane) load(ctx context.Context, g *gateway, end fdb.Key) error {
-	page, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]fdb.KeyValue, error) {
+	page, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]fdb.KeyValue, error) {
 		rng := fdb.KeyRange{Begin: l.prefix, End: end}
 		rows := tx.GetRange(rng, fdb.RangeOptions{Reverse: true, Limit: 64}).GetSliceOrPanic()
 		if len(rows) == 0 || uint64(len(rows)) > l.remaining {
@@ -213,8 +217,8 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 		if err != nil {
 			return err
 		}
-		rec.SetPosition(g.token(l.shard, stamp.Bytes()))
-		if rec.HasEvent() && streamRef(rec) != l.gone && !visit(rec) {
+		rec.SetPosition(g.position(l.shard, stamp.Bytes()))
+		if rec.HasEvent() && streamRef(rec) != l.gone && !l.erased[streamRef(rec)] && !visit(rec) {
 			return nil
 		}
 		l.rows = l.rows[1:]
@@ -233,6 +237,9 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 }
 
 func (g *gateway) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
+	if err := g.checkResume(ctx, r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	if r.HasPage() {
 		return cellinspect.Page(g.readReplay(ctx, r.GetPage(), false))
 	}
@@ -276,4 +283,30 @@ func (g *gateway) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 		return nil, err
 	}
 	return a.Result(scan.total), nil
+}
+
+// ReadAudit tells apart an audit that is too old from one that found damage. It
+// reads what a pull checks, and starts no audit.
+func (g *gateway) ReadAudit(ctx context.Context, _ *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadAuditResponse, error) {
+		a, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
+		if err != nil && connect.CodeOf(err) != connect.CodeDataLoss {
+			return nil, err
+		}
+		out := v.AuditStatus_builder{State: v.AuditStatus_STATE_FRESH}.Build()
+		switch {
+		case err != nil || a.until == auditHalted: // No one can read the mark, or it says so.
+			out.SetState(v.AuditStatus_STATE_DAMAGED)
+		case a.until == auditPending:
+			out.SetState(v.AuditStatus_STATE_PENDING)
+		default:
+			expires := time.Unix(0, a.until)
+			if !expires.After(g.clockNow()) {
+				out.SetState(v.AuditStatus_STATE_STALE)
+			}
+			out.SetSucceededAt(timestamppb.New(expires.Add(-auditLifetime)))
+			out.SetExpiresAt(timestamppb.New(expires))
+		}
+		return v.ReadAuditResponse_builder{Audit: out}.Build(), nil
+	})
 }

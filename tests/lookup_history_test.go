@@ -64,7 +64,7 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 		defer srv.Close()
 		app := connectedApp(t, srv)
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-		cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+		cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -97,11 +97,11 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 
 func TestExplicitProposal(t *testing.T) {
 	t.Parallel()
-	s := &lookupHistory{started: make(chan struct{}), resume: make(chan struct{})}
+	s := &lookupHistory{Cell: urdrtest.NewCluster(), started: make(chan struct{}), resume: make(chan struct{})}
 	close(s.resume)
 	app := urdr.New(s)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	got, err := cmd.ExecuteSpeculative(t.Context(), withID(depositReq("11", 3), "first"))
 	if err != nil || got.Version != 1 || got.State.Balance != 3 || s.commits.Load() != 1 || s.reads.Load() != 0 {
 		t.Fatal(got, err, s.commits.Load(), s.reads.Load())
@@ -132,7 +132,7 @@ func TestSpeculativeFailureRefreshesState(t *testing.T) {
 		}
 		return a.Deposit(ctx, r)
 	}
-	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, decide, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, decide, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	got, err := cmd.ExecuteSpeculative(t.Context(), withID(depositReq("11", 3), "next"))
 	if err != nil || got.State.Balance != 10 || s.commits.Load() != 1 {
 		t.Fatal(got, err)

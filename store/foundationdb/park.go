@@ -8,7 +8,6 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -16,15 +15,29 @@ import (
 )
 
 // parkRows starts a read of a subscriber's parked streams on one shard. Every
-// change to them also writes the lane, so its conflict read covers them.
+// change to them also writes the lane, so its conflict read covers them. Only
+// the deletion of a stream removes one alone, and leaves the lane counting too
+// many. See cellstate.Lane for how long.
 func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.RangeResult {
-	prefix := g.key(j, "state", cellstate.ParkedRoot(name))
-	// The prefix ends before the terminator of the tuple string.
-	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
-	if err != nil {
-		panic(err)
+	return tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+}
+
+// recount corrects a lane that still counts streams deleted since. Every pull
+// that gets past the lane, and every acknowledgement that takes the next events,
+// has read the entries and calls it.
+func (l *lane) recount(p cellstate.Parks, now time.Time) {
+	if l.Parked = p.Len(); l.Parked == 0 {
+		l.RetryAt = time.Time{}
 	}
-	return tx.GetRange(rng, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+	l.Lane = l.Filled(now)
+}
+
+// anyParked looks for one entry. The lane counts at least the streams that are
+// parked, so only a lane that counts some has to be looked at. With relyOn it
+// needs no other conflict: only a parked stream adds an entry, which calls
+// setBack.
+func (g *gateway) anyParked(tx fdb.ReadTransaction, j int, name string) bool {
+	return len(tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Limit: 1}).GetSliceOrPanic()) > 0
 }
 
 func (g *gateway) parks(tx fdb.ReadTransaction, j int, rows fdb.RangeResult) (cellstate.Parks, error) {
@@ -74,10 +87,14 @@ func (g *gateway) heldPage(tx fdb.ReadTransaction, j int, l lane, ref store.Stre
 			return records, true, nil
 		}
 		rec := new(v.ClusterRecord)
-		if proto.Unmarshal(checkedBody(data), rec) != nil || streamRef(rec) != ref || rec.GetVersion() != from+uint64(i) {
+		epoch, ok := decodeEvent(data, rec)
+		if !ok || streamRef(rec) != ref || rec.GetVersion() != from+uint64(i) {
 			return nil, false, gap()
 		}
-		rec.SetPosition(g.token(j, stamps[i].Bytes()))
+		if err := g.checkEpoch(j, stamps[i].Bytes(), epoch); err != nil {
+			return nil, false, err
+		}
+		rec.SetPosition(g.position(j, stamps[i].Bytes()))
 		records = append(records, rec)
 	}
 	if len(records) == 0 {
@@ -91,6 +108,10 @@ func (g *gateway) reserveParked(tx fdb.Transaction, name string, j int, l lane, 
 	from := parks.Next(ref)
 	records, more, err := g.heldPage(tx.Snapshot(), j, l, ref, from, widePageSize)
 	if err != nil {
+		return nil, err
+	}
+	// The deletion of the stream does not write the lane.
+	if err := tx.AddReadConflictKey(g.key(j, "state", cellstate.ParkedKey(name, ref))); err != nil {
 		return nil, err
 	}
 	l.ShardTurn = true
@@ -123,49 +144,13 @@ func (g *gateway) settle(tx fdb.Transaction, ticket grantToken, l lane, r *v.Ack
 			bodies[pos] = tx.Snapshot().Get(g.key(j, "log", s))
 		}
 	}
-	// read covers the events in (after, through]. An empty after is the start.
-	read := func(after, through string) func(string) (*v.ClusterRecord, error) {
-		return func(pos string) (*v.ClusterRecord, error) {
-			s, err := g.stamp(j, pos)
-			if err != nil {
-				return nil, invalid()
-			}
-			at := s.Bytes()
-			if end, err := g.stamp(j, through); err != nil || bytes.Compare(at, end.Bytes()) > 0 {
-				return nil, invalid()
-			}
-			if after != "" {
-				if start, err := g.stamp(j, after); err != nil || bytes.Compare(at, start.Bytes()) <= 0 {
-					return nil, invalid()
-				}
-			}
-			rec := new(v.ClusterRecord)
-			body, ok := bodies[pos]
-			if !ok {
-				body = tx.Snapshot().Get(g.key(j, "log", s))
-			}
-			raw := body.MustGet()
-			if raw == nil {
-				return nil, invalid()
-			}
-			if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: g.key(j, "log", s), Value: raw}, rec); err != nil {
-				return nil, err
-			}
-			// The head tells of a deletion before the event is gone. This
-			// read conflicts with one that begins now.
-			if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
-				return nil, nil
-			}
-			return rec, nil
-		}
-	}
 	s := cellstate.Settlement{
-		Name: ticket.Subscriber, Generation: l.Epoch, Now: g.clockNow().UTC(), Request: r,
+		Effects: l.Effects, Name: ticket.Subscriber, Generation: l.Epoch, Now: g.clockNow().UTC(), Request: r,
 		CatchUp: ticket.CatchUp, Moved: l.Checkpoint > ticket.After,
-		Read: read(ticket.Start, l.Position), Pending: read(l.Position, ticket.Stop),
+		Read: g.grantReader(tx, j, bodies, ticket.Start, l.Position), Pending: g.grantReader(tx, j, bodies, l.Position, ticket.Stop),
 	}
 	if s.CatchUp != nil {
-		s.Read = read("", l.Position)
+		s.Read = g.grantReader(tx, j, bodies, "", l.Position)
 	}
 	current, err := g.readState(tx, j, []string{s.Key()})
 	if err != nil {
@@ -176,18 +161,53 @@ func (g *gateway) settle(tx fdb.Transaction, ticket grantToken, l lane, r *v.Ack
 	if err != nil || len(changes) == 0 {
 		return err
 	}
+	skips, err := s.OperatorSkips()
+	if err != nil {
+		return err
+	}
+	if skips > 0 {
+		l.OperatorSkips += skips
+		tx.Set(g.key(j, "lane", ticket.Subscriber), encodeLane(l))
+	}
 	_, err = g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
 	return err
 }
 
-// held counts the unread events of parked streams and dates the oldest. The
-// versions of a stream count its events, so a long backlog costs a few reads.
-func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (n uint64, oldest time.Time, err error) {
-	parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
+// passFailure updates the failure of a shard whose lane moved to l.Position
+// without a grant. The caller writes the lane.
+func (g *gateway) passFailure(tx fdb.Transaction, name string, j int, l *lane) error {
+	end, err := g.stamp(j, l.Position)
 	if err != nil {
-		return 0, time.Time{}, err
+		return gap()
 	}
-	oldest = time.Now()
+	entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
+	if err != nil {
+		return err
+	}
+	changes, err := cellstate.Passed(name, g.clockNow().UTC(), entries[0], func(pos string) (*v.ClusterRecord, error) {
+		if s, err := g.stamp(j, pos); err != nil || bytes.Compare(s.Bytes(), end.Bytes()) > 0 {
+			return nil, invalid()
+		}
+		return nil, nil
+	})
+	if err != nil || len(changes) == 0 {
+		return err
+	}
+	if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
+		return err
+	}
+	written, err := readLane(tx.Get(g.key(j, "lane", name)).MustGet())
+	if err != nil {
+		return err
+	}
+	l.Failed, l.BlockedUntil = written.Failed, written.BlockedUntil
+	return nil
+}
+
+// held counts the unread events of parked streams, and shows the first of each.
+// The versions of a stream count its events, so a long backlog
+// costs a few reads.
+func (g *gateway) held(tx fdb.ReadTransaction, j int, parks cellstate.Parks, l lane, show func(string, time.Time)) (n uint64, err error) {
 	err = parks.Each(func(ref store.StreamRef, next uint64) error {
 		last, err := g.lastHeld(tx, j, l, ref, next)
 		if err != nil {
@@ -197,13 +217,31 @@ func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (n ui
 		if err != nil {
 			return err
 		}
-		if at := time.UnixMicro(first[0].GetRecordedMicros()); at.Before(oldest) {
-			oldest = at
-		}
+		show(first[0].GetPosition(), time.UnixMicro(first[0].GetRecordedMicros()))
 		n += last - next + 1
 		return nil
 	})
-	return n, oldest, err
+	return n, err
+}
+
+// firstUnread finds the first event after the checkpoint that is not deleted. It
+// gives up after some pages of deleted ones, which the next pull passes.
+func (g *gateway) firstUnread(tx fdb.ReadTransaction, j int, l lane, tail uint64) (*v.ClusterRecord, error) {
+	at, unread := l.Position, tail-l.Checkpoint
+	for _, n := range []uint64{1, 16, widePageSize, widePageSize} {
+		if n = min(n, unread); n == 0 {
+			break
+		}
+		records, err := g.stampedPage(tx, j, at, int(n), false)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(records, (*v.ClusterRecord).HasEvent); i >= 0 {
+			return records[i], nil
+		}
+		at, unread = records[len(records)-1].GetPosition(), unread-uint64(len(records))
+	}
+	return nil, nil
 }
 
 // lastHeld finds the last version of a stream that the checkpoint has passed.
@@ -255,53 +293,47 @@ func (c *client) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.S
 	if !valid(r.GetSubscriber()) {
 		return nil, invalid()
 	}
+	if pos := r.GetPosition(); pos != "" {
+		if _, _, err := c.place(pos); err != nil {
+			return nil, c.refuse(ctx, err)
+		}
+	}
 	return cellstate.SkipFailure(ctx, c, r)
 }
 
-// SkipEvent gives up on an event of a grant.
-func (c *client) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
+// grantReader covers the events in (after, through]. An empty after is the start.
+func (g *gateway) grantReader(tx fdb.Transaction, j int, bodies map[string]fdb.FutureByteSlice, after, through string) func(string) (*v.ClusterRecord, error) {
+	return func(pos string) (*v.ClusterRecord, error) {
+		s, err := g.stamp(j, pos)
+		if err != nil {
+			return nil, invalid()
+		}
+		at := s.Bytes()
+		if end, err := g.stamp(j, through); err != nil || bytes.Compare(at, end.Bytes()) > 0 {
+			return nil, invalid()
+		}
+		if after != "" {
+			if start, err := g.stamp(j, after); err != nil || bytes.Compare(at, start.Bytes()) <= 0 {
+				return nil, invalid()
+			}
+		}
+		rec := new(v.ClusterRecord)
+		body, ok := bodies[pos]
+		if !ok {
+			body = tx.Snapshot().Get(g.key(j, "log", s))
+		}
+		raw := body.MustGet()
+		if raw == nil {
+			return nil, invalid()
+		}
+		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: g.key(j, "log", s), Value: raw}, rec); err != nil {
+			return nil, err
+		}
+		// The head tells of a deletion before the event is gone. This
+		// read conflicts with one that begins now.
+		if !rec.HasEvent() || gone(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) {
+			return nil, nil
+		}
+		return rec, nil
 	}
-	return cellstate.SkipEvent(ctx, c, r)
-}
-
-// ListSkipped returns one page of skipped events.
-func (c *client) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ListSkipped(ctx, c, r)
-}
-
-// ReadSkipped looks up one skipped event.
-func (c *client) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ReadSkipped(ctx, c, r)
-}
-
-// ClaimRetry claims a skipped event for a retry.
-func (c *client) ClaimRetry(ctx context.Context, r *v.ClaimRetryRequest) (*v.ClaimRetryResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ClaimRetry(ctx, c, r)
-}
-
-// FinishRetry ends a claimed retry.
-func (c *client) FinishRetry(ctx context.Context, r *v.FinishRetryRequest) (*v.FinishRetryResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.FinishRetry(ctx, c, r)
-}
-
-// ForgetRetry removes an event whose retry succeeded.
-func (c *client) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ForgetRetry(ctx, c, r)
 }

@@ -10,10 +10,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/store"
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "16"
+const schemaVersion = "37"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -23,6 +29,15 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_shards (
 		shard INT2 PRIMARY KEY,
 		seq   INT8 NOT NULL DEFAULT 0
+	)`,
+	// The control row that every write to the shard locks and compares.
+	`CREATE TABLE IF NOT EXISTS urdr_emission (
+		shard   INT2 PRIMARY KEY,
+		version INT8 NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS urdr_emission_records (
+		key   TEXT COLLATE "C" PRIMARY KEY,
+		value BYTEA NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_streams (
 		stream_type TEXT        NOT NULL,
@@ -48,6 +63,8 @@ var schemaDDL = []string{
 		correlation_id TEXT        NOT NULL DEFAULT '',
 		actor          TEXT        NOT NULL DEFAULT '',
 		trace_parent   TEXT        NOT NULL DEFAULT '',
+		-- The epoch of the commit. A restore starts another one for later events.
+		epoch          TEXT        NOT NULL,
 		PRIMARY KEY (shard, stream_type, stream_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_snapshots (
@@ -65,8 +82,12 @@ var schemaDDL = []string{
 		stream_type TEXT        NOT NULL,
 		stream_id   TEXT        NOT NULL,
 		deleted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+		-- A stream with a row takes no command. It is closed until an erasure
+		-- is decided or aborted, and erasing while its events are still there.
+		state       TEXT        NOT NULL DEFAULT 'deleted' CHECK (state IN ('closed', 'erasing', 'deleted')),
 		PRIMARY KEY (shard, stream_type, stream_id)
 	)`,
+	`CREATE INDEX IF NOT EXISTS urdr_deleted_erasing ON urdr_deleted (shard, stream_type, stream_id) WHERE state='erasing'`,
 	`CREATE TABLE IF NOT EXISTS urdr_commands (
 		key         TEXT        NOT NULL,
 		stream_type TEXT        NOT NULL DEFAULT '',
@@ -75,12 +96,24 @@ var schemaDDL = []string{
 		second_id   TEXT        NOT NULL DEFAULT '',
 		version     INT8        NOT NULL DEFAULT 0,
 		second_ver  INT8        NOT NULL DEFAULT 0,
+		-- How many events the command appended to each stream, and the
+		-- sequence of the last one.
+		events        INT2      NOT NULL DEFAULT 0,
+		second_events INT2      NOT NULL DEFAULT 0,
+		last_seq      INT8      NOT NULL DEFAULT 0,
+		second_seq    INT8      NOT NULL DEFAULT 0,
 		command     TEXT        NOT NULL DEFAULT '',
-		token       TEXT        NOT NULL DEFAULT '',
+		epoch       TEXT        NOT NULL DEFAULT '',
 		rejection   BYTEA,
+		-- The end of the query period of the command's token.
+		token_expires TIMESTAMPTZ NOT NULL DEFAULT now(),
 		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		PRIMARY KEY (key)
 	)`,
+	`CREATE TABLE IF NOT EXISTS urdr_decision_proofs (
+  key BYTEA PRIMARY KEY,
+  proof BYTEA NOT NULL
+ )`,
 	`CREATE TABLE IF NOT EXISTS urdr_unique (
 		namespace   TEXT NOT NULL,
 		value       TEXT NOT NULL,
@@ -106,8 +139,11 @@ var schemaDDL = []string{
 	`ALTER TABLE urdr_events ALTER COLUMN stored_at SET DEFAULT now()`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
-	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
-	`CREATE INDEX IF NOT EXISTS urdr_commands_ephemeral_recorded_at ON urdr_commands (recorded_at) WHERE key LIKE 'g.%'`,
+	// When the outcome may be forgotten. Null for never.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`,
+	`CREATE INDEX IF NOT EXISTS urdr_commands_expires_at ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL`,
+	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
+	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,
 	`DROP INDEX IF EXISTS urdr_unique_stream`,
 }
@@ -122,12 +158,10 @@ func (s *database) Migrate(ctx context.Context) error {
 		return nil
 	}
 	if err != nil {
-		// A new database has no meta table or stream index to upgrade.
+		// A new database has no meta table.
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42P01" {
 			return err
 		}
-	} else if err := s.migrateStreamOrder(ctx); err != nil {
-		return fmt.Errorf("postgres: migrate stream order: %w", err)
 	}
 	// The schema and what a database starts with are one query, and so
 	// one transaction.
@@ -148,18 +182,9 @@ func (s *database) Migrate(ctx context.Context) error {
 // learns the database's identity when it has. A database migrated with
 // another number of shards is an error, whatever its version.
 func (s *database) migrated(ctx context.Context) (bool, error) {
-	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell')`, once)
-	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var kv [2]string
-		return kv, row.Scan(&kv[0], &kv[1])
-	})
+	meta, err := readMeta(ctx, s.pool)
 	if err != nil {
 		return false, err
-	}
-	meta := map[string]string{}
-	for _, kv := range vals {
-		meta[kv[0]] = kv[1]
 	}
 	// A former member can hold imported history outside its local log.
 	for _, key := range []string{"partition_cell", "partition_endpoint"} {
@@ -178,20 +203,66 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 	if n != s.shards {
 		return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
 	}
-	if meta["schema_version"] != schemaVersion {
-		return false, nil
+	if version := meta["schema_version"]; version != schemaVersion {
+		// The stored positions, epochs and state are written another way.
+		return false, fmt.Errorf("postgres: the database has schema version %q and this version of urdr needs %q: create a new database", version, schemaVersion)
 	}
 	// The database's identity came with the read: the process's first
 	// command does not read it.
-	id := meta["source_id"]
-	if id == "" {
-		return false, nil
+	found, err := newBinding(meta, s.shards)
+	if err != nil {
+		return false, err
 	}
-	if source := s.source.Load(); source != nil && *source != id {
-		return false, errors.New("postgres: cell source changed")
+	if bound := s.bound.Load(); bound != nil {
+		if bound.source != found.source {
+			return false, errors.New("postgres: cell source changed")
+		}
+		if bound.Epoch() != found.Epoch() {
+			return false, cellatomic.Restored()
+		}
 	}
-	s.source.Store(&id)
+	if meta["isolated"] != "" {
+		return false, cellatomic.Isolated()
+	}
+	s.bound.Store(found)
 	return true, nil
+}
+
+// binding is the identity of a database in one epoch.
+type binding struct {
+	logposition.Log
+	source string
+	tokens commandtoken.Issuer
+}
+
+func newBinding(meta map[string]string, shards int) (*binding, error) {
+	history, err := readEpochs(meta["epochs"])
+	if err != nil {
+		return nil, err
+	}
+	history = append(history, logposition.Epoch{ID: meta["epoch"]})
+	b := &binding{
+		Log:    logposition.New(meta["source_id"], shards, history),
+		source: meta["source_id"],
+		tokens: commandtoken.NewIssuer(meta["source_id"], meta["epoch"], []byte(meta["token_key"])),
+	}
+	return b, b.Validate()
+}
+
+type querier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readMeta(ctx context.Context, db querier) (map[string]string, error) {
+	// The rows carry an error of the query.
+	rows, _ := db.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'epoch', 'epochs', 'isolated', 'token_key', 'partition_endpoint', 'partition_cell')`, once)
+	meta := map[string]string{}
+	var key, value string
+	_, err := pgx.ForEachRow(rows, []any{&key, &value}, func() error {
+		meta[key] = value
+		return nil
+	})
+	return meta, err
 }
 
 // schemaTx serializes catalog changes across concurrent application startups.
@@ -206,17 +277,23 @@ func (s *database) execDDL(ctx context.Context, statements ...string) error {
 
 // startStatements are what a database starts with: its number of shards,
 // which the first migration decides, the schema's version, the database's
-// identity and a row for each shard. A database of another number of
-// shards keeps its version and its rows.
+// identity with its first epoch, and the rows of each shard. A database of
+// another number of shards keeps its version and its rows.
 func (s *database) startStatements() []string {
 	shards := strconv.Itoa(s.shards)
 	mine := `EXISTS (SELECT 1 FROM urdr_meta WHERE key = 'shard_count' AND value = '` + shards + `')`
 	return []string{
 		`INSERT INTO urdr_meta (key, value) VALUES ('shard_count', '` + shards + `') ON CONFLICT (key) DO NOTHING`,
-		`INSERT INTO urdr_meta (key, value) SELECT 'schema_version', '` + schemaVersion + `' WHERE ` + mine + `
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+		`INSERT INTO urdr_meta (key, value) VALUES ('schema_version', '` + schemaVersion + `') ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_meta (key, value) VALUES ('source_id', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
+		`INSERT INTO urdr_meta (key, value) VALUES ('epoch', '` + store.NewEpoch() + `') ON CONFLICT (key) DO NOTHING`,
+		// The earlier epochs and where a restore ended each of them.
+		`INSERT INTO urdr_meta (key, value) VALUES ('epochs', '[]') ON CONFLICT (key) DO NOTHING`,
+		// The key signs command tokens. No client may learn it.
+		`INSERT INTO urdr_meta (key, value) VALUES ('token_key', gen_random_uuid()::TEXT || gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_shards (shard, seq) SELECT n, 0 FROM generate_series(0, ` + strconv.Itoa(s.shards-1) + `) AS n WHERE ` + mine + `
 			ON CONFLICT (shard) DO NOTHING`,
+		`INSERT INTO urdr_emission (shard, version) SELECT shard, ` + strconv.Itoa(emission.FirstVersion) + `
+			FROM urdr_shards WHERE ` + mine + ` ON CONFLICT (shard) DO NOTHING`,
 	}
 }

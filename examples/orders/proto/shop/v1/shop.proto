@@ -1,0 +1,134 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import "buf/validate/validate.proto";
+import "urdr/v1/decision.proto";
+import "urdr/v1/options.proto";
+
+// Orders of a shop, the example of a list in the application's own database.
+service OrderService {
+  // Places an order: with the given id, or a new one when it is empty.
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse) {
+    option (urdr.v1.command) = true;
+  }
+  // Confirms an order that is open, which sends a receipt by mail.
+  rpc ConfirmOrder(ConfirmOrderRequest) returns (ConfirmOrderResponse) {
+    option (urdr.v1.command) = true;
+  }
+  // Cancels an order, which leaves the list.
+  rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResponse) {
+    option (urdr.v1.command) = true;
+  }
+  // Reads an order's state: current once a command on it returned.
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
+    option (urdr.v1.query) = true;
+  }
+  // Lists a customer's orders, a page at a time, in order ID order. With the
+  // token of a command it answers once the list has applied that command.
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse) {
+    option (urdr.v1.query) = true;
+  }
+}
+
+message PlaceOrderRequest {
+  string order_id = 1 [(urdr.v1.stream).new = true];
+  // Optional; a request sent again with the same id gets the first outcome,
+  // the same order.
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  string email = 3 [(buf.validate.field).string.email = true];
+  int64 total_cents = 4 [(buf.validate.field).int64.gt = 0];
+  urdr.v1.Resend resend = 5;
+}
+
+message PlaceOrderResponse {
+  // The order's id, made up when the request named none.
+  string order_id = 1 [(urdr.v1.stream) = {}];
+  uint64 version = 2 [(urdr.v1.version) = true];
+  string token = 3 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 4;
+}
+
+message ConfirmOrderRequest {
+  string order_id = 1 [(urdr.v1.stream).existing = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 3;
+}
+
+message ConfirmOrderResponse {
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
+}
+
+message CancelOrderRequest {
+  string order_id = 1 [(urdr.v1.stream).existing = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 3;
+}
+
+message CancelOrderResponse {
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
+}
+
+message GetOrderRequest {
+  string order_id = 1 [(urdr.v1.stream).existing = true];
+}
+
+message GetOrderResponse {
+  uint64 version = 1 [(urdr.v1.version) = true];
+  Order order = 2;
+}
+
+message ListOrdersRequest {
+  string email = 1 [(buf.validate.field).string.email = true];
+  // The token of the command whose changes the list must show, or empty.
+  string after = 2 [(urdr.v1.applied) = true];
+  string page_token = 3;
+  int32 page_size = 4 [(buf.validate.field).int32.gte = 0];
+}
+
+message ListOrdersResponse {
+  repeated Order orders = 1;
+  string next_page_token = 2;
+}
+
+message Order {
+  string order_id = 1;
+  string email = 2;
+  int64 total_cents = 3;
+  OrderStatus status = 4;
+}
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_OPEN = 1;
+  ORDER_STATUS_CONFIRMED = 2;
+  ORDER_STATUS_CANCELLED = 3;
+}
+
+message OrderEvent {
+  option (urdr.v1.events).stream_type = "order";
+
+  oneof event {
+    Placed placed = 1;
+    Confirmed confirmed = 2;
+    Cancelled cancelled = 3;
+  }
+}
+
+message Placed {
+  string email = 1;
+  int64 total_cents = 2;
+}
+
+// Holds the destination as of the confirmation. A later change of address does
+// not change where the receipt goes.
+message Confirmed {
+  string order_id = 1;
+  string email = 2;
+}
+
+message Cancelled {}

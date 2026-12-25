@@ -78,6 +78,10 @@ func lossy[Req, Res any](ctx context.Context, c *lossyCell, req Req, call func(c
 	return res, err
 }
 
+func (c *lossyCell) Identity(ctx context.Context, r *v.IdentityRequest) (*v.IdentityResponse, error) {
+	return lossy(ctx, c, r, c.Cell.Identity)
+}
+
 func (c *lossyCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	return lossy(ctx, c, r, c.Cell.CommitDecision)
 }
@@ -110,24 +114,16 @@ func (c *lossyCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.
 	return lossy(ctx, c, r, c.Cell.ApplyState)
 }
 
+func (c *lossyCell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	return lossy(ctx, c, r, c.Cell.ApplyDelivery)
+}
+
 func (c *lossyCell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
 	return lossy(ctx, c, r, c.Cell.GetState)
 }
 
-func (c *lossyCell) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	return lossy(ctx, c, r, c.Cell.SkipEvent)
-}
-
-func (c *lossyCell) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	return lossy(ctx, c, r, c.Cell.ListSkipped)
-}
-
-func (c *lossyCell) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
-	return lossy(ctx, c, r, c.Cell.ReadSkipped)
-}
-
-func (c *lossyCell) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
-	return lossy(ctx, c, r, c.Cell.ForgetRetry)
+func (c *lossyCell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	return lossy(ctx, c, r, c.Cell.SkipFailure)
 }
 
 // cartProcess is one process of an application whose commands put their
@@ -146,7 +142,7 @@ func openCarts(c urdr.Cell, snapshotEvery uint64, upcast bool, opts ...urdr.Opti
 		p.carts.SnapshotEvery(snapshotEvery, "v1")
 	}
 	if upcast {
-		p.carts.Upcast(inflate)
+		p.carts.Upcast("v1", inflate)
 	}
 	events := func(commandID string, n int) []*load.CartEvent {
 		var out []*load.CartEvent
@@ -160,11 +156,11 @@ func openCarts(c urdr.Cell, snapshotEvery uint64, upcast bool, opts ...urdr.Opti
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "refused")
 		}
 		return events(m.GetCommandId(), int(m.GetQuantity())), nil
-	}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId))
+	}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId), urdr.WithTargetRules[*load.AddItemRequest]("test"))
 	p.move = urdr.NewCommand2(p.carts, (*testv1.TransferRequest).GetFromId, p.carts, (*testv1.TransferRequest).GetToId, func(_ urdr.Both[itemTrail, itemTrail], _ context.Context, m *testv1.TransferRequest) ([]*load.CartEvent, []*load.CartEvent, error) {
 		id := m.GetFromId() + m.GetCommandId()
 		return events(id+"from", 1), events(id+"to", 2), nil
-	}, urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
+	}, urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"))
 	return p
 }
 

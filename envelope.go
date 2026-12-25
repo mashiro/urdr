@@ -4,10 +4,8 @@ import (
 	"context"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
@@ -43,7 +41,7 @@ func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 		Type:       r.Stream.Type,
 		ID:         r.Stream.ID,
 		Version:    r.Version,
-		Position:   r.Position(),
+		Position:   r.Position,
 		RecordedAt: r.RecordedAt,
 		Metadata:   metadataOf(r.Metadata),
 		Event:      e,
@@ -56,22 +54,4 @@ func awaitFollower(ctx context.Context, app *App, name, token string) error {
 	}
 
 	return await(ctx, app.cell, name, token)
-}
-
-// Skipped is an event a reactor gave up on.
-type Skipped struct {
-	Position   string
-	Error      string
-	RecordedAt time.Time
-}
-
-func retryFailed(err error) error {
-	if _, ok := engine.ContextCode(err); ok {
-		return engine.Failure(err)
-	}
-	code := connect.CodeFailedPrecondition
-	if connect.CodeOf(err) == connect.CodeUnavailable {
-		code = connect.CodeUnavailable
-	}
-	return connect.NewError(code, err.Error()).WithCause(err)
 }

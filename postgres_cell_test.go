@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -10,6 +11,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -31,6 +33,12 @@ func openPostgres(t *testing.T, pool *pgxpool.Pool, opts ...postgres.Option) urd
 func TestPostgresCell(t *testing.T) {
 	testCell(t, func(t *testing.T) urdr.Cell {
 		return openPostgres(t, postgrestest.Pool(t), postgres.WithShards(4))
+	})
+}
+
+func TestPostgresCellRetention(t *testing.T) {
+	testCellRetention(t, func(t *testing.T, retention time.Duration) urdr.Cell {
+		return openPostgres(t, postgrestest.Pool(t), postgres.WithShards(4), postgres.WithOutcomeRetention(retention))
 	})
 }
 
@@ -100,7 +108,7 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, err := pullGrant(ctx, other, "sub")
-	if err != nil || q.GetGrantId() == p.GetGrantId() || len(q.GetRecords()) != 1 || q.GetRecords()[0].GetPosition() != out.GetToken() {
+	if err != nil || q.GetGrantId() == p.GetGrantId() || len(q.GetRecords()) != 1 || q.GetRecords()[0].GetPosition() != tokens.End(t, out.GetToken()) {
 		t.Fatal(q, err)
 	}
 	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "sub", GrantId: p.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
@@ -109,7 +117,7 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 	if _, err := other.Ack(ctx, v.AckRequest_builder{Subscriber: "sub", GrantId: q.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	if passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || !passed.GetPassed() {
+	if passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_PASSED {
 		t.Fatal(passed, err)
 	}
 }
@@ -179,7 +187,7 @@ func TestPostgresGrantWrites(t *testing.T) {
  CREATE FUNCTION track_grant() RETURNS trigger AS $$
  BEGIN INSERT INTO grant_writes VALUES (NEW.grant_id); RETURN NEW; END;
  $$ LANGUAGE plpgsql;
- CREATE TRIGGER track_write AFTER UPDATE ON urdr_grants FOR EACH ROW EXECUTE FUNCTION track_grant()`); err != nil {
+ CREATE TRIGGER track_write AFTER UPDATE ON urdr_grants FOR EACH ROW WHEN (NOT OLD.unstarted) EXECUTE FUNCTION track_grant()`); err != nil {
 		t.Fatal(err)
 	}
 	celltest.CheckWidePages(t, c)
@@ -217,11 +225,50 @@ func TestReopenPostgresCellUpgradesGrants(t *testing.T) {
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
 	openPostgres(t, pool)
-	if _, err := pool.Exec(ctx, "ALTER TABLE urdr_grants DROP COLUMN retried"); err != nil {
+	if _, err := pool.Exec(ctx, "ALTER TABLE urdr_grants DROP COLUMN catch_up"); err != nil {
 		t.Fatal(err)
 	}
 	openPostgres(t, pool)
-	if _, err := pool.Exec(ctx, "SELECT retried FROM urdr_grants"); err != nil {
+	if _, err := pool.Exec(ctx, "SELECT catch_up FROM urdr_grants"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A lost record of the active contract must not start the versions again: the
+// control rows would name a definition that writers have seen with other rules.
+func TestPostgresCellLosesTheContract(t *testing.T) {
+	ctx := t.Context()
+	pool := legacyDatabase(t)
+	c := openPostgres(t, pool)
+	extend := func(typ string) error {
+		state, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{})
+		if err != nil {
+			return err
+		}
+		_, err = c.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: state.GetSourceEpoch(), Declared: v.EmissionContract_builder{Types: []*v.EmissionType{
+			v.EmissionType_builder{StreamType: typ, EventUnion: "test.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build(),
+		}}.Build()}.Build())
+		return err
+	}
+	if err := extend("cart"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extend("order"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM urdr_emission_records WHERE key='state'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extend("ticket"); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal("the contract started again:", err)
+	}
+}
+
+func TestPostgresFixedSendsAfterALostLane(t *testing.T) {
+	pool := legacyDatabase(t)
+	celltest.CheckFixedLostLane(t, openPostgres(t, pool), func(name string) {
+		if _, err := pool.Exec(t.Context(), "DELETE FROM urdr_grants WHERE name=$1 AND shard=0", name); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

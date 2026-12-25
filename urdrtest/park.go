@@ -29,12 +29,6 @@ func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
 	return cellstate.ReadParks(entries)
 }
 
-func (c *Cluster) delivery(k laneKey, grant *v.PullResponse, epoch uint64, failure *v.StateEntry) (*v.PullDeliveryResponse, error) {
-	return cellstate.Delivery(grant, epoch, failure, func(pos string) bool {
-		return c.state[int32(k.shard)][cellstate.SkipKey(k.subscriber, pos)] != nil
-	})
-}
-
 // pullParked grants the events of a parked stream that is due, or nothing when
 // it is the turn of the shard or no stream is due after all.
 func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, shard bool) (*v.PullDeliveryResponse, error) {
@@ -50,7 +44,7 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoc
 	var recs []*v.ClusterRecord
 	var budget cellatomic.PageBudget
 	for _, rec := range c.streams[ref][catchUp.From-1:] {
-		if sequence(rec) > l.ack {
+		if c.sequence(rec) > l.ack {
 			break
 		}
 		if len(recs) == 256 || !budget.Add(rec) {
@@ -66,7 +60,7 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoc
 	l.shardTurn = true
 	l.active = &testGrant{id: rand.Text(), catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
 	c.grants[l.active.id] = k
-	d, err := c.delivery(k, v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref))
+	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref))
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +79,7 @@ func (c *Cluster) ackParked(k laneKey, l *testLane, req *v.AckRequest, now time.
 }
 
 func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
+	s.Effects = c.lanes[k].Effects
 	s.Name, s.Now = k.subscriber, s.Now.UTC()
 	s.Generation = c.state[0][cellstate.GenerationKey(s.Name)].GetVersion()
 	s.Current = c.state[int32(k.shard)][s.Key()]
@@ -92,57 +87,56 @@ func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.applyState(v.ApplyStateRequest_builder{Shard: int32(k.shard), Changes: changes}.Build())
-	return err
+	skips, err := s.OperatorSkips()
+	if err != nil {
+		return err
+	}
+	if _, err = c.applyState(v.ApplyStateRequest_builder{Shard: int32(k.shard), Changes: changes}.Build()); err != nil {
+		return err
+	}
+	c.lanes[k].OperatorSkips += skips
+	return nil
 }
 
 // reader reads the events of a shard in (after, end], without deleted ones.
 func (c *Cluster) reader(j int, after, end uint64) func(string) (*v.ClusterRecord, error) {
 	return func(position string) (*v.ClusterRecord, error) {
-		shard, err := c.ShardOf(position)
+		shard, n, err := c.place(position)
 		if err != nil {
 			return nil, err
 		}
-		key, err := store.ParseEventKey(position)
-		if err != nil || shard != j || key.Seq <= after || key.Seq > end {
+		if shard != j || n <= after || n > end {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
 		}
-		if rec := c.logs[j][key.Seq-1]; rec.HasEvent() {
+		if rec := c.logs[j][n-1]; c.readable(rec) {
 			return rec, nil
 		}
 		return nil, nil
 	}
 }
 
-// held counts the unread events of parked streams and dates the oldest.
-func (c *Cluster) held(sub string, j int) (n uint64, oldest time.Time, err error) {
-	parks, err := c.parks(sub, j)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	oldest = time.Now()
+// readable tells whether workers and readers of the log get an event. One of a
+// decided erasure can still be there.
+func (c *Cluster) readable(rec *v.ClusterRecord) bool {
+	return rec.HasEvent() && !c.deleted[store.StreamRef{Type: rec.GetStreamType(), ID: rec.GetStreamId()}]
+}
+
+// held counts the unread events of parked streams, and shows the first of each.
+func (c *Cluster) held(sub string, j int, parks cellstate.Parks, first func(string, time.Time)) (n uint64) {
 	ack := c.lanes[laneKey{sub, j}].ack
-	err = parks.Each(func(ref store.StreamRef, next uint64) error {
+	_ = parks.Each(func(ref store.StreamRef, next uint64) error {
 		for i, rec := range c.streams[ref][next-1:] {
-			if sequence(rec) > ack {
+			if c.sequence(rec) > ack {
 				break
 			}
-			if at := time.UnixMicro(rec.GetRecordedMicros()); i == 0 && at.Before(oldest) {
-				oldest = at
+			if i == 0 {
+				first(rec.GetPosition(), time.UnixMicro(rec.GetRecordedMicros()))
 			}
 			n++
 		}
 		return nil
 	})
-	return n, oldest, err
-}
-
-func sequence(rec *v.ClusterRecord) uint64 {
-	key, err := store.ParseEventKey(rec.GetPosition())
-	if err != nil {
-		panic(err)
-	}
-	return key.Seq
+	return n
 }
 
 // ReadFailure returns an event the subscriber fails on.
@@ -166,53 +160,10 @@ func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.
 	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
+	if pos := r.GetPosition(); pos != "" {
+		if _, _, err := c.place(pos); err != nil {
+			return nil, c.refuse(ctx, err)
+		}
+	}
 	return cellstate.SkipFailure(ctx, c, r)
-}
-
-// SkipEvent gives up on an event of a grant.
-func (c *Cluster) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
-		return nil, err
-	}
-	return cellstate.SkipEvent(ctx, c, r)
-}
-
-// ListSkipped returns one page of skipped events.
-func (c *Cluster) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
-		return nil, err
-	}
-	return cellstate.ListSkipped(ctx, c, r)
-}
-
-// ReadSkipped looks up one skipped event.
-func (c *Cluster) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
-		return nil, err
-	}
-	return cellstate.ReadSkipped(ctx, c, r)
-}
-
-// ClaimRetry claims a skipped event for a retry.
-func (c *Cluster) ClaimRetry(ctx context.Context, r *v.ClaimRetryRequest) (*v.ClaimRetryResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
-		return nil, err
-	}
-	return cellstate.ClaimRetry(ctx, c, r)
-}
-
-// FinishRetry ends a claimed retry.
-func (c *Cluster) FinishRetry(ctx context.Context, r *v.FinishRetryRequest) (*v.FinishRetryResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
-		return nil, err
-	}
-	return cellstate.FinishRetry(ctx, c, r)
-}
-
-// ForgetRetry removes an event whose retry succeeded.
-func (c *Cluster) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
-		return nil, err
-	}
-	return cellstate.ForgetRetry(ctx, c, r)
 }

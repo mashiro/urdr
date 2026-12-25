@@ -8,7 +8,7 @@ before making the service public.
 
 - `proto/tasks/v1/tasks.proto`: the service, its commands and queries, and
   the task's events.
-- `tasks/`: the state, command decisions, the task queries and the completion reactor.
+- `tasks/`: the state, command decisions, the task queries and the completion Action.
 - `cmd/server/`: the server, set up from environment variables.
 - `.env`: those variables for running locally, without secrets. Put your
   own in `.env.local`, which Git ignores and which wins.

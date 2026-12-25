@@ -56,7 +56,7 @@ type client struct {
 
 // client returns a co-located client with one bounded packet queue.
 func (g *gateway) client() *client {
-	return &client{gateway: g, Log: logposition.Versionstamp(g.source, g.shards)}
+	return &client{gateway: g, Log: g.log}
 }
 
 // CommitDecision keeps admitted requests alive until the shared call returns.
@@ -250,11 +250,34 @@ func (c *client) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespo
 	return c.gateway.Passed(ctx, r)
 }
 
+// PassedEvent can also come before the first pull, when a restarted App clears
+// the steps of acknowledged events.
+func (c *client) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.PassedEvent(ctx, r)
+}
+
 func (c *client) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
 	if err := c.ensureAudit(ctx); err != nil {
 		return nil, err
 	}
 	return c.gateway.RenewGrant(ctx, r)
+}
+
+func (c *client) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.ReleaseGrant(ctx, r)
+}
+
+func (c *client) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.RecordEffect(ctx, r)
 }
 
 func (c *client) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {

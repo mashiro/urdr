@@ -89,8 +89,21 @@ func (g *gateway) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupUniqueResponse, error) {
-		raw := tx.Get(g.uniqueKey(r.GetNamespace(), r.GetValue())).MustGet()
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupUniqueResponse, error) {
+		// Every shard has the same version. Any of them will do.
+		c, err := readControl(tx.Get(g.controlKey(g.shard(store.StreamRef{Type: r.GetNamespace(), ID: r.GetValue()}))).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		contract, err := g.contract(tx, c)
+		if err != nil {
+			return nil, err
+		}
+		namespace, err := contract.LookupNamespace(r.GetNamespace())
+		if err != nil {
+			return nil, err
+		}
+		raw := tx.Get(g.uniqueKey(namespace, r.GetValue())).MustGet()
 		if raw == nil {
 			return &v.LookupUniqueResponse{}, nil
 		}
@@ -99,7 +112,7 @@ func (g *gateway) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 			return nil, err
 		}
 		dead := tx.Get(g.streamKey("unique-generation", o.ref, ""))
-		generation, err := epoch(tx.Get(g.epochKey(cellatomic.Scope{Stream: o.ref, Namespace: r.GetNamespace()})).MustGet())
+		generation, err := epoch(tx.Get(g.epochKey(cellatomic.Scope{Stream: o.ref, Namespace: namespace})).MustGet())
 		if err != nil {
 			return nil, err
 		}

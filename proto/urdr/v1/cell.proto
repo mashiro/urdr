@@ -13,28 +13,38 @@ service CellInfoService {
   rpc ReadSubscriberProgress(ReadSubscriberProgressRequest) returns (ReadSubscriberProgressResponse);
 }
 
-enum PositionFormat {
-  POSITION_FORMAT_UNSPECIFIED = 0;
-  POSITION_FORMAT_SEQUENCE = 1;
-  POSITION_FORMAT_VERSIONSTAMP = 2;
-}
-
+// PositionInfo is all that a client needs to check, compare and resume from the
+// event positions of a Cell without another call. A position has the source, the
+// epoch in which the event was committed, the shard and a key. The events of one
+// shard are in the order of their keys, compared byte by byte. The key means
+// nothing to a client: keys can have different lengths, and the keys of two
+// successive events tell nothing about the distance. A source has up to 512
+// bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
+// client refuses a Cell that claims more.
 message PositionInfo {
   string source = 1;
   uint32 shards = 2;
-  PositionFormat format = 3;
+  // The epoch of new events. Each restore starts another one.
+  string epoch = 40;
+  // The earlier epochs, oldest first.
+  repeated PastEpoch past_epochs = 41;
+}
+
+// PastEpoch tells which events a restore kept of the epoch that it ended.
+message PastEpoch {
+  string epoch = 1;
+  // The key of the last event on each shard, empty for a shard without events.
+  repeated bytes ends = 2;
 }
 
 message DescribeCellRequest {}
 
 message DescribeCellResponse {
-  reserved 1;
-  reserved "stream_types";
-  PositionInfo positions = 2;
-  bool supports_ack_prefix = 3;
+  PositionInfo positions = 1;
+  bool supports_ack_prefix = 2;
   // The server understands park and blocked of AckRequest, and has the calls
   // for failures and skipped events.
-  bool supports_parked_streams = 4;
+  bool supports_parked_streams = 3;
 }
 
 message ReadSubscriberProgressRequest {

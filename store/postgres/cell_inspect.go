@@ -11,13 +11,12 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellinspect"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func (c *cell) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
 	k, err := c.eventKey(r.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	rec, err := c.db.Event(ctx, k)
 	if errors.Is(err, store.ErrUnknownPosition) {
@@ -30,6 +29,9 @@ func (c *cell) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEve
 }
 
 func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
+	if err := c.checkResume(ctx, r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	if r.HasPage() {
 		return cellinspect.Page(c.ReadReplay(ctx, r.GetPage()))
 	}
@@ -47,8 +49,8 @@ func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadL
 	}
 	out.Records = cellatomic.Latest(out.Records)
 	for j := range c.Shards() {
-		if n := heads[int16(j)]; n > 0 {
-			end := store.ScopePosition(c.source, store.EventKey{Shard: int16(j), Seq: n}.String())
+		if n := heads[j]; n > 0 {
+			end := c.at(int16(j), n)
 			out.Cuts = append(out.Cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: end}.Build())
 		}
 	}
@@ -60,13 +62,9 @@ func (c *cell) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsReque
 		return nil, invalidCellRequest()
 	}
 	limit := cellinspect.Filter(r)
-	items, err := c.db.Streams(ctx, store.StreamFilter{Type: r.GetStreamType(), Prefix: r.GetIdPrefix(), After: r.GetAfterId(), Limit: limit})
+	heads, err := c.db.Streams(ctx, store.StreamFilter{Type: r.GetStreamType(), Prefix: r.GetIdPrefix(), After: r.GetAfterId(), Limit: limit})
 	if err != nil {
 		return nil, storageError(err)
-	}
-	var heads []*v.StreamSummary
-	for _, st := range items {
-		heads = append(heads, v.StreamSummary_builder{StreamType: st.Stream.Type, StreamId: st.Stream.ID, Version: st.Version, UpdatedAt: timestamppb.New(st.UpdatedAt)}.Build())
 	}
 	return cellinspect.Streams(heads, limit), nil
 }
@@ -84,4 +82,12 @@ func (c *cell) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*v.R
 		out.Counts = append(out.Counts, v.ActivityCount_builder{Bucket: uint32(k.Bucket), StreamType: k.StreamType, Event: k.Event, Count: uint32(k.Count)}.Build())
 	}
 	return out.Build(), nil
+}
+
+// ReadAudit reports that this storage needs none.
+func (c *cell) ReadAudit(ctx context.Context, _ *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
+	if err := c.inEpoch(ctx); err != nil {
+		return nil, err
+	}
+	return v.ReadAuditResponse_builder{Audit: v.AuditStatus_builder{State: v.AuditStatus_STATE_NOT_REQUIRED}.Build()}.Build(), nil
 }

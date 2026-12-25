@@ -32,6 +32,8 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// ClusterServiceIdentityProcedure is the procedure name of the ClusterService's Identity RPC.
+	ClusterServiceIdentityProcedure = "/urdr.v1.ClusterService/Identity"
 	// ClusterServiceReadHistoryProcedure is the procedure name of the ClusterService's ReadHistory RPC.
 	ClusterServiceReadHistoryProcedure = "/urdr.v1.ClusterService/ReadHistory"
 	// ClusterServiceReadStreamPageProcedure is the procedure name of the ClusterService's
@@ -45,10 +47,15 @@ const (
 	ClusterServiceCommitDecisionProcedure = "/urdr.v1.ClusterService/CommitDecision"
 	// ClusterServiceRenewGrantProcedure is the procedure name of the ClusterService's RenewGrant RPC.
 	ClusterServiceRenewGrantProcedure = "/urdr.v1.ClusterService/RenewGrant"
+	// ClusterServiceReleaseGrantProcedure is the procedure name of the ClusterService's ReleaseGrant
+	// RPC.
+	ClusterServiceReleaseGrantProcedure = "/urdr.v1.ClusterService/ReleaseGrant"
 	// ClusterServiceAckProcedure is the procedure name of the ClusterService's Ack RPC.
 	ClusterServiceAckProcedure = "/urdr.v1.ClusterService/Ack"
 	// ClusterServicePassedProcedure is the procedure name of the ClusterService's Passed RPC.
 	ClusterServicePassedProcedure = "/urdr.v1.ClusterService/Passed"
+	// ClusterServicePassedEventProcedure is the procedure name of the ClusterService's PassedEvent RPC.
+	ClusterServicePassedEventProcedure = "/urdr.v1.ClusterService/PassedEvent"
 	// ClusterServiceCaptureReplayProcedure is the procedure name of the ClusterService's CaptureReplay
 	// RPC.
 	ClusterServiceCaptureReplayProcedure = "/urdr.v1.ClusterService/CaptureReplay"
@@ -75,24 +82,6 @@ const (
 	// CellSubscribersServiceSkipFailureProcedure is the procedure name of the CellSubscribersService's
 	// SkipFailure RPC.
 	CellSubscribersServiceSkipFailureProcedure = "/urdr.v1.CellSubscribersService/SkipFailure"
-	// CellSubscribersServiceSkipEventProcedure is the procedure name of the CellSubscribersService's
-	// SkipEvent RPC.
-	CellSubscribersServiceSkipEventProcedure = "/urdr.v1.CellSubscribersService/SkipEvent"
-	// CellSubscribersServiceListSkippedProcedure is the procedure name of the CellSubscribersService's
-	// ListSkipped RPC.
-	CellSubscribersServiceListSkippedProcedure = "/urdr.v1.CellSubscribersService/ListSkipped"
-	// CellSubscribersServiceReadSkippedProcedure is the procedure name of the CellSubscribersService's
-	// ReadSkipped RPC.
-	CellSubscribersServiceReadSkippedProcedure = "/urdr.v1.CellSubscribersService/ReadSkipped"
-	// CellSubscribersServiceClaimRetryProcedure is the procedure name of the CellSubscribersService's
-	// ClaimRetry RPC.
-	CellSubscribersServiceClaimRetryProcedure = "/urdr.v1.CellSubscribersService/ClaimRetry"
-	// CellSubscribersServiceFinishRetryProcedure is the procedure name of the CellSubscribersService's
-	// FinishRetry RPC.
-	CellSubscribersServiceFinishRetryProcedure = "/urdr.v1.CellSubscribersService/FinishRetry"
-	// CellSubscribersServiceForgetRetryProcedure is the procedure name of the CellSubscribersService's
-	// ForgetRetry RPC.
-	CellSubscribersServiceForgetRetryProcedure = "/urdr.v1.CellSubscribersService/ForgetRetry"
 	// CellInspectServiceReadEventProcedure is the procedure name of the CellInspectService's ReadEvent
 	// RPC.
 	CellInspectServiceReadEventProcedure = "/urdr.v1.CellInspectService/ReadEvent"
@@ -105,6 +94,9 @@ const (
 	// CellInspectServiceReadActivityProcedure is the procedure name of the CellInspectService's
 	// ReadActivity RPC.
 	CellInspectServiceReadActivityProcedure = "/urdr.v1.CellInspectService/ReadActivity"
+	// CellInspectServiceReadAuditProcedure is the procedure name of the CellInspectService's ReadAudit
+	// RPC.
+	CellInspectServiceReadAuditProcedure = "/urdr.v1.CellInspectService/ReadAudit"
 	// CellStateServiceGetStateProcedure is the procedure name of the CellStateService's GetState RPC.
 	CellStateServiceGetStateProcedure = "/urdr.v1.CellStateService/GetState"
 	// CellStateServiceScanStateProcedure is the procedure name of the CellStateService's ScanState RPC.
@@ -112,6 +104,24 @@ const (
 	// CellStateServiceApplyStateProcedure is the procedure name of the CellStateService's ApplyState
 	// RPC.
 	CellStateServiceApplyStateProcedure = "/urdr.v1.CellStateService/ApplyState"
+	// CellStateServiceApplyDeliveryProcedure is the procedure name of the CellStateService's
+	// ApplyDelivery RPC.
+	CellStateServiceApplyDeliveryProcedure = "/urdr.v1.CellStateService/ApplyDelivery"
+	// CellStateServiceRecordEffectProcedure is the procedure name of the CellStateService's
+	// RecordEffect RPC.
+	CellStateServiceRecordEffectProcedure = "/urdr.v1.CellStateService/RecordEffect"
+	// CellStateServiceRecordFixedSendsProcedure is the procedure name of the CellStateService's
+	// RecordFixedSends RPC.
+	CellStateServiceRecordFixedSendsProcedure = "/urdr.v1.CellStateService/RecordFixedSends"
+	// CellStateServiceReadDeliveredProcedure is the procedure name of the CellStateService's
+	// ReadDelivered RPC.
+	CellStateServiceReadDeliveredProcedure = "/urdr.v1.CellStateService/ReadDelivered"
+	// CellStateServiceReconcileEffectProcedure is the procedure name of the CellStateService's
+	// ReconcileEffect RPC.
+	CellStateServiceReconcileEffectProcedure = "/urdr.v1.CellStateService/ReconcileEffect"
+	// CellStateServiceChangeTimerProcedure is the procedure name of the CellStateService's ChangeTimer
+	// RPC.
+	CellStateServiceChangeTimerProcedure = "/urdr.v1.CellStateService/ChangeTimer"
 	// CellAtomicServiceDeleteStreamProcedure is the procedure name of the CellAtomicService's
 	// DeleteStream RPC.
 	CellAtomicServiceDeleteStreamProcedure = "/urdr.v1.CellAtomicService/DeleteStream"
@@ -130,6 +140,13 @@ const (
 )
 
 var (
+	clusterServiceIdentitySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("Identity"),
+			Procedure:  ClusterServiceIdentityProcedure,
+		}
+	})
 	clusterServiceReadHistorySpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -165,6 +182,13 @@ var (
 			Procedure:  ClusterServiceRenewGrantProcedure,
 		}
 	})
+	clusterServiceReleaseGrantSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("ReleaseGrant"),
+			Procedure:  ClusterServiceReleaseGrantProcedure,
+		}
+	})
 	clusterServiceAckSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -177,6 +201,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("Passed"),
 			Procedure:  ClusterServicePassedProcedure,
+		}
+	})
+	clusterServicePassedEventSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("PassedEvent"),
+			Procedure:  ClusterServicePassedEventProcedure,
 		}
 	})
 	clusterServiceCaptureReplaySpec = sync.OnceValue(func() connect.Spec {
@@ -197,13 +228,24 @@ var (
 
 // ClusterServiceClient is a client for the urdr.v1.ClusterService service.
 type ClusterServiceClient interface {
+	// Identity names the log that this Cell owns. The source never changes. A
+	// restore of the database starts a new epoch.
+	Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error)
 	ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error)
 	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
+	// Return a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
+	// Passed tells how far a subscriber is with everything one command wrote.
+	// It refuses a token that this database did not issue, that names a deleted
+	// stream or that is from before the database was restored.
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
+	// PassedEvent tells whether a subscriber is done with one event, or whether
+	// the event was deleted before its checkpoint.
+	PassedEvent(context.Context, *v1.PassedEventRequest) (*v1.PassedEventResponse, error)
 	CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error)
 	ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error)
 }
@@ -216,13 +258,24 @@ func NewClusterServiceClient(client *connect.Client) ClusterServiceClient {
 
 // ClusterServiceHandler is an implementation of the urdr.v1.ClusterService service.
 type ClusterServiceHandler interface {
+	// Identity names the log that this Cell owns. The source never changes. A
+	// restore of the database starts a new epoch.
+	Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error)
 	ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error)
 	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
+	// Return a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
+	// Passed tells how far a subscriber is with everything one command wrote.
+	// It refuses a token that this database did not issue, that names a deleted
+	// stream or that is from before the database was restored.
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
+	// PassedEvent tells whether a subscriber is done with one event, or whether
+	// the event was deleted before its checkpoint.
+	PassedEvent(context.Context, *v1.PassedEventRequest) (*v1.PassedEventResponse, error)
 	CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error)
 	ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error)
 }
@@ -232,13 +285,16 @@ type ClusterServiceHandler interface {
 func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHandler) {
 	adapter := clusterServiceHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: clusterServiceIdentitySpec(), Handler: adapter.identity},
 		connect.Method{Spec: clusterServiceReadHistorySpec(), Handler: adapter.readHistory},
 		connect.Method{Spec: clusterServiceReadStreamPageSpec(), Handler: adapter.readStreamPage},
 		connect.Method{Spec: clusterServiceLookupDecisionSpec(), Handler: adapter.lookupDecision},
 		connect.Method{Spec: clusterServiceCommitDecisionSpec(), Handler: adapter.commitDecision},
 		connect.Method{Spec: clusterServiceRenewGrantSpec(), Handler: adapter.renewGrant},
+		connect.Method{Spec: clusterServiceReleaseGrantSpec(), Handler: adapter.releaseGrant},
 		connect.Method{Spec: clusterServiceAckSpec(), Handler: adapter.ack},
 		connect.Method{Spec: clusterServicePassedSpec(), Handler: adapter.passed},
+		connect.Method{Spec: clusterServicePassedEventSpec(), Handler: adapter.passedEvent},
 		connect.Method{Spec: clusterServiceCaptureReplaySpec(), Handler: adapter.captureReplay},
 		connect.Method{Spec: clusterServiceReadReplaySpec(), Handler: adapter.readReplay},
 	)
@@ -246,6 +302,10 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 
 // UnimplementedClusterServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedClusterServiceHandler struct{}
+
+func (UnimplementedClusterServiceHandler) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Identity is not implemented")
+}
 
 func (UnimplementedClusterServiceHandler) ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReadHistory is not implemented")
@@ -267,12 +327,20 @@ func (UnimplementedClusterServiceHandler) RenewGrant(context.Context, *v1.RenewG
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.RenewGrant is not implemented")
 }
 
+func (UnimplementedClusterServiceHandler) ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReleaseGrant is not implemented")
+}
+
 func (UnimplementedClusterServiceHandler) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Ack is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Passed is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) PassedEvent(context.Context, *v1.PassedEventRequest) (*v1.PassedEventResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.PassedEvent is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
@@ -285,6 +353,14 @@ func (UnimplementedClusterServiceHandler) ReadReplay(context.Context, *v1.ReadRe
 
 type clusterServiceClient struct {
 	client *connect.Client
+}
+
+func (c *clusterServiceClient) Identity(ctx context.Context, req *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	var res v1.IdentityResponse
+	if err := c.client.CallUnary(ctx, clusterServiceIdentitySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *clusterServiceClient) ReadHistory(ctx context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
@@ -327,6 +403,14 @@ func (c *clusterServiceClient) RenewGrant(ctx context.Context, req *v1.RenewGran
 	return &res, nil
 }
 
+func (c *clusterServiceClient) ReleaseGrant(ctx context.Context, req *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	var res v1.ReleaseGrantResponse
+	if err := c.client.CallUnary(ctx, clusterServiceReleaseGrantSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *clusterServiceClient) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse, error) {
 	var res v1.AckResponse
 	if err := c.client.CallUnary(ctx, clusterServiceAckSpec(), req, &res); err != nil {
@@ -338,6 +422,14 @@ func (c *clusterServiceClient) Ack(ctx context.Context, req *v1.AckRequest) (*v1
 func (c *clusterServiceClient) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
 	var res v1.PassedResponse
 	if err := c.client.CallUnary(ctx, clusterServicePassedSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clusterServiceClient) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (*v1.PassedEventResponse, error) {
+	var res v1.PassedEventResponse
+	if err := c.client.CallUnary(ctx, clusterServicePassedEventSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -360,6 +452,18 @@ func (c *clusterServiceClient) ReadReplay(ctx context.Context, req *v1.ReadRepla
 }
 
 type clusterServiceHandler struct{ svc ClusterServiceHandler }
+
+func (h clusterServiceHandler) identity(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.IdentityRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Identity(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h clusterServiceHandler) readHistory(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.ReadHistoryRequest
@@ -421,6 +525,18 @@ func (h clusterServiceHandler) renewGrant(ctx context.Context, _ connect.Spec, s
 	return stream.Send(res)
 }
 
+func (h clusterServiceHandler) releaseGrant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReleaseGrantRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReleaseGrant(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
 func (h clusterServiceHandler) ack(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.AckRequest
 	if err := stream.Receive(&req); err != nil {
@@ -439,6 +555,18 @@ func (h clusterServiceHandler) passed(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.Passed(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) passedEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PassedEventRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PassedEvent(ctx, &req)
 	if err != nil {
 		return err
 	}
@@ -519,48 +647,6 @@ var (
 			Procedure:  CellSubscribersServiceSkipFailureProcedure,
 		}
 	})
-	cellSubscribersServiceSkipEventSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("SkipEvent"),
-			Procedure:  CellSubscribersServiceSkipEventProcedure,
-		}
-	})
-	cellSubscribersServiceListSkippedSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ListSkipped"),
-			Procedure:  CellSubscribersServiceListSkippedProcedure,
-		}
-	})
-	cellSubscribersServiceReadSkippedSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ReadSkipped"),
-			Procedure:  CellSubscribersServiceReadSkippedProcedure,
-		}
-	})
-	cellSubscribersServiceClaimRetrySpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ClaimRetry"),
-			Procedure:  CellSubscribersServiceClaimRetryProcedure,
-		}
-	})
-	cellSubscribersServiceFinishRetrySpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("FinishRetry"),
-			Procedure:  CellSubscribersServiceFinishRetryProcedure,
-		}
-	})
-	cellSubscribersServiceForgetRetrySpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ForgetRetry"),
-			Procedure:  CellSubscribersServiceForgetRetryProcedure,
-		}
-	})
 )
 
 // CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
@@ -576,33 +662,14 @@ type CellSubscribersServiceClient interface {
 	ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error)
 	// ListParked pages through the parked streams of every shard.
 	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
-	// SkipFailure gives up on a failed event. In one transaction it adds the
-	// event to the skipped ones, records the request and makes the shard or the
-	// parked stream due. It also succeeds, without another record, when the
-	// event is skipped by someone else at the same time. FailedPrecondition when
-	// the subscriber is paused or does not fail on the event.
+	// SkipFailure gives up on a failed event, for an operator or for a worker
+	// that has retried it long enough. In one transaction it marks the event,
+	// records the request and makes the shard or the parked stream due. The next
+	// grant that holds the event lists it as skipped. The call also succeeds,
+	// without another record, when someone else skips the event at the same
+	// time. FailedPrecondition when the subscriber is paused or does not fail on
+	// the event.
 	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
-	// SkipEvent gives up on an event for the worker that handles it. The worker
-	// must hold the grant, which the call does not check. It also succeeds, and
-	// changes nothing, when the event is skipped already, unless the subscriber
-	// is at another handler version.
-	SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error)
-	// ListSkipped pages through the skipped events of every shard. A page can
-	// be empty although more follow.
-	ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error)
-	// ReadSkipped looks up one event.
-	ReadSkipped(context.Context, *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error)
-	// ClaimRetry lets one caller at a time handle a skipped event again, and
-	// renews its claim. NotFound when the event is not skipped or a retry has
-	// succeeded. Aborted when a claim to renew is lost.
-	ClaimRetry(context.Context, *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error)
-	// FinishRetry gives up the claim. Aborted when it was lost. Repeating the
-	// call succeeds.
-	FinishRetry(context.Context, *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error)
-	// ForgetRetry removes an event whose retry succeeded, once the subscriber
-	// has passed it. Until then it keeps the event from being delivered again.
-	// It changes nothing for any other event.
-	ForgetRetry(context.Context, *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error)
 }
 
 // NewCellSubscribersServiceClient constructs a client for the urdr.v1.CellSubscribersService
@@ -624,33 +691,14 @@ type CellSubscribersServiceHandler interface {
 	ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error)
 	// ListParked pages through the parked streams of every shard.
 	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
-	// SkipFailure gives up on a failed event. In one transaction it adds the
-	// event to the skipped ones, records the request and makes the shard or the
-	// parked stream due. It also succeeds, without another record, when the
-	// event is skipped by someone else at the same time. FailedPrecondition when
-	// the subscriber is paused or does not fail on the event.
+	// SkipFailure gives up on a failed event, for an operator or for a worker
+	// that has retried it long enough. In one transaction it marks the event,
+	// records the request and makes the shard or the parked stream due. The next
+	// grant that holds the event lists it as skipped. The call also succeeds,
+	// without another record, when someone else skips the event at the same
+	// time. FailedPrecondition when the subscriber is paused or does not fail on
+	// the event.
 	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
-	// SkipEvent gives up on an event for the worker that handles it. The worker
-	// must hold the grant, which the call does not check. It also succeeds, and
-	// changes nothing, when the event is skipped already, unless the subscriber
-	// is at another handler version.
-	SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error)
-	// ListSkipped pages through the skipped events of every shard. A page can
-	// be empty although more follow.
-	ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error)
-	// ReadSkipped looks up one event.
-	ReadSkipped(context.Context, *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error)
-	// ClaimRetry lets one caller at a time handle a skipped event again, and
-	// renews its claim. NotFound when the event is not skipped or a retry has
-	// succeeded. Aborted when a claim to renew is lost.
-	ClaimRetry(context.Context, *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error)
-	// FinishRetry gives up the claim. Aborted when it was lost. Repeating the
-	// call succeeds.
-	FinishRetry(context.Context, *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error)
-	// ForgetRetry removes an event whose retry succeeded, once the subscriber
-	// has passed it. Until then it keeps the event from being delivered again.
-	// It changes nothing for any other event.
-	ForgetRetry(context.Context, *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error)
 }
 
 // RegisterCellSubscribersServiceHandler registers svc as the urdr.v1.CellSubscribersService
@@ -665,12 +713,6 @@ func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubsc
 		connect.Method{Spec: cellSubscribersServiceReadFailureSpec(), Handler: adapter.readFailure},
 		connect.Method{Spec: cellSubscribersServiceListParkedSpec(), Handler: adapter.listParked},
 		connect.Method{Spec: cellSubscribersServiceSkipFailureSpec(), Handler: adapter.skipFailure},
-		connect.Method{Spec: cellSubscribersServiceSkipEventSpec(), Handler: adapter.skipEvent},
-		connect.Method{Spec: cellSubscribersServiceListSkippedSpec(), Handler: adapter.listSkipped},
-		connect.Method{Spec: cellSubscribersServiceReadSkippedSpec(), Handler: adapter.readSkipped},
-		connect.Method{Spec: cellSubscribersServiceClaimRetrySpec(), Handler: adapter.claimRetry},
-		connect.Method{Spec: cellSubscribersServiceFinishRetrySpec(), Handler: adapter.finishRetry},
-		connect.Method{Spec: cellSubscribersServiceForgetRetrySpec(), Handler: adapter.forgetRetry},
 	)
 }
 
@@ -703,30 +745,6 @@ func (UnimplementedCellSubscribersServiceHandler) ListParked(context.Context, *v
 
 func (UnimplementedCellSubscribersServiceHandler) SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SkipFailure is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SkipEvent is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ListSkipped is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ReadSkipped(context.Context, *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ReadSkipped is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ClaimRetry(context.Context, *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ClaimRetry is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) FinishRetry(context.Context, *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.FinishRetry is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ForgetRetry(context.Context, *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ForgetRetry is not implemented")
 }
 
 type cellSubscribersServiceClient struct {
@@ -784,54 +802,6 @@ func (c *cellSubscribersServiceClient) ListParked(ctx context.Context, req *v1.L
 func (c *cellSubscribersServiceClient) SkipFailure(ctx context.Context, req *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error) {
 	var res v1.SkipFailureResponse
 	if err := c.client.CallUnary(ctx, cellSubscribersServiceSkipFailureSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) SkipEvent(ctx context.Context, req *v1.SkipEventRequest) (*v1.SkipEventResponse, error) {
-	var res v1.SkipEventResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceSkipEventSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ListSkipped(ctx context.Context, req *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error) {
-	var res v1.ListSkippedResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceListSkippedSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ReadSkipped(ctx context.Context, req *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error) {
-	var res v1.ReadSkippedResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceReadSkippedSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ClaimRetry(ctx context.Context, req *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error) {
-	var res v1.ClaimRetryResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceClaimRetrySpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) FinishRetry(ctx context.Context, req *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error) {
-	var res v1.FinishRetryResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceFinishRetrySpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ForgetRetry(ctx context.Context, req *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error) {
-	var res v1.ForgetRetryResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceForgetRetrySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -923,78 +893,6 @@ func (h cellSubscribersServiceHandler) skipFailure(ctx context.Context, _ connec
 	return stream.Send(res)
 }
 
-func (h cellSubscribersServiceHandler) skipEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.SkipEventRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.SkipEvent(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) listSkipped(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ListSkippedRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ListSkipped(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) readSkipped(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ReadSkippedRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ReadSkipped(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) claimRetry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ClaimRetryRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ClaimRetry(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) finishRetry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.FinishRetryRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.FinishRetry(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) forgetRetry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ForgetRetryRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ForgetRetry(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
 var (
 	cellInspectServiceReadEventSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
@@ -1024,6 +922,13 @@ var (
 			Procedure:  CellInspectServiceReadActivityProcedure,
 		}
 	})
+	cellInspectServiceReadAuditSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellInspectService").Methods().ByName("ReadAudit"),
+			Procedure:  CellInspectServiceReadAuditProcedure,
+		}
+	})
 )
 
 // CellInspectServiceClient is a client for the urdr.v1.CellInspectService service.
@@ -1032,6 +937,9 @@ type CellInspectServiceClient interface {
 	ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error)
 	ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error)
 	ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error)
+	// ReadAudit also answers while the audit is missing, has expired or stopped
+	// the Cell.
+	ReadAudit(context.Context, *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error)
 }
 
 // NewCellInspectServiceClient constructs a client for the urdr.v1.CellInspectService service.
@@ -1046,6 +954,9 @@ type CellInspectServiceHandler interface {
 	ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error)
 	ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error)
 	ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error)
+	// ReadAudit also answers while the audit is missing, has expired or stopped
+	// the Cell.
+	ReadAudit(context.Context, *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error)
 }
 
 // RegisterCellInspectServiceHandler registers svc as the urdr.v1.CellInspectService implementation
@@ -1057,6 +968,7 @@ func RegisterCellInspectServiceHandler(server *connect.Server, svc CellInspectSe
 		connect.Method{Spec: cellInspectServiceReadLatestSpec(), Handler: adapter.readLatest},
 		connect.Method{Spec: cellInspectServiceListStreamsSpec(), Handler: adapter.listStreams},
 		connect.Method{Spec: cellInspectServiceReadActivitySpec(), Handler: adapter.readActivity},
+		connect.Method{Spec: cellInspectServiceReadAuditSpec(), Handler: adapter.readAudit},
 	)
 }
 
@@ -1077,6 +989,10 @@ func (UnimplementedCellInspectServiceHandler) ListStreams(context.Context, *v1.I
 
 func (UnimplementedCellInspectServiceHandler) ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadActivity is not implemented")
+}
+
+func (UnimplementedCellInspectServiceHandler) ReadAudit(context.Context, *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadAudit is not implemented")
 }
 
 type cellInspectServiceClient struct {
@@ -1110,6 +1026,14 @@ func (c *cellInspectServiceClient) ListStreams(ctx context.Context, req *v1.Insp
 func (c *cellInspectServiceClient) ReadActivity(ctx context.Context, req *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error) {
 	var res v1.ReadActivityResponse
 	if err := c.client.CallUnary(ctx, cellInspectServiceReadActivitySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellInspectServiceClient) ReadAudit(ctx context.Context, req *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error) {
+	var res v1.ReadAuditResponse
+	if err := c.client.CallUnary(ctx, cellInspectServiceReadAuditSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1165,6 +1089,18 @@ func (h cellInspectServiceHandler) readActivity(ctx context.Context, _ connect.S
 	return stream.Send(res)
 }
 
+func (h cellInspectServiceHandler) readAudit(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadAuditRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadAudit(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
 var (
 	cellStateServiceGetStateSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
@@ -1187,6 +1123,48 @@ var (
 			Procedure:  CellStateServiceApplyStateProcedure,
 		}
 	})
+	cellStateServiceApplyDeliverySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ApplyDelivery"),
+			Procedure:  CellStateServiceApplyDeliveryProcedure,
+		}
+	})
+	cellStateServiceRecordEffectSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("RecordEffect"),
+			Procedure:  CellStateServiceRecordEffectProcedure,
+		}
+	})
+	cellStateServiceRecordFixedSendsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("RecordFixedSends"),
+			Procedure:  CellStateServiceRecordFixedSendsProcedure,
+		}
+	})
+	cellStateServiceReadDeliveredSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ReadDelivered"),
+			Procedure:  CellStateServiceReadDeliveredProcedure,
+		}
+	})
+	cellStateServiceReconcileEffectSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ReconcileEffect"),
+			Procedure:  CellStateServiceReconcileEffectProcedure,
+		}
+	})
+	cellStateServiceChangeTimerSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ChangeTimer"),
+			Procedure:  CellStateServiceChangeTimerProcedure,
+		}
+	})
 )
 
 // CellStateServiceClient is a client for the urdr.v1.CellStateService service.
@@ -1194,6 +1172,26 @@ type CellStateServiceClient interface {
 	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
 	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
+	// ApplyDelivery changes the steps of an event that a Reactor handles, in the
+	// transaction that checks its grant. FailedPrecondition once the grant is not
+	// valid any more, and Aborted when an entry has another version, as for
+	// ApplyState. RecordEffect records the steps of an Action.
+	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
+	// Order a tracked send and its outcome against revocation of the grant.
+	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Record what destinations decided about sends that had no record before.
+	// It takes the grant of the event, or an operator while the subscriber is
+	// paused and has no grant. It replaces nothing.
+	RecordFixedSends(context.Context, *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error)
+	// How far one shard of a subscriber was delivered.
+	ReadDelivered(context.Context, *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error)
+	// Record what the destination decided about an unresolved send of a paused
+	// subscriber. It starts no attempt, acknowledges nothing and replaces no
+	// decision.
+	ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error)
+	// Change one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
 }
 
 // NewCellStateServiceClient constructs a client for the urdr.v1.CellStateService service. Multiple
@@ -1207,6 +1205,26 @@ type CellStateServiceHandler interface {
 	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
 	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
+	// ApplyDelivery changes the steps of an event that a Reactor handles, in the
+	// transaction that checks its grant. FailedPrecondition once the grant is not
+	// valid any more, and Aborted when an entry has another version, as for
+	// ApplyState. RecordEffect records the steps of an Action.
+	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
+	// Order a tracked send and its outcome against revocation of the grant.
+	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Record what destinations decided about sends that had no record before.
+	// It takes the grant of the event, or an operator while the subscriber is
+	// paused and has no grant. It replaces nothing.
+	RecordFixedSends(context.Context, *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error)
+	// How far one shard of a subscriber was delivered.
+	ReadDelivered(context.Context, *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error)
+	// Record what the destination decided about an unresolved send of a paused
+	// subscriber. It starts no attempt, acknowledges nothing and replaces no
+	// decision.
+	ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error)
+	// Change one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
 }
 
 // RegisterCellStateServiceHandler registers svc as the urdr.v1.CellStateService implementation on
@@ -1217,6 +1235,12 @@ func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServic
 		connect.Method{Spec: cellStateServiceGetStateSpec(), Handler: adapter.getState},
 		connect.Method{Spec: cellStateServiceScanStateSpec(), Handler: adapter.scanState},
 		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
+		connect.Method{Spec: cellStateServiceApplyDeliverySpec(), Handler: adapter.applyDelivery},
+		connect.Method{Spec: cellStateServiceRecordEffectSpec(), Handler: adapter.recordEffect},
+		connect.Method{Spec: cellStateServiceRecordFixedSendsSpec(), Handler: adapter.recordFixedSends},
+		connect.Method{Spec: cellStateServiceReadDeliveredSpec(), Handler: adapter.readDelivered},
+		connect.Method{Spec: cellStateServiceReconcileEffectSpec(), Handler: adapter.reconcileEffect},
+		connect.Method{Spec: cellStateServiceChangeTimerSpec(), Handler: adapter.changeTimer},
 	)
 }
 
@@ -1233,6 +1257,30 @@ func (UnimplementedCellStateServiceHandler) ScanState(context.Context, *v1.ScanS
 
 func (UnimplementedCellStateServiceHandler) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ApplyState is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ApplyDelivery is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordEffect is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) RecordFixedSends(context.Context, *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordFixedSends is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ReadDelivered(context.Context, *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ReadDelivered is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ReconcileEffect is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ChangeTimer is not implemented")
 }
 
 type cellStateServiceClient struct {
@@ -1258,6 +1306,54 @@ func (c *cellStateServiceClient) ScanState(ctx context.Context, req *v1.ScanStat
 func (c *cellStateServiceClient) ApplyState(ctx context.Context, req *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	var res v1.ApplyStateResponse
 	if err := c.client.CallUnary(ctx, cellStateServiceApplyStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ApplyDelivery(ctx context.Context, req *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error) {
+	var res v1.ApplyDeliveryResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceApplyDeliverySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) RecordEffect(ctx context.Context, req *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
+	var res v1.RecordEffectResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceRecordEffectSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) RecordFixedSends(ctx context.Context, req *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error) {
+	var res v1.RecordFixedSendsResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceRecordFixedSendsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ReadDelivered(ctx context.Context, req *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error) {
+	var res v1.ReadDeliveredResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceReadDeliveredSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ReconcileEffect(ctx context.Context, req *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error) {
+	var res v1.ReconcileEffectResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceReconcileEffectSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ChangeTimer(ctx context.Context, req *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
+	var res v1.ChangeTimerResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceChangeTimerSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1295,6 +1391,78 @@ func (h cellStateServiceHandler) applyState(ctx context.Context, _ connect.Spec,
 		return err
 	}
 	res, err := h.svc.ApplyState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) applyDelivery(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ApplyDeliveryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApplyDelivery(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) recordEffect(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RecordEffectRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RecordEffect(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) recordFixedSends(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RecordFixedSendsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RecordFixedSends(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) readDelivered(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadDeliveredRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadDelivered(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) reconcileEffect(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReconcileEffectRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReconcileEffect(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) changeTimer(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ChangeTimerRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ChangeTimer(ctx, &req)
 	if err != nil {
 		return err
 	}

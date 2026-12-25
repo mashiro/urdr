@@ -51,7 +51,7 @@ func TestAnOlderHandlerVersionPassesNoEvents(t *testing.T) {
 		if err := seen.Await(awaitCtx(t), res.Token); err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, res.Token)
+		want = append(want, endOf(t, res.Token))
 	}
 	run(t, next)
 	urdrtest.Settle(t, next)
@@ -67,7 +67,7 @@ func TestAnOlderHandlerVersionPassesNoEvents(t *testing.T) {
 }
 
 // A handler of the old release that finishes after the handover neither
-// passes its event nor skips it.
+// passes its event nor gives up on it.
 func TestAnEventHeldAcrossAHandoverIsReactedToAgain(t *testing.T) {
 	t.Parallel()
 	for name, result := range map[string]error{"done": nil, "skipped": urdr.Skip(connect.NewError(connect.CodeInternal, "give up"))} {
@@ -93,11 +93,8 @@ func TestAnEventHeldAcrossAHandoverIsReactedToAgain(t *testing.T) {
 			if err := mailer.Await(awaitCtx(t), res.Token); err != nil {
 				t.Fatal(err)
 			}
-			if keys := got.to(); !slices.Equal(keys, []string{res.Token}) {
-				t.Errorf("the new release reacted to %v, want %s", keys, res.Token)
-			}
-			if skipped, _, err := mailer.Skipped(awaitCtx(t), "", 0); err != nil || len(skipped) != 0 {
-				t.Errorf("skipped = %v, %v; want none", skipped, err)
+			if keys := got.to(); !slices.Equal(keys, []string{endOf(t, res.Token)}) {
+				t.Errorf("the new release reacted to %v, want %s", keys, endOf(t, res.Token))
 			}
 		})
 	}
@@ -131,8 +128,8 @@ func TestARollbackNeedsTheOlderHandlerVersionSet(t *testing.T) {
 	if err := mailer.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	if keys := got.to(); !slices.Equal(keys, []string{res.Token}) {
-		t.Errorf("reacted to %v, want %s", keys, res.Token)
+	if keys := got.to(); !slices.Equal(keys, []string{endOf(t, res.Token)}) {
+		t.Errorf("reacted to %v, want %s", keys, endOf(t, res.Token))
 	}
 	list, err := admin.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "mailer"}.Build())
 	if err != nil {

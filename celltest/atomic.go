@@ -8,12 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/permit"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -56,7 +60,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 			left := load.ItemAdded_builder{Sku: "left", Quantity: m.GetQuantity()}.CartEvent()
 			right := load.ItemAdded_builder{Sku: "right", Quantity: m.GetQuantity()}.CartEvent()
 			return urdr.Events(left), urdr.Events(right), nil
-		}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId))
+		}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId), urdr.WithTargetRules[*load.AddItemRequest]("test"))
 	r := urdr.NewReactor(app, "shipping")
 	urdr.Observe(r, cart, func(context.Context, urdr.Delivery[*load.CartEvent]) error { return nil })
 	if err := app.Migrate(ctx); err != nil {
@@ -72,11 +76,8 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 	if err != nil || first.Token == "" || first.Token != lost.token || !slices.Equal(first.Versions, []uint64{1, 1}) {
 		t.Fatal(first, err)
 	}
-	for i := 0; i < 2/records; i++ {
-		p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "shipping", Token: first.Token}.Build())
-		if err != nil || p.GetPassed() {
-			t.Fatalf("passed after %d acks: %v, %v", i, p, err)
-		}
+	for range 2 / records {
+		wantPassed(t, c, "shipping", first.Token, waiting)
 		grant, err := pullGrant(ctx, c, "shipping")
 		if err != nil || len(grant.GetRecords()) != records {
 			t.Fatal(grant, err)
@@ -162,10 +163,16 @@ func cellClaims(t *testing.T, c urdr.Cell) {
 	if winner == "a" {
 		loser = "b"
 	}
+	data, err := proto.Marshal(load.ItemAdded_builder{Sku: "tea"}.CartEvent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemAdded := v.DecidedEvent_builder{EventCase: "item_added", Data: data}.Build()
 	pair := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{
-		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "unaffected", Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build(),
-		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: loser, Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build(),
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "unaffected", Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{itemAdded}}.Build(),
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: loser, Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{itemAdded}}.Build(),
 	}, Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: "sku", StreamIndex: 1, Claim: []string{"tea"}}.Build()}}.Build()
+	permit.Follow(t, c, pair.GetDecisions()...)
 	if _, err := c.CommitAtomic(ctx, pair); connect.CodeOf(err) != connect.CodeAlreadyExists {
 		t.Fatal(err)
 	}
@@ -186,8 +193,8 @@ func cellClaims(t *testing.T, c urdr.Cell) {
 	}
 }
 
-// CheckAtomicOrder covers two blocks sharing a transaction versionstamp
-// on one shard, and a checked stream that contributes no events.
+// CheckAtomicOrder covers the events of two streams that one transaction
+// writes on one shard, and a checked stream that contributes no events.
 func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	if err := c.Migrate(ctx); err != nil {
@@ -233,8 +240,8 @@ func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 		ends = append(ends, prev)
 	}
 	// A subscriber can handle one stream and still fail on the other.
-	if want := strings.Join(ends, ","); out.GetToken() != want {
-		t.Fatalf("token = %q, want the last event of both streams, %q", out.GetToken(), want)
+	if got := tokens.Ends(t, out.GetToken()); !slices.Equal(got, ends) {
+		t.Fatalf("the token ends at %q, want the last event of both streams, %q", got, ends)
 	}
 	if _, err := commit("stale", 2, 1, 1, 0); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatal(err)
@@ -251,7 +258,7 @@ func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 		t.Fatal(replay, err)
 	}
 	zero, err := commit("no-events", 3, 3, 0, 0)
-	if err != nil || zero.GetToken() != "" {
+	if err != nil || len(tokens.Ends(t, zero.GetToken())) != 0 {
 		t.Fatal(zero, err)
 	}
 	if _, err = c.CommitDecision(ctx, d(first.ID, 3, 1, "no-events")); connect.CodeOf(err) != connect.CodeInvalidArgument {

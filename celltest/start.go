@@ -9,6 +9,8 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -122,15 +124,21 @@ func checkStartFromNow(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := out.GetToken()
-	if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: "skipped", Position: token}.Build()); err != nil {
+	first := tokens.End(t, out.GetToken())
+	// So must what a failure of its shard leaves in the state.
+	j, err := c.ShardOf(first)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"pulled", "skipped"} {
+	if err := cellstate.Apply(ctx, c, j, cellstate.Put(cellstate.Failing("failed"), cellstate.Failure{Position: first}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pulled", "failed"} {
 		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: proto.Bool(true)}.Build()); err != nil {
 			t.Fatal(name, err)
 		}
-		p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: name, Token: token}.Build())
+		wantPassed(t, c, name, out.GetToken(), outOfRange)
+		p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: name, Position: first}.Build())
 		if err != nil || !p.GetPassed() {
 			t.Errorf("%s, started from now, still has the earlier event unread: %v", name, err)
 		}
@@ -152,7 +160,7 @@ func checkStartByPull(t *testing.T, c urdr.Cell) {
 	ids := map[int]string{}
 	for i := 0; len(ids) < 2; i++ {
 		id := strconv.Itoa(i)
-		if j := int(store.Shard(store.StreamRef{Type: "cart", ID: id}, c.Shards())); (j == 1 || j == 2) && ids[j] == "" {
+		if j := store.Shard(store.StreamRef{Type: "cart", ID: id}, c.Shards()); (j == 1 || j == 2) && ids[j] == "" {
 			ids[j] = id
 		}
 	}

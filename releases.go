@@ -58,7 +58,7 @@ func (h reactorHandlers) more(other reactorHandlers) []string {
 // warns. warned keeps the registry keys already reported.
 func (a *App) warnMixedReleases(ctx context.Context, c *runConfig, warned map[string]bool) error {
 	for _, r := range a.reactors {
-		if !c.runs(r.asFollower()) {
+		if !c.has(r) {
 			continue
 		}
 		own := r.recorded()

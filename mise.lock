@@ -60,6 +60,38 @@ checksum_source = "mise-versions"
 url = "https://github.com/mashiro/otelop/releases/download/v3.1.0/otelop_3.1.0_darwin_amd64.zip"
 url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/870666270"
 
+[[tools."github:quint-co/quint"]]
+version = "0.8.0"
+backend = "github:quint-co/quint"
+specifiers = ["0.8.0"]
+
+[tools."github:quint-co/quint".options]
+version_prefix = "evaluator/v"
+
+[tools."github:quint-co/quint"."platforms.linux-arm64"]
+checksum = "sha256:bba4edec6fc51a0491cc54add445b7204819cbcb013bd32222f5e97c00f126ef"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/780421417"
+
+[tools."github:quint-co/quint"."platforms.linux-x64"]
+checksum = "sha256:774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/780422322"
+
+[tools."github:quint-co/quint"."platforms.macos-arm64"]
+checksum = "sha256:cc016a73031f8717f7c7b9f2a54eb21b15d58b2a1f1ee7f1750a225e00a76672"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/780421796"
+
+[tools."github:quint-co/quint"."platforms.macos-x64"]
+checksum = "sha256:7d0bf5d2955ec1644025c9ff0fa97f4b50c158bf3167c55d0a882a3dee51efbb"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/780427868"
+
 [[tools.go]]
 version = "1.27.5"
 backend = "core:go"
@@ -110,26 +142,26 @@ url = "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golan
 url_api = "https://api.github.com/repos/golangci/golangci-lint/releases/assets/855358190"
 provenance = "github-attestations"
 
-[[tools."http:tla2tools"]]
-version = "1.7.4"
-backend = "http:tla2tools"
-specifiers = ["1.7.4"]
+[[tools."http:apalache"]]
+version = "0.62.4"
+backend = "http:apalache"
+specifiers = ["0.62.4"]
 
-[tools."http:tla2tools"."platforms.linux-arm64"]
-checksum = "sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+[tools."http:apalache"."platforms.linux-arm64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
 
-[tools."http:tla2tools"."platforms.linux-x64"]
-checksum = "sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+[tools."http:apalache"."platforms.linux-x64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
 
-[tools."http:tla2tools"."platforms.macos-arm64"]
-checksum = "sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+[tools."http:apalache"."platforms.macos-arm64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
 
-[tools."http:tla2tools"."platforms.macos-x64"]
-checksum = "sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+[tools."http:apalache"."platforms.macos-x64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
 
 [[tools.java]]
 version = "temurin-25.0.5.1+2.0.LTS"
@@ -201,6 +233,15 @@ url = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz"
 [tools.node."platforms.macos-x64"]
 checksum = "sha256:c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"
 url = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-x64.tar.gz"
+
+[[tools."npm:@informalsystems/quint"]]
+version = "0.35.0"
+aube = { path = ".mise/locks/npm-informalsystems-quint/0.35.0", digest = "sha256:88adffc94fbd0b5794cfc7ec5f8f6cc5c4cdc6a4625a0ac9a8b5ca4d81331435" }
+backend = "npm:@informalsystems/quint"
+specifiers = ["0.35.0"]
+
+[tools."npm:@informalsystems/quint".provenance]
+repository = "github.com/quint-co/quint"
 
 [[tools.shellcheck]]
 version = "0.12.0"

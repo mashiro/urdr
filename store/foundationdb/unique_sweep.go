@@ -19,15 +19,11 @@ func (g *gateway) enqueueSweep(tx fdb.Transaction, o claimOwner, ns string) {
 	tx.Add(g.key(0, "wake", sweepQueue), []byte{1, 0, 0, 0, 0, 0, 0, 0})
 }
 
-// The deleted stream's marker supersedes every namespace. A stream with
-// no reverse entries needs neither a marker nor a cleanup job.
-func (g *gateway) releaseClaims(tx fdb.Transaction, ref store.StreamRef) error {
-	rng := tupleChildren(g.streamKey("owner", ref))
-	if len(tx.GetRange(rng, fdb.RangeOptions{Limit: 1}).GetSliceOrPanic()) != 0 {
-		tx.Set(g.streamKey("unique-generation", ref, ""), []byte{1})
-		g.enqueueSweep(tx, claimOwner{ref, 0}, "")
-	}
-	return nil
+// releaseClaims marks a deleted stream, which supersedes every namespace. A
+// stream without reverse entries needs neither the marker nor a cleanup job.
+func (g *gateway) releaseClaims(tx fdb.Transaction, ref store.StreamRef) {
+	tx.Set(g.streamKey("unique-generation", ref, ""), []byte{1})
+	g.enqueueSweep(tx, claimOwner{ref, 0}, "")
 }
 
 // SweepUnique watches an empty queue at the same read version as the scan.
@@ -36,7 +32,7 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := queueKey{0, sweepQueue}
+	key := queueKey{shard: 0, prefix: sweepQueue}
 	slot, ok := g.polls.Load(key)
 	if !ok {
 		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})
@@ -49,8 +45,9 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 	}
 	q.cancel()
 	var watch fdb.FutureNil
-	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.SweepUniqueResponse, error) {
+	out, err := mutate(ctx, g, func(tx fdb.Transaction) (*v.SweepUniqueResponse, error) {
 		watch = nil
+		running := g.checkRunning(tx, 0)
 		prefix := g.key(0, sweepQueue)
 		rng, err := fdb.PrefixRange(prefix)
 		if err != nil {
@@ -62,6 +59,9 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 				watch = tx.Watch(g.key(0, "wake", sweepQueue))
 			}
 			return &v.SweepUniqueResponse{}, nil
+		}
+		if err := running(); err != nil {
+			return nil, err
 		}
 		job := rows[0].Key
 		fields, err := tuple.Unpack(job[len(prefix):])

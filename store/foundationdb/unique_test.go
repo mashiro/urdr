@@ -56,18 +56,19 @@ func TestUniqueOperationCounts(t *testing.T) {
 	if _, err := g.CommitDecision(ctx, decision("plain", "one", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
+	// It reads the head and the control record of its shard.
 	t.Log("plain", counts.n.Load(), counts.reads, counts.writes)
-	if counts.n.Load() != 1 || counts.reads != 1 || counts.writes != 4 {
+	if counts.n.Load() != 1 || counts.reads != 2 || counts.writes != 4 {
 		t.Errorf("plain commit: %d transactions %d read ranges %d write ranges", counts.n.Load(), counts.reads, counts.writes)
 	}
-	// The pair shares an outcome. Each stream has a head, a log entry
-	// and a shard counter.
+	// The pair shares an outcome. Each stream has a head, a log entry, a shard
+	// counter and the control record of its shard.
 	counts.n.Store(0)
 	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision("a", "pair", 0, 1), decision("b", "pair", 0, 1)}}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("pair", counts.n.Load(), counts.reads, counts.writes)
-	if counts.n.Load() != 1 || counts.reads != 3 || counts.writes != 7 {
+	if counts.n.Load() != 1 || counts.reads != 5 || counts.writes != 7 {
 		t.Errorf("pair commit: %d transactions %d read ranges %d write ranges", counts.n.Load(), counts.reads, counts.writes)
 	}
 }

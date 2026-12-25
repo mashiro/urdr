@@ -34,16 +34,22 @@ go run ./cmd/server
   missing task with `NotFound`, and `new` an existing one with
   `AlreadyExists`, so that handlers do not check it. Its command id and
   expected version are marked `(urdr.v1.command_id)` and
-  `(urdr.v1.expected_version)`.
+  `(urdr.v1.expected_version)`. With a command id, the request also has a
+  `urdr.v1.Resend` and the response a `urdr.v1.Decision`, which urdr and the
+  generated client fill in. The generated client reaches only the RPCs that
+  `urdr.ServeCommands` names in `tasks.New`. Such a command needs
+  `urdr.WithAuthorization`, and no interceptor may change its request.
   protovalidate rules check an RPC's request before the handler, not a
   command a reactor sends or schedules: a rule it must keep is in the
   handler too.
 - **Stored events stay as written.** Add a field to an event or a case
   to `TaskEvent`; never change a field's or a case's number, the
   `stream_type`, or what an event means. For a new shape, add a case, keep the old one and register
-  an upcaster (the stream's `Upcast`). A `switch` over `WhichEvent()`
-  names every case, as `Apply` does: the `exhaustive` linter reports one
-  that does not.
+  an upcaster (the stream's `Upcast`, with a version). Once the Cell has
+  tasks, another version of the upcaster or of a `ClaimUnique` rule also
+  needs `App.BeginEmissionChange`. A `switch` over `WhichEvent()` names every case, as `Apply` does: the `exhaustive` linter reports one
+  that does not. A View with `urdr.Observe` or `urdr.ObserveBatch` is bound to the cases it
+  started with: give it a new name and destination when you add one.
 - **A handler only decides** events from the state and the command.
   It may run more than once, so it does no I/O:
   what it needs from outside the task, a `urdr.Load` reads first and the
@@ -57,18 +63,15 @@ go run ./cmd/server
   same command id gets again. One with `Unavailable`, `Aborted`,
   `Internal`, `Unknown`, `Canceled` or `DeadlineExceeded`, or any other
   error (the client gets `Internal`) is not recorded. The client may retry.
-- **Side effects belong in a reactor** (`notifier` in `tasks.New`),
-  which handles each event at least once: give an outside service
-  `r.IdempotencyKey(name)`, and do an effect in `urdr.Step` (or
-  `urdr.StepResult`, for what it returns) so that a retried reaction
-  does not do it again once it is done. A reaction sends a command (kept in a
-  variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
-  id from the event; `Send` returns a rejection as a value to handle. A
-  reaction that needs the task's state takes it as an argument with
-  `urdr.ReactToWithState`.
+  Other errors can have the code of a rejection. `urdr.DecisionOf(err)` tells
+  whether one is recorded.
+- **Side effects belong in an Action** (`notifier` in `tasks.New`).
+  Give each handler a stable processing ID. Send the same request to
+  a destination that deduplicates `r.Effect(name)` across retries.
+  A crash before acknowledgement can repeat the call.
 - **Queries.** The example folds history for a list. For larger lists, maintain an index
   with `urdr.ObserveBatch` and query that index.
-- **Application-owned read models.** Use `urdr.Observe` on a reactor to
+- **Application-owned read models.** Use `urdr.Observe` on a View to
   deliver typed events to your own handler. Keep storage inside the
   handler. Deduplicate by `Delivery.Position` and return success after
   the write commits. The same handler can rebuild with `Stream.Replay`
@@ -81,6 +84,8 @@ go run ./cmd/server
   `expected_version` is the version `GetTask` or the last command
   returned (0 expects nothing); at another, the command is `Aborted`,
   undecided. A handler does not run when an outcome is replayed.
+  `New<Service><RPC>Client` wraps the Connect client's method: save what
+  `Prepare` returns, and pass it to `Execute` as often as needed.
 - **Tests.** `urdrtest.Decide(...).Then(events...)` or
   `.ThenRejected(code)` tests a handler without a database. It does not
   apply the request's `existing` or `new`.

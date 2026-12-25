@@ -1,7 +1,6 @@
 package urdr_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -9,17 +8,18 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 // grantControl exercises both serialization orders. A grant won before a
-// pause can be acknowledged. A retry must use the new generation and skips.
+// pause can be acknowledged. A retry must use the new generation and skip.
 func grantControl(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "one", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pos := out.GetToken()
+	pos := tokens.End(t, out.GetToken())
 	j, err := c.ShardOf(pos)
 	if err != nil {
 		t.Fatal(err)
@@ -127,24 +127,8 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		} else if len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0 {
 			t.Fatal("missing manual skip", d)
 		}
-		checkCount := func(want int) {
-			t.Helper()
-			ps, err := c.SubscriberProgress(ctx, []string{sub})
-			if err != nil || len(ps) != 1 || ps[0].Skipped != want {
-				t.Fatalf("progress %v, %v, want %d", ps, err, want)
-			}
-		}
-		checkCount(1)
-		if err := cellstate.Retry(ctx, c, sub, 0, pos, func(context.Context) error { return nil }); err != nil {
-			t.Fatal(err)
-		}
-		checkCount(0)
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: sub, Position: pos}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		checkCount(0)
 	}
 }

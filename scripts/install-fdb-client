@@ -10,7 +10,7 @@ esac
 deb=$(mktemp)
 trap 'rm -f "$deb"' EXIT
 url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
-curl -fsSL --retry 3 --max-time 120 "$url/foundationdb-clients_${fdb_version}-1_$client.deb" -o "$deb"
-echo "$sha  $deb" | sha256sum -c -
+. ./scripts/fdb-download.sh
+fdb_download "$url/foundationdb-clients_${fdb_version}-1_$client.deb" "$sha" "$deb"
 dpkg-deb -x "$deb" /
 ldconfig

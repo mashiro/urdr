@@ -1,23 +1,16 @@
 #!/usr/bin/env bash
-# Runs inside the disposable Go container in compose.cells.yaml.
+# The full matrix and native FoundationDB tests run in compose.cells.yaml.
+# Filtered memory and PostgreSQL tests share the host Go cache.
 set -euo pipefail
 
-scripts/install-fdb-client
-
 start_fdb() {
-    . ./tools/fleet/fdb-release.sh
-    local server server_sha
-    case "$(go env GOARCH)" in
-        amd64) server=x86_64 server_sha=$fdb_server_amd64 ;;
-        arm64) server=aarch64 server_sha=$fdb_server_arm64 ;;
-        *) echo "Unsupported architecture" >&2; exit 1 ;;
-    esac
-    local url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
-    curl -fsSL --retry 3 --max-time 120 "$url/fdbserver.$server" -o /tmp/fdbserver
-    echo "$server_sha  /tmp/fdbserver" | sha256sum -c -
-    chmod +x /tmp/fdbserver
-
-    for port in 4500 4501; do
+    scripts/install-fdb-server
+    local ports=(4500 4501)
+    # Only the native storage and cross-cluster cases need a second log.
+    if [[ $# == 1 && ( $1 == . || $1 == ./tests || $1 == ./tools/fleet/fdbload ) ]]; then
+        ports=(4500)
+    fi
+    for port in "${ports[@]}"; do
         echo "cell:c$port@127.0.0.1:$port" >"/tmp/$port.cluster"
         /tmp/fdbserver -C "/tmp/$port.cluster" -p "127.0.0.1:$port" -d "/tmp/data$port" \
             -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB &
@@ -26,19 +19,87 @@ start_fdb() {
     export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
     cp "$URDR_TEST_FDB_CLUSTER_FILE" /tmp/fdb.cluster
     export ROLE=native
+    if (( ${#ports[@]} == 1 )); then return 0; fi
+    # The restore tests copy a domain from the first cluster to the second one,
+    # which must assign higher versions.
+    fdbcli -C /tmp/4501.cluster --timeout 30 --exec "writemode on; advanceversion 1000000000000"
+    # A read version can be available while recovery still stalls transactions.
+    # Wait for the new cluster to finish recovery before starting the tests.
+    local deadline=$((SECONDS + 45))
+    until fdbcli -C /tmp/4501.cluster --timeout 15 --exec "status json" |
+        grep -E '"name"[[:space:]]*:[[:space:]]*"fully_recovered"' >/dev/null; do
+        if ((SECONDS >= deadline)); then
+            echo "The second FoundationDB cluster did not finish recovery" >&2
+            return 1
+        fi
+        sleep 1
+    done
 }
+
+if [[ ${2:-} == --run ]]; then
+    export URDR_TEST_CELL=$1
+    pattern=$3
+    shift 3
+    if [[ $# == 0 ]]; then set -- ./tests; fi
+    if [[ $URDR_TEST_CELL == foundationdb ]]; then
+        scripts/install-fdb-client
+        start_fdb "$@"
+    fi
+    # A missing subtest can still produce a PASS line for its parent.
+    # Check the package result and reject skipped cases as in the matrix.
+    go test -count=1 -parallel=4 -p 2 -v -run "$pattern" "$@" |
+        awk '
+            { print; fflush() }
+            /^ok[[:space:]]/ && !/\[no tests to run\]$/ { ran = 1 }
+            /^FAIL/ { failed = 1 }
+            /^[[:space:]]*--- SKIP:/ { skipped = 1 }
+            END {
+                if (failed) exit 1
+                if (!ran) print "No matching test passed" > "/dev/stderr"
+                if (skipped) print "Unexpected skipped test" > "/dev/stderr"
+                if (!ran || skipped) exit 1
+            }'
+    exit 0
+fi
+
+scripts/install-fdb-client
 
 run_suite() {
     export URDR_TEST_CELL=$1
     local args=(./tests)
-    local required=(TestHandlerDecidesOnTheStreamsState)
+    local required=(TestHandlerDecidesOnTheStreamsState TestInterruptedOmissionRelease TestAnActionWaitingForAnUpdatePreventsOmission TestAViewSwitchesWhileItsStreamsGoOn TestActionFindsTheDecisionAfterRestart TestActionUsesFirstStepResult TestActionRetriesALostStartBeforeAcknowledging)
     if [[ $1 == foundationdb ]]; then
         start_fdb
         args=(./tests ./store/foundationdb . ./cluster ./tools/fleet/fdbload)
-        required+=(TestRecovery TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
+        required+=(TestRecovery TestResendAfterARestore TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
-            TestServerCell TestServerFoundationDB TestNative
-            TestMaxGrantAge TestHaltedSubscriberProgress TestRecentEvents TestDeleteResumesStepSweep
+            TestServerCell TestServerFoundationDB TestNative TestNativeClaims
+            TestMaxGrantAge TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
+            TestHaltedLaneKeepsItsGroup TestClearedLaneWaitsForItsGroup TestAuditLeavesARepairedLane
+            TestClearedLaneForgetsItsFormerRange TestClearedLaneRetriesFailures TestDamagedStartHaltsTheLane
+            TestRewrittenLaneIsDamaged TestAuditAcceptsEveryStart TestStartRecordOutlivesTheLanes
+            TestClearedReactorWaitsForItsRegistration TestClearedGroupGoesOnWithItsOtherShard
+            TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
+            TestRunningViewGoesOnBesideAClearedLane
+            TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
+            TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
+            TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
+            TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
+            TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
+            TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestErasedProof TestIsolateWithDamagedControl
+            TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
+            TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
+            TestLostCopies TestExpiredGrantsOnFoundationDB
+            TestTrackedViewBranches
+            TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
+            TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult
+            TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
+            TestDeletionCountIsCorrectedByAnAcknowledgement TestDeletionRemovesALongFailure
+            TestDeletionBesideAClearedLane TestARestoreStopsADeletion
+            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
+            TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing
+            TestChangeGoesOnBesideDelivery TestChangeConflictsWithWhatItReliesOn TestChangeWaitsForItsCut TestChangeLooksForParkedStreams TestChangeNamesTheDamagedRecord
+            TestChangeNamesTheEventCounter TestPausingAfterARepairAlignsTheLanes
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

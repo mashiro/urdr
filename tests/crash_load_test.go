@@ -248,10 +248,8 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	if total != want {
 		t.Fatalf("account events %d, want %d", total, want)
 	}
-	for _, prefix := range []string{"failing/", "skipped/"} {
-		if n := countState(t, c.cell, prefix); n != 0 {
-			t.Errorf("%s has %d remaining entries", prefix, n)
-		}
+	if n := countState(t, c.cell, "failing/"); n != 0 {
+		t.Errorf("%d failures remain", n)
 	}
 	// Acknowledgement precedes cleanup. A restart also finishes cleanup
 	// interrupted by SIGKILL after a successful Ack.

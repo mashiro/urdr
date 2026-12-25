@@ -29,7 +29,7 @@ func transferReq(from, to string, amount int64) *testv1.TransferRequest {
 // fields its request marks: with its command id, and a new id for a receiving
 // account the request names none for.
 func newTransfer(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
-	return testv1.NewAccountServiceTransferCommand(f.accounts, f.accounts, transfer)
+	return testv1.NewAccountServiceTransferCommand(f.accounts, f.accounts, transfer, urdr.WithAuthorization(urdr.AllowEveryone[*testv1.TransferRequest]))
 }
 
 func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {

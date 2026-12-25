@@ -4,6 +4,13 @@ set -euo pipefail
 packages=$(go list -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}} {{join .Deps " "}}{{end}}' ./... | awk '
     # Check the full dependency graph, including native adapters, before
     # selecting the packages that must also build without cgo.
+    # PostgreSQL builds without cgo, so a successful build alone cannot
+    # show that the CLI and shared packages are independent of the driver.
+    / github[.]com\/(jackc\/pgx|mashiro\/urdr\/(store|receipts))\// &&
+        $1 !~ /^github[.]com\/mashiro\/urdr\/(store\/|receipts\/|examples\/|tests(\/|$)|tools\/fleet\/fdbload(\/|$))/ {
+        print $1 " unexpectedly depends on a database adapter or driver" > "/dev/stderr"
+        exit 1
+    }
     / github[.]com\/mashiro\/urdr\/internal\/testutil(\/| |$)/ &&
         $1 !~ /^github[.]com\/mashiro\/urdr\/(celltest|tests|tools\/fleet\/fdbload|internal\/testutil)(\/|$)/ {
         print $1 " unexpectedly depends on internal/testutil" > "/dev/stderr"

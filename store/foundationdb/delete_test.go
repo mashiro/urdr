@@ -7,8 +7,10 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -32,13 +34,13 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pos = out.GetToken()
+		pos = tokens.End(t, out.GetToken())
 	}
 	if err := g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	// Lose the caller after the durable mark, before rewriting the first page.
-	if _, err := g.beginDelete(ctx, r); err != nil {
+	if _, err := g.beginDelete(ctx, cellatomic.Ref(r), g.checkDelete(r)); err != nil {
 		t.Fatal(err)
 	}
 	g = open()
@@ -102,7 +104,7 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out.GetToken()
+		return tokens.End(t, out.GetToken())
 	}
 	gone, live := commit("gone"), commit("live")
 	// Leave one live step at the page boundary and one more step to erase.
@@ -118,19 +120,21 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone"}.Build()
-	if _, err := g.beginDelete(ctx, req); err != nil {
+	if _, err := g.beginDelete(ctx, cellatomic.Ref(req), g.checkDelete(req)); err != nil {
 		t.Fatal(err)
 	}
-	// Interrupt DeleteStream after the first committed page.
-	done, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		d, err := g.pendingDelete(tx, 0)
-		if err != nil || d == nil {
-			return nil, err
+	// Interrupt DeleteStream after the event and the first page of steps.
+	for range 2 {
+		done, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+			d, err := g.pendingDelete(tx, 0)
+			if err != nil || d == nil {
+				return nil, err
+			}
+			return g.sweepDelete(tx, 0, d)
+		})
+		if err != nil || done != false {
+			t.Fatalf("sweep = %v, %v, want more steps", done, err)
 		}
-		return g.sweepDelete(tx, 0, d)
-	})
-	if err != nil || done != false {
-		t.Fatalf("first sweep = %v, %v, want more steps", done, err)
 	}
 	g = open()
 	pending := func() *deletion {
@@ -143,7 +147,7 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		}
 		return d
 	}
-	if d := pending(); d == nil || d.StepAfter != keep || d.StepsDone || d.After != 0 {
+	if d := pending(); d == nil || d.StepAfter != keep || d.After != 1 {
 		t.Fatalf("saved cursor = %+v, want to resume after %q", d, keep)
 	}
 	if _, err := g.DeleteStream(ctx, req); err != nil {

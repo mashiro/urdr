@@ -2,14 +2,21 @@ package urdr_test
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
+
+func TestUniqueOwnerIsAnApplicationType(t *testing.T) {
+	owner := reflect.TypeOf((*urdr.Unique).LookupStream).Out(0)
+	if owner.PkgPath() != reflect.TypeFor[urdr.Unique]().PkgPath() {
+		t.Fatalf("LookupStream returns %v from %q, want a type defined in urdr", owner, owner.PkgPath())
+	}
+}
 
 func TestUniqueClaimConflictAndLookup(t *testing.T) {
 	t.Parallel()
@@ -32,8 +39,11 @@ func TestUniqueClaimConflictAndLookup(t *testing.T) {
 		t.Fatalf("Lookup(alice) = %q, %v, %v; want a, true, nil", id, ok, err)
 	}
 	ref, ok, err := emails.LookupStream(ctx, "alice@example.com")
-	if err != nil || !ok || ref != (store.StreamRef{Type: "account", ID: "a"}) {
+	if err != nil || !ok || ref != (urdr.StreamRef{Type: "account", ID: "a"}) || ref.String() != "account-a" {
 		t.Fatalf("LookupStream(alice) = %+v, %v, %v; want account-a, true, nil", ref, ok, err)
+	}
+	if ref, ok, err := emails.LookupStream(ctx, "missing@example.com"); err != nil || ok || ref != (urdr.StreamRef{}) {
+		t.Fatalf("LookupStream(missing) = %+v, %v, %v; want a zero reference, false, nil", ref, ok, err)
 	}
 	if _, ok, err := emails.Lookup(ctx, "missing@example.com"); err != nil || ok {
 		t.Fatalf("Lookup(missing) = %v, %v; want false, nil", ok, err)

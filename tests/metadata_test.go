@@ -67,8 +67,8 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	}
 	for v, command := range map[uint64]string{2: "urdrtest.v1.DepositRequest", 3: "urdrtest.v1.WithdrawRequest"} {
 		m, _ := s.at(v)
-		if m.Command != command || m.CausedBy != opened.Token || m.CorrelationID != "request-1" || m.Actor != "user:7" {
-			t.Errorf("version %d's metadata = %+v; want %s caused by %s in request-1 by user:7", v, m, command, opened.Token)
+		if m.Command != command || m.CausedBy != endOf(t, opened.Token) || m.CorrelationID != "request-1" || m.Actor != "user:7" {
+			t.Errorf("version %d's metadata = %+v; want %s caused by %s in request-1 by user:7", v, m, command, endOf(t, opened.Token))
 		}
 		if m.RunID == open.RunID || m.RunID == "" {
 			t.Errorf("version %d's run id = %q, want a run of its own", v, m.RunID)

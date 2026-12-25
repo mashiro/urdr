@@ -26,12 +26,12 @@ retry limit of 20 on that handle. Reuse the client across requests.
 
 For [application startup](API.md#choosing-a-database-by-import), use
 `foundationdb.Open` or pass a configured `Driver.Open` method.
-Set `Driver.Options` with `WithOutcomeRetention` and `WithMaxGrantAge`
-from the same package. `urdr.Run` closes the Cell after the App,
+Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
+`WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
 The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
-registry and its durable operator requests.
+registry and the record of what operators did.
 
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command
@@ -85,7 +85,7 @@ shared database handle alive.
 
 The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
-`LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`,
+`LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`, `PassedEvent`,
 `CaptureReplay`, and `ReadReplay`) as well as `SubscriberProgress` (enabling
 `App.Status`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
 `urdr.stopped` metrics), including per-stream snapshots (up to 64 KiB; larger
@@ -95,7 +95,15 @@ outcomes after one hour or the configured retention, whichever is shorter (use `
 `foundationdb.WithOutcomeRetention` to expire explicit command outcomes as well
 — positive values below 10s are raised to 10s, and after expiry a retried or
 redelivered command with the same key executes again, so size retention above
-your maximum retry and redelivery window). For fast unit and integration tests
+your maximum retry and redelivery window; a [prepared
+request](API.md#sending-a-command-again) gets its stored result while present).
+Cleanup waits another minute for clock skew. To answer that a prepared
+request has expired, a lookup with no matching outcome declares a write
+conflict on the outcome key. A concurrent attempt for that ID must retry
+even if it skipped the outcome read on an empty stream or an index miss.
+Other IDs on a hot stream can commit without conflicting with that lookup.
+
+For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
 `urdrtest.NewCluster()` to `urdr.New`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
@@ -105,9 +113,13 @@ delivery progress.
 Two-stream decisions use one transaction outside the packet of independent
 commands. The gateway reads both heads, checks both versions and assigns
 one sequence of ordinals to the two event blocks. It stores both resulting
-versions and both block lengths under the first stream. After an ambiguous
-commit, `LookupAtomic` reconstructs the same token from those lengths and
-the committed versionstamp. A wait covers both shards.
+versions, both block lengths, the domain's epoch and the end of the token's
+query period under the first stream, with the type and ID of the second one. A
+[restore](OPERATIONS.md#checking-a-restored-database) checks both streams by them.
+After an ambiguous commit, `LookupAtomic` reconstructs the same token from
+those and the committed versionstamp. Every other outcome has the same fields,
+so a command recovered from a packet names only its own events. A wait reads
+both shards at one read version.
 
 A claim uses a forward key under the shard of the namespace and value,
 plus a reverse key under the stream's shard. Lookup reads the forward
@@ -134,32 +146,141 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 19. Timer entries and their
-due indexes share the shard selected by the timer name. Steps, skips and
+A prepared decision sets a permanent `proof` key in the first target's
+shard. Collection of outcomes leaves this key alone. It holds the committed
+versions, rejection bit and a checksum bound to the request fingerprint.
+The key omits the stream IDs and the value omits the response and token.
+
+Cell state uses the shard prefix of layout 45. A timer, its due index,
+its committed firings and the records of its reservations share the shard
+selected by the timer name. Every shard also names the
+[ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
+timers needs. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
 
-The subscriber lane also holds the control generation, a failure flag
-and counts of skipped and retried entries. Failure and skip writes update
-the lane in the same transaction. An ordinary grant uses the lane it
-already reads with conflict tracking. It reads the failure key only if
-the flag is set and checks skip keys only when the lane has skips.
-Progress reads the counts from those same lanes.
+Each shard has a control record under `"emission"`: the domain's epoch, the
+version of the [emission contract](SPEC.md#emission-contract) and a stop
+mark. Every transaction that writes the shard reads it with conflict
+tracking. That is one read per shard, next to the reads that the transaction
+does anyway, and it needs no extra round trip. A packet of decisions reads
+the record of each of its shards. The contract itself is kept on shard zero,
+one entry per version in parts of at most 64 KiB. A version never changes,
+so a process reads each one once.
 
-Each parked stream has one entry under the subscriber's failure key, with the
-first unread version, the failure and the next retry. The lane holds their
-number and the earliest retry, so a shard without one reads no more than the
-lane. Every change to an entry also writes the lane, and the conflict read of
-the lane covers both. A retry reads the events of its stream through the
-stream index, not by scanning the shard. Progress reads the entries only of
-shards with parked streams.
+A change of the contract writes the control records of all shards in one
+transaction, and so does an audit halt. Each write that has read the former
+record conflicts and runs again. A packet that starts at a reused read
+version reads old control records too. It cannot commit if one has changed
+since. When it finds a reason to refuse a decision, it runs again at a new
+read version before it answers.
 
-Each gateway watches one wake counter per idle queue and shard. Changes
-to a due or pending index advance its counter in the same transaction.
+`BeginEmissionChange` and the activation also depend on how far required
+processing has got. They read its lanes without conflict tracking, because a
+busy subscriber writes them all the time and the change would never commit.
+An acknowledgement only moves a checkpoint forward, so an answer that the
+events before the change are handled stays true. For every other write of a
+lane there is a key per lane, `"lane-back"`, that never has a value. The change
+adds a read conflict with it. A write adds a write conflict with it when it
+starts or pauses the subscriber, changes its handler version, parks a stream,
+or halts the lane. The change then runs again and sees the new lane. The
+contract entry of the subscriber, the control records and the operation are
+read with conflict tracking as before, so another contract, an audit halt of
+the Cell, a restored epoch and another process that ends the operation also
+make it run again.
+
+A parked stream holds the change back if its shard has events from before the
+change. An entry says nothing about the cut, so this includes a stream that was
+parked for a later event. The change reads the lanes of all shards, also those
+without events, and the records of the registration. It returns `DataLoss`
+with the names of [all that are damaged](OPERATIONS.md#repairing-the-records-of-a-subscriber).
+
+The lane counts at least the streams that are parked, so a lane that counts
+none needs no other read. For a lane that counts some, the change reads one of
+their entries, and goes on if there is none. It does not wait for the count,
+because only the next event may correct it. Only parking a stream adds an
+entry, and that writes `"lane-back"`.
+
+The key costs no read and no round trip, and stores nothing. Grants, renewals
+and acknowledgements do not touch it. Commands do not either. Clearing a lane
+by hand adds no conflict. Only clear one that is
+[halted](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt): the
+halt has added it.
+
+A switch of a tracked View stops and limits the grants of some subscribers. It
+cannot do that in their lanes, which it would have to read while deliveries
+write them. The limit is a key per lane, `"lane-limit"`, that counts the events
+of the shard which the lane may get. The switch writes it without a read. Every
+transaction that issues a grant to a View or an Action reads it with conflict
+tracking, so none misses it. Renewals and plain acknowledgements do not read it.
+The key exists only during a switch and after a generation has retired.
+
+Claims that an operation rebuilt are stored under their own namespace name,
+which contains the number of the operation. Activation changes the
+number in the contract, so that all readers and writers move at once.
+
+A handover writes the lanes of its groups in the transaction of each stage.
+A frozen lane says so, and a pull reads the lane anyway. The stage conflicts
+with every grant and acknowledgement of the group, so it retries at most until
+the worker is done. A deletion reads the parked entry of its stream with
+conflict tracking while a lane is frozen, because a page of the move may be
+copying it.
+
+Each lane stores the fixed group's contract ID. The contract itself is a
+state entry on shard zero that registration writes once and a handover
+replaces. It decides
+registrations and skips, so a damaged lane cannot change what the group is.
+Registration also checks one key per Action processing ID on shard zero in
+the same transaction. These keys have no shared counter. A pull checks the
+contract on the lane it already reads. Appends read neither.
+
+The first start of a subscriber also writes a start record with the contract
+ID on shard zero. A pull reads it only for a lane that is missing or has not
+started while events wait there. If the record exists, an operator
+[cleared the lane](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt)
+and the pull goes on to the other shards. If it does not, the first grant of
+a Reactor starts every shard. Registration compares the contract entry with
+the lanes and the start record, and returns `DataLoss` if they disagree. A
+change of the emission contract makes the same comparison.
+
+A lane is JSON followed by a CRC-32C of it. It always says where it started.
+
+The subscriber lane also holds the control generation and a failure flag.
+Failure and skip writes update the lane in the same transaction. An
+ordinary grant uses the lane it already reads with conflict tracking. It
+reads the failure key, which also holds the skips, only if the flag is set.
+
+Each parked stream has one entry under the subscriber's failure key, with
+the first unread version, the failure and the next retry. The lane holds
+their number and the earliest retry, so a shard without one reads no more
+than the lane. Every change to an entry also writes the lane, and the
+conflict read of the lane covers both. Only the [deletion of a
+stream](#deleting-streams) removes an entry alone. The lane then counts too
+many, never too few. A worker that pulls a new event or a due retry reads
+the entries and corrects the number, and so does the first pull after a
+resume. If the subscriber has given up on its other parked streams and the
+shard gets no new event, the number stays too high for good. It holds
+nothing back, because progress, waits, copies and the room for more parked
+streams use the entries. The transaction that creates a lane clears the
+entries of a former one, which an operator may have
+[cleared](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt). A
+retry reads the events of its stream through the stream index, not by
+scanning the shard. Progress reads the entries only of shards with parked
+streams.
+
+Each gateway watches one wake counter per shard without due timers. Changes
+to the due index advance the counter in the same transaction.
 A watch error, a changed counter or the earliest deadline triggers another
 read. A shard's timer poller holds a three-second lease while work is ready.
+Processes share a lease only if they can run the same commands under the same
+target rules. Each such set of commands has a lease record on every shard, which
+stays when no process uses it any more. Two releases with different commands
+therefore scan a busy shard side by side during a deployment. A process that
+refuses a command of its own set, because it would choose another stream for the
+request, reads the shard without the lease until no such command is due. Reading
+on behind commands that a process cannot run does not renew the lease either.
 Standbys recheck the lease on expiry. Conditional claims still protect each
 timer if a worker stalls or clocks disagree. More gateways add watches and
 wakeups, even though an idle poll with a live watch needs no transaction.
@@ -184,36 +305,85 @@ diagnostics.
 
 ## Deleting streams
 
-`DeleteStream` reads the subscriber range on the stream's shard with
-conflict tracking. It checks all stored positions and the calling App's
-reactors except names explicitly ignored for this deletion. A concurrent
-registration or checkpoint update can force a retry. Once the check
-passes, it replaces the head with a permanent deletion marker.
-The same transaction releases
-claims, clears snapshots and saves the current directory head in one
-temporary `deleting` key on that shard. The low 63 bits of the shard
-counter still count every event. An atomic bit operation sets the high
-bit during cleanup so a grant reads the deletion cursor only while it
-is needed. Ordinary appends still add their event count atomically.
+`DeleteStream` reads the subscriber range on the stream's shard. It checks
+all stored positions and the calling App's reactors except names explicitly
+ignored for this deletion. Workers write their lanes every few milliseconds,
+so the deletion does not conflict with grants, acknowledgements, renewals or
+retries. A lane never moves back, so a subscriber that has read the stream
+still has when the deletion commits. What can leave events unread meanwhile
+forces a retry of the check. That is a new event on the stream, a new
+subscriber or the first start of one. Once the check passes, it replaces the
+head with a permanent deletion marker. The same transaction removes the
+stream's failures of ignored subscribers without writing their lanes,
+releases claims, clears snapshots and saves the current directory head in
+one temporary `deleting` key on that shard. The low 63 bits of the shard
+counter still count every event. An atomic bit operation sets the high bit
+during cleanup so a grant reads the deletion cursor only while it is needed.
+Ordinary appends still add their event count atomically.
 
-Readers exclude the marked stream immediately. Cleanup checks outstanding
-step positions, then walks the frozen directory in transactions of at
-most 32 log rows. Each row becomes a digest of its exact key without
-event data. The last transaction removes the directory and cursor and
-clears the high bit. Audits count these tombstones and reject missing
-or misplaced ones. Replay and delivery advance across them without
-passing them to handlers. Repeat an interrupted deletion to finish it.
+An [erasure](API.md#erasing-a-stream) decides some time before it deletes. Its
+decision writes an `erasing` key on the shard, which the start of the deletion
+removes. Each grant of new events reads the range of these keys beside its
+page. The range is empty unless an erasure of the shard is between the two, and
+the read makes a grant conflict with a decision that it has not seen. Each page
+of a replay and the start of an operator's read of the latest events read it at
+the read version of the events.
+
+Commands that write to the stream without a pause can still hold back its
+deletion, because each event changes what the deletion has to check. The
+deletion starts its reads together to keep that window short, and succeeds as
+soon as an attempt fits between two commands. Deletions on one shard take
+turns.
+
+Readers exclude the marked stream immediately. Cleanup walks the frozen
+directory in transactions of at most 32 log rows. Each row becomes a digest of
+its exact key without event data. Audits count these tombstones and reject
+missing or misplaced ones. Replay and delivery advance across them without
+passing them to handlers.
+
+Later transactions visit the steps of the shard, 32 at a time, and erase those
+whose event is a tombstone. They read the steps without conflict tracking,
+because reactors record steps of other streams all the time. The last one
+removes the directory and cursor and clears the high bit. Repeat an interrupted
+deletion to finish it.
+
+A worker can still hold an event of the stream and record a step of it. That
+transaction also reads the log row of the event, in parallel with the step, and
+conflicts with its removal. A step that commits first is there when the cleanup
+visits the steps. A later one is dropped, though the call succeeds and the
+handler gets its result. So no step of the stream is left once the deletion
+has succeeded, and none comes back.
+
+## Stored events
+
+A log row holds the hash of its other bytes, the epoch of the commit and the
+event. This format belongs to the adapter. The epoch is not part of the record
+that a client gets, which has it only inside the opaque position. Every read,
+replay, delivery and deletion, the audit and `Inspect` compare the stored epoch
+with the one that the domain's history has for the row's place in the log. A row
+without an epoch, with a damaged one or with the one of another place returns
+`DataLoss`, and the audit then halts the domain. An epoch that the process does
+not know returns `FailedPrecondition`, because the process can be from before a
+restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 19, a durable source ID and 1–256 shards
-to the domain. Changing the source or shard count fails on reopen.
-Adding a stream type with `urdr.NewStream` leaves the binding unchanged.
-Use a fresh domain and source for a new layout. There is no migration
-from layout 18 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
-of at most 512 bytes without NUL. If a previous build stored stream IDs
-containing NUL, rebuild the data in a fresh domain with valid IDs before
-upgrading. Such records fail delivery validation and can halt the domain
+Open atomically binds layout 45, a durable source ID and 1–256 shards to the
+domain. It also stores the domain's epochs and the key that signs [command
+tokens](API.md#command-tokens). Every query reads the current epoch, beside its
+other reads and at the same read version. That is one key of the domain,
+`("audit", domain, source)`, so its storage servers see the queries of all
+shards. A write of events reads the control record of its shard instead, which
+has the epoch, the version of the [emission
+contract](SPEC.md#emission-contract) and the stop mark. Every write conflicts
+with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that starts
+another epoch, also when it reuses an earlier read version. Changing the source or shard count fails on
+reopen. Adding a stream type with `urdr.NewStream` leaves the binding
+unchanged. Use a fresh domain and source for a new layout. There is no
+migration from another layout and no live resharding. Names and IDs must
+be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
+stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
+before upgrading. Such records fail delivery validation and can halt the domain
 during audit. The packed configuration must fit in 64 KiB.
 
 Within a domain, the shard number precedes the key kind for log rows,
@@ -225,9 +395,9 @@ polling every shard may read from multiple storage servers.
 
 Heads, command outcomes and history directories use separate type and ID
 tuple fields. `store.Shard` hashes both fields. Types share each shard's
-log and subscriber cursor. A position contains the source, a one-byte
-shard number, the transaction stamp and an event ordinal unique within
-the packet. Preserve the full opaque position in receipts and in
+log and subscriber cursor. The ordering key of a position is 12 bytes, the
+transaction stamp and an event ordinal unique within the packet. Only this
+adapter knows that. Preserve the full opaque position in receipts and in
 `caused_by`, including when the triggering event came from another source.
 Delivery follows log order within a shard. There is no order
 across shards. A reactor advances past types it does not observe. Keep
@@ -235,7 +405,8 @@ the same handlers on all workers sharing a reactor name.
 
 A decision can contain up to 256 events and fit in a 1 MiB request
 (excluding snapshots larger than 64 KiB, which are skipped on FoundationDB).
-Each encoded record and outcome including stamp must fit in 64 KiB. The
+Each encoded record and outcome including stamp must fit in 64 KiB. An outcome
+of two streams includes the name of the second one, up to 1 KiB. The
 client can group up to eight different streams in one transaction. An
 admitted write may complete after cancellation. Retry the same command ID
 with the same payload to resolve uncertain results.
@@ -251,22 +422,28 @@ synchronized and handlers bounded. When work fails or time runs short,
 the worker can acknowledge a completed prefix. The Cell checks that
 position against the granted log entries and counts intervening tombstones.
 A full acknowledgement needs no extra log read. A lost acknowledgement or expired grant
-can cause redelivery. Await confirms progress through the token on its
-shard. It cannot make external effects atomic with the acknowledgement.
+can cause redelivery. Await confirms that the subscriber handled every event
+of the token. It cannot make external effects atomic with the acknowledgement.
 
 Delivery RPCs renew the shared audit incrementally in parallel across shards
 from each shard's recorded `audit_cut` watermark, with proactive background
-renewal after 45 seconds and singleflight coalescing with exponential backoff
-on failure. Call `foundationdb.Audit(ctx, client)` to run an on-demand full
-audit from offset 0 across every shard. If audit renewal lags past the
-90-second validity window, delivery RPCs return retryable `Unavailable` until
-renewal succeeds. A detected shard log or directory integrity failure writes
-`"halt"` to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
-and all delivery RPCs fail with `DataLoss`. A corrupt subscriber `lane` is
-isolated by marking only that subscriber lane halted without halting cell
-writes or unrelated subscribers. Stop writers, investigate and recover a
-consistent copy before clearing a cell halt (see [OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)).
-Never clear a halt to bypass verification.
+renewal after 45 seconds and singleflight coalescing with exponential
+backoff on failure. Call `foundationdb.Audit(ctx, client)` to run an
+on-demand full audit from offset 0 across every shard. If audit renewal lags
+past the 90-second validity window, delivery RPCs return retryable
+`Unavailable` until renewal succeeds. A detected shard log or directory
+integrity failure writes a halt to the cell's audit key and the stop mark
+to the control record of every shard in one transaction, so `Check()`
+(`/readyz`), `CommitDecision`, and all delivery RPCs fail with `DataLoss`.
+Steps, timers and other state do not change either. A successful audit only
+extends the audit key and never touches a control record. A corrupt
+subscriber `lane` is isolated by marking only that subscriber lane halted
+without halting cell writes, unrelated subscribers or the subscriber's other
+shards. The audit reads the lane again in the transaction that halts it, so
+it never overwrites one repaired meanwhile. Stop writers, investigate and
+recover a consistent copy before clearing a cell halt (see
+[OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)). Never clear
+a halt to bypass verification.
 
 ## Where a decision spends its time
 
@@ -301,10 +478,9 @@ one writable database and keep its cluster file stable. A hot stream
 contends on its head and a hot shard shares subscriber progress. A database
 outage interrupts its domains. There is no automatic failover to a second
 database. New domains can start on new databases. To move existing data,
-stop and fence the old writers and consumers, copy the complete database
-including source bindings, outcomes and grants, verify the restored log
-and application receipts, then switch routing before resuming. Keep the
-old copy offline. The [bounded models](../proofs/README.md)
+stop the old writers and consumers, copy the complete domain and follow
+[Restoring a FoundationDB domain](OPERATIONS.md#restoring-a-foundationdb-domain).
+Keep the old copy offline. The [bounded models](../proofs/README.md)
 cover fixed ownership, typed routing, cursor isolation and stamp ordering.
 
 ## Run tests against a local cluster
@@ -316,7 +492,9 @@ with the host's Go, install the client and start disposable 8.0.1 clusters.
   `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
 - The tests in `store/foundationdb` and the root package need two fresh
   databases at `/tmp/4500.cluster` and `/tmp/4501.cluster`, and
-  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`.
+  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`. The restore tests copy a
+  domain from the first to the second one, which must be ahead. Run this once:
+  `fdbcli -C /tmp/4501.cluster --exec "writemode on; advanceversion 1000000000000"`.
 
 The macOS client package has no server. Run the release's Linux
 `fdbserver` in a container with the public address `127.0.0.1:<port>` and

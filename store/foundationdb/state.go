@@ -9,6 +9,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 // A string tuple component holds a header and the first bytes of the
@@ -66,7 +67,7 @@ func (g *gateway) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetSta
 	if err := cellstate.Validate(g.shards, r.GetShard(), r.GetKeys()...); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.GetStateResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.GetStateResponse, error) {
 		var marker fdb.FutureByteSlice
 		k := cellstate.GenerationKey(r.GetSubscriber())
 		if r.GetSubscriber() != "" {
@@ -83,7 +84,7 @@ func (g *gateway) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetSta
 				return nil, err
 			}
 		}
-		return cellstate.Snapshot(entries, e)
+		return cellstate.Snapshot(entries, e, g.log.Restored())
 	})
 }
 
@@ -91,23 +92,20 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err := cellstate.Validate(g.shards, r.GetShard()); err != nil {
 		return nil, err
 	}
-	if r.GetLimit() == 0 {
-		return &v.ScanStateResponse{}, nil
-	}
-	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && (r.GetPrefix() == "due/" || r.GetPrefix() == "pending/") {
-		if len(id) > 128 {
+	if id := r.GetPoller(); id != "" && r.GetLimit() != 0 && r.GetAfter() == "" && r.GetPrefix() == g.dueQueue() {
+		if len(id) > 128 || len(r.GetPollerGroup()) > 128 {
 			return nil, invalid()
 		}
-		return g.pollQueue(ctx, r)
+		return g.pollTimers(ctx, r)
 	}
 	rng, err := g.stateRange(r)
 	if err != nil {
 		return nil, err
 	}
-	if bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
-		return &v.ScanStateResponse{}, nil
-	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
+		if r.GetLimit() == 0 || bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
+			return &v.ScanStateResponse{}, nil
+		}
 		return g.scanPage(tx, r, rng)
 	})
 }
@@ -115,16 +113,20 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 // A sleeping watch can answer an idle poll without packing any keys.
 func (g *gateway) stateRange(r *v.ScanStateRequest) (fdb.KeyRange, error) {
 	j := int(r.GetShard())
-	prefix := g.key(j, "state", r.GetPrefix())
-	// Exclude the tuple string terminator to match arbitrary suffixes.
-	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
-	if err != nil {
-		return fdb.KeyRange{}, err
-	}
+	rng := statePrefix(g.key(j, "state", r.GetPrefix()))
 	if r.GetAfter() >= r.GetPrefix() {
 		rng.Begin = append(g.key(j, "state", r.GetAfter()), 0)
 	}
 	return rng, nil
+}
+
+// statePrefix covers every key that goes on after the last string of prefix.
+func statePrefix(prefix fdb.Key) fdb.KeyRange {
+	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1]) // Without the terminator.
+	if err != nil {
+		panic(err)
+	}
+	return rng
 }
 
 func (g *gateway) scanPage(tx fdb.ReadTransaction, r *v.ScanStateRequest, rng fdb.KeyRange) (*v.ScanStateResponse, error) {
@@ -175,26 +177,25 @@ func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.Stat
 }
 
 func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
-	keys := cellstate.Keys(r)
-	if err := cellstate.Validate(g.shards, r.GetShard(), keys...); err != nil {
+	if err := cellstate.CheckApply(g.shards, r); err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(g.log.Epoch(), r); err != nil {
 		return nil, err
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {
-		return g.applyState(tx, r)
+		running := g.checkRunning(tx, int(r.GetShard()))
+		out, err := g.applyState(tx, r)
+		if e := running(); e != nil {
+			return nil, e
+		}
+		return out, err
 	})
 }
 
 func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	j, keys := int(r.GetShard()), cellstate.Keys(r)
-	if name := r.GetSubscriber(); name != "" {
-		marker, err := g.readState(tx, 0, []string{cellstate.GenerationKey(name)})
-		if err != nil {
-			return nil, err
-		}
-		if err := cellstate.CheckSubscriber(marker[0], r); err != nil {
-			return nil, err
-		}
-	}
+	events := g.stepEvents(tx, j, r)
 	entries, err := g.readState(tx, j, keys)
 	if err != nil {
 		return nil, err
@@ -207,14 +208,37 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 	if err != nil {
 		return nil, err
 	}
+	changes, err := cellstate.DeliveryChanges(current, next)
+	if err != nil {
+		return nil, err
+	}
+	if name := r.GetSubscriber(); name != "" {
+		control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
+		if err != nil {
+			return nil, err
+		}
+		owners := func() ([]cellstate.Owner, error) {
+			// An acknowledgement on another shard must not hold back a skip.
+			s, err := g.subscriber(tx.Snapshot(), name)
+			return s.owners(), err
+		}
+		if err := cellstate.CheckSubscriber(control[0], control[1], r, g.log.Restored(), owners, current, changes); err != nil {
+			return nil, err
+		}
+	}
+	for _, e := range events {
+		if e.gone() {
+			delete(next, e.step)
+		}
+	}
 	for _, k := range keys {
 		if err := g.writeState(tx, j, k, current[k], next[k]); err != nil {
 			return nil, err
 		}
 	}
-	if err := g.indexDelivery(tx, j, current, next); err != nil {
+	if err := g.indexDelivery(tx, j, changes); err != nil {
 		return nil, err
 	}
-	g.wakeQueues(tx, j, keys)
+	g.wakeTimers(tx, j, keys)
 	return &v.ApplyStateResponse{}, nil
 }

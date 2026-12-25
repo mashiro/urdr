@@ -24,10 +24,17 @@ func (blockedPulls) GetState(context.Context, *v1.GetStateRequest) (*v1.GetState
 	return nil, context.Canceled
 }
 
+func (blockedPulls) ReadEmission(context.Context, *v1.ReadEmissionRequest) (*v1.ReadEmissionResponse, error) {
+	return &v1.ReadEmissionResponse{}, nil
+}
+
 func (blockedPulls) Shards() int { return 0 }
 func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return &v1.ApplyStateResponse{}, nil
 }
+
+func (blockedPulls) PositionInfo() *v1.PositionInfo { return nil }
+func (blockedPulls) Epoch() string                  { return "epoch" }
 
 func (b blockedPulls) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	b.entered <- req.GetSubscriber()
@@ -67,12 +74,15 @@ type batchPullClient struct {
 	acks []string
 }
 
+func (*batchPullClient) PositionInfo() *v1.PositionInfo { return nil }
+func (*batchPullClient) Epoch() string                  { return "epoch" }
+
 func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{
 		GrantId: "grant",
 		Records: []*v1.ClusterRecord{
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:1")}.Build(),
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:2")}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Epoch: "e", Shard: 2, Key: "a"}.String()}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Epoch: "e", Shard: 2, Key: "ab"}.String()}.Build(),
 		},
 	}.Build()}.Build(), nil
 }
@@ -90,7 +100,7 @@ func TestRemoteBatchRetry(t *testing.T) {
 	var count int
 	var failure error
 	r.batch = func(_ context.Context, records []store.Record) (int, error) {
-		if len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 {
+		if len(records) != 2 || records[0].Shard != 2 || records[0].Position == records[1].Position {
 			t.Fatalf("unexpected records: %+v", records)
 		}
 		return count, failure

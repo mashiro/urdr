@@ -46,11 +46,11 @@ func TestSummarize(t *testing.T) {
 	ms := time.Millisecond
 	window := 100 * ms
 	slots := []Slot{
-		{Due: 0, Sent: 1 * ms, Done: 11 * ms, Token: "a"},         // in the window
-		{Due: 10 * ms, Sent: 10 * ms, Done: 30 * ms, Token: "b"},  // in the window
-		{Due: 20 * ms, Sent: 90 * ms, Done: 120 * ms, Token: "c"}, // sent late, finished after
-		{Due: 30 * ms, Sent: 100 * ms, Skip: true},                // never sent
-		{Due: 40 * ms, Sent: 41 * ms, Done: 50 * ms, Err: "boom"}, // failed
+		{Due: 0, Sent: 1 * ms, Done: 11 * ms, Position: "a"},         // in the window
+		{Due: 10 * ms, Sent: 10 * ms, Done: 30 * ms, Position: "b"},  // in the window
+		{Due: 20 * ms, Sent: 90 * ms, Done: 120 * ms, Position: "c"}, // sent late, finished after
+		{Due: 30 * ms, Sent: 100 * ms, Skip: true},                   // never sent
+		{Due: 40 * ms, Sent: 41 * ms, Done: 50 * ms, Err: "boom"},    // failed
 	}
 	w := Summarize(slots, 50, window)
 	if w.Target != 50 || w.Offered != 5 || w.Sent != 4 || w.Unsent != 1 || w.OK != 3 || w.InWindow != 2 || w.Late != 1 || w.Failed != 1 {

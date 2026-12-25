@@ -18,7 +18,7 @@ func TestAReactionReceivesTheUpcastEvent(t *testing.T) {
 	t.Parallel()
 	tr := newFixture(t)
 	// A withdrawal is read as a deposit of nothing.
-	tr.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	tr.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if e.HasWithdrawn() {
 			return testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{}.Build()}.Build()
 		}
@@ -119,7 +119,7 @@ func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
 	t.Parallel()
 	tr := newFixture(t)
 	// A withdrawal is read as a deposit of nothing.
-	tr.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	tr.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if e.HasWithdrawn() {
 			return testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{}.Build()}.Build()
 		}

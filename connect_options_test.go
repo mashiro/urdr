@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -53,26 +54,26 @@ func TestConnectConfiguration(t *testing.T) {
 	if remote.Shards() != c.Shards() {
 		t.Fatal("wrong configuration")
 	}
-	src := c.PositionInfo().GetSource()
-	p := store.ScopePosition(src, "1:9")
-	q := store.ScopePosition(src, "1:10")
+	at := func(shard int, key string) string {
+		return store.Position{Source: c.PositionInfo().GetSource(), Epoch: c.Epoch(), Shard: shard, Key: key}.String()
+	}
+	p, q := at(1, "9"), at(1, "90")
 	if j, err := remote.ShardOf(p); err != nil || j != 1 {
 		t.Fatal(j, err)
 	}
 	if cmp, ok := remote.ComparePositions(p, q); !ok || cmp != -1 {
 		t.Fatal(cmp, ok)
 	}
-	if _, ok := remote.ComparePositions(p, store.ScopePosition(src, "2:10")); ok {
+	if _, ok := remote.ComparePositions(p, at(2, "90")); ok {
 		t.Fatal("compared different shards")
 	}
 }
 
 type remoteSetupProbe struct {
 	urdr.Cell
-	migrations   atomic.Int32
-	descriptions atomic.Int32
-	changed      atomic.Bool
-	down         atomic.Bool
+	migrations atomic.Int32
+	changed    atomic.Bool
+	down       atomic.Bool
 }
 
 func (c *remoteSetupProbe) Migrate(context.Context) error {
@@ -88,7 +89,6 @@ func (c *remoteSetupProbe) Check(context.Context) error {
 }
 
 func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
-	c.descriptions.Add(1)
 	p := c.Cell.PositionInfo()
 	if c.changed.Load() {
 		p.SetSource("replacement")
@@ -97,12 +97,17 @@ func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
 }
 
 func (c *remoteSetupProbe) SubscriberProgress(_ context.Context, names []string) ([]urdr.Progress, error) {
-	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Skipped: 1, Err: connect.NewError(connect.CodeDataLoss, "halted"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
+	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Err: connect.NewError(connect.CodeDataLoss, "halted"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
 }
 
 func TestHTTPCellSetupAndProgress(t *testing.T) {
 	c := &remoteSetupProbe{Cell: urdrtest.NewCluster()}
-	srv := httptest.NewServer(cluster.Handler(c))
+	handler := cluster.Handler(c)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 	ctx := t.Context()
 	remote, err := urdr.Connect(ctx, srv.URL, nil)
@@ -110,8 +115,8 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := urdr.New(remote)
-	if c.descriptions.Load() != 1 {
-		t.Fatal("expected one initial configuration request")
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected one initial configuration request, got %d", got)
 	}
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -150,5 +155,32 @@ func TestAppReportsHaltedSubscriber(t *testing.T) {
 	got, err := app.Status(t.Context())
 	if err != nil || len(got.Reactors) != 1 || !got.Reactors[0].Stopped || got.Reactors[0].Err == nil {
 		t.Fatalf("lost subscriber halt: %+v, %v", got, err)
+	}
+}
+
+type wideCell struct {
+	urdr.Cell
+	shards uint32
+}
+
+func (c wideCell) PositionInfo() *v.PositionInfo {
+	return v.PositionInfo_builder{Source: "wide", Epoch: "first", Shards: c.shards}.Build()
+}
+
+// The timers of an application have a counter for each shard, and its lists
+// visit each, so a server cannot name just any number.
+func TestConnectRefusesMoreShardsThanALogCanHave(t *testing.T) {
+	t.Parallel()
+	for shards, want := range map[uint32]connect.Code{store.MaxShards: 0, store.MaxShards + 1: connect.CodeDataLoss, 1 << 27: connect.CodeDataLoss} {
+		srv := httptest.NewServer(cluster.Handler(wideCell{urdrtest.NewCluster(), shards}))
+		defer srv.Close()
+		remote, err := urdr.Connect(t.Context(), srv.URL, nil)
+		if want == 0 {
+			if err != nil || remote.Shards() != int(shards) {
+				t.Errorf("a Cell with %d shards: %v", shards, err)
+			}
+		} else if connect.CodeOf(err) != want {
+			t.Errorf("a Cell with %d shards: %v, want %v", shards, err, want)
+		}
 	}
 }

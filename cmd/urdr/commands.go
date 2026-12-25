@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -16,6 +17,7 @@ import (
 	ucli "github.com/urfave/cli/v3"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
@@ -26,25 +28,107 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "PARKED", "SKIPPED", "VERSION", "STATE", "FAILING", "ERROR")
+	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "PARKED", "VERSION", "STATE", "FAILING", "ERROR")
 	for _, p := range res.GetReactors() {
 		state := "-"
 		switch {
 		case p.GetStopped():
 			state = "stopped"
+		case p.GetFrozen():
+			state = "frozen"
 		case p.GetPaused():
 			state = "paused"
 		case p.GetError() != "":
 			state = "retrying"
 		}
 		row(w, "reactor", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
-			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), p.GetSkipped(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
+			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
 	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.stdout, "\nscheduled commands overdue: %d\n", res.GetOverdue())
+	if err := c.unresolved(res.GetReactors()); err != nil {
+		return err
+	}
+	if err := c.operations(res.GetOperations()); err != nil {
+		return err
+	}
+	if err := c.ledgers(res.GetLedgers()); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	if a := res.GetAudit(); a.GetState() > urdrv1.AuditStatus_STATE_NOT_REQUIRED {
+		line := "audit: " + enumName(a.GetState(), "STATE_")
+		if a.HasSucceededAt() {
+			line += ", last success " + timeText(a.GetSucceededAt()) + ", valid until " + timeText(a.GetExpiresAt())
+		}
+		if _, err := fmt.Fprintln(c.stdout, line); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(c.stdout, "scheduled commands overdue: %d\n", res.GetOverdue())
 	return err
+}
+
+// unresolved prints the reactors that have more to tell than their lag.
+func (c *cli) unresolved(reactors []*urdrv1.Progress) error {
+	reactors = slices.DeleteFunc(slices.Clone(reactors), func(p *urdrv1.Progress) bool {
+		return p.GetOldest() == "" && p.GetFullShards() == 0 && p.GetWaiting() == 0 && p.GetUnknownSends() == 0 && p.GetOperatorSkips() == 0
+	})
+	if len(reactors) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	w := c.table("NAME", "OLDEST", "OLDEST_AT", "FULL_SHARDS", "FULL_SINCE", "WAITING", "WAITING_SINCE", "UNKNOWN_SENDS", "UNKNOWN_SINCE", "OPERATOR_SKIPS")
+	for _, p := range reactors {
+		row(w, p.GetName(), p.GetOldest(), timeText(p.GetOldestAt()), p.GetFullShards(), timeText(p.GetFullSince()), p.GetWaiting(), timeText(p.GetWaitingSince()),
+			p.GetUnknownSends(), timeText(p.GetUnknownSince()), p.GetOperatorSkips())
+	}
+	return w.Flush()
+}
+
+func (c *cli) operations(running []*urdrv1.RunningOperation) error {
+	if len(running) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "GROUPS", "STREAM", "BEGUN_AT")
+	for _, op := range running {
+		var number any = ""
+		if op.GetNumber() > 0 {
+			number = op.GetNumber()
+		}
+		stream := ""
+		if op.GetStreamType() != "" {
+			stream = store.StreamRef{Type: op.GetStreamType(), ID: op.GetStreamId()}.String()
+		}
+		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), strings.Join(op.GetGroups(), ","), stream, timeText(op.GetBegunAt()))
+	}
+	return w.Flush()
+}
+
+func (c *cli) ledgers(required []*urdrv1.LedgerStatus) error {
+	if len(required) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	w := c.table("LEDGER", "STATE", "ID", "REACTORS")
+	for _, l := range required {
+		row(w, enumName(l.GetKind(), "KIND_"), enumName(l.GetState(), "STATE_"), l.GetId(), strings.Join(l.GetReactors(), ","))
+	}
+	return w.Flush()
+}
+
+func enumName(value fmt.Stringer, prefix string) string {
+	return strings.ToLower(strings.TrimPrefix(value.String(), prefix))
 }
 
 func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
@@ -74,21 +158,6 @@ func (c *cli) skip(ctx context.Context, cmd *ucli.Command) error {
 	return err
 }
 
-func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: cmd.StringArg("name")}.Build())
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	w := c.table("POSITION", "RECORDED_AT", "ERROR")
-	for _, e := range res.GetEvents() {
-		row(w, e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano), e.GetError())
-	}
-	return w.Flush()
-}
-
 func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().ListParkedStreams(ctx, urdrv1.ListParkedStreamsRequest_builder{Name: cmd.StringArg("name")}.Build())
 	if err != nil {
@@ -99,16 +168,49 @@ func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("TYPE", "ID", "VERSION", "POSITION", "FAILURES", "SINCE", "RETRY_AT", "ERROR")
 	for _, p := range res.GetStreams() {
-		row(w, p.GetStreamType(), p.GetStreamId(), p.GetVersion(), p.GetPosition(), p.GetFailures(), timeText(p.GetSince()), timeText(p.GetRetryAt()), p.GetError())
+		var failures any = p.GetFailures()
+		if p.GetWaiting() {
+			failures = "waiting"
+		}
+		row(w, p.GetStreamType(), p.GetStreamId(), p.GetVersion(), p.GetPosition(), failures, timeText(p.GetSince()), timeText(p.GetRetryAt()), p.GetError())
+	}
+	return w.Flush()
+}
+
+func (c *cli) erasures(ctx context.Context, _ *ucli.Command) error {
+	res, err := c.admin().ListRunningErasures(ctx, &urdrv1.ListRunningErasuresRequest{})
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("OPERATION", "TYPE", "ID", "STAGE", "ERASES_FROM", "LEDGER")
+	for _, e := range res.GetErasures() {
+		from := []string{"cell"}
+		for _, p := range e.GetParticipants() {
+			view := p.GetView()
+			if p.GetState() == urdrv1.ErasureParticipant_STATE_ERASED {
+				view += " (done)"
+			}
+			from = append(from, view)
+		}
+		stage := strings.ToLower(strings.TrimPrefix(e.GetStage().String(), "STAGE_"))
+		ledger := "no"
+		if e.GetRecordedOutside() {
+			ledger = "yes"
+		}
+		row(w, e.GetOperationId(), e.GetStreamType(), e.GetStreamId(), stage, strings.Join(from, ", "), ledger)
 	}
 	return w.Flush()
 }
 
 func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{
-		Command: cmd.StringArg("command"),
-		Reactor: cmd.String("reactor"),
-		Limit:   cmd.Uint32("limit"),
+		Command:      cmd.StringArg("command"),
+		Reactor:      cmd.String("reactor"),
+		ProcessingId: cmd.String("processing-id"),
+		Limit:        cmd.Uint32("limit"),
 	}.Build())
 	if err != nil {
 		return err
@@ -116,65 +218,60 @@ func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KEY", "REACTOR", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
+	w := c.table("KEY", "OWNER", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "STATE", "ATTEMPTS", "ACTOR")
 	for _, sc := range res.GetCommands() {
-		row(w, sc.GetKey(), sc.GetReactor(), sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
+		owner := cmp.Or(sc.GetReactor(), sc.GetProcessingId())
+		row(w, sc.GetKey(), owner, sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), scheduledState(sc), sc.GetAttempts(), sc.GetActor())
 	}
 	return w.Flush()
 }
 
+func scheduledState(sc *urdrv1.ScheduledCommand) string {
+	state := "waiting"
+	if sc.GetFiring() {
+		state = "firing"
+	}
+	if sc.GetHeld() {
+		state += ",held"
+	}
+	return state
+}
+
 func (c *cli) unschedule(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: cmd.StringArg("key")}.Build())
+	_, err := c.admin().CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: cmd.StringArg("key"), GiveUp: cmd.Bool("give-up")}.Build())
 	return err
 }
 
-func (c *cli) retry(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name:     cmd.StringArg("name"),
-		Position: cmd.StringArg("position"),
-	}.Build())
+func (c *cli) rebook(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().RebookScheduledCommand(ctx, urdrv1.RebookScheduledCommandRequest_builder{Key: cmd.StringArg("key"), Evidence: cmd.String("evidence")}.Build())
 	if err != nil {
 		return err
 	}
-	return c.await(ctx, cmd, res.GetRequestId())
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	if res.GetKey() == "" {
+		_, err = fmt.Fprintln(c.stdout, "closed: the command was decided before the backup")
+	} else {
+		_, err = fmt.Fprintln(c.stdout, res.GetKey())
+	}
+	return err
 }
 
-// pollEvery is how often await asks how a request is.
-const pollEvery = 200 * time.Millisecond
-
-// await waits until the request finished, and fails unless it succeeded;
-// with --no-wait, it prints the request's id instead.
-func (c *cli) await(ctx context.Context, cmd *ucli.Command, id uint64) error {
-	if cmd.Bool("no-wait") {
-		_, err := fmt.Fprintln(c.stdout, id)
+func (c *cli) evidence(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ReviewScheduledCommands(ctx, urdrv1.ReviewScheduledCommandsRequest_builder{Limit: cmd.Uint32("limit"), AfterKey: cmd.String("after")}.Build())
+	if err != nil {
 		return err
 	}
-	for {
-		res, err := c.admin().GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: id}.Build())
-		if err != nil && ctx.Err() != nil {
-			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
-		}
-		if err != nil {
-			return fmt.Errorf("request %d: %w", id, err)
-		}
-		r := res.GetRequest()
-		switch r.GetState() {
-		case urdrv1.RequestState_REQUEST_STATE_SUCCEEDED:
-			return nil
-		case urdrv1.RequestState_REQUEST_STATE_FAILED:
-			return fmt.Errorf("request %d failed: %s", id, r.GetError())
-		case urdrv1.RequestState_REQUEST_STATE_CANCELED:
-			return fmt.Errorf("request %d was canceled", id)
-		case urdrv1.RequestState_REQUEST_STATE_EXPIRED:
-			return fmt.Errorf("request %d expired: no process running %s ran it", id, r.GetName())
-		case urdrv1.RequestState_REQUEST_STATE_UNSPECIFIED, urdrv1.RequestState_REQUEST_STATE_PENDING, urdrv1.RequestState_REQUEST_STATE_RUNNING:
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
-		case <-time.After(pollEvery):
-		}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
 	}
+	w := c.table("KEY", "VERDICT", "HELD", "OWNER", "TIMER_ID", "COMMAND", "DETAIL")
+	for _, e := range res.GetCommands() {
+		verdict := enumName(e.GetVerdict(), "SCHEDULED_COMMAND_VERDICT_")
+		row(w, e.GetKey(), verdict, e.GetHeld(), cmp.Or(e.GetReactor(), e.GetProcessingId()), e.GetTimerId(), e.GetCommand(), e.GetDetail())
+	}
+	return w.Flush()
 }
 
 // defaultPage is how many events read reads, or streams streams lists,
@@ -289,22 +386,39 @@ func (c *cli) eventTable(events []*urdrv1.AdminEvent) error {
 }
 
 func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ListRequests(ctx, urdrv1.ListRequestsRequest_builder{
-		Name:   cmd.StringArg("name"),
-		Before: cmd.Uint64("before"),
-		Limit:  cmd.Uint32("limit"),
-	}.Build())
+	req := urdrv1.ListRequestsRequest_builder{
+		Name:        cmd.StringArg("name"),
+		Before:      cmd.Uint64("before"),
+		Limit:       cmd.Uint32("limit"),
+		OperationId: cmd.String("operation"),
+	}
+	if cmd.IsSet("since") {
+		req.Since = timestamppb.New(cmd.Timestamp("since"))
+	}
+	if cmd.IsSet("until") {
+		req.Until = timestamppb.New(cmd.Timestamp("until"))
+	}
+	res, err := c.admin().ListRequests(ctx, req.Build())
 	if err != nil {
 		return err
 	}
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "STATE", "ACTOR", "REQUESTED_AT", "FINISHED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "STAGE", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
-		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
-		state := strings.ToLower(strings.TrimPrefix(r.GetState().String(), "REQUEST_STATE_"))
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), state, r.GetActor(), timeText(r.GetRequestedAt()), timeText(r.GetFinishedAt()), r.GetError())
+		kind := enumName(r.GetKind(), "REQUEST_KIND_")
+		version, stage := "", ""
+		if r.GetStage() != urdrv1.RunningOperation_STAGE_UNSPECIFIED {
+			stage = enumName(r.GetStage(), "STAGE_")
+		}
+		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
+			version = fmt.Sprint(r.GetHandlerVersion())
+		}
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOperationId(), stage, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+	}
+	if next := res.GetNext(); next != 0 {
+		row(w, "--before", next)
 	}
 	return w.Flush()
 }
@@ -365,4 +479,22 @@ func row(w *tabwriter.Writer, cells ...any) {
 		out[i] = s
 	}
 	_, _ = fmt.Fprintln(w, strings.Join(out, "\t"))
+}
+
+func (c *cli) pendingSends(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ListPendingSends(ctx, urdrv1.ListPendingSendsRequest_builder{Cursor: cmd.String("cursor"), Limit: cmd.Uint32("limit")}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("KEY", "SUBSCRIBER", "PROCESSING", "EFFECT", "POSITION", "DESTINATION", "ATTEMPT", "ATTEMPTED_AT")
+	for _, s := range res.GetSends() {
+		row(w, s.GetKey(), s.GetSubscriber(), s.GetProcessingId(), s.GetName(), s.GetPosition(), s.GetDestination(), s.GetAttempt(), timeText(s.GetAttemptedAt()))
+	}
+	if next := res.GetNextCursor(); next != "" {
+		row(w, "--cursor", next)
+	}
+	return w.Flush()
 }

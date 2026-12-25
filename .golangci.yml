@@ -18,12 +18,23 @@ linters:
             - pkg: github.com/mashiro/urdr/internal/testutil
               desc: Keep test fixtures out of production packages.
         core:
-          files: ["${base-path}/*.go", "!**/*_test.go"]
+          files:
+            - "**/*.go"
+            - "!**/*_test.go"
+            - "!${base-path}/store/*/**"
+            - "!${base-path}/receipts/*/**"
+            - "!${base-path}/examples/**"
+            - "!${base-path}/tests/**"
+            - "!${base-path}/tools/fleet/fdbload/**"
           deny:
-            - pkg: github.com/mashiro/urdr/store/postgres
+            - pkg: github.com/mashiro/urdr/store/
               desc: Accept a Cell and leave database selection to the application.
-            - pkg: github.com/mashiro/urdr/store/foundationdb
-              desc: Accept a Cell and leave database selection to the application.
+            - pkg: github.com/mashiro/urdr/receipts/
+              desc: Accept a Receipts or ViewStore implementation from the application.
+            - pkg: github.com/jackc/pgx/
+              desc: Keep PostgreSQL driver types in the adapter.
+            - pkg: github.com/apple/foundationdb/
+              desc: Keep FoundationDB driver types in the adapter.
         load:
           files: ["**/tests/load/*.go", "**/tests/load/**/*.go", "**/tools/fleet/*.go", "**/tools/fleet/**/*.go"]
           deny:

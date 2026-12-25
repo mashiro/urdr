@@ -380,6 +380,14 @@ var file_urdr_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 		Tag:           "varint,369845,opt,name=token",
 		Filename:      "urdr/v1/options.proto",
 	},
+	{
+		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
+		ExtensionType: (*bool)(nil),
+		Field:         369850,
+		Name:          "urdr.v1.applied",
+		Tag:           "varint,369850,opt,name=applied",
+		Filename:      "urdr/v1/options.proto",
+	},
 }
 
 // Extension fields to descriptorpb.MethodOptions.
@@ -389,7 +397,7 @@ var (
 	// optional bool command = 369840;
 	E_Command = &file_urdr_v1_options_proto_extTypes[0]
 	// Marks an RPC as a query. Its request marks the stream whose state
-	// answers it, or the token to await before an application index does.
+	// answers it, or the token to await before the application's tables do.
 	//
 	// optional bool query = 369841;
 	E_Query = &file_urdr_v1_options_proto_extTypes[1]
@@ -432,7 +440,7 @@ var (
 	// optional bool expected_version = 369842;
 	E_ExpectedVersion = &file_urdr_v1_options_proto_extTypes[5]
 	// In a query's request without a stream, marks the string field that holds
-	// the consistency token to await (urdr.AwaitQuery).
+	// the command token to await (urdr.AwaitQuery).
 	//
 	// optional bool after = 369843;
 	E_After = &file_urdr_v1_options_proto_extTypes[6]
@@ -441,11 +449,18 @@ var (
 	//
 	// optional bool version = 369844;
 	E_Version = &file_urdr_v1_options_proto_extTypes[7]
-	// In a command's response, marks the string field for its consistency
-	// token, which a query's after awaits.
+	// In a command's response, marks the string field for the command token,
+	// which a query's after awaits.
 	//
 	// optional bool token = 369845;
 	E_Token = &file_urdr_v1_options_proto_extTypes[8]
+	// In a query's request without a stream, marks the string field that holds
+	// the token of the command whose events a tracked View must have applied
+	// (urdr.AppliedQuery). It is another promise than after's, which only waits
+	// until a reactor has passed the events.
+	//
+	// optional bool applied = 369850;
+	E_Applied = &file_urdr_v1_options_proto_extTypes[9]
 )
 
 var File_urdr_v1_options_proto protoreflect.FileDescriptor
@@ -471,7 +486,8 @@ const file_urdr_v1_options_proto_rawDesc = "" +
 	"\x10expected_version\x12\x1d.google.protobuf.FieldOptions\x18\xb2\xc9\x16 \x01(\bR\x0fexpectedVersion:5\n" +
 	"\x05after\x12\x1d.google.protobuf.FieldOptions\x18\xb3\xc9\x16 \x01(\bR\x05after:9\n" +
 	"\aversion\x12\x1d.google.protobuf.FieldOptions\x18\xb4\xc9\x16 \x01(\bR\aversion:5\n" +
-	"\x05token\x12\x1d.google.protobuf.FieldOptions\x18\xb5\xc9\x16 \x01(\bR\x05tokenB\x84\x01\n" +
+	"\x05token\x12\x1d.google.protobuf.FieldOptions\x18\xb5\xc9\x16 \x01(\bR\x05token:9\n" +
+	"\aapplied\x12\x1d.google.protobuf.FieldOptions\x18\xba\xc9\x16 \x01(\bR\aappliedB\x84\x01\n" +
 	"\vcom.urdr.v1B\fOptionsProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
@@ -492,12 +508,13 @@ var file_urdr_v1_options_proto_depIdxs = []int32{
 	4,  // 6: urdr.v1.after:extendee -> google.protobuf.FieldOptions
 	4,  // 7: urdr.v1.version:extendee -> google.protobuf.FieldOptions
 	4,  // 8: urdr.v1.token:extendee -> google.protobuf.FieldOptions
-	0,  // 9: urdr.v1.events:type_name -> urdr.v1.EventsOptions
-	1,  // 10: urdr.v1.stream:type_name -> urdr.v1.StreamOptions
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	9,  // [9:11] is the sub-list for extension type_name
-	0,  // [0:9] is the sub-list for extension extendee
+	4,  // 9: urdr.v1.applied:extendee -> google.protobuf.FieldOptions
+	0,  // 10: urdr.v1.events:type_name -> urdr.v1.EventsOptions
+	1,  // 11: urdr.v1.stream:type_name -> urdr.v1.StreamOptions
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	10, // [10:12] is the sub-list for extension type_name
+	0,  // [0:10] is the sub-list for extension extendee
 	0,  // [0:0] is the sub-list for field type_name
 }
 
@@ -518,7 +535,7 @@ func file_urdr_v1_options_proto_init() {
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_options_proto_rawDesc), len(file_urdr_v1_options_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   2,
-			NumExtensions: 9,
+			NumExtensions: 10,
 			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_options_proto_goTypes,

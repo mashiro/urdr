@@ -14,13 +14,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 type cell struct {
-	logposition.Log
+	*binding
+	*emissionService
+	emission  *emissionStore
 	db        *database
-	source    string
 	nextPurge atomic.Int64
 	nextSweep atomic.Int64
 }
@@ -39,23 +40,32 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 	if err := c.initialize(ctx); err != nil {
 		return nil, err
 	}
-	c.source = *db.source.Load()
-	c.Log = logposition.Sequence(c.source, db.shards)
+	c.binding = db.bound.Load()
+	c.emission = &emissionStore{c: c}
+	c.emissionService = emission.NewService(c.emission)
 	return c, nil
 }
 
 func (c *cell) Close() error { c.db.Close(); return nil }
 
 func (c *cell) Check(ctx context.Context) error {
-	var source string
-	err := c.db.pool.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='source_id'").Scan(&source)
+	var source, epoch string
+	err := c.db.pool.QueryRow(ctx, "SELECT s.value,e.value FROM urdr_meta s, urdr_meta e WHERE s.key='source_id' AND e.key='epoch'").Scan(&source, &epoch)
 	if err != nil {
 		return err
 	}
 	if source != c.source {
-		return errors.New("postgres: cell binding changed")
+		return cellatomic.SourceMismatch()
+	}
+	if epoch != c.Epoch() {
+		return cellatomic.Restored()
 	}
 	return nil
+}
+
+// inEpoch is for an answer that needs nothing from the database.
+func (c *cell) inEpoch(ctx context.Context) error {
+	return storageError(c.db.pool.QueryRow(ctx, `SELECT `+c.db.inEpoch()).Scan(new(bool)))
 }
 
 // Migrate verifies the binding established at open. App migration still
@@ -76,10 +86,16 @@ func (c *cell) initialize(ctx context.Context) error {
 	if err := c.db.Migrate(ctx); err != nil {
 		return err
 	}
+	// A restore can bring back the counter of a shard without its last events,
+	// or the reverse. New events would then take used positions.
+	if err := c.db.checkEnds(ctx); err != nil {
+		return err
+	}
 	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.
 	var ready bool
 	if err := c.db.pool.QueryRow(ctx, `SELECT to_regclass('urdr_cell_state') IS NOT NULL
- AND ARRAY['paused','unstarted','epoch','failed','skips','retried','catch_up'] <@ ARRAY(
+ AND to_regclass('urdr_processors') IS NOT NULL
+ AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up','pending_effects','frozen','limit_seq','delivered_seq','park_limit','full_since','operator_skips'] <@ ARRAY(
  SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass('urdr_grants') AND NOT attisdropped)`).Scan(&ready); err != nil || ready {
 		return err
 	}
@@ -92,6 +108,10 @@ func (c *cell) initialize(ctx context.Context) error {
  PRIMARY KEY(shard,key))`); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_processors (
+ processing_id text COLLATE "C" PRIMARY KEY, subscriber text COLLATE "C" NOT NULL)`); err != nil {
+			return err
+		}
 		// Creating grants and importing legacy progress commit together.
 		var initialized bool
 		if err := tx.QueryRow(ctx, "SELECT to_regclass('urdr_grants') IS NOT NULL").Scan(&initialized); err != nil {
@@ -102,14 +122,20 @@ func (c *cell) initialize(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS unstarted boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS epoch int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false,
- ADD COLUMN IF NOT EXISTS skips int8 NOT NULL DEFAULT 0,
- ADD COLUMN IF NOT EXISTS retried int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS contract_id text NOT NULL DEFAULT '',
  ADD COLUMN IF NOT EXISTS handler_version int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS blocked_until timestamptz,
  ADD COLUMN IF NOT EXISTS parked int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS retry_at timestamptz,
  ADD COLUMN IF NOT EXISTS shard_turn boolean NOT NULL DEFAULT false,
- ADD COLUMN IF NOT EXISTS catch_up jsonb`)
+ ADD COLUMN IF NOT EXISTS pending_effects jsonb NOT NULL DEFAULT '{}',
+ ADD COLUMN IF NOT EXISTS catch_up jsonb,
+ ADD COLUMN IF NOT EXISTS frozen boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS limit_seq int8,
+ ADD COLUMN IF NOT EXISTS delivered_seq int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS park_limit int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS full_since timestamptz,
+ ADD COLUMN IF NOT EXISTS operator_skips int8 NOT NULL DEFAULT 0`)
 			return err
 		}
 		var legacy bool
@@ -120,11 +146,14 @@ func (c *cell) initialize(ctx context.Context) error {
 			return errors.New("postgres: legacy command outcomes cannot be replayed by a Cell")
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
- name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
- paused boolean NOT NULL DEFAULT false, unstarted boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
- failed boolean NOT NULL DEFAULT false, skips int8 NOT NULL DEFAULT 0, retried int8 NOT NULL DEFAULT 0,
+ name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0, start_seq int8 NOT NULL DEFAULT 0,
+ paused boolean NOT NULL DEFAULT false, frozen boolean NOT NULL DEFAULT false, unstarted boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
+ failed boolean NOT NULL DEFAULT false,
+ pending_effects jsonb NOT NULL DEFAULT '{}',
+ contract_id text NOT NULL DEFAULT '',
  handler_version int8 NOT NULL DEFAULT 0,
- blocked_until timestamptz, parked int8 NOT NULL DEFAULT 0, retry_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb,
+ blocked_until timestamptz, parked int8 NOT NULL DEFAULT 0, retry_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb, limit_seq int8, delivered_seq int8 NOT NULL DEFAULT 0,
+ park_limit int8 NOT NULL DEFAULT 0, full_since timestamptz, operator_skips int8 NOT NULL DEFAULT 0,
  grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)
  );
@@ -176,6 +205,14 @@ func invalidCellRequest() error {
 	return connect.NewError(connect.CodeInvalidArgument, "invalid cell request")
 }
 
+// purgeOutcomesSQL leaves an expired outcome for another minute
+// (cellatomic.ClockSkew). A copy of its command that was in time
+// (outcomeClaimSQL) then finds it, also when the copy was slow. The time is
+// now(), because PostgreSQL searches no index for the volatile
+// clock_timestamp().
+const purgeOutcomesSQL = `DELETE FROM urdr_commands WHERE ctid = ANY(ARRAY(
+ SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' LIMIT 4096 FOR UPDATE SKIP LOCKED))`
+
 // purgeOutcomes bounds cleanup work per call, including unkeyed retries.
 func (c *cell) purgeOutcomes(ctx context.Context) {
 	now := time.Now()
@@ -183,9 +220,7 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 	if next > now.UnixNano() || !c.nextPurge.CompareAndSwap(next, now.Add(time.Minute).UnixNano()) {
 		return
 	}
-	result, err := c.db.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE ctid IN (
- SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < $2)
- OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention), outcomeCutoff(c.retention(true)))
+	result, err := c.db.pool.Exec(ctx, purgeOutcomesSQL+" AND "+c.db.inEpoch())
 	if err != nil || result.RowsAffected() == 4096 {
 		c.nextPurge.Store(0)
 	}

@@ -221,39 +221,3 @@ func TestApplyOnceConcurrentDeliveries(t *testing.T) {
 		m.want(t, 6)
 	})
 }
-
-// A retried skip is older than events the model has already taken.
-func TestApplyOnceTakesARetriedSkip(t *testing.T) {
-	eachOnceModel(t, func(t *testing.T, f *fixture, m onceModel) {
-		ctx := awaitCtx(t)
-		var mu sync.Mutex
-		refuse := true
-		reader := urdr.NewReactor(f.app, "totals")
-		urdr.ObserveBatch(reader, f.accounts, m.handler(func(batch []accountDelivery) error {
-			mu.Lock()
-			defer mu.Unlock()
-			if refuse && slices.ContainsFunc(batch, func(d accountDelivery) bool { return d.Event.GetDeposited().GetAmount() == 2 }) {
-				return urdr.Skip(errors.New("refused"))
-			}
-			return nil
-		}))
-		f.migrate(t)
-		last := f.deposits(t, 1, 2, 4)
-		urdrtest.Run(t, f.app)
-		if err := reader.Await(ctx, last); err != nil {
-			t.Fatal(err)
-		}
-		m.want(t, 5)
-		mu.Lock()
-		refuse = false
-		mu.Unlock()
-		skipped, _, err := reader.Skipped(ctx, "", 10)
-		if err != nil || len(skipped) != 1 {
-			t.Fatalf("skipped %v, error %v", skipped, err)
-		}
-		if err := reader.Retry(ctx, skipped[0].Position); err != nil {
-			t.Fatal(err)
-		}
-		m.want(t, 7)
-	})
-}

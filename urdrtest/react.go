@@ -13,6 +13,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -35,15 +37,15 @@ type Reacted struct {
 	// function again, and is listed again.
 	Steps  []string
 	sent   []sentCommand
-	timers map[string]store.TimerChange
+	timers []engine.TimerChange
 }
 
-// React runs the reactor's handlers of the stream's events on the event,
+// React runs the group or reactor handlers of the stream's events on the event,
 // as Run would, without a database, in the test's context. Only what a
 // reaction does through the reaction is intercepted: the commands it sends
-// (Command.Send) are recorded instead of run, and accepted unless running
-// them would reject them before deciding (a stream id missing, a denial
-// by WithAuthorization) or Rejecting says otherwise; Send's result for
+// (Command.Send) are recorded instead of run, and accepted unless they could
+// not run (a stream id missing, which Send returns as its error), are denied
+// by WithAuthorization, or Rejecting says otherwise; Send's result for
 // an accepted command names the streams, with the ids WithNewID made, and its versions, position
 // and state are zero. The timers it sets or cancels (Command.Schedule and
 // Cancel) are recorded. Read them with Sent, Scheduled and Canceled. Its
@@ -59,9 +61,10 @@ type Reacted struct {
 // Metadata are as given, as the handlers see them: Position derives the
 // ids of the commands sent, Metadata.RunID and Version the idempotency
 // keys, and Metadata.Actor is the actor the reaction acts as
-// (urdr.ActorFrom). React fails the test when the reactor has no handler
+// (urdr.ActorFrom). An Action's Effect and ItemEffect panic without a
+// Position. React fails the test when the reactor has no handler
 // for the stream's events. Observe handlers receive the position as supplied.
-func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
+func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTarget, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()
 	o := &reactSettings{steps: make(map[string]store.Step)}
 	for _, opt := range opts {
@@ -87,7 +90,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 	m := e.Metadata
 	effects := &reactionEffects{rejections: o.rejections, history: history}
 	res, err := engine.Runner(r)(t.Context(), stream, store.Record{
-		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, RemotePosition: e.Position, RecordedAt: e.RecordedAt, Data: data,
+		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
 	}, effects, o.steps)
 	if errors.Is(err, engine.ErrNoHandler) {
@@ -131,12 +134,20 @@ func (e *reactionEffects) Send(command string, message proto.Message, refs []sto
 		return connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
 	if err := authorize(); err != nil {
+		if ce := engine.Rejection(err); engine.IsDecision(ce.Code()) {
+			return recordedAs(command, ce)
+		}
 		return err
 	}
 	if code, ok := e.rejections[command]; ok {
-		return connect.NewError(code, command+" rejected by the test")
+		return recordedAs(command, connect.NewError(code, command+" rejected by the test"))
 	}
 	return nil
+}
+
+// recordedAs is a command's rejection as if the Cell had recorded it.
+func recordedAs(command string, err *connect.Error) error {
+	return decision.Recorded(err, v.Decision_builder{Operation: command, Outcome: v.Decision_OUTCOME_REJECTED}.Build())
 }
 
 func (e *reactionEffects) StartStep(name string) {
@@ -238,7 +249,7 @@ func Scheduled[C proto.Message](r Reacted, id string) (cmd C, at time.Time, ok b
 	if !ok || tm == nil {
 		return cmd, at, false
 	}
-	return decode[C](r.t, tm.Data), tm.Due, true
+	return decode[C](r.t, tm.GetRequest()), tm.GetDue().AsTime(), true
 }
 
 // Canceled reports whether the reaction canceled its timer id of the
@@ -248,10 +259,9 @@ func Canceled[C proto.Message](r Reacted, id string) bool {
 	return ok && tm == nil
 }
 
-func (r Reacted) timer(command, id string) (*store.Scheduled, bool) {
-	for name, change := range r.timers {
-		_, cmd, key, ok := store.ParseTimer(name)
-		if ok && cmd == command && key == id {
+func (r Reacted) timer(command, id string) (*v.ScheduledRequest, bool) {
+	for _, change := range r.timers {
+		if change.Timer.Command == command && change.Timer.ID == id {
 			return change.Schedule, true
 		}
 	}

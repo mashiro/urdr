@@ -1,51 +1,50 @@
 #!/usr/bin/env bash
-#MISE description="Check every TLA+ model in proofs/ with TLC, including the faults each one must detect"
-#MISE tools={java="temurin-25.0.5.1+2.0.LTS", "http:tla2tools"={version="1.7.4", url="https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar", checksum="sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"}}
+#MISE description="Check the Quint models, invariants and expected counterexamples"
+#MISE tools={java="temurin-25.0.5.1+2.0.LTS", "http:apalache"={version="0.62.4", url="https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz", checksum="sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"}, "github:quint-co/quint"={version="0.8.0", version_prefix="evaluator/v"}}
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}/proofs"
-
-# check runs one line of the case list and compares TLC's verdict.
-check() {
-    local name=$1 expected=$2 log=$out/$1.log status=0
-    # TLC unpacks its standard modules here and deletes them on exit.
-    mkdir "$out/$name.tmp"
-    java -Djava.io.tmpdir="$out/$name.tmp" -XX:+UseSerialGC -Xmx256m -cp "$jar" tlc2.TLC -workers 1 \
-        -metadir "$out/$name" -config "$name.cfg" "${name%%-*}.tla" >"$log" 2>&1 || status=$?
-    if [[ $expected == pass ]]; then
-        [[ $status -eq 0 ]] && grep -q 'No error has been found' "$log"
-    else
-        [[ $status -ne 0 ]] && grep -Fq "Invariant $expected is violated" "$log"
-    fi || { echo "$name: want $expected" >&2; tail -40 "$log" >&2; return 1; }
-    echo "$name: $expected, $(sed -nE 's/^[0-9]+ states generated, ([0-9]+) distinct.*/\1/p' "$log" | tail -n 1) distinct states"
-}
-
-if [[ ${1:-} == --case ]]; then
-    check "$2" "$3"
-    exit
-fi
-
-# A configuration that no line names would never run.
-diff <(cut -d ' ' -f 1 cases) <(printf '%s\n' *.cfg | sed 's/\.cfg$//' | LC_ALL=C sort)
 
 # The README names the Go code that each model describes. Fail when that
 # code is renamed or deleted, so that somebody looks at the model again.
 missing=0
+# A focused run needs only the rows for its models.
+refs=$(sed -n '/^| Model/,/^$/p' README.md | awk -v models="$*" '
+    BEGIN { n = split(models, names, " ") }
+    {
+        selected = !n
+        for (i = 1; i <= n; i++)
+            if (index($0, "(" names[i] ".qnt)")) selected = 1
+        while (selected && match($0, /`[A-Za-z0-9.\/]+`/)) {
+            print substr($0, RSTART + 1, RLENGTH - 2)
+            $0 = substr($0, RSTART + RLENGTH)
+        }
+    }
+' | sort -u)
 while IFS= read -r ref; do
+    [[ -n $ref ]] || continue
     dir=${ref%.*} name=${ref##*.}
     case $ref in
         Test* | Fuzz*) files=(':(top,glob)**/*_test.go') ;;
         urdr.*) files=(':(top,glob)*.go' ':(top,exclude,glob)**/*_test.go') ;;
         *) files=(":(top,glob)$dir/*.go" ':(top,exclude,glob)**/*_test.go') ;;
     esac
-    if ! git grep --untracked -qE "^func (\([^)]*\) )?$name[[(]" -- "${files[@]}"; then
+    if ! git grep --untracked -qE "^func (\([^)]*\) )?${name}[[(]" -- "${files[@]}"; then
         echo "proofs/README.md names $ref, which no Go file there declares" >&2
         missing=1
     fi
-done < <(sed -n '/^| Model/,/^$/p' README.md | grep -oE '`[A-Za-z0-9./]+`' | tr -d '`' | sort -u)
+done <<< "$refs"
 if [[ $missing -ne 0 ]]; then exit 1; fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/urdr-proofs-XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
-jar=$(mise where http:tla2tools)/tla2tools.jar
-export out jar
-xargs -P "$(getconf _NPROCESSORS_ONLN)" -L 1 "$OLDPWD/mise-tasks/test/proofs" --case <cases
+export QUINT_HOME="$out"
+apalache=$(mise where http:apalache)
+dist="$out/apalache-dist-0.62.4/apalache"
+mkdir -p "$dist/bin" "$out/rust-evaluator-v0.8.0"
+ln -s "$apalache/lib" "$dist/lib"
+# A lost connection must fail the check. Quint otherwise starts another
+# server on all interfaces, outside the lifetime of our loopback server.
+ln -s /usr/bin/false "$dist/bin/apalache-mc"
+evaluator=$(command -v quint_evaluator)
+ln -s "$evaluator" "$out/rust-evaluator-v0.8.0/quint_evaluator"
+node check.mjs "$@"

@@ -13,6 +13,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -189,14 +190,13 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	var remoteMu sync.Mutex
 	var remoteCmdIDs []string
-	remoteNotify := urdr.NewRemoteCommand("notifier.notify",
-		func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
+	remoteNotify := task.NewTaskServiceCreateTaskRemote(
+		urdrtest.Destination(func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
 			remoteMu.Lock()
 			remoteCmdIDs = append(remoteCmdIDs, req.GetCommandId())
 			remoteMu.Unlock()
 			return task.CreateTaskResponse_builder{TaskId: req.GetTaskId()}.Build(), nil
-		},
-		(*task.CreateTaskRequest).SetCommandId,
+		}),
 	)
 
 	var effectKeys []string
@@ -294,14 +294,14 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("published %d messages, want 3", len(msgs))
 	}
-	if msgs[0].ID != resOK.Token || msgs[0].Key != "task-ok-1" {
-		t.Fatalf("msg[0] = ID=%q Key=%q, want ID=%q Key=task-ok-1", msgs[0].ID, msgs[0].Key, resOK.Token)
+	if msgs[0].ID != tokens.End(t, resOK.Token) || msgs[0].Key != "task-ok-1" {
+		t.Fatalf("msg[0] = ID=%q Key=%q, want ID=%q Key=task-ok-1", msgs[0].ID, msgs[0].Key, tokens.End(t, resOK.Token))
 	}
 	var ev urdrv1.Event
 	if err := proto.Unmarshal(msgs[0].Value, &ev); err != nil {
 		t.Fatalf("unmarshal published event = %v", err)
 	}
-	if ev.GetPosition() != resOK.Token || ev.GetStreamId() != "ok-1" {
-		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetPosition(), ev.GetStreamId(), resOK.Token)
+	if ev.GetPosition() != tokens.End(t, resOK.Token) || ev.GetStreamId() != "ok-1" {
+		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetPosition(), ev.GetStreamId(), tokens.End(t, resOK.Token))
 	}
 }

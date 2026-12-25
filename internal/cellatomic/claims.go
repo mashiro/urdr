@@ -1,7 +1,10 @@
 package cellatomic
 
 import (
+	"cmp"
 	"maps"
+	"strconv"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -37,8 +40,27 @@ func Targets(r *v.CommitAtomicRequest) (map[Key]bool, map[Scope]bool) {
 	return keys, reset
 }
 
+// generationMark separates a namespace from its generation in storage.
+const generationMark = "\x1f"
+
+// ValidNamespace checks a namespace of unique values.
+func ValidNamespace(s string) bool { return ValidName(s) && !strings.Contains(s, generationMark) }
+
+// StoredNamespace is where a generation of a namespace keeps its claims.
+func StoredNamespace(namespace string, generation uint64) string {
+	if generation == 0 {
+		return namespace
+	}
+	return namespace + generationMark + strconv.FormatUint(generation, 10)
+}
+
 // Key identifies a value in the cell-wide claim index.
 type Key struct{ Namespace, Value string }
+
+// Compare orders keys by namespace and then by value.
+func (k Key) Compare(o Key) int {
+	return cmp.Or(cmp.Compare(k.Namespace, o.Namespace), cmp.Compare(k.Value, o.Value))
+}
 
 // ClaimLimit reports a command exceeding the claim budget.
 func ClaimLimit() error {
@@ -47,7 +69,7 @@ func ClaimLimit() error {
 
 // CheckLookup validates the same key components accepted by CommitAtomic.
 func CheckLookup(r *v.LookupUniqueRequest) error {
-	if !ValidName(r.GetNamespace()) || !ValidName(r.GetValue()) {
+	if !ValidNamespace(r.GetNamespace()) || !ValidName(r.GetValue()) {
 		return invalid()
 	}
 	return nil

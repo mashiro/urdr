@@ -9,7 +9,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -18,6 +17,11 @@ import (
 
 // restartLane retries everything at once, for a new generation.
 const restartLane = `blocked_until=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
+
+// fullSince is cellstate.Lane.Filled.
+func fullSince(limit, parked string) string {
+	return `CASE WHEN ` + limit + `>0 AND ` + parked + `>=` + limit + ` THEN coalesce(full_since,clock_timestamp()) END`
+}
 
 func readParks(ctx context.Context, db stateReader, j int16, name string) (cellstate.Parks, error) {
 	root := cellstate.ParkedRoot(name)
@@ -45,7 +49,7 @@ func readParks(ctx context.Context, db stateReader, j int16, name string) (cells
 func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane grantRow, parks cellstate.Parks, ref store.StreamRef) (*v.PullDeliveryResponse, error) {
 	from := parks.Next(ref)
 	rows, err := tx.Query(ctx, `SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
- command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at)
+ command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at), epoch
  FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND version>=$4 AND seq<=$5 ORDER BY version LIMIT 257`, lane.shard, ref.Type, ref.ID, from, lane.checkpoint)
 	if err != nil {
 		return nil, err
@@ -83,16 +87,8 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane gran
  WHERE name=$1 AND shard=$2 RETURNING grant_id`, name, lane.shard, raw).Scan(&id); err != nil {
 		return nil, err
 	}
-	keys := make([]string, len(records))
-	for i, e := range records {
-		keys[i] = cellstate.SkipKey(name, e.GetPosition())
-	}
-	skips, err := readState(ctx, tx, int32(lane.shard), keys)
-	if err != nil {
-		return nil, err
-	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), func(pos string) bool { return skips[cellstate.SkipKey(name, pos)] != nil })
+	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref))
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +108,8 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		var j int16
 		var checkpoint, end uint64
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp() FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
-			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now)
+		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),pending_effects FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
+			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Effects)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return connect.NewError(connect.CodeAborted, "stale or expired grant")
 		}
@@ -141,7 +137,7 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 				if err != nil {
 					return err
 				}
-				through = key.Seq
+				through = key.seq
 			} else if r.HasBlocked() {
 				through = checkpoint
 			}
@@ -158,10 +154,14 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2`, name, j, through); err != nil || len(changes) == 0 {
+		skips, err := s.OperatorSkips()
+		if err != nil {
 			return err
 		}
-		return applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
+		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL,operator_skips=operator_skips+$4 WHERE name=$1 AND shard=$2`, name, j, through, skips); err != nil || len(changes) == 0 {
+			return err
+		}
+		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {
@@ -179,11 +179,13 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 		if err != nil {
 			return nil, err
 		}
-		if key.Shard != j || key.Seq <= after || key.Seq > end {
+		if key.shard != j || key.seq <= after || key.seq > end {
 			return nil, invalidCellRequest()
 		}
 		b := v.ClusterRecord_builder{Position: pos}
-		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, j, key.Seq).Scan(&b.StreamType, &b.StreamId, &b.Version)
+		var event v.DecidedEvent_builder
+		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version,event_case FROM urdr_events e WHERE shard=$1 AND seq=$2 AND NOT `+erasingEvent, j, key.seq).Scan(&b.StreamType, &b.StreamId, &b.Version, &event.EventCase)
+		b.Event = event.Build()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
@@ -195,9 +197,9 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 }
 
 // holds reports whether an acknowledged event waits in a parked stream.
-func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool, error) {
+func holds(ctx context.Context, tx pgx.Tx, name string, key eventKey) (bool, error) {
 	var rec v.ClusterRecord_builder
-	err := c.db.pool.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.Shard, key.Seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
+	err := tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.shard, key.seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -205,7 +207,7 @@ func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool
 		return false, err
 	}
 	k := cellstate.ParkedKey(name, store.StreamRef{Type: rec.StreamType, ID: rec.StreamId})
-	entries, err := readState(ctx, c.db.pool, int32(key.Shard), []string{k})
+	entries, err := readState(ctx, tx, int32(key.shard), []string{k})
 	if err != nil || entries[k] == nil {
 		return false, err
 	}
@@ -216,51 +218,39 @@ func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool
 	return parks.Unread(rec.Build()), nil
 }
 
-// addHeld counts the unread events of parked streams and dates the oldest.
-func (c *cell) addHeld(ctx context.Context, p *urdr.Progress) error {
-	rows, err := c.db.pool.Query(ctx, `SELECT shard,checkpoint FROM urdr_grants WHERE name=$1 AND parked>0`, p.Name)
+// addHeld counts the unread events of parked streams, and shows the first of each.
+func (c *cell) addHeld(ctx context.Context, tx pgx.Tx, name string, l *laneStanding, s *cellstate.Standing) error {
+	parks, err := readParks(ctx, tx, l.shard, name)
 	if err != nil {
 		return err
 	}
-	type lane struct {
-		Shard      int16
-		Checkpoint uint64
-	}
-	lanes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lane])
-	if err != nil {
-		return err
-	}
-	for _, l := range lanes {
-		parks, err := readParks(ctx, c.db.pool, l.Shard, p.Name)
-		if err != nil {
-			return err
-		}
-		var types, ids []string
-		var next []int64
-		_ = parks.Each(func(ref store.StreamRef, version uint64) error {
-			types, ids, next = append(types, ref.Type), append(ids, ref.ID), append(next, int64(version))
-			return nil
-		})
-		var n uint64
-		var oldest *time.Time
-		if err := c.db.pool.QueryRow(ctx, `SELECT count(*),min(e.recorded_at)
+	s.Parks(parks)
+	var types, ids []string
+	var next []int64
+	_ = parks.Each(func(ref store.StreamRef, version uint64) error {
+		types, ids, next = append(types, ref.Type), append(ids, ref.ID), append(next, int64(version))
+		return nil
+	})
+	var n uint64
+	var oldest *time.Time
+	var seq *uint64
+	if err := tx.QueryRow(ctx, `SELECT count(*),min(e.recorded_at),(array_agg(e.seq ORDER BY e.recorded_at,e.seq))[1]
  FROM unnest($2::text[],$3::text[],$4::int8[]) p(type,id,next) JOIN urdr_events e
- ON e.shard=$1 AND e.stream_type=p.type AND e.stream_id=p.id AND e.version>=p.next AND e.seq<=$5`, l.Shard, types, ids, next, l.Checkpoint).Scan(&n, &oldest); err != nil {
-			return err
-		}
-		p.Behind += n
-		if oldest != nil {
-			p.Lag = max(p.Lag, time.Since(*oldest))
-		}
+ ON e.shard=$1 AND e.stream_type=p.type AND e.stream_id=p.id AND e.version>=p.next AND e.seq<=$5`, l.shard, types, ids, next, l.checkpoint).Scan(&n, &oldest, &seq); err != nil {
+		return err
+	}
+	l.behind += n
+	if seq != nil {
+		s.Event(c.at(l.shard, *seq), *oldest)
 	}
 	return nil
 }
 
-// unstartedParked lists the shards on which name starts after a subscriber with
+// unstartedFailed lists the shards on which name starts after a subscriber with
 // parked streams.
-func unstartedParked(ctx context.Context, tx pgx.Tx, name, from string) ([]int16, error) {
+func unstartedFailed(ctx context.Context, tx pgx.Tx, name, from string) ([]int16, error) {
 	rows, err := tx.Query(ctx, `SELECT f.shard FROM urdr_grants f LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=f.shard
- WHERE f.name=$2 AND f.parked>0 AND coalesce(g.unstarted,true) ORDER BY f.shard`, name, from)
+ WHERE f.name=$2 AND (f.parked>0 OR f.failed) AND coalesce(g.unstarted,true) ORDER BY f.shard`, name, from)
 	if err != nil {
 		return nil, err
 	}
@@ -288,53 +278,10 @@ func (c *cell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.Ski
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}
+	if pos := r.GetPosition(); pos != "" {
+		if _, err := c.eventKey(pos); err != nil {
+			return nil, c.refuse(ctx, err)
+		}
+	}
 	return cellstate.SkipFailure(ctx, c, r)
-}
-
-// SkipEvent gives up on an event of a grant.
-func (c *cell) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.SkipEvent(ctx, c, r)
-}
-
-// ListSkipped returns one page of skipped events.
-func (c *cell) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.ListSkipped(ctx, c, r)
-}
-
-// ReadSkipped looks up one skipped event.
-func (c *cell) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.ReadSkipped(ctx, c, r)
-}
-
-// ClaimRetry claims a skipped event for a retry.
-func (c *cell) ClaimRetry(ctx context.Context, r *v.ClaimRetryRequest) (*v.ClaimRetryResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.ClaimRetry(ctx, c, r)
-}
-
-// FinishRetry ends a claimed retry.
-func (c *cell) FinishRetry(ctx context.Context, r *v.FinishRetryRequest) (*v.FinishRetryResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.FinishRetry(ctx, c, r)
-}
-
-// ForgetRetry removes an event whose retry succeeded.
-func (c *cell) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.ForgetRetry(ctx, c, r)
 }

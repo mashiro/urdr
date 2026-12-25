@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"context"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +24,18 @@ type queuePoll struct {
 	owner string
 }
 
+// dueQueue is the state prefix of the timers of this epoch in order of their
+// next attempt.
+func (g *gateway) dueQueue() string { return cellstate.DueQueue(g.log.Epoch()) }
+
+// The due indexes of all epochs share one wake key.
+const dueWake = "due/"
+
 type queueKey struct {
 	shard  int
 	prefix string
+	// group is the one of the poller.
+	group string
 }
 
 func (q *queuePoll) cancel() {
@@ -47,7 +57,8 @@ func (g *gateway) Close() error {
 	return nil
 }
 
-// A poll lease suppresses competing scans of a busy shard. It does not
+// A poll lease suppresses competing scans of a busy shard by workers of one
+// group. Another group can have work that this one leaves alone. It does not
 // authorize a timer to fire. The timer's own version and claim do that.
 const pollLease = 3 * time.Second
 
@@ -58,12 +69,12 @@ type pollResult struct {
 	owner string
 }
 
-func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	j, prefix := int(r.GetShard()), r.GetPrefix()
-	key := queueKey{j, prefix}
+	j := int(r.GetShard())
+	key := queueKey{j, dueWake, r.GetPollerGroup()}
 	slot, ok := g.polls.Load(key)
 	if !ok {
 		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})
@@ -80,19 +91,16 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	} else if q.owner != "" && q.owner != r.GetPoller() && now.Before(q.until) {
 		return &v.ScanStateResponse{}, nil
 	}
-	result, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*pollResult, error) {
+	result, err := mutate(ctx, g, func(tx fdb.Transaction) (*pollResult, error) {
 		now := g.clockNow()
-		var k fdb.Key
 		var until time.Time
-		if prefix == "due/" {
-			// A standby checks the lease before touching the due index.
-			k = g.key(j, "timer-poller")
-			data := tx.Get(k).MustGet()
-			if len(data) >= 8 {
-				until = time.UnixMicro(int64(binary.BigEndian.Uint64(data)))
-				if owner := string(data[8:]); owner != r.GetPoller() && now.Before(until) {
-					return &pollResult{page: &v.ScanStateResponse{}, owner: owner, until: until}, nil
-				}
+		// A standby checks the lease before touching the due index.
+		k := g.key(j, "timer-poller", r.GetPollerGroup())
+		data := tx.Get(k).MustGet()
+		if len(data) >= 8 {
+			until = time.UnixMicro(int64(binary.BigEndian.Uint64(data)))
+			if owner := string(data[8:]); owner != r.GetPoller() && now.Before(until) {
+				return &pollResult{page: &v.ScanStateResponse{}, owner: owner, until: until}, nil
 			}
 		}
 		rng, err := g.stateRange(r)
@@ -105,17 +113,14 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 		}
 		rows := page.GetEntries()
 		var next time.Time
-		if len(rows) > 0 && prefix == "due/" {
-			next = cellstate.NextAttempt(rows[0].GetKey())
+		if len(rows) > 0 {
+			next = cellstate.NextAttempt(g.log.Epoch(), rows[0].GetKey())
 		}
 		if len(rows) == 0 || now.Before(next) {
 			// Watch the same read version as the snapshot. The writer
 			// changes the wake key atomically with the index.
-			watch := tx.Watch(g.key(j, "wake", prefix))
+			watch := tx.Watch(g.key(j, "wake", dueWake))
 			return &pollResult{page: &v.ScanStateResponse{}, watch: watch, until: next}, nil
-		}
-		if prefix != "due/" {
-			return &pollResult{page: page}, nil
 		}
 		if until.Sub(now) < pollLease/2 {
 			until = now.Add(pollLease)
@@ -130,15 +135,10 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	return result.page, nil
 }
 
-// wakeQueues advances at most one counter per affected queue and shard.
+// wakeTimers advances the counter of a shard whose timers changed.
 // Replacing a timer can bring its next attempt forward.
-func (g *gateway) wakeQueues(tx fdb.Transaction, j int, keys []string) {
-	for _, prefix := range []string{"due/", "pending/"} {
-		for _, k := range keys {
-			if strings.HasPrefix(k, prefix) {
-				tx.Add(g.key(j, "wake", prefix), []byte{1, 0, 0, 0, 0, 0, 0, 0})
-				break
-			}
-		}
+func (g *gateway) wakeTimers(tx fdb.Transaction, j int, keys []string) {
+	if slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, dueWake) }) {
+		tx.Add(g.key(j, "wake", dueWake), []byte{1, 0, 0, 0, 0, 0, 0, 0})
 	}
 }

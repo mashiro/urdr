@@ -18,8 +18,9 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -40,17 +41,64 @@ func (g *gateway) total(raw []byte) (uint64, error) {
 	return binary.LittleEndian.Uint64(raw) & math.MaxInt64, nil
 }
 
-func (g *gateway) token(j int, stamp []byte) string {
-	return store.ScopePosition(g.source, "v1"+string([]byte{byte(j)})+string(stamp))
+// stampBytes is the length of the key of every position: the ten bytes that
+// FoundationDB gives a transaction and the ordinal of the event in it.
+const stampBytes = 12
+
+func (g *gateway) position(j int, stamp []byte) string {
+	return g.log.At(j, string(stamp))
 }
 
-func (g *gateway) stamp(j int, token string) (tuple.Versionstamp, error) {
-	var s tuple.Versionstamp
-	local, err := store.LocalPosition(g.source, token)
-	if err != nil || len(local) != 15 || g.token(j, []byte(local[3:])) != token {
-		return s, invalid()
+// place returns where a position of this log is. It refuses a key that
+// FoundationDB cannot have issued.
+func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
+	at, err := g.log.Place(position)
+	if err != nil {
+		return 0, tuple.Versionstamp{}, err
 	}
-	return decodeStamp([]byte(local[3:])), nil
+	if !committedStamp(at.Key) {
+		return 0, tuple.Versionstamp{}, invalid()
+	}
+	return at.Shard, decodeStamp([]byte(at.Key)), nil
+}
+
+// committedStamp reports whether key can be the one of an event. All ones stand
+// for a transaction that has not committed. No transaction commits at version
+// zero.
+func committedStamp(key string) bool {
+	unset, zero := tuple.IncompleteVersionstamp(0).TransactionVersion, [10]byte{}
+	return len(key) == stampBytes && key[:len(unset)] != string(unset[:]) && key[:len(zero)] != string(zero[:])
+}
+
+// refuse returns the error for a token or a position that err refused. A halted
+// domain still answers it.
+func (g *gateway) refuse(ctx context.Context, err error) error {
+	return cellatomic.Refusal(ctx, err, func(ctx context.Context) error {
+		_, err := read(ctx, g, func(fdb.ReadTransaction) (*struct{}, error) { return nil, nil })
+		return err
+	})
+}
+
+// checkResume refuses positions that this log cannot have issued.
+func (g *gateway) checkResume(ctx context.Context, positions []string) error {
+	for _, p := range positions {
+		if _, _, err := g.place(p); err != nil {
+			return g.refuse(ctx, err)
+		}
+	}
+	return nil
+}
+
+// stamp returns the stamp of a position on shard j.
+func (g *gateway) stamp(j int, position string) (tuple.Versionstamp, error) {
+	shard, s, err := g.place(position)
+	if err != nil {
+		return tuple.Versionstamp{}, err
+	}
+	if shard != j {
+		return tuple.Versionstamp{}, invalid()
+	}
+	return s, nil
 }
 
 // decodeStamp takes a validated 12-byte transaction stamp and ordinal.
@@ -73,29 +121,8 @@ func (g *gateway) stageRecord(tx fdb.Transaction, j int, ordinal uint16, data []
 	if err != nil {
 		return err
 	}
-	hash := sha256.Sum256(data)
-	tx.SetVersionstampedKey(fdb.Key(key), append(hash[:], data...))
+	tx.SetVersionstampedKey(fdb.Key(key), data)
 	return nil
-}
-
-func (g *gateway) outcome(j int, raw []byte, command string, payload []byte) (*v.CommitDecisionResponse, error) {
-	if raw == nil {
-		return saved(raw, command, payload, g.clockNow())
-	}
-	if len(raw) < 12 {
-		return nil, gap()
-	}
-	out, err := saved(raw[12:], command, payload, g.clockNow())
-	if err != nil || out == nil {
-		return nil, err
-	}
-	if out.GetToken() != "" {
-		return nil, gap()
-	}
-	if !bytes.Equal(raw[:12], make([]byte, 12)) {
-		out.SetToken(g.token(j, raw[:12]))
-	}
-	return out, nil
 }
 
 // Even a stream with only no-event outcomes has a head.
@@ -122,23 +149,25 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	n := uint64(len(r.GetEvents()))
 	var confirmed uint64
 	var future fdb.FutureKey
+	var expires time.Time
 	var t timing
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitDecisionResponse, error) {
 		t.begin()
 		future = nil
 		confirmed = 0
 		head, key := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, r.GetCommandId())
-		audit := tx.Snapshot().Get(g.auditKey())
+		admission := g.admit(tx, ref)
 		h := tx.Get(head)
 		t.issued = time.Now()
-		if string(audit.MustGet()) == "halt" {
-			return nil, errAuditHalted
+		c, err := admission.wait()
+		if err != nil {
+			return nil, err
 		}
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
 			if prior := tx.Get(key).MustGet(); prior != nil {
-				out, err := g.outcome(j, prior, r.GetCommand(), r.GetPayload())
+				out, err := g.replay(ref, h.MustGet(), prior, r)
 				if err != nil || out != nil {
 					return out, err
 				}
@@ -146,7 +175,15 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		}
 		headData := h.MustGet()
 		t.read = time.Now()
-		out, err := g.stageStamped(tx, j, r, head, key, headData, 0)
+		contract, err := g.contract(tx, c)
+		if err != nil {
+			return nil, err
+		}
+		if err := contract.CheckDecision(c.epoch, r); err != nil {
+			return nil, err
+		}
+		expires = g.tokenExpiry()
+		out, err := g.stageStamped(tx, j, r, head, key, headData, 0, expires)
 		t.staged = time.Now()
 		if err == nil && g.index != nil {
 			_, count, e := g.splitHead(headData)
@@ -166,14 +203,18 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	if err == nil && confirmed != 0 {
 		g.index.confirm(ref, r.GetCommandId(), confirmed)
 	}
-	if err != nil || future == nil {
-		return out, err
+	if err != nil {
+		earlier, err := g.refused(ctx, []store.StreamRef{ref}, r, err)
+		return oneDecision(earlier), err
+	}
+	if future == nil {
+		return out, nil
 	}
 	stamp, err := future.Get()
 	if err != nil || len(stamp) != 10 {
 		return nil, connect.NewError(connect.CodeUnavailable, "unresolved commit stamp")
 	}
-	out.SetToken(g.token(j, binary.BigEndian.AppendUint16(stamp, uint16(n-1))))
+	out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, g.written(ref, out.GetVersion(), uint16(n), stamp, uint16(n-1))))
 	return out, nil
 }
 
@@ -218,7 +259,7 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 		if err != nil {
 			return nil, err
 		}
-		rec.SetPosition(g.token(j, s.Bytes()))
+		rec.SetPosition(g.position(j, s.Bytes()))
 		records[i] = rec
 		if verify && rec.HasEvent() {
 			ref := streamRef(rec)
@@ -243,7 +284,7 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 			return nil, err
 		}
 		for i, rec := range group {
-			if rec.GetVersion() != after+uint64(i)+1 || rec.GetPosition() != g.token(j, stamps[i].Bytes()) {
+			if rec.GetVersion() != after+uint64(i)+1 || rec.GetPosition() != g.position(j, stamps[i].Bytes()) {
 				return nil, gap()
 			}
 		}
@@ -262,11 +303,11 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 	if isTombstone(row.Key, row.Value) {
 		return decodeStamp(suffix[1:]), nil
 	}
-	row.Value = checkedBody(row.Value)
-	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
+	epoch, ok := decodeEvent(row.Value, rec)
+	if !ok || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 {
 		return tuple.Versionstamp{}, gap()
 	}
-	return decodeStamp(suffix[1:]), nil
+	return decodeStamp(suffix[1:]), g.checkEpoch(j, suffix[1:], epoch)
 }
 
 func (g *gateway) auditKey() fdb.Key { return tuple.Tuple{"audit", g.domain, g.source}.Pack() }
@@ -297,17 +338,15 @@ func encodeAuditCut(n uint64, s tuple.Versionstamp) []byte {
 }
 
 func (g *gateway) audited(tx fdb.ReadTransaction) error {
-	raw := tx.Snapshot().Get(g.auditKey()).MustGet()
-	if string(raw) == "halt" {
+	a, err := g.auditIn(tx.Snapshot().Get(g.auditKey()).MustGet())
+	switch {
+	case err != nil:
+		return err
+	case a.until == auditHalted:
 		return errAuditHalted
-	}
-	if raw == nil {
+	case a.until == auditPending:
 		return connect.NewError(connect.CodeUnavailable, "log audit pending")
-	}
-	if len(raw) != 8 {
-		return gap()
-	}
-	if binary.BigEndian.Uint64(raw) <= uint64(g.clockNow().UnixNano()) {
+	case a.until <= g.clockNow().UnixNano():
 		return connect.NewError(connect.CodeUnavailable, "log audit expired")
 	}
 	return nil
@@ -456,7 +495,7 @@ func (g *gateway) auditShard(ctx context.Context, j int, incremental bool) error
 	after := ""
 	verified := uint64(0)
 	if incremental && c.prevCount > 0 {
-		after = g.token(j, c.prevStamp.Bytes())
+		after = g.position(j, c.prevStamp.Bytes())
 		verified = c.prevCount
 	}
 	left := c.n - verified
@@ -499,9 +538,12 @@ func (g *gateway) auditShard(ctx context.Context, j int, incremental bool) error
 }
 
 func (g *gateway) saveAuditCut(ctx context.Context, j int, count uint64, s tuple.Versionstamp) error {
+	if g.inspecting {
+		return nil
+	}
 	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		if string(tx.Get(g.auditKey()).MustGet()) == "halt" {
-			return nil, errAuditHalted
+		if err := g.checkRunning(tx, j)(); err != nil {
+			return nil, err
 		}
 		curCount, _, err := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
 		if err != nil {
@@ -522,12 +564,9 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 		return err
 	}
 	begin := fullRange.Begin
-	type corruptLane struct {
-		key fdb.Key
-		gen uint64
-	}
 	type pageResult struct {
-		corrupt []corruptLane
+		corrupt []fdb.Key
+		names   []string // Of the subscribers of these lanes.
 		lastKey fdb.Key
 		count   int
 	}
@@ -554,22 +593,8 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 				if !ok || !valid(name) {
 					return nil, gap()
 				}
-				l, e := readLane(kv.Value)
-				if e == nil && l.Halted {
-					continue
-				}
-				bad := e != nil || !g.validLane(l, count) || (l.Checkpoint == 0) != (l.Position == "")
-				if !bad && l.Checkpoint > 0 {
-					if _, e := g.stamp(j, l.Position); e != nil {
-						bad = true
-					}
-				}
-				if bad {
-					gen := l.Generation
-					if gen == 0 {
-						gen = 1
-					}
-					res.corrupt = append(res.corrupt, corruptLane{key: slices.Clone(kv.Key), gen: gen})
+				if g.damaged(j, kv.Value, count) {
+					res.corrupt, res.names = append(res.corrupt, slices.Clone(kv.Key)), append(res.names, name)
 				}
 			}
 			return res, nil
@@ -577,11 +602,24 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 		if err != nil {
 			return g.auditError(err)
 		}
-		if len(page.corrupt) > 0 {
+		if len(page.corrupt) > 0 && !g.inspecting {
 			// Isolate corrupt subscriber lanes without halting cell-wide writes.
-			if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-				for _, c := range page.corrupt {
-					tx.Set(c.key, encode(lane{Generation: c.gen, Halted: true}))
+			// The page may be old by now, so judge what is stored again.
+			if _, err := mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
+				tail := tx.Snapshot().Get(g.key(j, "counter"))
+				rows := make([]fdb.FutureByteSlice, len(page.corrupt))
+				for i, key := range page.corrupt {
+					rows[i] = tx.Get(key)
+				}
+				count, err := g.total(tail.MustGet())
+				if err != nil {
+					return nil, err
+				}
+				for i, row := range rows {
+					if raw := row.MustGet(); raw != nil && g.damaged(j, raw, count) {
+						g.setBack(tx, j, page.names[i])
+						tx.Set(page.corrupt[i], encodeLane(halted(raw)))
+					}
 				}
 				return &struct{}{}, nil
 			}); err != nil {
@@ -595,83 +633,242 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 	}
 }
 
+// damaged reports a lane that no write of the Cell leaves behind, unless it is
+// halted already.
+func (g *gateway) damaged(j int, raw []byte, tail uint64) bool {
+	l, err := readLane(raw)
+	if err != nil {
+		return true
+	}
+	return !l.Halted && !g.soundLane(j, l, tail)
+}
+
+// soundLane also decodes the positions that validLane leaves to later reads.
+func (g *gateway) soundLane(j int, l lane, tail uint64) bool {
+	if !g.validLane(l, tail) || (l.Checkpoint == 0) != (l.Position == "") {
+		return false
+	}
+	if l.Checkpoint > 0 {
+		if _, err := g.stamp(j, l.Position); err != nil {
+			return false
+		}
+	}
+	if l.placed() {
+		if _, err := g.laneStart(j, l); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// laneStart reads where a lane began, which is before every event for
+// fromFirst. Its checkpoint never moves back, so it is not before that.
+func (g *gateway) laneStart(j int, l lane) (tuple.Versionstamp, error) {
+	if l.Start == fromFirst {
+		return tuple.Versionstamp{}, nil
+	}
+	start, err := g.stamp(j, l.Start)
+	if err != nil {
+		return start, gap()
+	}
+	at, err := g.stamp(j, l.Position)
+	if err != nil || bytes.Compare(at.Bytes(), start.Bytes()) < 0 {
+		return start, gap()
+	}
+	return start, nil
+}
+
 func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
 	expiry := g.clockNow().Add(auditLifetime)
-	want := uint64(expiry.UnixNano())
+	want := expiry.UnixNano()
 	var published time.Time
 	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		cur := tx.Get(g.auditKey()).MustGet()
-		if string(cur) == "halt" {
+		// This read conflicts with a restore, a halt and another renewal.
+		cur, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if cur.until == auditHalted {
 			return nil, errAuditHalted
 		}
-		if cur != nil && len(cur) != 8 {
-			return nil, gap()
+		if cur.until >= want {
+			published = time.Unix(0, cur.until)
+			return &struct{}{}, nil
 		}
-		if len(cur) == 8 {
-			if existing := binary.BigEndian.Uint64(cur); existing >= want {
-				published = time.Unix(0, int64(existing))
-				return &struct{}{}, nil
-			}
-		}
-		tx.Set(g.auditKey(), binary.BigEndian.AppendUint64(nil, want))
+		tx.Set(g.auditKey(), auditState{cur.epoch, want}.pack())
 		published = expiry
 		return &struct{}{}, nil
 	})
 	return published, err
 }
 
+// halt stops the Cell. A transaction that has read the control record of its
+// shard before cannot commit any more. A process from before a restore can
+// misread the log, and must not halt it.
+func (g *gateway) halt() error {
+	_, err := run(context.Background(), g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		cur, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		tx.Set(g.auditKey(), auditState{cur.epoch, auditHalted}.pack())
+		return new(struct{}), g.eachControl(tx, func(c control, err error) (control, error) {
+			if err != nil {
+				c = control{epoch: cur.epoch, version: emission.FirstVersion}
+			}
+			c.halted = true
+			return c, nil
+		})
+	})
+	return err
+}
+
 func (g *gateway) auditError(err error) error {
-	if connect.CodeOf(err) == connect.CodeDataLoss {
-		_, e := g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
-		if e != nil {
+	if connect.CodeOf(err) == connect.CodeDataLoss && !g.inspecting {
+		if e := g.halt(); e != nil {
 			return e
 		}
 	}
 	return err
 }
 
-func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*v.PassedResponse, error) {
-	if len(local) != 15 || int(local[2]) >= g.shards {
-		return nil, invalid()
-	}
-	j := int(local[2])
-	s, err := g.stamp(j, token)
-	if err != nil {
+// readLast returns the event at stamp s, which the stream's directory must
+// name too. A deleted event has no body.
+func (g *gateway) readLast(tx fdb.ReadTransaction, j int, s tuple.Versionstamp) (*v.ClusterRecord, error) {
+	key := g.key(j, "log", s)
+	rec := new(v.ClusterRecord)
+	if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: tx.Get(key).MustGet()}, rec); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
-		if e := g.audited(tx); e != nil {
-			return nil, e
-		}
-		key := g.key(j, "log", s)
-		rec := new(v.ClusterRecord)
-		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: tx.Get(key).MustGet()}, rec); err != nil {
+	if rec.HasEvent() {
+		if err := g.checkPosition(tx, rec, s); err != nil {
 			return nil, err
 		}
-		if rec.HasEvent() {
-			if err := g.checkPosition(tx, rec, s); err != nil {
+	}
+	return rec, nil
+}
+
+// reachedLane reads the subscriber's lane on a shard and whether its
+// checkpoint is at or after s.
+func (g *gateway) reachedLane(tx fdb.ReadTransaction, j int, name string, s tuple.Versionstamp) (lane, bool, error) {
+	raw, counter := tx.Get(g.key(j, "lane", name)), tx.Get(g.key(j, "counter"))
+	l, e := readLane(raw.MustGet())
+	n, err := g.total(counter.MustGet())
+	if err != nil || e != nil {
+		return l, false, gap()
+	}
+	if l.Halted {
+		return l, false, errLaneHalted
+	}
+	if !g.soundLane(j, l, n) {
+		return l, false, gap()
+	}
+	if l.Checkpoint == 0 {
+		return l, false, nil
+	}
+	at, e := g.stamp(j, l.Position)
+	if e != nil {
+		return l, false, gap()
+	}
+	return l, bytes.Compare(at.Bytes(), s.Bytes()) >= 0, nil
+}
+
+// Passed reads both streams of a token at one read version.
+func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	name := r.GetSubscriber()
+	if !valid(name) {
+		return nil, invalid()
+	}
+	ranges, err := g.tokens.Verify(r.GetToken(), g.clockNow())
+	if err != nil {
+		return nil, g.refuse(ctx, err)
+	}
+	reached := make([]cellstate.Reached, len(ranges))
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
+		if len(ranges) == 0 {
+			return cellstate.PassedStatus(ranges, reached)
+		}
+		if err := g.audited(tx); err != nil {
+			return nil, err
+		}
+		for i, events := range ranges {
+			if gone(tx.Get(g.streamKey("head", events.Stream)).MustGet()) {
+				return nil, cellatomic.Deleted()
+			}
+			j := g.shard(events.Stream)
+			last, err := g.stamp(j, events.Position)
+			if err != nil {
+				return nil, err
+			}
+			rec, err := g.readLast(tx, j, last)
+			if err != nil {
+				return nil, err
+			}
+			if streamRef(rec) != events.Stream || rec.GetVersion() != events.Last {
+				return nil, gap()
+			}
+			if reached[i], err = g.reached(tx, j, name, events, last); err != nil {
 				return nil, err
 			}
 		}
-		l, e := readLane(tx.Get(g.key(j, "lane", name)).MustGet())
-		n, err := g.total(tx.Get(g.key(j, "counter")).MustGet())
-		if err != nil || e != nil {
-			return nil, gap()
+		return cellstate.PassedStatus(ranges, reached)
+	})
+}
+
+func (g *gateway) reached(tx fdb.ReadTransaction, j int, name string, events commandtoken.Range, last tuple.Versionstamp) (cellstate.Reached, error) {
+	l, acknowledged, err := g.reachedLane(tx, j, name, last)
+	if err != nil {
+		return cellstate.Reached{}, err
+	}
+	out := cellstate.Reached{Started: l.placed(), Acknowledged: acknowledged}
+	if out.Started {
+		start, err := g.laneStart(j, l)
+		if err != nil {
+			return out, err
 		}
-		if l.Halted {
-			return nil, errLaneHalted
+		// One transaction gives the events of a range consecutive ordinals.
+		first := last
+		first.UserVersion -= uint16(events.Last - events.First)
+		out.BeforeStart = bytes.Compare(first.Bytes(), start.Bytes()) <= 0
+	}
+	if out.BeforeStart {
+		row, err := g.readState(tx, j, []string{cellstate.InheritedKey(name, events.Stream)})
+		if err != nil {
+			return out, err
 		}
-		if !g.validLane(l, n) {
-			return nil, gap()
+		out.Inherited = row[0]
+	}
+	if acknowledged && l.Parked > 0 {
+		row, err := g.readState(tx, j, []string{cellstate.ParkedKey(name, events.Stream)})
+		if err != nil {
+			return out, err
 		}
-		if l.Checkpoint == 0 {
-			return new(v.PassedResponse), nil
+		out.Parked = row[0]
+	}
+	return out, nil
+}
+
+func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
+	name := r.GetSubscriber()
+	if !valid(name) {
+		return nil, invalid()
+	}
+	j, s, err := g.place(r.GetPosition())
+	if err != nil {
+		return nil, g.refuse(ctx, err)
+	}
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
+		if err := g.audited(tx); err != nil {
+			return nil, err
 		}
-		at, e := g.stamp(j, l.Position)
-		if e != nil {
-			return nil, gap()
+		rec, err := g.readLast(tx, j, s)
+		if err != nil {
+			return nil, err
 		}
-		passed := bytes.Compare(at.Bytes(), s.Bytes()) >= 0
+		l, passed, err := g.reachedLane(tx, j, name, s)
+		if err != nil {
+			return nil, err
+		}
 		if passed && l.Parked > 0 && rec.HasEvent() {
 			row, err := g.readState(tx, j, []string{cellstate.ParkedKey(name, streamRef(rec))})
 			if err != nil {
@@ -685,17 +882,17 @@ func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*
 				passed = !parks.Unread(rec)
 			}
 		}
-		return v.PassedResponse_builder{Passed: passed}.Build(), nil
+		return v.PassedEventResponse_builder{Passed: passed}.Build(), nil
 	})
 }
 
 // stageStamped reserves consecutive ordinals starting at base. The caller must
 // abort the entire transaction if any mutation fails.
-func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16) (*v.CommitDecisionResponse, error) {
+func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16, expires time.Time) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
-	if string(headData) == deletedHead {
-		return nil, cellatomic.Deleted()
+	if err := refusal(ref, headData); err != nil {
+		return nil, err
 	}
 	current, err := g.headNumber(headData)
 
@@ -712,20 +909,23 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if key != nil {
 		out = v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
 		hash := sha256.Sum256(r.GetPayload())
-		data, err := proto.Marshal(out)
+		// An empty head or a packet's index can save the read of a missing
+		// outcome. Still conflict with settled, which writes only this key.
+		if r.GetPrepared() && r.HasDecideBefore() {
+			if err := tx.AddReadConflictKey(key); err != nil {
+				return nil, err
+			}
+		}
+		expiresAt, err := g.outcomeExpiry(r)
 		if err != nil {
 			return nil, err
 		}
-		expiresAt := g.outcomeExpiry(r.GetEphemeralOutcome())
-
-		if expiresAt > 0 {
-			raw = tuple.Tuple{r.GetCommand(), hash[:], data, expiresAt}.Pack()
-		} else {
-			raw = tuple.Tuple{r.GetCommand(), hash[:], data}.Pack()
+		raw, err = g.encodeOutcome(r.GetCommand(), hash[:], [2]uint16{uint16(n)}, out, expiresAt, expires)
+		if err != nil {
+			return nil, err
 		}
-		if len(raw)+12 > maxValue {
-			return nil, invalid()
-		}
+		out.SetEpoch(g.log.Epoch())
+		g.saveProof(tx, r, []store.StreamRef{ref}, []uint64{out.GetVersion()})
 		if expiresAt > 0 {
 			tx.Set(g.outcomeExpiryKey(j, expiresAt, ref, r.GetCommandId()), nil)
 		}
@@ -745,10 +945,11 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		}
 		if key != nil {
 			tx.Set(key, append(make([]byte, 12), raw...))
+			out.SetToken(g.tokens.Issue(g.log.Epoch(), expires))
 		}
 		return out, nil
 	}
-	if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+	if _, err := store.ParsePosition(r.GetCausedBy()); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 	}
 	now := g.clockNow().UnixMicro()
@@ -765,14 +966,14 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			CorrelationId:  r.GetCorrelationId(),
 			Actor:          r.GetActor(),
 			TraceParent:    r.GetTraceParent(),
-			Event:          event,
+			Event:          cellatomic.StoredEvent(event),
 		}.Build()
-		data, err := proto.Marshal(rec)
-		if size := len(data) + 32; size > maxValue {
-			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
-		}
+		data, err := encodeEvent(g.log.Epoch(), rec)
 		if err != nil {
-			return nil, invalid()
+			return nil, err
+		}
+		if size := len(data); size > maxValue {
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
 		}
 		if err := g.stageRecord(tx, j, base+uint16(i), data); err != nil {
 			return nil, err
@@ -815,18 +1016,22 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 	return ver, raw[8:], true
 }
 
-func (g *gateway) outcomeExpiry(ephemeral bool) int64 {
-	var d time.Duration
-	if ephemeral {
+// tokenExpiry is the end of the query period of a command that commits now.
+func (g *gateway) tokenExpiry() time.Time { return commandtoken.Expiry(g.clockNow(), g.tokenLifetime) }
+
+// outcomeExpiry returns when the outcome of r expires, in Unix seconds, or 0
+// for never. The transaction has read by then that there is no outcome. That
+// read used an earlier time of the same clock, and a purge waits for cellatomic.ClockSkew.
+func (g *gateway) outcomeExpiry(r *v.CommitDecisionRequest) (int64, error) {
+	d := g.outcomeRetention
+	if r.GetEphemeralOutcome() && (d <= 0 || g.ephemeralRetention < d) {
 		d = g.ephemeralRetention
 	}
-	if g.outcomeRetention > 0 && (d == 0 || g.outcomeRetention < d) {
-		d = g.outcomeRetention
+	end, err := cellatomic.OutcomeExpiry(r, g.clockNow(), d)
+	if err != nil || end.IsZero() {
+		return 0, err
 	}
-	if d <= 0 {
-		return 0
-	}
-	return g.clockNow().Add(d).Unix()
+	return end.Add(time.Second - 1).Unix(), nil
 }
 
 func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, commandID string) fdb.Key {
@@ -835,7 +1040,9 @@ func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, 
 
 // PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
 // 256 index entries across log shards starting from a random shard. If
-// limit > 0, at most limit index entries are processed.
+// limit > 0, at most limit index entries are processed. An outcome goes only
+// when it has expired by every clock within cellatomic.ClockSkew, because a
+// process with a slower one may still decide a request that relies on it.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
@@ -856,14 +1063,18 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					batchLimit = rem
 				}
 			}
-			now := g.clockNow()
+			now := g.clockNow().Add(-cellatomic.ClockSkew)
 			res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
+				running := g.checkRunning(tx, j)
 				rng, err := fdb.PrefixRange(g.key(j, "outcome_exp"))
 				if err != nil {
 					return nil, err
 				}
 				rng.End = g.key(j, "outcome_exp", now.Unix()+1)
 				rows := tx.GetRange(rng, fdb.RangeOptions{Limit: batchLimit, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+				if err := running(); err != nil {
+					return nil, err
+				}
 				if len(rows) == 0 {
 					zero := 0
 					return &zero, nil

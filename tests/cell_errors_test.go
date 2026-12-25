@@ -22,16 +22,16 @@ import (
 func pairExpectedRace(t *testing.T, cell urdr.Cell) {
 	ctx := t.Context()
 	app := urdr.New(cell)
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "racer")
 	deposit := testv1.NewAccountServiceDepositCommand(accounts, Account.Deposit)
 	bind := func(app *urdr.App, load func()) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
-		s := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		s := urdr.NewStream[Account, *testv1.AccountEvent](app, "racer")
 		return urdr.NewCommand2With(s, (*testv1.TransferRequest).GetFromId, s, (*testv1.TransferRequest).GetToId,
 			func(context.Context, *testv1.TransferRequest) (struct{}, error) { load(); return struct{}{}, nil },
 			func(s urdr.Both[Account, Account], ctx context.Context, m *testv1.TransferRequest, _ struct{}) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 				return transfer(s, ctx, m)
 			},
-			urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId),
+			urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"),
 			urdr.WithExpectedVersion(func(*testv1.TransferRequest) uint64 { return 1 }))
 	}
 	if _, err := deposit.Execute(ctx, depositReq("a", 10)); err != nil {

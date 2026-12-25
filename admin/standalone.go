@@ -42,7 +42,7 @@ type config struct {
 	readOnly bool
 }
 
-// WithActor sets who the rebuilds, retries, resumes, skips, pauses and
+// WithActor sets who the pauses, resumes, skips, handler versions and
 // unschedulings are recorded as requested by: a label the operator
 // chooses, not a proof of who they are.
 func WithActor(name string) Option {
@@ -51,8 +51,8 @@ func WithActor(name string) Option {
 
 // WithAuth makes Standalone serve only the requests the auth
 // authenticates, the console's files too, and refuse the others. The
-// user it authenticates is who the rebuilds, retries, resumes, skips,
-// pauses and unschedulings are recorded as requested by, and a user who
+// user it authenticates is who the pauses, resumes, skips, handler
+// versions and unschedulings are recorded as requested by, and a user who
 // is not an operator is refused what changes the application, as
 // WithReadOnly refuses it. WithAuth panics on the zero Auth, and
 // Standalone panics when WithActor is given too.
@@ -88,8 +88,8 @@ func WithOnlyHosts(names ...string) Option {
 }
 
 // WithReadOnly makes Standalone refuse what changes the application
-// (rebuilding, resuming, skipping, pausing, retrying and canceling) with
-// PermissionDenied, to every user.
+// (pausing, resuming, skipping, setting a handler version and
+// unscheduling) with PermissionDenied, to every user.
 func WithReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
 }
@@ -97,12 +97,10 @@ func WithReadOnly() Option {
 // Standalone returns an HTTP handler serving urdr.v1.AdminService over
 // Connect for the application registered in the Cell. It reports the
 // status, reads the events of every stream type recorded (as stored, since
-// upcasting is the application's code) and the scheduled commands, pauses and resumes
-// reactors, skips failures and cancels scheduled
-// commands itself, and records retries for a process running
-// the reactor to carry out. It serves the web console at "/"
-// (ConsoleHandler). The Cell must be migrated by the
-// application. A WatchEvents stream ends when its request's context does,
+// upcasting is the application's code) and the scheduled commands, pauses
+// and resumes reactors, sets their handler versions, skips failures and
+// cancels scheduled commands. It serves the web console at "/"
+// (ConsoleHandler). The Cell must be migrated by the application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a
 // BaseContext that ends when it shuts down, or Close it after a while.
 func Standalone(s urdr.Cell, opts ...Option) http.Handler {
@@ -134,8 +132,9 @@ func Standalone(s urdr.Cell, opts ...Option) http.Handler {
 
 // standalone is the application an AdminService reads from its database.
 type standalone struct {
-	cell  urdr.Cell
-	actor string
+	cell    urdr.Cell
+	actor   string
+	ledgers adminsvc.LedgerProbe
 }
 
 var _ adminsvc.CellApp = (*standalone)(nil)
@@ -164,14 +163,14 @@ func (a *standalone) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse,
 	for _, r := range app.GetReactors() {
 		names = append(names, r.GetName())
 	}
-	st, err := adminsvc.ReadCellStatus(ctx, a.cell, func() ([]adminsvc.Progress, error) {
+	st, err := adminsvc.ReadCellStatus(ctx, a.cell, &a.ledgers, func() ([]adminsvc.Progress, error) {
 		ps, err := a.cell.SubscriberProgress(ctx, names)
 		if err != nil {
 			return nil, err
 		}
 		out := make([]adminsvc.Progress, len(ps))
 		for i, p := range ps {
-			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped, Parked: p.Parked, HandlerVersion: p.HandlerVersion}
+			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion, Standing: cellstate.Standing(p.Outstanding)}
 			if p.Stopped {
 				out[i].Halt(p.Err)
 			}

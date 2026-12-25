@@ -2,7 +2,6 @@ package urdr
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,8 +13,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
@@ -69,6 +69,8 @@ type Command[S any, C proto.Message] struct {
 	newID        [2]func() string
 	expected     func(C) uint64
 	requires     [2]requirement
+	rules        string
+	unnamedRules bool
 	streams      func(C) []store.StreamRef
 	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
 	kept         []keptStream
@@ -93,12 +95,16 @@ type Result[S any] struct {
 	IDs      []string
 	Version  uint64
 	Versions []uint64
-	// Token is the opaque consistency token for every shard written by
-	// this command. It is empty when no events were appended.
+	// Token is the opaque token for every event that this command wrote, to
+	// pass to Await. A command without events has one too, which needs no
+	// wait. It is not a position.
 	Token string
 	// State is the state after the command, a Both for a command on two
 	// streams.
 	State S
+	// Decision is the record of the command that the Cell committed. Respond
+	// puts it in the response. It is nil in urdrtest.React.
+	Decision *v.Decision
 }
 
 // CommandOption configures a command.
@@ -127,6 +133,7 @@ type CommandOptions[C proto.Message] struct {
 	newID        [2]func() string
 	expected     func(C) uint64
 	requires     [2]requirement
+	targetRules  []string
 }
 
 // requirement is what a command requires of a stream before it decides.
@@ -257,6 +264,7 @@ func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, c
 	return func(ctx context.Context, cmd C) (any, error) {
 		in, err := load(ctx, cmd)
 		if err != nil {
+			err = decision.Undecided(err)
 			if ce := new(connect.Error); errors.As(err, &ce) {
 				return nil, err
 			}
@@ -286,7 +294,10 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 		if out[i], err = stream.encode(e); err != nil {
 			return nil, state, err
 		}
-		state = state.Apply(stream.current(e))
+		if e, err = stream.decode(store.Record{Data: out[i].Data, Decoded: out[i].Decoded}); err != nil {
+			return nil, state, err
+		}
+		state = state.Apply(e)
 	}
 	return out, state, nil
 }
@@ -310,23 +321,44 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	c.authorize = o.authorize
 	c.commandID = o.commandID
 	c.setCommandID = o.setCommandID
-	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
+	c.rules = targetRules(types, c.newID, o.targetRules)
+	c.unnamedRules = len(o.targetRules) == 0
+	if c.unnamedRules && c.commandID != nil && decision.HasResend(msg.Descriptor()) {
+		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so its command must name how it chooses its streams (WithTargetRules)", c.name))
+	}
+	decode := func(s store.Scheduled) (C, error) {
+		m := msg.New().Interface().(C)
+		return m, proto.Unmarshal(s.Data, m)
+	}
+	accepts := func(s store.Scheduled) bool {
+		m, err := decode(s)
+		if err == nil {
+			_, err = c.sameTargets(s, m)
+		}
+		return err == nil
+	}
+	run := func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
 		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
 			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
 		defer span.End()
-		m := msg.New().Interface().(C)
-		if err := proto.Unmarshal(s.Data, m); err != nil {
+		m, err := decode(s)
+		if err != nil {
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
-		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
+		refs, err := c.sameTargets(s, m)
+		if err != nil {
+			fail(span, err)
+			return ctx, err
+		}
+		_, err = c.run(withOrigin(ctx, s.Origin), m, attempt{refs: refs, key: s.Key, firing: s.Firing}, true)
+		if err != nil && !decision.Final(err) {
 			fail(span, err)
 		}
 		return ctx, err
-	})
-	if !ok {
+	}
+	if !c.app.engine.Register(c.name, engine.Command{Rules: c.rules, Accepts: accepts, Run: run}) {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
 	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
@@ -336,21 +368,34 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 // Handler serves a command or query RPC.
 type Handler[C, R proto.Message] func(ctx context.Context, req C) (R, error)
 
-// Respond wraps a Command into a Connect Handler using respond.
+// Respond wraps a Command into a Connect Handler using respond. It puts the
+// command's Decision in the response's field for one. A request with a
+// urdr.v1.Resend field needs a response with a urdr.v1.Decision field.
 func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]) R) Handler[C, R] {
+	var zero R
+	response := zero.ProtoReflect().Descriptor()
+	var request C
+	if decision.HasResend(request.ProtoReflect().Descriptor()) && !decision.HasDecision(response) {
+		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so %s needs a field for the urdr.v1.Decision", c.name, response.FullName()))
+	}
 	return func(ctx context.Context, req C) (R, error) {
 		res, err := c.Execute(ctx, req)
 		if err != nil {
-			var zero R
 			return zero, err
 		}
-		return respond(res), nil
+		out := respond(res)
+		if out.ProtoReflect().IsValid() {
+			decision.Set(out, res.Decision)
+		}
+		return out, nil
 	}
 }
 
-// Execute runs the command and returns its Result. A *connect.Error with a
-// decision code is the handler's rejection. On Aborted or Unavailable the
-// caller may try again, with the same command id if it has one.
+// Execute runs the command and returns its Result. DecisionOf tells whether an
+// error is the command's recorded rejection. For any other error the outcome
+// is not known, or the command was not decided. Try again with the same
+// request, prepared beforehand (Prepare), or after any wait when it has no
+// command id and the code is Aborted or Unavailable.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
@@ -369,16 +414,7 @@ func (c *Command[S, C]) requestHash(cmd C, key string) ([]byte, error) {
 	if key == "" {
 		return nil, nil
 	}
-	payload := proto.Clone(cmd).(C)
-	if c.setCommandID != nil {
-		c.setCommandID(payload, "")
-	}
-	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	hash := sha256.Sum256(data)
-	return hash[:], nil
+	return decision.Digest(cmd, c.setCommandID)
 }
 
 // named returns the streams of cmd, with ids made for those it names none for.
@@ -408,14 +444,25 @@ func (c *Command[S, C]) named(cmd C, key string) ([]store.StreamRef, error) {
 	return refs, nil
 }
 
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (Result[S], error) {
 	refs, err := c.named(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
 	}
+	return c.run(ctx, cmd, attempt{refs: refs, key: key}, authorizeOnce)
+}
+
+// run executes a command whose streams and key are known.
+func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOnce bool) (_ Result[S], err error) {
+	refs, key := run.refs, run.key
 	ctx = deciding(ctx, refs)
 	ctx, observation := c.app.telemetry.startCommand(ctx, c.name, refs[0])
-	defer func() { observation.end(ctx, err) }()
+	defer func() {
+		if _, ok := engine.ContextCode(err); ok {
+			err = queryFailure(err)
+		}
+		observation.end(ctx, err)
+	}()
 	denial := c.authorized(ctx, cmd)
 	observation.denied = denial != nil
 	if len(refs) == 2 && refs[0] == refs[1] {
@@ -440,25 +487,19 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 
-	// Concurrent two-stream commands take both turns in a stable order.
-	// A single stream relies on the Cell's version check alone.
-	if len(refs) == 2 {
-		in, give, err := c.app.engine.TakeTurns(ctx, refs)
-		if err != nil {
-			return Result[S]{}, err
-		}
-		defer give()
-		ctx = in
+	run.hash = requestHash
+	if run, err = c.begin(ctx, cmd, run); err != nil {
+		return Result[S]{}, err
 	}
-	out, err := c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx), authorizeOnce, denial, &observation)
-	if err != nil {
-		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			for _, ref := range refs {
-				c.app.cache.forgetStream(ref)
-			}
-		}
-		if _, ok := engine.ContextCode(err); ok {
-			return out, queryFailure(err)
+	var out Result[S]
+	if run.queryOnly {
+		out, err = c.query(ctx, run, &observation)
+	} else {
+		out, err = c.executeRemote(ctx, cmd, run, expected, meta, traceparent(ctx), authorizeOnce, denial, &observation)
+	}
+	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+		for _, ref := range refs {
+			c.app.cache.forgetStream(ref)
 		}
 	}
 	return out, err
@@ -501,14 +542,16 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 		return nil
 	}
 	if ce := c.authorize(ctx, cmd); ce != nil {
-		return ce
+		return decision.Undecided(ce)
 	}
 	return nil
 }
 
 // Send runs the command on behalf of a reaction, once however often the
 // reaction runs. rejected is the command's own refusal, for the reaction to act
-// on: ignoring it loses it. Return err for urdr to retry the reaction.
+// on: ignoring it loses it. Return err for urdr to retry the reaction. It is
+// any error without a recorded decision (DecisionOf), so also the conflict of
+// a Unique claim, a failed Load or a deleted stream.
 //
 // The command id is derived from the event and from how many commands the
 // reaction issued before, so issue them in the same order each time, and add
@@ -518,7 +561,10 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
 	}
-	ctx = withOrigin(ctx, rc.origin)
+	if err := unprepared(cmd); err != nil {
+		return Result[S]{}, nil, err
+	}
+	ctx = withOrigin(rc.work.in(ctx), rc.origin)
 	key := rc.nextKey()
 	if rc.effects == nil {
 		res, err = c.execute(ctx, cmd, key, true)
@@ -532,7 +578,13 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 			}
 		}
 	}
-	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
+	return settled(res, err)
+}
+
+// settled splits the error of a command that urdr sent into its recorded
+// rejection and what is to be tried again.
+func settled[R any](res R, err error) (R, *connect.Error, error) {
+	if ce := new(connect.Error); decision.Rejected(err) && errors.As(err, &ce) {
 		return res, ce, nil
 	}
 	return res, nil, err
@@ -542,14 +594,18 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 // (Observe, ObserveTo, or ObserveBatch) under a deterministic command ID
 // derived from the event's durable position, observer reactor, command name,
 // and effect. It works across FoundationDB cells, cluster servers, and
-// PostgreSQL stores, separating business rejections (rejected) from retryable
-// delivery or storage errors (err). Return err from the observer to retry;
+// PostgreSQL stores, separating recorded rejections (rejected) from every
+// other error (err), as Send does. Return err from the observer to retry;
 // handle rejected with a business transition or compensating command.
 func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effect string, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	if d == nil || effect == "" || utf8.RuneCountInString(effect) > 200 || !cmd.ProtoReflect().IsValid() {
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "delivery send needs a delivery, command, and effect name of 1-200 characters")
 	}
+	if err := unprepared(cmd); err != nil {
+		return Result[S]{}, nil, err
+	}
 	pos, reactor, stream, version, origin := d.deliveryMeta()
+	ctx = d.deliveryWork().in(ctx)
 	if pos == "" {
 		return Result[S]{}, nil, connect.NewError(connect.CodeFailedPrecondition, "delivery send needs the triggering event's durable position")
 	}
@@ -569,10 +625,7 @@ func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effec
 	if cellatomic.IDReused(err) {
 		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "delivery effect %q on %q changed its request", effect, c.name).WithCause(err)
 	}
-	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
-		return res, ce, nil
-	}
-	return res, nil, err
+	return settled(res, err)
 }
 
 // SendAccepted is Send for a reaction that expects the command to be accepted.
@@ -593,93 +646,5 @@ func accepted(name string, rejected *connect.Error, err error) error {
 	if rejected != nil {
 		return Skip(fmt.Errorf("urdr: %s was rejected: %w", name, rejected))
 	}
-	return nil
-}
-
-// ScheduleAt schedules cmd to run at the time at, from outside a reactor. id is
-// the command id it runs under, and holds one schedule until the command has
-// run or Unschedule cancels it. Scheduling the same command for the same time
-// again does nothing, so a retry is safe if it passes the same time. Anything
-// else under id is AlreadyExists: Unschedule it first to change it. A reactor's
-// Schedule, by contrast, replaces the timer.
-//
-// Once a command has run under id, a different one can be scheduled, but is
-// rejected when it is due. A command that names no stream id and has no
-// WithNewID is InvalidArgument at once.
-func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
-	if id == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
-	}
-	refs, err := c.named(cmd, appKey(id))
-	if err != nil {
-		return err
-	}
-	if err := c.authorized(deciding(ctx, refs), cmd); err != nil {
-		return err
-	}
-	// Deterministic, to recognize the same command scheduled again.
-	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(cmd)
-	if err != nil {
-		return engine.Failure(err)
-	}
-	sc := store.Scheduled{
-		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
-	}
-
-	err = cellstate.Schedule(ctx, c.app.cell, sc)
-	if errors.Is(err, store.ErrScheduled) {
-		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
-	}
-	return err
-}
-
-// Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
-// none is, also because it has run already.
-func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	err := cellstate.Cancel(ctx, c.app.cell, store.Scheduled{Key: appKey(id)})
-	if errors.Is(err, store.ErrNotScheduled) {
-		return nil
-	}
-	return err
-}
-
-// Schedule sets the reactor's timer named id to send cmd at the time at,
-// replacing what the timer was set to. A timer belongs to its reactor and to
-// this command, so another command's timer of the same id is another timer. It
-// is set once the reaction returns without an error. A command that names no
-// stream id and has no WithNewID is InvalidArgument at once.
-func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
-	rc := reactionOf(cause)
-	if err := outsideSteps(ctx, "Schedule"); err != nil {
-		return err
-	}
-	if id == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
-	}
-	data, err := proto.Marshal(cmd)
-	if err != nil {
-		return err
-	}
-	key := rc.nextKey()
-	if _, err := c.named(cmd, key); err != nil {
-		return err
-	}
-	rc.changeTimer(c.name, id, &store.Scheduled{
-		Key: key, Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
-	})
-	return nil
-}
-
-// Cancel cancels the timer that Schedule set under id on the same reactor and
-// command. It does nothing when there is none.
-func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
-	rc := reactionOf(cause)
-	if err := outsideSteps(ctx, "Cancel"); err != nil {
-		return err
-	}
-	if id == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
-	}
-	rc.changeTimer(c.name, id, nil)
 	return nil
 }

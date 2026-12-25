@@ -67,31 +67,37 @@ func (a *App) application() *urdrv1.Application {
 }
 
 // typeSet returns the files that declare the message and the types its
-// fields use, each after the files it imports and importing only those:
+// fields use, and the files that those need in turn, each after the files
+// it imports and importing only those:
 // not, as fileSet's do, files imported for their options alone, such as
 // protovalidate's, which outweigh a command's own. It is fileSet when the
 // files left do not describe the message (a type used through a public
 // import).
 func typeSet(msg protoreflect.MessageDescriptor) *descriptorpb.FileDescriptorSet {
 	used := map[string]bool{}
-	seen := map[protoreflect.FullName]bool{}
-	var visit func(protoreflect.MessageDescriptor)
-	visit = func(m protoreflect.MessageDescriptor) {
-		if seen[m.FullName()] {
-			return
-		}
-		seen[m.FullName()] = true
-		used[m.ParentFile().Path()] = true
-		fields := m.Fields()
-		for i := range fields.Len() {
-			if f := fields.Get(i); f.Message() != nil {
-				visit(f.Message())
-			} else if f.Enum() != nil {
-				used[f.Enum().ParentFile().Path()] = true
+	// A file is described whole, so that it needs the types of all its messages.
+	var use func(protoreflect.FileDescriptor)
+	var visit func(protoreflect.MessageDescriptors)
+	visit = func(ms protoreflect.MessageDescriptors) {
+		for i := range ms.Len() {
+			fields := ms.Get(i).Fields()
+			for j := range fields.Len() {
+				if f := fields.Get(j); f.Message() != nil {
+					use(f.Message().ParentFile())
+				} else if f.Enum() != nil {
+					use(f.Enum().ParentFile())
+				}
 			}
+			visit(ms.Get(i).Messages())
 		}
 	}
-	visit(msg)
+	use = func(f protoreflect.FileDescriptor) {
+		if !used[f.Path()] {
+			used[f.Path()] = true
+			visit(f.Messages())
+		}
+	}
+	use(msg.ParentFile())
 	all := fileSet(msg.ParentFile())
 	set := &descriptorpb.FileDescriptorSet{}
 	for _, f := range all.GetFile() {
@@ -165,7 +171,7 @@ func (a *App) registryEntries(c *runConfig) []store.RegistryEntry {
 		add(store.KindCommand, c.GetName(), c)
 	}
 	for _, r := range a.reactors {
-		if c.runs(r.asFollower()) {
+		if c.has(r) {
 			data, err := json.Marshal(r.recorded())
 			addData(store.KindHandlers, r.name, data, err)
 		}

@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"github.com/mashiro/urdr/tests/load/target"
 )
 
 func TestLoadTelemetry(t *testing.T) {
@@ -27,7 +28,7 @@ func TestLoadTelemetry(t *testing.T) {
 	ctx, parent := provider.Tracer("test").Start(t.Context(), "request")
 	defer parent.End()
 	db := func() string { return postgrestest.Pool(t).Config().ConnString() }
-	events, err := loadPool(ctx, db(), "events")
+	events, err := target.Pool(ctx, db(), "events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestLoadTelemetry(t *testing.T) {
 	if err := events.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := loadPool(ctx, db(), "reports")
+	reports, err := target.Pool(ctx, db(), "reports")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestLoadTelemetry(t *testing.T) {
 		t.Fatalf("missing database spans: %v", missing)
 	}
 	t.Setenv("OTEL_SDK_DISABLED", "true")
-	pool, err := loadPool(ctx, db(), "reports")
+	pool, err := target.Pool(ctx, db(), "reports")
 	if err != nil {
 		t.Fatal(err)
 	}

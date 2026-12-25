@@ -33,3 +33,11 @@ func TestBackoffDoublesAndSpreads(t *testing.T) {
 		}
 	}
 }
+
+func TestAWaitingEventIsCheckedInTime(t *testing.T) {
+	for checks := range 100 {
+		if d := waitBackoff(checks + 1); d > maxWait {
+			t.Fatalf("check %d comes after %v, want at most %v", checks+1, d, maxWait)
+		}
+	}
+}

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package urdrtest.v1;
 
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 // A bank account, the domain urdr's own tests run on.
@@ -34,6 +35,7 @@ message OpenRequest {
   // Optional; a request sent again with the same id gets the first outcome.
   string command_id = 2 [(urdr.v1.command_id) = true];
   string email = 3;
+  urdr.v1.Resend resend = 4;
 }
 
 message OpenResponse {
@@ -41,17 +43,20 @@ message OpenResponse {
   string account_id = 1 [(urdr.v1.stream) = {}];
   uint64 version = 2 [(urdr.v1.version) = true];
   string token = 3 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 4;
 }
 
 message DepositRequest {
   string account_id = 1 [(urdr.v1.stream) = {}];
   string command_id = 2 [(urdr.v1.command_id) = true];
   int64 amount = 3;
+  urdr.v1.Resend resend = 4;
 }
 
 message DepositResponse {
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 message WithdrawRequest {
@@ -60,11 +65,13 @@ message WithdrawRequest {
   // The account's version the withdrawal was decided on, or 0.
   uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
   int64 amount = 4;
+  urdr.v1.Resend resend = 5;
 }
 
 message WithdrawResponse {
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 // Reads an account's state.
@@ -110,6 +117,7 @@ message TransferRequest {
   string to_id = 2 [(urdr.v1.stream).new_if_empty = true];
   string command_id = 3 [(urdr.v1.command_id) = true];
   int64 amount = 4;
+  urdr.v1.Resend resend = 5;
 }
 
 message TransferResponse {
@@ -117,6 +125,7 @@ message TransferResponse {
   string to_id = 2 [(urdr.v1.stream) = {}];
   uint64 version = 3 [(urdr.v1.version) = true];
   string token = 4 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 5;
 }
 
 // Deposits up to a limit loaded from outside the stream.

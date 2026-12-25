@@ -1,0 +1,14 @@
+# Bootstrap the framework without building any urdr package.
+version: v2
+managed:
+  enabled: true
+  disable:
+    - file_option: go_package
+      path: buf/validate
+plugins:
+  - local: [go, tool, protoc-gen-go]
+    out: .
+    opt: [module=github.com/mashiro/urdr, default_api_level=API_OPAQUE]
+  - local: [go, tool, protoc-gen-connect-go]
+    out: .
+    opt: [module=github.com/mashiro/urdr]

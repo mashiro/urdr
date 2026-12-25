@@ -11,7 +11,6 @@ import (
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellinspect"
-	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -20,25 +19,25 @@ func (c *Cluster) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	j, err := c.ShardOf(r.GetPosition())
+	j, n, err := c.place(r.GetPosition())
 	if err != nil {
+		return nil, c.refuse(ctx, err)
+	}
+	if err := c.lock(); err != nil {
 		return nil, err
 	}
-	k, err := store.ParseEventKey(r.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
 	defer c.mu.Unlock()
-	if k.Seq > uint64(len(c.logs[j])) || !c.logs[j][k.Seq-1].HasEvent() {
+	if n > uint64(len(c.logs[j])) || !c.readable(c.logs[j][n-1]) {
 		return nil, connect.NewError(connect.CodeNotFound, "no event at position")
 	}
-	return v.ReadEventResponse_builder{Record: proto.CloneOf(c.logs[j][k.Seq-1])}.Build(), nil
+	return v.ReadEventResponse_builder{Record: proto.CloneOf(c.logs[j][n-1])}.Build(), nil
 }
 
 // recent returns a chronological snapshot and the exact cuts it covers.
-func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut) {
-	c.mu.Lock()
+func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut, error) {
+	if err := c.lock(); err != nil {
+		return nil, nil, err
+	}
 	defer c.mu.Unlock()
 	var records []*v.ClusterRecord
 	var cuts []*v.ReplayCut
@@ -48,18 +47,21 @@ func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut) {
 		}
 		cuts = append(cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: log[len(log)-1].GetPosition()}.Build())
 		for _, rec := range log {
-			if rec.HasEvent() && (typ == "" || typ == rec.GetStreamType()) {
+			if c.readable(rec) && (typ == "" || typ == rec.GetStreamType()) {
 				records = append(records, rec)
 			}
 		}
 	}
 	slices.SortStableFunc(records, func(a, b *v.ClusterRecord) int { return cmp.Compare(a.GetRecordedMicros(), b.GetRecordedMicros()) })
-	return records, cuts
+	return records, cuts, nil
 }
 
 // ReadLatest captures the latest events or follows a previously captured cut.
 func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.checkResume(ctx, r.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	if r.HasPage() {
@@ -68,7 +70,10 @@ func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 	if r.GetStreamType() != "" && !cellatomic.ValidName(r.GetStreamType()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 	}
-	records, cuts := c.recent(r.GetStreamType())
+	records, cuts, err := c.recent(r.GetStreamType())
+	if err != nil {
+		return nil, err
+	}
 	records = cellatomic.Latest(records[max(0, len(records)-int(r.GetLimit())):])
 	for i, rec := range records {
 		records[i] = proto.CloneOf(rec)
@@ -84,7 +89,9 @@ func (c *Cluster) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 	if !cellatomic.ValidName(r.GetStreamType()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var heads []*v.StreamSummary
 	for ref, log := range c.streams {
@@ -105,7 +112,10 @@ func (c *Cluster) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	records, _ := c.recent("")
+	records, _, err := c.recent("")
+	if err != nil {
+		return nil, err
+	}
 	if r.GetLimit() > 0 {
 		for _, rec := range slices.Backward(records) {
 			if !a.Add(rec) {
@@ -113,11 +123,25 @@ func (c *Cluster) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 			}
 		}
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var total uint64
 	for _, log := range c.logs {
 		total += uint64(len(log))
 	}
 	return a.Result(total), nil
+}
+
+// ReadAudit reports that this storage needs none.
+func (c *Cluster) ReadAudit(ctx context.Context, _ *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	return v.ReadAuditResponse_builder{Audit: v.AuditStatus_builder{State: v.AuditStatus_STATE_NOT_REQUIRED}.Build()}.Build(), nil
 }

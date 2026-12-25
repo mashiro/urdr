@@ -3,6 +3,7 @@ package cellstate
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ func ReadParks(entries []*v.StateEntry) (Parks, error) {
 	return p, nil
 }
 
+// Len counts the parked streams.
+func (p Parks) Len() int { return len(p.streams) }
+
 // Holds reports whether the shard's own grants leave this record out.
 func (p Parks) Holds(rec *v.ClusterRecord) bool {
 	_, ok := p.streams[recordStream(rec)]
@@ -75,6 +79,9 @@ func (p Parks) Each(visit func(ref store.StreamRef, next uint64) error) error {
 // due returns when the stream may be retried, or false for never. A pause or
 // another handler version starts a generation, which retries every stream.
 func (f Failure) due(generation uint64) (time.Time, bool) {
+	if f.Reserved() {
+		return time.Time{}, false
+	}
 	if f.Generation != generation {
 		return time.Time{}, true
 	}
@@ -111,13 +118,27 @@ func (p Parks) NextRetry(generation uint64, now time.Time) time.Time {
 	return at
 }
 
-// Copy gives another subscriber the unread events of these streams.
-func (p Parks) Copy(name string, now time.Time) []*v.StateChange {
+// Copy gives another subscriber the unread events of these streams and the skips
+// of the shard, whose own failure entry can be nil. The time is by the clock
+// that decides when a stream is due. It also records where each stream begins
+// for that subscriber.
+func (p Parks) Copy(name string, shard *v.StateEntry, now time.Time) ([]*v.StateChange, error) {
 	var changes []*v.StateChange
 	for ref, f := range p.streams {
-		changes = append(changes, Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now}, Any))
+		changes = append(changes,
+			Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now, Skipped: f.Skipped}, Any),
+			Put(InheritedKey(name, ref), Inherited{First: f.Next}, Any))
 	}
-	return changes
+	if shard.GetVersion() != 0 {
+		var f Failure
+		if err := Decode(shard, &f); err != nil {
+			return nil, err
+		}
+		if len(f.Skipped) > 0 {
+			changes = append(changes, Put(Failing(name), Failure{Skipped: f.Skipped}, Any))
+		}
+	}
+	return changes, nil
 }
 
 // Earlier returns the earlier of two times, where zero means never.
@@ -140,6 +161,7 @@ type CatchUp struct {
 // Settlement is what a Cell knows when it accepts an acknowledgement. The
 // caller holds the lane, so no other grant or skip can interleave.
 type Settlement struct {
+	Effects    PendingEffects
 	Name       string
 	Generation uint64
 	Now        time.Time
@@ -164,19 +186,27 @@ func (s Settlement) Key() string {
 	return Failing(s.Name)
 }
 
-// Passed clears the failure of a shard whose checkpoint moves without a grant,
-// because its next events are deleted or belong to parked streams.
-func Passed(name string, j int32) *v.ApplyStateRequest {
-	return v.ApplyStateRequest_builder{Shard: j, Changes: []*v.StateChange{Delete(Failing(name), Any)}}.Build()
+// Passed updates the failure of a shard whose checkpoint moves without a grant,
+// because its next events are deleted or belong to parked streams. The entry of
+// the failure is current. Read returns an event that the checkpoint passes and
+// fails for any other, as for a Settlement.
+func Passed(name string, now time.Time, current *v.StateEntry, read func(string) (*v.ClusterRecord, error)) ([]*v.StateChange, error) {
+	return Settlement{Name: name, Now: now, Current: current, Moved: true, Read: read, Request: &v.AckRequest{}}.Changes()
 }
 
 // Changes returns the state to write in the transaction that ends the grant.
 func (s Settlement) Changes() ([]*v.StateChange, error) {
+	if err := s.checkEffects(); err != nil {
+		return nil, err
+	}
 	var old Failure
 	if s.Current.GetVersion() != 0 {
 		if err := Decode(s.Current, &old); err != nil {
 			return nil, err
 		}
+	}
+	if old.Reserved() {
+		return nil, connect.NewError(connect.CodeAborted, "the operator reserved this failure")
 	}
 	parked, blocked := s.Request.GetPark(), s.Request.GetBlocked()
 	if s.CatchUp != nil {
@@ -195,11 +225,24 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 			return nil, err
 		}
 		if f.Stream != (store.StreamRef{}) {
-			if old.Skipped && old.Position == f.Position {
-				// The operator skipped it during this grant.
-				f.Skipped, f.Stopped, f.RetryAt = true, false, s.Now
+			if old.skips(f.Position) { // The operator skipped it during this grant.
+				f.Skipped, f.Stopped, f.RetryAt = []string{f.Position}, false, s.Now
+				f.ByOperator = old.byOperator(f.Skipped)
 			}
 			changes = append(changes, Put(ParkedKey(s.Name, f.Stream), f, Any))
+		}
+	}
+	if blocked == nil && (!s.Moved || s.Current.GetVersion() == 0) {
+		return changes, nil
+	}
+	var ahead []string
+	for _, pos := range old.Skipped {
+		passed, err := s.passes(pos)
+		if err != nil {
+			return nil, err
+		}
+		if !passed {
+			ahead = append(ahead, pos)
 		}
 	}
 	if blocked != nil {
@@ -207,24 +250,110 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		if err != nil {
 			return nil, err
 		}
-		if old.Skipped && old.Position == f.Position {
-			return changes, nil // The operator skipped it during this grant.
-		}
-		if f.Position != "" {
-			f.Stopped = false
+		// The operator can have skipped the event during this grant.
+		if f.Position != "" && !old.skips(f.Position) {
+			f.Skipped, f.ByOperator, f.Stopped = ahead, old.byOperator(ahead), false
 			return append(changes, Put(Failing(s.Name), f, Any)), nil
 		}
 	}
-	if s.Moved && s.Current.GetVersion() != 0 {
-		// The failed event can still be ahead, not tried by this grant.
-		if _, err := s.Read(old.Position); connect.CodeOf(err) == connect.CodeInvalidArgument {
-			return changes, nil
-		} else if err != nil {
-			return nil, err
-		}
+	// The failed event can still be ahead, not tried by this grant.
+	next := old
+	if passed, err := s.passes(old.Position); err != nil {
+		return nil, err
+	} else if passed || old.Position == "" {
+		next = Failure{RetryAt: s.Now}
+	}
+	next.Skipped, next.ByOperator = ahead, old.byOperator(ahead)
+	switch {
+	case s.Current.GetVersion() == 0 || next.Position == old.Position && len(ahead) == len(old.Skipped):
+	case next.Position == "" && len(ahead) == 0:
 		changes = append(changes, Delete(Failing(s.Name), Any))
+	default:
+		changes = append(changes, Put(Failing(s.Name), next, Any))
 	}
 	return changes, nil
+}
+
+// byOperator returns the ones that an operator skipped.
+func (f Failure) byOperator(positions []string) []string {
+	var out []string
+	for _, pos := range positions {
+		if slices.Contains(f.ByOperator, pos) {
+			out = append(out, pos)
+		}
+	}
+	return out
+}
+
+// OperatorSkips counts the events that an operator skipped and that this
+// acknowledgement resolves. It leaves out a deleted one, and one that a parked
+// stream still holds. Add them to the lane in the transaction that ends the
+// grant.
+func (s Settlement) OperatorSkips() (uint64, error) {
+	var old Failure
+	if s.Current.GetVersion() == 0 {
+		return 0, nil
+	}
+	if err := Decode(s.Current, &old); err != nil || len(old.ByOperator) == 0 {
+		return 0, err
+	}
+	// The streams that are parked after it, by the version they go on with.
+	held := map[store.StreamRef]uint64{}
+	if s.CatchUp != nil {
+		held[s.CatchUp.Stream] = s.CatchUp.Through + 1
+		if pos := s.Request.GetThroughPosition(); pos != "" {
+			rec, err := s.Read(pos)
+			if err != nil || rec == nil {
+				return 0, err
+			}
+			held[s.CatchUp.Stream] = rec.GetVersion() + 1
+		}
+	}
+	for _, p := range s.Request.GetPark() {
+		if s.CatchUp != nil && old.skips(p.GetPosition()) {
+			return 0, nil // The entry stays, and all of its events come again.
+		}
+		rec, err := s.Read(p.GetPosition())
+		if err != nil {
+			return 0, err
+		}
+		if rec != nil {
+			held[recordStream(rec)] = rec.GetVersion()
+		}
+	}
+	var n uint64
+	for _, pos := range old.ByOperator {
+		if s.CatchUp == nil {
+			if passed, err := s.passes(pos); err != nil {
+				return 0, err
+			} else if !passed {
+				continue
+			}
+		}
+		rec, err := s.Read(pos)
+		if err != nil {
+			return 0, err
+		}
+		if rec == nil {
+			continue
+		}
+		if next, ok := held[recordStream(rec)]; !ok || rec.GetVersion() < next {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// passes reports whether the checkpoint moves past the event at pos.
+func (s Settlement) passes(pos string) (bool, error) {
+	if !s.Moved || pos == "" {
+		return false, nil
+	}
+	_, err := s.Read(pos)
+	if connect.CodeOf(err) == connect.CodeInvalidArgument {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s Settlement) settleCatchUp(old Failure, parked []*v.ParkedEvent) ([]*v.StateChange, error) {
@@ -240,7 +369,7 @@ func (s Settlement) settleCatchUp(old Failure, parked []*v.ParkedEvent) ([]*v.St
 		if f.Stream != s.CatchUp.Stream || f.Next < s.CatchUp.From || f.Next > s.CatchUp.Through {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
 		}
-		if old.Skipped && old.Position == f.Position {
+		if old.skips(f.Position) {
 			return nil, nil // The operator skipped it during this grant.
 		}
 		return []*v.StateChange{Put(key, f, Any)}, nil
@@ -275,10 +404,22 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	}
 	f := Failure{
 		Generation: s.Generation, Position: p.GetPosition(), Error: p.GetError(),
-		Since: s.Now, UpdatedAt: s.Now, Failures: 1,
-		Stream: recordStream(rec), Next: rec.GetVersion(),
+		Since: s.Now, UpdatedAt: s.Now,
+		Stream: recordStream(rec), Next: rec.GetVersion(), Case: rec.GetEvent().GetEventCase(),
 	}
-	if old.Position == f.Position && old.Generation == f.Generation {
+	same := old.Position == f.Position && old.Generation == f.Generation
+	if p.GetWaiting() {
+		// The handler did not run, so this is no failure. The checks go on at
+		// a bounded interval, also when nobody tells about the View.
+		f.Waits = 1
+		if same && old.Waits > 0 {
+			f.Since, f.Waits = old.Since, old.Waits+1
+		}
+		f.RetryAt = s.Now.Add(waitBackoff(f.Waits)).Truncate(time.Microsecond)
+		return f, nil
+	}
+	f.Failures = 1
+	if same && old.Failures > 0 {
 		f.Since, f.Failures = old.Since, old.Failures+1
 	}
 	// PostgreSQL keeps the time of the lane in microseconds.

@@ -35,8 +35,8 @@ func TestAReactorsFailureIsRecordedUntilItPasses(t *testing.T) {
 		return s.Reactors[0]
 	}
 	eventually(t, "the failure is recorded", func() bool { return reactor().Err != nil })
-	if p := reactor(); p.Stopped || p.Failing != res.Token {
-		t.Errorf("progress = %+v, want retrying the event at %s", p, res.Token)
+	if p := reactor(); p.Stopped || p.Failing != endOf(t, res.Token) {
+		t.Errorf("progress = %+v, want retrying the event at %s", p, endOf(t, res.Token))
 	}
 	fixed.Store(true)
 	eventually(t, "the failure is forgotten", func() bool { return reactor().Err == nil })

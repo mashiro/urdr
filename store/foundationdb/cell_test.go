@@ -2,7 +2,7 @@ package foundationdb
 
 import (
 	"context"
-	"encoding/binary"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,11 +13,15 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb/internal/history"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type testClock struct {
@@ -34,7 +38,7 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-19 database.
+// openCart binds a two-shard cart gateway to one durable database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return openGateway(path, domain, source, 2)
 }
@@ -101,8 +105,8 @@ func TestPacket(t *testing.T) {
 	if errs[0] != nil || errs[1] != nil {
 		t.Fatal(errs)
 	}
-	sa, ea := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "a"}), out[0].GetToken())
-	sb, eb := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "b"}), out[1].GetToken())
+	sa, ea := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "a"}), tokens.End(t, out[0].GetToken()))
+	sb, eb := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "b"}), tokens.End(t, out[1].GetToken()))
 	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
 		t.Fatal(sa, sb, ea, eb)
 	}
@@ -169,13 +173,14 @@ func TestRecovery(t *testing.T) {
 	if e = r.Save(ctx, p.GetRecords()); e != nil {
 		t.Fatal(e)
 	}
-	passed := func(want bool) {
+	passed := func(want v.PassedResponse_Status) {
+		t.Helper()
 		got, e := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "copy", Token: first.GetToken()}.Build())
-		if e != nil || got.GetPassed() != want {
+		if e != nil || got.GetStatus() != want {
 			t.Fatal(got, e)
 		}
 	}
-	passed(false)
+	passed(v.PassedResponse_STATUS_WAITING)
 	clk.Add(lease + 2*skew)
 	g = reopen()
 	q, e := pullGrant(ctx, g, reader)
@@ -196,21 +201,21 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.copyAndAdvance(ctx, "copy", bad); e == nil {
 		t.Fatal("copy conflict accepted")
 	}
-	passed(false)
+	passed(v.PassedResponse_STATUS_WAITING)
 	next, e := g.copyAndAdvance(ctx, "copy", q)
 	if e != nil || len(next.GetRecords()) != 1 || next.GetRecords()[0].GetVersion() != 257 {
 		t.Fatal(next, e)
 	}
-	passed(true)
+	passed(v.PassedResponse_STATUS_PASSED)
 	if _, e = g.copyAndAdvance(ctx, "copy", next); e != nil {
 		t.Fatal(e)
 	}
-	if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "cart"}, 0, 257); len(rows) != 257 {
-		t.Fatal(len(rows))
+	if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "cart"}, 0, 257); err != nil || len(rows) != 257 {
+		t.Fatal(len(rows), err)
 	}
 
 	page, e := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "cart", AfterVersion: 255}.Build())
-	if e != nil || len(page.GetRecords()) != 2 || page.GetRecords()[0].GetPosition() != first.GetToken() {
+	if e != nil || len(page.GetRecords()) != 2 || page.GetRecords()[0].GetPosition() != tokens.End(t, first.GetToken()) {
 		t.Fatal(page, e)
 	}
 }
@@ -316,7 +321,7 @@ func TestConcurrentReplay(t *testing.T) {
 		}
 	}
 	page, e := c.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "shared"}.Build())
-	if e != nil || len(page.GetRecords()) != 18 || page.GetRecords()[0].GetPosition() != token {
+	if e != nil || len(page.GetRecords()) != 18 || page.GetRecords()[0].GetPosition() != tokens.End(t, token) {
 		t.Fatal(e, page)
 	}
 	for i, r := range page.GetRecords() {
@@ -365,15 +370,15 @@ func TestSourceScope(t *testing.T) {
 			if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "copy", GrantId: first.GetGrantId()}.Build()); connect.CodeOf(e) != connect.CodeAborted {
 				t.Fatal(e)
 			}
-			if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); len(rows) != 0 {
-				t.Fatal("foreign history")
+			if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); err != nil || len(rows) != 0 {
+				t.Fatal("checking for foreign history", rows, err)
 			}
 		}
 		if _, e = g.copyAndAdvance(ctx, "copy", p); e != nil {
 			t.Fatal(e)
 		}
-		if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); !proto.Equal(rows[1], p.GetRecords()[0]) {
-			t.Fatal(rows)
+		if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); err != nil || !proto.Equal(rows[1], p.GetRecords()[0]) {
+			t.Fatal(rows, err)
 		}
 	}
 }
@@ -393,7 +398,7 @@ func TestAuditRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build()
-	if passed, err := c.Passed(ctx, req); err != nil || passed.GetPassed() {
+	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_WAITING {
 		t.Fatal(passed, err)
 	}
 	clk.Add(auditLifetime + time.Second)
@@ -405,8 +410,76 @@ func TestAuditRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Add(auditLifetime + time.Second)
-	if passed, err := c.Passed(ctx, req); err != nil || !passed.GetPassed() {
+	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_PASSED {
 		t.Fatal(passed, err)
+	}
+}
+
+// After a restart, any of these calls can come before the first pull. Clearing
+// the steps of acknowledged events starts with PassedEvent.
+func TestFirstCallRenewsTheAudit(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	name := rand.Text()
+	clk := newTestClock(time.Now())
+	restart := func() *client {
+		t.Helper()
+		g, err := openGateway("/tmp/4500.cluster", name, name, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.setClock(clk.Now)
+		return g.client()
+	}
+	c := restart()
+	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := pullGrant(ctx, c, "reader")
+	if err != nil || len(page.GetRecords()) != 1 {
+		t.Fatal(page, err)
+	}
+	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	position := tokens.End(t, out.GetToken())
+	calls := map[string]func(c *client) (bool, error){
+		"PassedEvent": func(c *client) (bool, error) {
+			p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "reader", Position: position}.Build())
+			return p.GetPassed(), err
+		},
+		"Passed": func(c *client) (bool, error) {
+			p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build())
+			return p.GetStatus() == v.PassedResponse_STATUS_PASSED, err
+		},
+		"CaptureReplay": func(c *client) (bool, error) {
+			r, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{})
+			return len(r.GetCuts()) == 1, err
+		},
+		"ReadReplay": func(c *client) (bool, error) {
+			r, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{Source: name, EndPosition: position}.Build())
+			return len(r.GetRecords()) == 1, err
+		},
+	}
+	for call, first := range calls {
+		clk.Add(auditLifetime + time.Second)
+		if ok, err := first(restart()); err != nil || !ok {
+			t.Errorf("%s as the first call = %v, %v", call, ok, err)
+		}
+	}
+	// An audit that fails lets none of them answer.
+	if _, err := c.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(c.key(0, "counter"), []byte("corrupt"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for call, first := range calls {
+		clk.Add(auditLifetime + time.Second)
+		if ok, err := first(restart()); connect.CodeOf(err) != connect.CodeDataLoss || ok {
+			t.Errorf("%s after a failed audit = %v, %v, want DataLoss", call, ok, err)
+		}
 	}
 }
 
@@ -428,8 +501,8 @@ func TestTypedPacket(t *testing.T) {
 	if errs[0] != nil || errs[1] != nil {
 		t.Fatal(errs)
 	}
-	sa, ea := g.stamp(0, out[0].GetToken())
-	sb, eb := g.stamp(0, out[1].GetToken())
+	sa, ea := g.stamp(0, tokens.End(t, out[0].GetToken()))
+	sb, eb := g.stamp(0, tokens.End(t, out[1].GetToken()))
 	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
 		t.Fatal(sa, sb, ea, eb)
 	}
@@ -458,9 +531,9 @@ func TestTypedPacket(t *testing.T) {
 	offset := 0
 	for i, cmd := range []*v.CommitDecisionRequest{a, b} {
 		ref := streamRef(cmd)
-		records := replica.Read(ctx, ref, 0, 5)
-		if len(records) != len(cmd.GetEvents()) {
-			t.Fatal(ref, records)
+		records, err := replica.Load(ctx, ref, 0, 5)
+		if err != nil || len(records) != len(cmd.GetEvents()) {
+			t.Fatal(ref, records, err)
 		}
 		for j := range cmd.GetEvents() {
 			rec := page.GetRecords()[offset]
@@ -470,7 +543,7 @@ func TestTypedPacket(t *testing.T) {
 			}
 		}
 		got, e := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "reader", Token: out[i].GetToken()}.Build())
-		if e != nil || !got.GetPassed() {
+		if e != nil || got.GetStatus() != v.PassedResponse_STATUS_PASSED {
 			t.Fatal(got, e)
 		}
 	}
@@ -528,7 +601,7 @@ func TestShardBoundary(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, e = g.stamp(j, out.GetToken()); e != nil {
+		if _, e = g.stamp(j, tokens.End(t, out.GetToken())); e != nil {
 			t.Fatal(j, e)
 		}
 	}
@@ -536,7 +609,7 @@ func TestShardBoundary(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, j := range []int{255, 0} {
-		d, e := g.pullDelivery(ctx, "reader", 0, 0, j)
+		d, e := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "reader", MaxParked: 0}.Build(), j)
 		p := d.GetGrant()
 		if e != nil || len(p.GetRecords()) != 1 || g.shard(streamRef(p.GetRecords()[0])) != j {
 			t.Fatal(j, p, e)
@@ -590,7 +663,7 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 			t.Fatalf("invalid caused_by %q = %v, want InvalidArgument", bad, err)
 		}
 	}
-	badCause.SetCausedBy(store.ScopePosition("remote", "v1\x07abcdefghijkl"))
+	badCause.SetCausedBy(store.Position{Source: "remote", Epoch: "elsewhere", Shard: store.MaxShards - 1, Key: "any key"}.String())
 	if _, err := g.CommitDecision(ctx, badCause); err != nil {
 		t.Fatalf("opaque caused_by: %v", err)
 	}
@@ -647,8 +720,8 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := binary.BigEndian.Uint64(rawExp.([]byte)); got != uint64(exp1.UnixNano()) {
-		t.Fatalf("audit expiry rolled back: got %d, want %d", got, exp1.UnixNano())
+	if got, err := g.auditIn(rawExp.([]byte)); err != nil || got.until != exp1.UnixNano() {
+		t.Fatalf("audit expiry rolled back: got %v, %v, want %d", got, err, exp1.UnixNano())
 	}
 
 	// Appending more events advances the watermark incrementally.
@@ -673,7 +746,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 
 	// A corrupt subscriber lane is isolated to that subscriber without halting cell-wide writes.
 	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(g.key(j, "lane", "broken"), encode(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
+		tx.Set(g.key(j, "lane", "broken"), encodeLane(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -699,7 +772,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 
 	// Corrupting the shard log itself triggers cell-wide audit halt and blocks Check and CommitDecision.
 	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		s, e := g.stamp(j, lastTok)
+		s, e := g.stamp(j, tokens.End(t, lastTok))
 		if e != nil {
 			return nil, e
 		}
@@ -935,6 +1008,11 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	}.Build()); err != nil || lk.HasOutcome() {
 		t.Fatalf("LookupDecision on expired ephemeral = %v, %v; want absent", lk, err)
 	}
+	// The clock of another process may still be before the expiry.
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("PurgeExpiredOutcomes just after 1h = %d, %v; want 0", n, err)
+	}
+	clk.Set(base.Add(time.Hour + cellatomic.ClockSkew + time.Second))
 	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 13 {
 		t.Fatalf("PurgeExpiredOutcomes after 1h = %d, %v; want 13", n, err)
 	}
@@ -961,22 +1039,22 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Advance past 10m WITHOUT purging yet, and reuse "cmd-reuse" with a new payload & expected version 1.
-	clk.Set(base.Add(11 * time.Minute))
+	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
 	second := decision("s2", "cmd-reuse", 1, 1)
 	second.SetPayload([]byte("new-payload"))
 	out2, err := g2.CommitDecision(ctx, second)
 	if err != nil || out2.GetReplayed() || out2.GetVersion() != 2 {
 		t.Fatalf("reused expired command = %v, %v; want fresh version 2", out2, err)
 	}
-	// Now purge cleans the stale 10m index entry, while keeping the live 21m outcome intact!
+	// Now purge cleans the stale 10m index entry, while keeping the live outcome intact!
 	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
 		t.Fatalf("purge stale index entry = %d, %v; want 1", n, err)
 	}
 	if replay2, err := g2.CommitDecision(ctx, second); err != nil || !replay2.GetReplayed() || replay2.GetVersion() != 2 {
 		t.Fatalf("live reused outcome after stale purge = %v, %v; want replayed version 2", replay2, err)
 	}
-	// Advance past 21m and verify the newer outcome is purged cleanly.
-	clk.Set(base.Add(22 * time.Minute))
+	// Advance past its expiry and verify the newer outcome is purged cleanly.
+	clk.Set(base.Add(20*time.Minute + 2*cellatomic.ClockSkew + 2*time.Second))
 	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
 		t.Fatalf("purge second outcome = %d, %v; want 1", n, err)
 	}
@@ -984,6 +1062,54 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		return tx.Get(g2.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s2"}, "cmd-reuse")).MustGet(), nil
 	}); err != nil || raw.([]byte) != nil {
 		t.Fatalf("expired explicit outcome key still exists after purge: %v, %v", raw, err)
+	}
+}
+
+// TestOneRequestRunsOnceOnTwoClocks has a process whose clock is ahead remove
+// expired outcomes, while one whose clock is behind may still get the request.
+func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const retention = 10 * time.Second
+	for _, apart := range []time.Duration{0, 2 * time.Second, 20 * time.Second, cellatomic.ClockSkew} {
+		t.Run(apart.String(), func(t *testing.T) {
+			domain := "clocks-" + apart.String()
+			slow, err := openGatewayWithOptions("/tmp/4500.cluster", domain, domain, 1, WithOutcomeRetention(retention))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fast, err := openGatewayWithOptions("/tmp/4500.cluster", domain, domain, 1, WithOutcomeRetention(retention))
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := time.Now().Truncate(time.Second)
+			now := base
+			slow.setClock(func() time.Time { return now })
+			fast.setClock(func() time.Time { return now.Add(apart) })
+			request := func(expected uint64) *v.CommitDecisionRequest {
+				r := decision("a", "k", expected, 1)
+				r.SetPrepared(true)
+				r.SetDecideBefore(timestamppb.New(base.Add(retention)))
+				return r
+			}
+			if _, err := slow.CommitDecision(ctx, request(0)); err != nil {
+				t.Fatal(err)
+			}
+			for now = base.Add(retention - 100*time.Millisecond); now.Before(base.Add(retention + 3*cellatomic.ClockSkew)); now = now.Add(9 * time.Second) {
+				if _, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil {
+					t.Fatal(err)
+				}
+				for name, g := range map[string]*gateway{"slow": slow, "fast": fast} {
+					// The App folds the stream again, so it expects version 1.
+					if out, err := g.CommitDecision(ctx, request(1)); err == nil && !out.GetReplayed() {
+						t.Fatalf("the %s process decided the request again %v after its time", name, now.Sub(base.Add(retention)))
+					}
+				}
+			}
+			if n, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
+				t.Errorf("%d outcomes are left, %v", n, err)
+			}
+		})
 	}
 }
 
@@ -1012,6 +1138,17 @@ func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
 	if errs[1] != nil || outs[1].GetVersion() != 1 {
 		t.Fatalf("healthy sibling failed in group packet: out=%v err=%v", outs[1], errs[1])
 	}
+}
+
+func TestExpiredGrantsOnFoundationDB(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	clk := newTestClock(time.Now().Truncate(time.Second))
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-lease", "grant-lease", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	celltest.CheckExpiredGrants(t, g.client(), clk.Add)
 }
 
 func TestRenewGrantMaxAgeCap(t *testing.T) {
@@ -1046,6 +1183,48 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	}
 }
 
+// TestAuditStatus has the four things an operator has to tell apart.
+func TestAuditStatus(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "audit-status", "audit-status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := newTestClock(time.Now())
+	g.setClock(clock.Now)
+	want := func(state v.AuditStatus_State, succeeded time.Time) {
+		t.Helper()
+		out, err := g.ReadAudit(ctx, &v.ReadAuditRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := out.GetAudit()
+		if a.GetState() != state || a.HasSucceededAt() == succeeded.IsZero() || a.HasExpiresAt() == succeeded.IsZero() {
+			t.Fatalf("audit = %v, want %v", a, state)
+		}
+		if !succeeded.IsZero() && (!a.GetSucceededAt().AsTime().Equal(succeeded) || !a.GetExpiresAt().AsTime().Equal(succeeded.Add(auditLifetime))) {
+			t.Fatalf("audit = %v, want one of %v", a, succeeded)
+		}
+	}
+	want(v.AuditStatus_STATE_PENDING, time.Time{})
+	at := clock.Now()
+	if err := g.Audit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(auditLifetime - 1)
+	want(v.AuditStatus_STATE_FRESH, at)
+	clock.Add(1)
+	want(v.AuditStatus_STATE_STALE, at)
+	if err := g.halt(); err != nil {
+		t.Fatal(err)
+	}
+	want(v.AuditStatus_STATE_DAMAGED, time.Time{})
+	if _, err := g.ReadOperations(ctx, &v.ReadOperationsRequest{}); err != nil {
+		t.Fatal("the operations of a halted Cell:", err)
+	}
+}
+
 func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
@@ -1057,8 +1236,7 @@ func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
-	if err != nil {
+	if err := g.halt(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = g.CaptureReplay(ctx, &v.CaptureReplayRequest{}); !errors.Is(err, errAuditHalted) {
@@ -1077,7 +1255,7 @@ func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	if err != nil || len(page.GetPage().GetRecords()) != 1 {
 		t.Fatal(page, err)
 	}
-	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: out.GetToken()}.Build()); err != nil {
+	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = g.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart"}.Build()); err != nil {
