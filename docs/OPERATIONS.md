@@ -916,6 +916,9 @@ the same rows:
 
   Its commands store the rows of both versions and decide on the former one
   while the release before runs. Remove `former` in the release after that.
+  This needs the same `Apply`. If it now makes another state of the same events,
+  leave `former` out, keep the version of the list and give the stream another
+  version of its snapshots (`SnapshotEvery`), as below.
   Commands of the new release look for their value in the former rows. If they
   now look for something else than the former function of `By` returns, such as
   an address in lower case, give the index another name.
@@ -934,7 +937,8 @@ A release does not start if commands of a release of the last 24 hours decide on
 the list too, and neither has the functions of both: `urdr.Run` and
 `ops.PrepareLists` fail with `FailedPrecondition`. This is so when you leave
 `former` out too early or skip a release. Once no process of the other release
-runs, call `ops.RetireLists`.
+runs, call `ops.RetireLists`. `ops.CheckEmission` reports it before you deploy.
+A refused release leaves nothing behind.
 
 A process of the former release can start again at any time, and you can go back
 to that release as it was. Both decide on the version that both make.

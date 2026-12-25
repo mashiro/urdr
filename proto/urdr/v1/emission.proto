@@ -475,9 +475,11 @@ message RetireListsRequest {
   // How long nobody has used a list that goes. Zero for all others at once.
   google.protobuf.Duration unused_for = 3;
 }
-// ListUses has when a version of a list was used last, by its number.
+// ListUses has when a version of a list was used last, by its number, and when a
+// release was there last whose commands decide on it.
 message ListUses {
   map<uint64, google.protobuf.Timestamp> used_at = 1;
+  map<uint64, google.protobuf.Timestamp> decided_at = 2;
 }
 message RetireListsResponse {
   // Rows of forgotten lists are left. Call it again to remove more.

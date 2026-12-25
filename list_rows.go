@@ -444,6 +444,9 @@ func (a *App) retireLists(ctx context.Context, declared *v.EmissionContract, unu
 // wrong tells of those that the emission contract does not have, and of those
 // that have rows of other code. The rest of the App works without them.
 func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
+	if err := a.unmadeLists(ctx); err != nil {
+		return nil, err
+	}
 	var problems []error
 	for _, name := range slices.Sorted(maps.Keys(a.lists)) {
 		l := a.lists[name]
@@ -474,15 +477,12 @@ func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
 		told := fmt.Errorf("making the rows of the list %q: %w: call App.Migrate before, and ops.CheckEmission tells what else is missing", name, err)
 		problems = append(problems, told)
 	}
-	if err := a.unmadeLists(ctx); err != nil {
-		return nil, err
-	}
 	return errors.Join(problems...), nil
 }
 
 // stateFor returns the state after events as a release has it that knows only
 // some cases. It gets an event without a case for each of the others.
-func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before uint64, events []store.NewEvent, cases []int32, state S) (S, error) {
+func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before uint64, events []store.NewEvent, cases []int32, state S) (was S, err error) {
 	fields := s.oneof.Fields()
 	missed := map[protoreflect.FieldNumber]bool{}
 	for i := range fields.Len() {
@@ -511,13 +511,12 @@ func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before
 		return state, connect.Errorf(connect.CodeAborted, "the history of %s has changed", ref)
 	}
 	for _, e := range events {
-		decoded, err := s.decode(store.Record{Stream: ref, Data: e.Data, Decoded: e.Decoded})
+		decoded, err := s.decode(store.Record{Stream: ref, Data: e.Data}) // Apply can have changed the decoded one.
 		if err != nil {
 			return state, err
 		}
 		all = append(all, decoded)
 	}
-	var was S
 	for _, e := range all {
 		if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil && missed[f.Number()] {
 			e = e.ProtoReflect().Type().New().Interface().(E)
@@ -549,6 +548,28 @@ func (s *Stream[S, E]) keptEvents(ref store.StreamRef, version uint64) ([]E, boo
 	return events, true
 }
 
+// rowFor returns the row that the release of another version makes. Its code is
+// not this one, and a panic in it must not fail the command.
+func (s *Stream[S, E]) rowFor(ctx context.Context, l streamList[S], ref store.StreamRef, before uint64, events []store.NewEvent, version *v.ListVersion, state S) (row *v.RowChange, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("making the row of the list %q in the version %q: %v", l.rows.name, version.GetVersion(), p)
+		}
+	}()
+	if state, err = s.stateFor(ctx, ref, before, events, version.GetCases(), state); err != nil {
+		return nil, err
+	}
+	for _, m := range append([]streamList[S]{l}, l.formers...) {
+		if listShape(m.rows.version()) == listShape(version.GetVersion()) {
+			if row, err = m.row(state, ref.ID); err == nil {
+				row.SetVersion(version.GetVersion())
+			}
+			return row, err
+		}
+	}
+	return nil, fmt.Errorf("the list %q has no functions for the version %q", l.rows.name, version.GetVersion())
+}
+
 // unmadeLists refuses a release that commands of another one could not decide
 // beside. A version counts for as long as its rows stay without use.
 func (a *App) unmadeLists(ctx context.Context) error {
@@ -556,25 +577,12 @@ func (a *App) unmadeLists(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Other processes decide with this whether they can run beside this release.
-	if emission.NewUse(view.contract, view.declared) {
-		if _, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared}.Build()); err != nil {
-			return err
-		}
+	if view.unmade != nil {
 		if view, err = a.readEmission(ctx, view); err != nil {
 			return err
 		}
 	}
-	for last := false; ; last = true {
-		var problems []error
-		for _, name := range slices.Sorted(maps.Keys(a.lists)) {
-			problems = append(problems, a.lists[name].unmade(view.contract))
-		}
-		if err := errors.Join(problems...); err == nil {
-			return nil
-		} else if last {
-			return connect.NewError(connect.CodeFailedPrecondition, err.Error())
-		}
+	if view.unmade != nil {
 		if err := a.retireLists(ctx, view.declared, listUnused); err != nil {
 			return err
 		}
@@ -582,6 +590,19 @@ func (a *App) unmadeLists(ctx context.Context) error {
 			return err
 		}
 	}
+	if view.unmade != nil {
+		return view.unmade
+	}
+	// Other processes decide with this whether they can run beside this release.
+	if !emission.NewUse(view.contract, view.declared) {
+		return nil
+	}
+	_, err = a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared}.Build())
+	if err != nil && !emission.IsClosed(err) {
+		return err // When it is closed, another process has recorded the same.
+	}
+	_, err = a.readEmission(ctx, view)
+	return err
 }
 
 // PrepareLists implements operator.App.
@@ -716,22 +737,9 @@ func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, befo
 			continue
 		}
 		for _, version := range l.rows.otherVersions(view.contract, false) {
-			was, err := s.stateFor(ctx, ref, before, events, version.GetCases(), state)
-			if err != nil {
-				continue // The Cell records that the row is outdated.
-			}
-			for _, m := range append([]streamList[S]{l}, l.formers...) {
-				if listShape(m.rows.version()) != listShape(version.GetVersion()) {
-					continue
-				}
-				row, err := m.row(was, ref.ID)
-				if err != nil {
-					return nil, err
-				}
-				row.SetVersion(version.GetVersion())
+			if row, err := s.rowFor(ctx, l, ref, before, events, version, state); err == nil {
 				changes = append(changes, row)
-				break
-			}
+			} // Otherwise the Cell records that it is outdated.
 		}
 	}
 	return changes, nil

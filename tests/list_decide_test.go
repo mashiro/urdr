@@ -762,3 +762,216 @@ func TestDecidingOnManyValues(t *testing.T) {
 		wantCode(t, err, connect.CodeResourceExhausted)
 	})
 }
+
+func withoutFormer(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+	return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2")))
+}
+func firstRelease(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+	return byEmail(urdr.NewList(a, "empty", Account.emptyBefore))
+}
+
+// A refused release is rolled back. The one before starts another process.
+func TestARefusedReleaseLeavesNothingBehind(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		prepare := func(l listOf) error { return ops.PrepareLists(ctx, newLimiter(open(nil).cell, l).app) }
+		if err := prepare(firstRelease); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, prepare(withoutFormer), connect.CodeFailedPrecondition)
+		if err := prepare(firstRelease); err != nil {
+			t.Error("the release that runs starts another process:", err)
+		}
+	})
+}
+
+// kept keeps the message of an event and changes it in place.
+type kept struct{ O *testv1.Opened }
+
+func (k kept) Apply(e *testv1.AccountEvent) kept {
+	if e.HasOpened() {
+		k.O = e.GetOpened()
+	} else if e.HasDeposited() {
+		k.O.SetEmail(k.O.GetEmail() + "+")
+	}
+	return k
+}
+func (k kept) Row(id string) *accountRow {
+	if k.O == nil {
+		return nil
+	}
+	return Account{Open: true, Email: k.O.GetEmail()}.Row(id)
+}
+
+func TestRowsOfAnotherReleaseLeaveTheStateAlone(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		wire := func(cell urdr.Cell, snap bool) (*urdr.App, *urdr.Command[kept, *testv1.OpenRequest]) {
+			app := urdr.New(cell)
+			s := urdr.NewStream[kept, *testv1.AccountEvent](app, "account")
+			if snap {
+				s.SnapshotEvery(100, "1") // earlier takes it out of the contract.
+			}
+			urdr.NewList(s, "all", kept.Row)
+			return app, urdr.NewCommand(s, (*testv1.OpenRequest).GetAccountId, func(_ kept, _ context.Context, c *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
+				return urdr.Events(testv1.AccountEvent_builder{Opened: testv1.Opened_builder{Email: c.GetEmail()}.Build()}.Build(),
+					testv1.AccountEvent_builder{Deposited: &testv1.Deposited{}}.Build()), nil
+			})
+		}
+		former, _ := wire(open(func(c urdr.Cell) urdr.Cell { return earlier{c} }).cell, true)
+		if err := ops.PrepareLists(ctx, former); err != nil {
+			t.Fatal(err)
+		}
+		now, cmd := wire(open(nil).cell, false)
+		if err := ops.PrepareLists(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		res, err := cmd.Execute(ctx, openWith("a", "", "ada"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.State.O.GetEmail(); got != "ada+" {
+			t.Errorf("the result has %q", got)
+		}
+		if err := ops.CheckLists(ctx, former); err != nil {
+			t.Error("former:", err)
+		}
+		if err := ops.CheckLists(ctx, now); err != nil {
+			t.Error("now:", err)
+		}
+	})
+}
+
+type strict struct{ Account }
+
+func (s strict) Apply(e *testv1.AccountEvent) strict {
+	if !e.HasEvent() {
+		panic("an event without a case")
+	}
+	s.Account = s.Account.Apply(e)
+	return s
+}
+
+func TestTheFormerRowsPanic(t *testing.T) {
+	ctx := awaitCtx(t)
+	_, another := testStore(t)
+	wire := func(cell urdr.Cell, snap bool) (*urdr.App, *urdr.Stream[strict, *testv1.AccountEvent]) {
+		app := urdr.New(cell)
+		s := urdr.NewStream[strict, *testv1.AccountEvent](app, "account")
+		if snap {
+			s.SnapshotEvery(100, "1")
+		}
+		urdr.NewList(s, "all", strict.Row)
+		return app, s
+	}
+	c := another()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	former, _ := wire(earlier{c}, true)
+	if err := ops.PrepareLists(ctx, former); err != nil {
+		t.Fatal(err)
+	}
+	now, s := wire(another(), false)
+	withdraw := urdr.NewCommand(s, (*testv1.DepositRequest).GetAccountId, func(strict, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.AccountEvent_builder{Withdrawn: &testv1.Withdrawn{}}.Build()), nil
+	})
+	if err := ops.PrepareLists(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			t.Error("a command of the new release panicked:", p)
+		}
+	}()
+	if _, err := withdraw.Execute(ctx, depositReq("a", 1)); err != nil {
+		t.Error(err)
+	}
+}
+
+// twice sends what another process of the release sends at the same time.
+type twice struct {
+	urdr.Cell
+	n int
+}
+
+func (c *twice) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
+	c.n++
+	if c.n == 1 {
+		if _, err := c.Cell.ExtendEmission(ctx, r); err != nil {
+			return nil, fmt.Errorf("the other process: %w", err)
+		}
+	}
+	return c.Cell.ExtendEmission(ctx, r)
+}
+
+func TestStartingTogetherDuringAnOperation(t *testing.T) {
+	ctx := awaitCtx(t)
+	_, another := testStore(t)
+	c := another()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wire := func(cell urdr.Cell, upcast string, third, decide bool) (*urdr.App, *urdr.Stream[Account, *testv1.AccountEvent]) {
+		app := urdr.New(cell)
+		index := emptyAccounts(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"))
+		o := urdr.NewStream[Account, *testv1.AccountEvent](app, "other")
+		if upcast != "" {
+			o.Upcast(upcast, func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
+		}
+		if third {
+			// Its claim rule or cases need the end of the operation.
+			urdr.NewStream[Account, *testv1.AccountEvent](app, "third")
+		}
+		if decide {
+			urdr.RowsBy(index, (*testv1.OpenRequest).GetEmail)
+		}
+		return app, o
+	}
+	first, o := wire(c, "", false, false)
+	if _, err := urdr.NewCommand(o, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount).Execute(ctx, openWith("o", "", "o")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.PrepareLists(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := wire(another(), "2", false, false)
+	if _, err := ops.BeginEmissionChange(ctx, next, "op"); err != nil {
+		t.Fatal(err)
+	}
+	alone, _ := wire(another(), "", true, false)
+	if err := ops.PrepareLists(ctx, alone); err != nil {
+		t.Error("without a new use:", err)
+	}
+	p, _ := wire(&twice{Cell: another()}, "", true, true)
+	if err := ops.PrepareLists(ctx, p); err != nil {
+		t.Error("start beside a process of the same release:", err)
+	}
+	p2, _ := wire(another(), "", true, true)
+	if err := ops.PrepareLists(ctx, p2); err != nil {
+		t.Error("the next process:", err)
+	}
+}
+
+// The rule has gone, and the list stays. Then the list changes and gets a rule.
+func TestARuleThatHasGone(t *testing.T) {
+	ctx := awaitCtx(t)
+	_, another := testStore(t)
+	c := another()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.PrepareLists(ctx, newLimiter(c, firstRelease).app); err != nil {
+		t.Fatal(err)
+	}
+	app := urdr.New(another())
+	firstRelease(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"))
+	for _, f := range []func(context.Context, *urdr.App) error{ops.PrepareLists, ops.RetireLists} {
+		if err := f(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ops.PrepareLists(ctx, newLimiter(another(), withoutFormer).app); err != nil {
+		t.Error("nobody else decides on the list:", err)
+	}
+}

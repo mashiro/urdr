@@ -463,18 +463,22 @@ func (s *Service) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Chec
 
 const usesKey = "list-uses"
 
-// unused returns the numbers of the lists that go, and records the use of the
-// declared ones. A list that nobody has recorded counts from now on.
-func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration) (map[uint64]bool, error) {
+// unused returns the numbers of the lists that go, and tells of the others
+// whether commands decide on them. It records the use of the declared ones. A
+// list that nobody has recorded counts from now on.
+func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration) (gone, decides map[uint64]bool, err error) {
 	uses := new(v.ListUses)
 	if _, err := load(tx.Get, usesKey, uses); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	now, gone, used := time.Now(), map[uint64]bool{}, map[uint64]*timestamppb.Timestamp{}
+	gone, decides = map[uint64]bool{}, map[uint64]bool{}
+	decided := map[uint64]*timestamppb.Timestamp{}
+	now, used := time.Now(), map[uint64]*timestamppb.Timestamp{}
 	for _, l := range active.GetLists() {
 		n := l.GetNumber()
 		at := uses.GetUsedAt()[n]
-		mine := findList(declared.GetLists(), l) != nil
+		own := findList(declared.GetLists(), l)
+		mine := own != nil
 		if mine || at == nil {
 			at = timestamppb.New(now)
 		}
@@ -483,9 +487,17 @@ func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration
 			continue
 		}
 		used[n] = at
+		at = uses.GetDecidedAt()[n]
+		if own.GetDecides() || l.GetDecides() && at == nil {
+			at = timestamppb.New(now)
+		}
+		if at != nil && (own.GetDecides() || find(declared, l.GetStreamType()) == nil || now.Sub(at.AsTime()) < unusedFor) {
+			decides[n], decided[n] = true, at
+		}
 	}
 	uses.SetUsedAt(used)
-	return gone, save(tx, usesKey, uses)
+	uses.SetDecidedAt(decided)
+	return gone, decides, save(tx, usesKey, uses)
 }
 
 // RetireLists removes the versions that the caller does not have and nobody has
@@ -506,12 +518,17 @@ func (s *Service) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.
 		if err != nil {
 			return err
 		}
-		gone, err := unused(tx, active, declared, r.GetUnusedFor().AsDuration())
-		if err != nil || len(gone) == 0 {
+		gone, decides, err := unused(tx, active, declared, r.GetUnusedFor().AsDuration())
+		if err != nil || len(gone) == 0 && !slices.ContainsFunc(active.GetLists(), func(l *v.ListVersion) bool { return l.GetDecides() != decides[l.GetNumber()] }) {
 			return err // The writers have nothing to wait for.
 		}
 		return changeLists(tx, func(next *v.EmissionContract) error {
 			next.SetLists(slices.DeleteFunc(next.GetLists(), func(l *v.ListVersion) bool { return gone[l.GetNumber()] }))
+			for _, l := range next.GetLists() {
+				if l.GetDecides() != decides[l.GetNumber()] {
+					l.SetDecides(decides[l.GetNumber()])
+				}
+			}
 			return nil
 		})
 	})

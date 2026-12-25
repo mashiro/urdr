@@ -110,6 +110,10 @@ const maxListVersion = maxVersionName - 2*17
 // indexes. The new one takes its place, so do not read the former one. Leave it
 // out of the release after that.
 //
+// The former functions get the state of this release. If Apply makes another state
+// of the same events, they cannot return the same rows. Give the stream another
+// version of its snapshots then, and leave out the former list.
+//
 // While the former release runs, RowsBy finds the rows of the former list. If
 // commands now look for something else than the former function of By returns,
 // such as an address in lower case, give the index another name.
