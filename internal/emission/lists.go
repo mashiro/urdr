@@ -49,7 +49,7 @@ func byType(lists []*v.ListVersion) (map[string][]*v.ListVersion, map[string]str
 	for typ, all := range of {
 		h := sha256.New()
 		for _, l := range all {
-			fmt.Fprintf(h, "%q %q ", l.GetList(), l.GetVersion())
+			_, _ = fmt.Fprintf(h, "%q %q ", l.GetList(), l.GetVersion())
 		}
 		ids[typ] = hex.EncodeToString(h.Sum(nil)[:16])
 	}

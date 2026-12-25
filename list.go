@@ -183,14 +183,14 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 // knows it. A release that does not know a case of the events makes other rows.
 func (s *Stream[S, E]) listRules() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q", s.typ, s.snapshotStateVersion())
+	_, _ = fmt.Fprintf(h, "%q %q", s.typ, s.snapshotStateVersion())
 	fields := s.oneof.Fields()
 	var cases []string
 	for i := range fields.Len() {
 		cases = append(cases, fmt.Sprintf(" %d %q", fields.Get(i).Number(), fields.Get(i).Name()))
 	}
 	slices.Sort(cases)
-	fmt.Fprintf(h, "%q %q", s.rules.conversion, cases)
+	_, _ = fmt.Fprintf(h, "%q %q", s.rules.conversion, cases)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -298,13 +298,13 @@ func (l *List[R]) page(ctx context.Context, index, value string, descending bool
 // urdr can tell. The application names the rest (WithListVersion).
 func (l *List[R]) versionOf() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q", l.rules(), descriptorOf[R]().FullName(), l.order.kind)
+	_, _ = fmt.Fprintf(h, "%q %q %q", l.rules(), descriptorOf[R]().FullName(), l.order.kind)
 	indexes := map[string]index[R]{}
 	for _, i := range l.indexes {
 		indexes[i.name] = i
 	}
 	for _, name := range slices.Sorted(maps.Keys(indexes)) {
-		fmt.Fprintf(h, " %q %q %q", name, indexes[name].kind, indexes[name].order.kind)
+		_, _ = fmt.Fprintf(h, " %q %q %q", name, indexes[name].kind, indexes[name].order.kind)
 	}
 	return l.version + "#" + hex.EncodeToString(h.Sum(nil)[:8])
 }
@@ -358,16 +358,16 @@ func sortable[V SortValue](value V) string {
 		}
 		return signed(t.GetSeconds()) + signed(int64(t.GetNanos()))[8:]
 	}
-	switch r := reflect.ValueOf(value); r.Kind() {
-	case reflect.String:
+	r := reflect.ValueOf(value)
+	switch {
+	case r.Kind() == reflect.String:
 		return r.String()
-	case reflect.Bool:
+	case r.Kind() == reflect.Bool:
 		return strconv.FormatBool(r.Bool())
-	case reflect.Uint32, reflect.Uint64:
+	case r.CanUint():
 		return fmt.Sprintf("%016x", r.Uint())
-	default:
-		return signed(r.Int())
 	}
+	return signed(r.Int())
 }
 
 func signed(n int64) string { return fmt.Sprintf("%016x", uint64(n)^1<<63) }
