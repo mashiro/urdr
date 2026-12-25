@@ -971,6 +971,21 @@ message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;
   repeated UniqueChange uniques = 2;
   repeated RowChange rows = 3;
+  // What the command was decided on. The Cell checks it for a rejection too. If
+  // the rows are other ones now, the call fails with Aborted and the reason
+  // ROWS_CHANGED. It fails with the reason ROWS_OUTDATED if the Cell cannot tell,
+  // because rows of this version of the list are missing or outdated.
+  repeated RowsRead reads = 4;
+}
+// All rows that a list has under one value.
+message RowsRead {
+  string list = 1;
+  string version = 2;
+  string index = 3;
+  string value = 4;
+  // SHA-256 of all rows in the order of their stream IDs: the ID, a zero byte
+  // and the SHA-256 of the row's data.
+  bytes digest = 5;
 }
 message UniqueChange {
   uint32 stream_index = 1;

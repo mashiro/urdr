@@ -3,8 +3,11 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -23,6 +26,33 @@ const putRowSQL = `INSERT INTO urdr_rows (stream_type, stream_id, list, idx, val
  FROM unnest($4::text[], $5::text[], $6::text[]) AS k(idx, value, sort) WHERE ` + appendGate + `
  ON CONFLICT (stream_type, stream_id, list, idx) DO UPDATE SET value = excluded.value, sort = excluded.sort, data = excluded.data, version = excluded.version
  WHERE urdr_rows.version < excluded.version`
+
+// checkReadSQL fails the batch of a command that is not a replay when the rows
+// under a value are not the ones that it was decided on (cellatomic.RowsDigest).
+// The transaction is serializable, so that it also fails when another command
+// changes them at the same time. The errors use a column, because PostgreSQL
+// evaluates constants while it plans.
+const checkReadSQL = `SELECT CASE WHEN $6::bool AND current_setting('urdr.claim', true) IS DISTINCT FROM 'true' THEN NULL
+ WHEN c.outdated THEN ('` + rowsOutdated + ` ' || c.rows)::int
+ WHEN c.digest <> $5 THEN ('` + rowsChanged + ` ' || c.rows)::int END
+ FROM (SELECT count(*) AS rows, EXISTS(SELECT FROM urdr_row_marks WHERE list=$1) AS outdated,
+  sha256(coalesce(string_agg(convert_to(stream_id, 'UTF8') || '\x00'::bytea || sha256(data), ''::bytea ORDER BY stream_id COLLATE "C"), ''::bytea)) AS digest
+  FROM (SELECT stream_id, data FROM urdr_rows WHERE list=$1 AND idx=$2 AND value=$3 LIMIT $4) r) c`
+
+const rowsOutdated, rowsChanged = "urdr: outdated rows", "urdr: other rows"
+
+func readReadCheck(br pgx.BatchResults) error {
+	_, err := br.Exec()
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		switch {
+		case strings.Contains(pgErr.Message, rowsOutdated):
+			return cellatomic.RowsOutdated()
+		case strings.Contains(pgErr.Message, rowsChanged):
+			return cellatomic.RowsChanged()
+		}
+	}
+	return err
+}
 
 // markRowSQL records that a row is outdated.
 const markRowSQL = `INSERT INTO urdr_row_marks (list, stream_id) SELECT $1, $2 WHERE ` + appendGate + ` ON CONFLICT DO NOTHING`

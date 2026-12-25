@@ -43,6 +43,8 @@ type appendRequest struct {
 	Rows *v.CommitAtomicRequest
 	// Outdated has the rows that the command does not make.
 	Outdated []emission.Outdated
+	// Reads has the rows that the command was decided on.
+	Reads []*v.RowsRead
 	// Snapshots are stored with the events, each unless a newer version is
 	// already stored for its StateVersion, or not at all.
 	Snapshots    []store.SnapshotWrite
@@ -584,6 +586,9 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 					batch.Queue(sql, shards[i], w.Stream.Type, w.Stream.ID, int64(w.Expected), keyed)
 				}
 			}
+			for _, r := range a.Reads {
+				batch.Queue(checkReadSQL, r.GetList(), r.GetIndex(), r.GetValue(), cellatomic.MaxRowPage+1, r.GetDigest(), keyed)
+			}
 			for n, i := range writes {
 				w := a.Writes[i]
 				ords := make([]int64, len(w.Events))
@@ -642,6 +647,12 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 			for n := range checks {
 				more--
 				if err := readAppendCheck(br.QueryRow(), guard != unguarded && n == len(checks)-1); err != nil {
+					return err
+				}
+			}
+			for range a.Reads {
+				more--
+				if err := readReadCheck(br); err != nil {
 					return err
 				}
 			}

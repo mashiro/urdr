@@ -39,6 +39,8 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"claims-abort":   checkEmissionClaimConflict,
 		"claims-delete":  checkEmissionClaimDeleted,
 		"rows":           checkRows,
+		"rows-read":      checkRowReads,
+		"rows-read-race": checkRowReadRace,
 		"rows-pages":     checkRowPages,
 		"rows-order":     checkRowOrder,
 		"rows-versions":  checkRowVersions,

@@ -136,6 +136,21 @@ func (d *Definition) List(list, version string) (typ, stored string, err error) 
 	return "", "", Refused("the emission contract does not have the list %q in the version %q", list, version)
 }
 
+// Reads returns what a command was decided on with where the rows are stored. A
+// version that does not have all rows is no ground for a decision.
+func (d *Definition) Reads(r *v.CommitAtomicRequest) ([]*v.RowsRead, error) {
+	reads := make([]*v.RowsRead, len(r.GetReads()))
+	for i, read := range r.GetReads() {
+		_, stored, err := d.List(read.GetList(), read.GetVersion())
+		if err != nil {
+			return nil, cellatomic.RowsOutdated()
+		}
+		reads[i] = proto.CloneOf(read)
+		reads[i].SetList(stored)
+	}
+	return reads, nil
+}
+
 // addLists adds the declared lists that the contract does not have. A list of a
 // stream type without events is ready.
 func addLists(next, declared *v.EmissionContract, has written) error {

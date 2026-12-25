@@ -1,6 +1,7 @@
 package urdrtest
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"maps"
@@ -40,6 +41,28 @@ func (c *Cluster) putRow(k rowKey, row madeRow) {
 	if c.rows[k].version < row.version {
 		c.rows[k] = row
 	}
+}
+
+// checkReads tells whether the rows that a command was decided on are the ones
+// that there are.
+func (c *Cluster) checkReads(reads []*v.RowsRead) error {
+	for _, r := range reads {
+		for k := range c.outdated {
+			if k.list == r.GetList() {
+				return cellatomic.RowsOutdated()
+			}
+		}
+		var rows []*v.ListedRow
+		for k, row := range c.rows {
+			if key := cellatomic.RowKey(row.RowChange, r.GetIndex()); k.list == r.GetList() && key != nil && key.GetValue() == r.GetValue() {
+				rows = append(rows, v.ListedRow_builder{StreamId: k.ref.ID, Data: row.GetData()}.Build())
+			}
+		}
+		if !bytes.Equal(cellatomic.RowsDigest(rows), r.GetDigest()) {
+			return cellatomic.RowsChanged()
+		}
+	}
+	return nil
 }
 
 func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error {

@@ -152,6 +152,13 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		versions[i] = d.GetExpectedVersion() + uint64(len(d.GetEvents()))
 	}
+	reads, err := contract.Reads(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkReads(reads); err != nil {
+		return nil, err
+	}
 	if len(r.GetUniques()) > 0 {
 		if err := c.applyClaims(r); err != nil {
 			return nil, err
