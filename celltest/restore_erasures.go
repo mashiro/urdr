@@ -295,13 +295,18 @@ func checkRestoredWork(t *testing.T, s Storage) {
 	}}.Build(), false))
 	past, later := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
 	old.must(old.commitAt("a", placed))
+	// A subscriber can get any ready shard first. Take the grant for
+	// the stream we erase before making another stream ready.
+	grant := old.pull("pay").GetGrant()
+	if len(grant.GetRecords()) != 1 || grant.GetRecords()[0].GetStreamId() != "a" {
+		t.Fatalf("expected a grant for a, got %v", grant.GetRecords())
+	}
 	old.must(old.commitAt("b", paid))
 	waiting := old.mustReserve("waiting", later, "b", "a")
 	fired := old.mustReserve("fired", past, "a")
 	old.mustReserve("other", later, "b")
 	firing, err := timerCaller{old.Cell}.claim(ctx, "fired", fired)
 	old.must(err)
-	grant := old.pull("pay").GetGrant()
 	send := effectRequest("pay", grant.GetGrantId(), grant.GetRecords()[0].GetPosition(), old.epoch)
 	_, err = old.RecordEffect(ctx, send)
 	old.must(err)
