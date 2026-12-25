@@ -636,7 +636,9 @@ catch up like any other generation.
 the release, stop the processes that run it and call `Retire(ctx, "v1")` on
 another generation. It fails while an Action still has an event for which only
 the old generation has evidence. After that drop its tables. The name `v1` stays
-used up.
+used up. An [erasure](#erasing-a-stream-from-tracked-views) does not wait for a
+retired generation. `Stream.Delete` does, so name it with
+`WithIgnoredSubscribers("ledger@v1")`, with the name of your View.
 
 ##### Rebuilding a lost View
 
@@ -1174,7 +1176,13 @@ applies, because it would leave the rows of the View. Use
 - If the application's database has lost the generation that the Cell serves, the
   erasure cannot be decided. Abort it and rebuild the View first.
 - A View with `WithRebuildAfterErase` answers no queries from the erasure until
-  its rebuild. Plan both together.
+  its rebuild. Plan both together. You can erase more streams before the rebuild.
+  Commands on other streams go on. If an `Action` still has an event of the
+  stream to erase that needs the View, the log says so, and `Complete` cannot
+  succeed: abort, rebuild the View and erase the stream then. A new generation
+  cannot start or become public while an erasure runs.
+- After the decision the events of the stream no longer show in the event log,
+  although they are there until every View has erased its rows.
 
 ### Steps after a deletion
 

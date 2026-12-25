@@ -115,8 +115,8 @@ func (c *Cluster) reader(j int, after, end uint64) func(string) (*v.ClusterRecor
 	}
 }
 
-// readable tells whether workers get an event. One of a decided erasure can still
-// be there.
+// readable tells whether workers and readers of the log get an event. One of a
+// decided erasure can still be there.
 func (c *Cluster) readable(rec *v.ClusterRecord) bool {
 	return rec.HasEvent() && !c.deleted[store.StreamRef{Type: rec.GetStreamType(), ID: rec.GetStreamId()}]
 }

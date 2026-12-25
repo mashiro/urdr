@@ -1,6 +1,8 @@
 package celltest
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,7 +16,9 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -31,6 +35,9 @@ func runErasures(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"neighbors":    checkErasureNeighbors,
 		"outside":      checkErasureOutside,
 		"rebuild":      checkErasureRebuild,
+		"void":         checkErasureVoid,
+		"retired":      checkErasureRetired,
+		"readers":      checkErasureReaders,
 		"race":         checkErasureRace,
 		"timers":       checkErasureTimers,
 		"reactions":    checkErasureReactions,
@@ -568,6 +575,198 @@ func checkErasureRebuild(t *testing.T, e *erasureCell) {
 	if s := e.wantServing("list@v3"); slices.Contains(s.GetVoid(), "list@v3") {
 		t.Error(s)
 	}
+}
+
+// checkErasureVoid erases again before the rebuild. Nobody can handle the events
+// that need the View then, so the operation neither closes them nor waits.
+func checkErasureVoid(_ *testing.T, e *erasureCell) {
+	e.dependents()
+	for _, id := range []string{"a", "b", "c"} {
+		e.must(e.commitAt(id, placed))
+	}
+	readers := func() {
+		for _, name := range []string{"list@v1", "list@v2", "stock"} {
+			e.work(name)
+		}
+	}
+	e.mustBeginErasure("one", "a")
+	e.must(e.ready("one", "list", true))
+	e.after(func() { readers(); e.work("mail") }, func() error { return e.decide("one") })
+	e.must(e.confirm("one", "list"))
+	e.must(e.finish("one"))
+
+	e.must(e.commitAt("b", placed)) // The Action waits for the rebuild with it.
+	e.mustBeginErasure("two", "c")
+	e.must(e.ready("two", "list", true))
+	e.must(e.commitAt("b", placed))
+	e.after(func() { e.work("stock") }, func() error { return e.decide("two") })
+	e.must(e.commitAt("b", placed))
+	e.must(e.confirm("two", "list"))
+	e.must(e.finish("two"))
+	e.wantGone("c")
+
+	// An event of the stream itself is not taken away from the Action.
+	e.must(e.commitAt("d", placed))
+	e.mustBeginErasure("three", "d")
+	e.must(e.ready("three", "list", true))
+	e.work("stock")
+	e.want("a decision while the Action needs the stream", e.decide("three"), func(err error) bool {
+		return emission.IsDraining(err) && strings.Contains(err.Error(), "mail") && strings.Contains(err.Error(), "rebuild")
+	})
+	e.must(e.abortErasure("three"))
+	e.must(e.release("three"))
+
+	e.must(e.start("list@v3", generation("three", "placed", "paid"), false))
+	e.must(e.abortView(e.mustSwitch("s1", "list@v1", "list@v3", true)))
+	e.wantWork("list@v1", 0) // An abort does not make it useful again.
+	op := e.mustSwitch("s2", "list@v1", "list@v3", true)
+	e.after(func() { e.work("list@v3") }, func() error { return e.prepare(op) })
+	e.must(e.activateView(op))
+	e.wantWork("mail", 4)
+	e.mustBeginErasure("four", "d")
+	e.must(e.ready("four", "list", false))
+	e.after(func() { e.work("list@v3"); e.work("stock"); e.work("mail") }, func() error { return e.decide("four") })
+}
+
+// checkErasureRetired does not wait for a generation that gets no more events,
+// also if its View does not apply the stream.
+func checkErasureRetired(t *testing.T, e *erasureCell) {
+	for _, name := range []string{"cart@v1", "cart@v2"} {
+		e.must(e.start(name, v.GroupContract_builder{View: true, Batch: true, Generation: name, Handlers: []*v.GroupHandler{
+			v.GroupHandler_builder{StreamType: "cart", EventUnion: "shop.v1.CartEvent", Cases: []string{"created"}}.Build()}}.Build(), false))
+	}
+	_, err := e.RetireView(t.Context(), v.RetireViewRequest_builder{SourceEpoch: e.epoch, View: "cart", Subscriber: "cart@v2"}.Build())
+	e.must(err)
+	e.must(e.commitAt("a", placed))
+	e.mustBeginErasure("one", "a")
+	e.want("a decision before the other generation is done", e.decide("one"), func(err error) bool {
+		return emission.IsDraining(err) && strings.Contains(err.Error(), "cart@v1") && !strings.Contains(err.Error(), "cart@v2")
+	})
+	e.work("cart@v1")
+	e.must(e.decide("one"))
+	e.must(e.finish("one"))
+
+	// Neither does it wait for one that an erasure has made useless.
+	e.mustBeginErasure("two", "x", func(r *v.BeginErasureRequest) { r.SetStreamType("cart") })
+	e.must(e.ready("two", "cart", true))
+	e.must(e.decide("two"))
+	e.must(e.confirm("two", "cart"))
+	e.must(e.finish("two"))
+	e.must(e.commitAt("b", placed))
+	e.mustBeginErasure("three", "b")
+	e.must(e.decide("three"))
+	e.must(e.finish("three"))
+}
+
+// checkErasureReaders reads the log between the decision and the end. The events
+// are still there, but only those that finish the erasure may see them.
+func checkErasureReaders(t *testing.T, e *erasureCell) {
+	ctx := t.Context()
+	var ids []string // All on one shard, so that a page has to go past them.
+	for i := 0; len(ids) < 3; i++ {
+		if id := fmt.Sprint("n", i); store.Shard(store.StreamRef{Type: "order", ID: id}, e.Shards()) == 0 {
+			ids = append(ids, id)
+		}
+	}
+	kept, a, b := ids[0], ids[1], ids[2]
+	for _, id := range []string{kept, a, a, kept, b, a} {
+		e.must(e.commitAt(id, placed))
+	}
+	log, err := logposition.Parse(e.PositionInfo())
+	e.must(err)
+	at := map[string][]string{}
+	for _, id := range ids {
+		out, err := e.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "order", StreamId: id}.Build())
+		e.must(err)
+		for _, r := range out.GetRecords() {
+			at[id] = append(at[id], r.GetPosition())
+		}
+	}
+	replay := func(operator bool, limit uint32) (seen []string) {
+		t.Helper()
+		cuts, err := e.CaptureReplay(ctx, &v.CaptureReplayRequest{})
+		e.must(err)
+		if len(cuts.GetCuts()) != 1 || cuts.GetCuts()[0].GetEndPosition() != at[a][2] {
+			t.Fatal("the log ends elsewhere:", cuts)
+		}
+		for after := ""; ; {
+			r := v.ReadReplayRequest_builder{Source: cuts.GetCuts()[0].GetSource(), AfterPosition: after, EndPosition: at[a][2], Limit: limit}.Build()
+			var page *v.ReadReplayResponse
+			if operator {
+				out, latest := e.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: r}.Build())
+				page, err = out.GetPage(), latest
+			} else {
+				page, err = e.ReadReplay(ctx, r)
+			}
+			e.must(err)
+			next, err := celltail.Next(log, after, at[a][2], page)
+			e.must(err)
+			for _, rec := range page.GetRecords() {
+				seen = append(seen, rec.GetStreamId())
+			}
+			if after = next; page.GetDone() {
+				return seen
+			}
+		}
+	}
+	reads := func(when string, want ...string) {
+		t.Helper()
+		for _, operator := range []bool{false, true} {
+			for _, limit := range []uint32{0, 1, 2} {
+				if got := replay(operator, limit); !slices.Equal(got, want) {
+					t.Errorf("%s a replay (operator %t, limit %d) has %q, want %q", when, operator, limit, got, want)
+				}
+			}
+			// A tail goes on from a position in the erased stream.
+			tail := celltail.New(e, operator, nil)
+			_, err := tail.Open(ctx, log.Cursor(map[int]string{0: at[a][0]}), 0)
+			e.must(err)
+			var got []string
+			follow, stop := context.WithCancel(ctx)
+			err = tail.Follow(follow, func(r store.Record, _ string) error {
+				if got = append(got, r.Stream.ID); r.Position == at[kept][1] {
+					stop()
+				}
+				return nil
+			})
+			stop()
+			if !errors.Is(err, context.Canceled) || len(got) == 0 || slices.Contains(got, a) != slices.Contains(want, a) {
+				t.Errorf("%s a tail (operator %t) has %q, %v", when, operator, got, err)
+			}
+		}
+		latest, err := e.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 2}.Build())
+		e.must(err)
+		var last []string
+		for _, r := range latest.GetRecords() {
+			last = append(last, r.GetStreamId())
+		}
+		if !slices.Equal(last, want[len(want)-2:]) || latest.GetCuts()[0].GetEndPosition() != at[a][2] {
+			t.Errorf("%s the latest events are of %q up to %v, want %q", when, last, latest.GetCuts(), want[len(want)-2:])
+		}
+		activity, err := e.ReadActivity(ctx, v.ReadActivityRequest_builder{SinceMicros: time.Now().Add(-time.Hour).UnixMicro(), BucketNanos: int64(2 * time.Hour), Limit: 100}.Build())
+		e.must(err)
+		if n := activity.GetCounts()[0].GetCount(); int(n) != len(want) || activity.GetTotalEvents() != 6 {
+			t.Errorf("%s the activity is %v, want %d events and a total of 6", when, activity, len(want))
+		}
+		_, err = e.ReadEvent(ctx, v.ReadEventRequest_builder{Position: at[a][0]}.Build())
+		if gone := connect.CodeOf(err) == connect.CodeNotFound; gone == slices.Contains(want, a) {
+			t.Errorf("%s one event of the stream: %v", when, err)
+		}
+	}
+	e.mustBeginErasure("one", a)
+	reads("before the decision", kept, a, a, kept, b, a)
+	e.must(e.decide("one"))
+	reads("after the decision", kept, kept, b)
+	if n := e.length(a); n != 3 {
+		t.Errorf("those that finish the erasure can read %d events, want 3", n)
+	}
+	e.mustBeginErasure("two", b)
+	e.must(e.decide("two"))
+	reads("after both decisions", kept, kept)
+	e.must(e.finish("one"))
+	reads("after the end of one", kept, kept)
+	e.must(e.finish("two"))
+	reads("after both ends", kept, kept)
 }
 
 // checkErasureRace begins and decides erasures while others write to the

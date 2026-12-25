@@ -3179,6 +3179,10 @@ through `tx`. The evidence of the events changes in the same transaction, and
   cannot work fails while the operation can still be aborted. Then it decides,
   erases and returns `nil` when the stream is gone everywhere. A View in another
   App is erased when that App calls `Complete` for the same operation.
+- From the decision on, `Stream.Replay`, `EventService` and the console's event
+  log leave the events out, although the Cell still has them for the Views. A
+  cursor or position of such an event stays valid. A read of the stream itself
+  can find the events until `Complete` returns.
 - `Abort` opens the stream again. It fails once the operation is decided
   (`Decided`).
 
@@ -3205,7 +3209,10 @@ If totals or other rows include the stream and cannot be corrected, pass
 `urdr.WithRebuildAfterErase()` and empty the tables. The View then has no public
 generation until [a rebuild](#switching-the-public-generation) publishes a new one. Before the
 decision, the operation holds back the events of the Actions that need the public
-generation and waits until they have handled the earlier ones. A release that
+generation and waits until they have handled the earlier ones. Several erasures
+can share one rebuild: the ones after the first hold back no events and wait only
+for what the Actions still have of their own streams. Start the rebuild when none
+of them runs. A release that
 adds or removes the option cannot complete an operation that another one has
 decided. Complete it from the release that decided it.
 

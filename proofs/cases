@@ -141,9 +141,12 @@ Erased-second private
 ErasureCopies-last whole
 ErasureCopies-none whole
 ErasureCopies-normal 714 whole fits
+ErasureDependents-again able
 ErasureDependents-cut drained
-ErasureDependents-normal 155 drained void
+ErasureDependents-normal 1256 drained void able kept quiet
 ErasureDependents-other drained
+ErasureDependents-own kept
+ErasureDependents-reopen quiet
 ErasureDependents-unclosed drained
 ErasureDependents-void void
 ErasureDependents-writer drained
@@ -172,11 +175,14 @@ Erasures-again once
 Erasures-early once
 Erasures-evidence erased
 Erasures-finish erased
+Erasures-foreign able
 Erasures-join drained
 Erasures-late once
-Erasures-normal 1661 erased drained once
+Erasures-normal 3362 erased drained once able hidden
 Erasures-old erased
 Erasures-open drained
+Erasures-replay hidden
+Erasures-retired able
 Erasures-undrained drained
 FixedSends-absent faithful
 FixedSends-again repeated

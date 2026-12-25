@@ -87,8 +87,8 @@ func leftBehind(name string) []string {
 const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
  coalesce(max(contract_id) FILTER (WHERE shard=0),''),(SELECT version FROM urdr_emission WHERE shard=0) FROM urdr_grants WHERE name=$1`
 
-// erasingEvent finds an event e of a decided erasure, which no worker gets any
-// more. A partial index keeps this apart from the streams erased before.
+// erasingEvent finds an event e of a decided erasure, which no worker or reader of
+// the log gets any more. A partial index keeps this apart from the streams erased before.
 const erasingEvent = `EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=e.shard AND d.stream_type=e.stream_type AND d.stream_id=e.stream_id AND d.state='erasing')`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler

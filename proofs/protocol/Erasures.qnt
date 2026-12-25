@@ -4,7 +4,10 @@
 //
 // The requests of the operator arrive late, again and in another order. A
 // command, a new generation and a worker with an old grant run beside them.
-// Generation "v1" is there from the start, and "v2" can start at any time.
+// Generation "v1" is there from the start, and "v2" can start at any time and
+// then replace it. A retired generation gets no more events, but its tables keep
+// what it has. So does the retired generation "w1" of another View, which does not
+// apply the stream. Others read the log without a grant.
 module Erasures {
   // The checker replaces this line to inject a fault.
   pure val fault = "normal"
@@ -21,6 +24,7 @@ module Erasures {
     started: Set[str],
     // Who takes part, fixed by the first request.
     participants: Set[str],
+    retired: Set[str],
     // An abort was sent. Requests stay under way for good.
     quit: bool,
     // The application's database: the events that the tables hold and the
@@ -32,14 +36,15 @@ module Erasures {
     late: str -> Set[int],
     // What the invariants remember.
     ends: Set[str],
-    lost: bool
+    lost: bool,
+    shown: bool
   }
   var s: State
 
   action init = s' = {
-    stage: "none", written: 0, read: generations.mapBy(_ => 0), started: Set("v1"), participants: Set(), quit: false,
+    stage: "none", written: 0, read: generations.mapBy(_ => 0), started: Set("v1"), participants: Set(), retired: Set(), quit: false,
     rows: generations.mapBy(_ => Set()), evidence: generations.mapBy(_ => events.mapBy(_ => "none")), wiped: false,
-    late: generations.mapBy(_ => Set()), ends: Set(), lost: false
+    late: generations.mapBy(_ => Set()), ends: Set(), lost: false, shown: false
   }
 
   val closed = s.stage == "preparing" or s.stage == "aborting"
@@ -61,6 +66,22 @@ module Erasures {
     s' = { ...s, started: s.started.union(Set("v2")), read: s.read.set("v2", if (s.stage == "erased") s.written else 0) }
   }
 
+  // Not while an operation runs that lists the generations.
+  action retire = all {
+    s.started.contains("v2"),
+    not(closed) and s.stage != "decided",
+    s' = { ...s, retired: Set("v1") }
+  }
+
+  // A replay, a subscription or an operator reads the log. The events are there
+  // until the sweep.
+  action replay = all {
+    s.written > 0,
+    s.stage != "erased",
+    not(decided) or fault == "replay",
+    s' = { ...s, shown: s.shown or decided }
+  }
+
   // Claim commits the update with its evidence, or finds the evidence there.
   pure def claim(state: State, g: str, e: int): State =
     if (state.evidence.get(g).get(e) != "none") state else {
@@ -75,6 +96,7 @@ module Erasures {
     nondet g = oneOf(generations)
     all {
       s.started.contains(g),
+      not(s.retired.contains(g)),
       s.stage != "erased",
       s.read.get(g) < s.written,
       val e = s.read.get(g) + 1
@@ -96,11 +118,17 @@ module Erasures {
     s' = { ...s, stage: "preparing", participants: s.started }
   }
 
+  // The readers that are behind. One that is retired never catches up. The erasure
+  // covers its tables if its View applies the stream.
+  val behind = s.started.filter(g => s.read.get(g) < s.written and not(s.retired.contains(g)))
+  val waits = behind.union(if (s.written == 0) Set()
+    else if (fault == "foreign") Set("w1") else if (fault == "retired") s.retired else Set())
+
   action decide = all {
     s.stage == "preparing",
-    s.participants.forall(g => s.read.get(g) == s.written) or fault == "undrained",
+    waits == Set() or fault == "undrained",
     s' = { ...s, stage: "decided", ends: s.ends.union(Set("decided")),
-           lost: s.lost or s.started.exists(g => s.read.get(g) < s.written) }
+           lost: s.lost or behind != Set() }
   }
 
   // The application erases what every generation has, and leaves a mark on the
@@ -137,18 +165,22 @@ module Erasures {
   }
 
   action step = any {
-    command, start, work, lateWork, begin, decide, wipe, sweep, quit, abort, release, s' = s
+    command, start, retire, replay, work, lateWork, begin, decide, wipe, sweep, quit, abort, release, s' = s
   }
 
   // No table has a row of the stream once the operation has ended, and none
   // comes back.
   val erased = s.stage == "erased" implies s.started.forall(g => s.rows.get(g) == Set())
   // The decision left no reader behind, and nobody writes after it.
-  val drained = not(s.lost) and (decided implies s.started.forall(g => s.read.get(g) == s.written))
+  val drained = not(s.lost) and (decided implies behind == Set())
   // The operation ends one way, and only the decision erases anything.
   val once = and {
     s.ends.size() < 2,
     s.wiped implies decided
   }
-  val safety = erased and drained and once
+  // An operation waits only for readers that can go on.
+  val able = s.stage == "preparing" implies waits.intersect(s.retired.union(Set("w1"))) == Set()
+  // Nobody gets an event of the stream after the decision.
+  val hidden = not(s.shown)
+  val safety = erased and drained and once and able and hidden
 }

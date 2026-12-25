@@ -397,9 +397,20 @@ func (s *Service) ReadyErasure(ctx context.Context, r *v.ReadyErasureRequest) (*
 	return v.ReadyErasureResponse_builder{Erasure: op}.Build(), nil
 }
 
+// useless tells whether an erasure has made the public generation of a View void.
+// Nothing can be handled with it any more. It stays so during an erasure, which
+// keeps a switch out.
+func useless(view *v.ViewState) bool { return slices.Contains(view.GetVoid(), view.GetServing()) }
+
 // closeDependents closes the events that would need the public generation of a
 // View which the erasure makes useless. What is stored already can still use it.
+// If it is useless already, these events wait for a rebuild anyway, and that has
+// to wait for the end of the erasure.
 func closeDependents(tx Tx, op *v.StreamErasure, view string) error {
+	of, err := readView(tx.Get, view)
+	if err != nil || useless(of) {
+		return err
+	}
 	if err := tx.Stop(); err != nil {
 		return err
 	}
@@ -409,10 +420,6 @@ func closeDependents(tx Tx, op *v.StreamErasure, view string) error {
 	}
 	if id := state.GetOperationId(); id != "" && id != op.GetOperationId() {
 		return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, "the operation %q runs in this Cell: complete or abort it first", id), closedReason)
-	}
-	of, err := readView(tx.Get, view)
-	if err != nil {
-		return err
 	}
 	closed := &plan{closed: state.GetClosed()}
 	if _, err := shutDependents(tx, contract, of, closed); err != nil {
@@ -515,6 +522,41 @@ func allAre(op *v.StreamErasure, state v.ErasureParticipant_State, lacks string)
 	return nil
 }
 
+// ended picks the generations that get no more events, whatever their Views
+// apply.
+func ended(tx Tx, names []string) ([]string, error) {
+	var out []string
+	for _, name := range names {
+		of, _, ok := cellstate.TrackedView(name)
+		if !ok {
+			continue
+		}
+		view, err := readView(tx.Get, of)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(view.GetRetired(), name) || slices.Contains(view.GetVoid(), name) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// needing returns the Actions that need the public generation of a View.
+func needing(tx Tx, view *v.ViewState) ([]string, error) {
+	var out []string
+	for _, name := range view.GetDependents() {
+		g, err := tx.Group(name)
+		if err != nil {
+			return nil, err
+		}
+		if len(needsPublic(g, view.GetView())) > 0 {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
 func (s *Service) decide(tx Tx, op *v.StreamErasure, actor string) error {
 	if decided(op) {
 		return nil
@@ -525,22 +567,37 @@ func (s *Service) decide(tx Tx, op *v.StreamErasure, actor string) error {
 	if err := allAre(op, v.ErasureParticipant_STATE_READY, "is not ready for"); err != nil {
 		return err
 	}
-	ignored := slices.Clone(op.GetIgnoredSubscribers())
+	ref := refOf(op)
+	followers, err := tx.Followers(ref)
+	if err != nil {
+		return err
+	}
+	// A participant erases in the tables of these too.
+	ignored, err := ended(tx, append(followers, op.GetSubscribers()...))
+	if err != nil {
+		return err
+	}
+	ignored = append(ignored, op.GetIgnoredSubscribers()...)
+	hint := ""
 	if err := eachView(tx, op, func(view *v.ViewState) error {
-		// These get no more events. The participant erases in their tables too.
-		ignored = append(append(ignored, view.GetRetired()...), view.GetVoid()...)
 		p, err := participant(op, view.GetView())
-		if err != nil || !p.GetRebuild() {
+		if err != nil {
 			return err
 		}
-		for _, name := range view.GetDependents() {
-			g, err := tx.Group(name)
-			if err != nil {
-				return err
+		names, err := needing(tx, view)
+		if err != nil {
+			return err
+		}
+		if useless(view) {
+			if len(names) > 0 {
+				hint = fmt.Sprintf(". The View %q has no public generation. If %q needs it for an event of this stream, abort the erasure %q and rebuild the View first", view.GetView(), names, op.GetOperationId())
 			}
-			if len(needsPublic(g, view.GetView())) == 0 {
-				continue
-			}
+			names = nil // Their other events wait for the rebuild.
+		}
+		if !p.GetRebuild() {
+			return nil
+		}
+		for _, name := range names {
 			if done, err := tx.Handled(name, op.GetDrainThrough()); err != nil {
 				return err
 			} else if !done {
@@ -552,10 +609,9 @@ func (s *Service) decide(tx Tx, op *v.StreamErasure, actor string) error {
 	}); err != nil {
 		return err
 	}
-	ref := refOf(op)
 	if err := tx.Drained(v.DeleteStreamRequest_builder{StreamType: ref.Type, StreamId: ref.ID, Reactors: op.GetSubscribers(), IgnoredSubscribers: ignored}.Build()); err != nil {
 		if e, ok := err.(*connect.Error); ok && e.Code() == connect.CodeFailedPrecondition && cellatomic.ReasonOf(err) == "" {
-			return cellatomic.WithReason(e, drainingReason)
+			return undrained("%s%s", e.Message(), hint)
 		}
 		return err
 	}

@@ -318,7 +318,9 @@ An [erasure](API.md#erasing-a-stream) decides some time before it deletes. Its
 decision writes an `erasing` key on the shard, which the start of the deletion
 removes. Each grant of new events reads the range of these keys beside its
 page. The range is empty unless an erasure of the shard is between the two, and
-the read makes a grant conflict with a decision that it has not seen.
+the read makes a grant conflict with a decision that it has not seen. Each page
+of a replay and the start of an operator's read of the latest events read it at
+the read version of the events.
 
 Commands that write to the stream without a pause can still hold back its
 deletion, because each event changes what the deletion has to check. The

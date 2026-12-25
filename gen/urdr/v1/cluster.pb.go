@@ -3654,7 +3654,8 @@ func (b0 ReadReplayRequest_builder) Build() *ReadReplayRequest {
 }
 
 // ReadReplayResponse has events in the order of the shard, after the position
-// that the request goes on from and not beyond its end. A client fails if they
+// that the request goes on from and not beyond its end. It leaves out the events
+// of a stream whose erasure is decided. A client fails if they
 // are out of place, or if next_position is not a step ahead.
 type ReadReplayResponse struct {
 	state                   protoimpl.MessageState `protogen:"opaque.v1"`

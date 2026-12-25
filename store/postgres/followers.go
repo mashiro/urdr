@@ -31,8 +31,8 @@ func (s *database) ShardHeads(ctx context.Context) ([]uint64, error) {
 const shardAfterSQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
 		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
-		FROM urdr_events
-		WHERE shard = $1 AND seq > $2`
+		FROM urdr_events e
+		WHERE shard = $1 AND seq > $2 AND NOT ` + erasingEvent
 
 // ReadShardAfter reads up to limit events on shard with seq > afterSeq.
 func (s *database) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]event, error) {
@@ -72,7 +72,7 @@ func (s *database) readLatest(ctx context.Context, limit int, typ string) ([]eve
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
 		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
-		FROM urdr_events WHERE ($2::text='' OR stream_type=$2) AND `+s.inEpoch()+`
+		FROM urdr_events e WHERE ($2::text='' OR stream_type=$2) AND NOT `+erasingEvent+` AND `+s.inEpoch()+`
 		ORDER BY recorded_at DESC, shard DESC, seq DESC
 		LIMIT $1`, limit, typ,
 	)

@@ -354,10 +354,11 @@ type CellEmissionServiceClient interface {
 	BeginErasure(context.Context, *v1.BeginErasureRequest) (*v1.BeginErasureResponse, error)
 	// ReadyErasure records that the application has a way to erase the stream in
 	// a View. With rebuild it closes the events of the Actions that need the
-	// public generation. It is Unavailable while another operation closes events.
+	// public generation, if the View has one. It is Unavailable while another operation closes events.
 	ReadyErasure(context.Context, *v1.ReadyErasureRequest) (*v1.ReadyErasureResponse, error)
 	// DecideErasure makes the erasure irrevocable. FailedPrecondition while a
-	// participant is not ready or a subscriber is not done with the stream.
+	// participant is not ready or a subscriber is not done with the stream. From
+	// then on only the reads of one stream still have its events.
 	DecideErasure(context.Context, *v1.DecideErasureRequest) (*v1.DecideErasureResponse, error)
 	// ConfirmErasure follows the committed erasure in the database of a View.
 	ConfirmErasure(context.Context, *v1.ConfirmErasureRequest) (*v1.ConfirmErasureResponse, error)
@@ -444,10 +445,11 @@ type CellEmissionServiceHandler interface {
 	BeginErasure(context.Context, *v1.BeginErasureRequest) (*v1.BeginErasureResponse, error)
 	// ReadyErasure records that the application has a way to erase the stream in
 	// a View. With rebuild it closes the events of the Actions that need the
-	// public generation. It is Unavailable while another operation closes events.
+	// public generation, if the View has one. It is Unavailable while another operation closes events.
 	ReadyErasure(context.Context, *v1.ReadyErasureRequest) (*v1.ReadyErasureResponse, error)
 	// DecideErasure makes the erasure irrevocable. FailedPrecondition while a
-	// participant is not ready or a subscriber is not done with the stream.
+	// participant is not ready or a subscriber is not done with the stream. From
+	// then on only the reads of one stream still have its events.
 	DecideErasure(context.Context, *v1.DecideErasureRequest) (*v1.DecideErasureResponse, error)
 	// ConfirmErasure follows the committed erasure in the database of a View.
 	ConfirmErasure(context.Context, *v1.ConfirmErasureRequest) (*v1.ConfirmErasureResponse, error)
