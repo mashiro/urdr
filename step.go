@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -129,7 +130,7 @@ func actionStep(ctx context.Context, a ActionContext, name, typ string, compute 
 }
 
 // testStep runs a step in a test without a Cell (urdrtest.React).
-func (a ActionContext) testStep(ctx context.Context, name, typ string, compute func(context.Context) ([]byte, error), opts []StepOption) ([]byte, error) {
+func (a ActionContext) testStep(ctx context.Context, name, typ string, compute func(context.Context) ([]byte, error), opts []StepOption) (data []byte, err error) {
 	if err := outsideSteps(ctx, "Step"); err != nil {
 		return nil, err
 	}
@@ -140,7 +141,15 @@ func (a ActionContext) testStep(ctx context.Context, name, typ string, compute f
 	if !cellatomic.ValidName(name) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid step name")
 	}
-	return a.c.effects.Step(name, o.item, typ, func() ([]byte, error) { return compute(context.WithValue(ctx, stepKey{}, true)) })
+	key := "step/" + name
+	if o.item != nil {
+		key = fmt.Sprintf("step/%q/%q", name, *o.item)
+	}
+	if err := a.sends.begin(key); err != nil {
+		return nil, err
+	}
+	defer func() { a.sends.finish(key, err) }()
+	return a.c.effects.Step(a.processingID, name, o.item, typ, func() ([]byte, error) { return compute(context.WithValue(ctx, stepKey{}, true)) })
 }
 
 // stepKey is of the context that a step's function runs with.

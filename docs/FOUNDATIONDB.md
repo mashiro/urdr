@@ -76,7 +76,7 @@ func create(ctx context.Context, file, id, commandID string) error {
 See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
 cross-stream sagas with Actions, broker outbox
-relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
+relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `ops.ReadStatus`,
 `urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP,
 [mount `cluster.Handler(client)`](API.md#independent-storage-service)
 after migration. A client of that server needs no FoundationDB binding.
@@ -87,7 +87,7 @@ The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
 `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`, `PassedEvent`,
 `CaptureReplay`, and `ReadReplay`) as well as `SubscriberProgress` (enabling
-`App.Status`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
+`ops.ReadStatus`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
 `urdr.stopped` metrics), including per-stream snapshots (up to 64 KiB; larger
 snapshots are skipped without failing the commit) when `SnapshotEvery` is
 configured and adaptive sharded background pruning of ephemeral unkeyed
@@ -177,7 +177,7 @@ version reads old control records too. It cannot commit if one has changed
 since. When it finds a reason to refuse a decision, it runs again at a new
 read version before it answers.
 
-`BeginEmissionChange` and the activation also depend on how far required
+`ops.BeginEmissionChange` and the activation also depend on how far required
 processing has got. They read its lanes without conflict tracking, because a
 busy subscriber writes them all the time and the change would never commit.
 An acknowledgement only moves a checkpoint forward, so an answer that the

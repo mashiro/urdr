@@ -38,7 +38,7 @@ go run ./cmd/server
   `urdr.v1.Resend` and the response a `urdr.v1.Decision`, which urdr and the
   generated client fill in. The generated client reaches only the commands
   of a service that `tasks.New` serves with `Serve…WithResend`. Such a command
-  needs `urdr.WithAuthorization` or `urdr.AllowEveryone`, and no interceptor may change its request.
+  needs `urdr.WithAuthorization` or `urdr.WithoutAuthorization`, and no interceptor may change its request.
   protovalidate rules check an RPC's request before the handler, not a
   command an Action sends or schedules: a rule it must keep is in the
   handler too.
@@ -47,7 +47,7 @@ go run ./cmd/server
   `stream_type`, or what an event means. For a new shape, add a case, keep the old one and register
   an upcaster (the stream's `Upcast`, with a version). Once the Cell has
   tasks, another version of the upcaster or of a `ClaimUnique` rule also
-  needs `App.BeginEmissionChange`. A `switch` over `WhichEvent()` names every case, as `Apply` does: the `exhaustive` linter reports one
+  needs `ops.BeginEmissionChange`. A `switch` over `WhichEvent()` names every case, as `Apply` does: the `exhaustive` linter reports one
   that does not. A View with `urdr.Observe` or `urdr.ObserveBatch` is bound to the cases it
   started with: give it a new name and destination when you add one.
 - **A handler only decides** events from the state and the command.

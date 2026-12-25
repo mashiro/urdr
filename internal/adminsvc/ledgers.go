@@ -86,7 +86,7 @@ func (p *LedgerProbe) ask(ctx context.Context, name string, ask LedgerIdentity) 
 	}
 }
 
-// timerRecorder is a Cell of urdr.RecordTimers.
+// timerRecorder is a Cell of ops.RecordTimers.
 type timerRecorder interface {
 	TimerLedger(context.Context) (string, error)
 }

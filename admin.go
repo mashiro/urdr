@@ -142,7 +142,7 @@ func (a *adminApp) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) 
 
 // CellStatus includes worker errors as well as durable storage progress.
 func (a *adminApp) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse, error) {
-	st, err := a.app.readStatus(ctx)
+	st, err := (appOperator{a.app}).ReadStatus(ctx)
 	if err != nil {
 		return nil, err
 	}

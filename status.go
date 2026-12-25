@@ -14,151 +14,8 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 )
 
-// Status summarizes the lag, failures, pauses, and overdue schedules of an App.
-type Status struct {
-	// Reactors holds Views, Actions and relays.
-	Reactors []Progress
-	// Overdue counts the scheduled commands that are due and have not run.
-	Overdue int
-	Audit   Audit
-	// Operations are the ones on the deployment that began and have not ended,
-	// the oldest first. One whose process stopped stays here until someone
-	// completes or aborts it.
-	Operations []Operation
-	// Ledgers are the ones outside of every backup that the Cell requires.
-	Ledgers []Ledger
-}
-
-// LedgerKind tells what a ledger has evidence of.
-type LedgerKind string
-
-const (
-	LedgerTimers LedgerKind = "timers" // RecordTimers
-	LedgerWork   LedgerKind = "work"   // Action.RecordWork
-	LedgerSkips  LedgerKind = "skips"  // Action.RecordSkips or TrackedView.AllowOmissions
-)
-
-// LedgerState tells whether this process can use a ledger.
-type LedgerState string
-
-const (
-	// LedgerRequired means that this process does not use the ledger or cannot
-	// ask who it is.
-	LedgerRequired LedgerState = "required"
-	// LedgerReady means that the ledger answers and is the required one. It does
-	// not tell that every record is there.
-	LedgerReady LedgerState = "ready"
-	// LedgerUnavailable means that the ledger does not answer. Work that needs it
-	// fails.
-	LedgerUnavailable LedgerState = "unavailable"
-	// LedgerOther means that this process has another ledger than the Cell
-	// requires, for example an empty directory in its place. Never go on with it.
-	LedgerOther LedgerState = "other"
-	// LedgerPartial means that not every shard requires the ledger yet. Run
-	// Migrate to the end.
-	LedgerPartial LedgerState = "partial"
-)
-
-// Ledger is a ledger that the Cell requires.
-type Ledger struct {
-	Kind  LedgerKind
-	State LedgerState
-	// ID is the identity that the Cell requires.
-	ID string
-	// Reactors are the Actions and View generations that use it. LedgerTimers has none.
-	Reactors []string
-}
-
-// AuditState tells whether the log audit of a Cell lets it deliver events.
-type AuditState string
-
-const (
-	// AuditNotRequired is the state of a storage that needs no audit.
-	AuditNotRequired AuditState = "not_required"
-	// AuditPending means that none has succeeded since the Cell was created or
-	// restored.
-	AuditPending AuditState = "pending"
-	AuditFresh   AuditState = "fresh"
-	// AuditStale means that the last success has expired. Delivery waits for
-	// another one.
-	AuditStale AuditState = "stale"
-	// AuditDamaged means that an audit found damage. The Cell stops until it is
-	// restored.
-	AuditDamaged AuditState = "damaged"
-)
-
-// Audit is the log audit of a Cell. One damaged shard of a group shows in
-// Progress.Stopped instead.
-type Audit struct {
-	State AuditState
-	// SucceededAt is when the last success was published, and ExpiresAt until
-	// when it lets the Cell deliver, by the clock of the process that ran it.
-	// Both are zero when there is none and for AuditDamaged.
-	SucceededAt, ExpiresAt time.Time
-}
-
-// OperationKind is the kind of an operation on the deployment.
-type OperationKind string
-
-const (
-	OperationEmissionChange OperationKind = "emission_change"
-	OperationViewSwitch     OperationKind = "view_switch"
-	OperationViewOmission   OperationKind = "view_omission"
-	// OperationGroupHandover is an emission change with WithReplace or WithSplit.
-	OperationGroupHandover OperationKind = "group_handover"
-	// OperationStreamErasure is one of Stream.BeginErasure.
-	OperationStreamErasure OperationKind = "stream_erasure"
-)
-
-// OperationStage is how far an operation has got.
-type OperationStage string
-
-const (
-	// StageClosing has closed the affected events. The cut is not known yet.
-	StageClosing OperationStage = "closing"
-	// StageCut knows the cut. Groups finish the work before it.
-	StageCut OperationStage = "cut"
-	// StagePrepared lets the application publish the new generation.
-	StagePrepared OperationStage = "prepared"
-	// StageReserved is the stage of an omission whose effect may have been
-	// committed.
-	StageReserved OperationStage = "reserved"
-	// StageFreezing gives the groups of a handover no new events. A worker can
-	// finish what it has.
-	StageFreezing OperationStage = "freezing"
-	// StageFrozen has stopped the workers of the groups, and copies what the
-	// groups that split off need.
-	StageFrozen OperationStage = "frozen"
-	// StageMoved has copied everything. The groups stand still until the
-	// operation ends.
-	StageMoved OperationStage = "moved"
-	// StagePreparing has closed the stream of an erasure and waits for its
-	// subscribers and Views. The erasure can still be aborted.
-	StagePreparing OperationStage = "preparing"
-	// StageAborting has ruled out the erasure. The stream is still closed.
-	StageAborting OperationStage = "aborting"
-	// StageDecided cannot abort the erasure any more. Something is not erased yet.
-	StageDecided OperationStage = "decided"
-)
-
-// Operation is an operation on the deployment that has several stages.
-type Operation struct {
-	Kind  OperationKind
-	ID    string
-	Stage OperationStage
-	// Number is the one of a change or a switch.
-	Number uint64
-	// View is the one of a switch or an omission.
-	View    string
-	BegunAt time.Time
-	// Groups are the ones of a handover: each one that changes, and then those
-	// that split off it.
-	Groups []string
-	// StreamType and StreamID name the stream of an erasure.
-	StreamType, StreamID string
-}
-
-// Progress summarizes a group or relay across all shards.
+// Progress summarizes a group or relay across all shards. ops.ReadStatus reads it
+// for an App.
 type Progress struct {
 	Source string // Database identity for cluster progress.
 	Name   string
@@ -211,29 +68,8 @@ type Outstanding struct {
 	// WithGiveUpAfter and an update that turned out to be applied do not count.
 	OperatorSkips uint64
 	// Frozen tells that a handover keeps the group from new events until the
-	// operation ends (Status.Operations).
+	// operation ends (ops.Status.Operations).
 	Frozen bool
-}
-
-// Status reads aggregate progress across all shards from storage, and what the
-// Cell itself is waiting for.
-func (a *App) Status(ctx context.Context) (Status, error) {
-	st, err := a.readStatus(ctx)
-	if err != nil {
-		return Status{}, err
-	}
-	out := Status{Reactors: progresses(st.Reactors), Overdue: st.Overdue, Audit: auditOf(st.Audit)}
-	for _, op := range st.Operations {
-		out.Operations = append(out.Operations, Operation{
-			Kind: operationKind(op), ID: op.GetId(), Stage: operationStage(op),
-			Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt().AsTime(), Groups: op.GetGroups(),
-			StreamType: op.GetStreamType(), StreamID: op.GetStreamId(),
-		})
-	}
-	for _, l := range st.Ledgers {
-		out.Ledgers = append(out.Ledgers, Ledger{Kind: ledgerKind(l), State: ledgerState(l), ID: l.GetId(), Reactors: l.GetReactors()})
-	}
-	return out, nil
 }
 
 // workLedger returns how to ask the ledger that this process uses for a group.
@@ -251,15 +87,8 @@ func (a *App) workLedger(name string) adminsvc.LedgerIdentity {
 	return nil
 }
 
-func ledgerKind(l *v.LedgerStatus) LedgerKind {
-	return LedgerKind(adminsvc.EnumName(l.GetKind(), "KIND_"))
-}
-
-func ledgerState(l *v.LedgerStatus) LedgerState {
-	return LedgerState(adminsvc.EnumName(l.GetState(), "STATE_"))
-}
-
-func (a *App) readStatus(ctx context.Context) (adminsvc.Status, error) {
+// ReadStatus implements operator.App.
+func (a appOperator) ReadStatus(ctx context.Context) (adminsvc.Status, error) {
 	st, err := adminsvc.ReadCellStatus(ctx, a.cell, &a.ledgers, func() ([]adminsvc.Progress, error) {
 		return a.cellProgress(ctx)
 	})
@@ -267,25 +96,6 @@ func (a *App) readStatus(ctx context.Context) (adminsvc.Status, error) {
 		return adminsvc.Status{}, undecided(err)
 	}
 	return st, nil
-}
-
-func auditOf(m *v.AuditStatus) Audit {
-	out := Audit{State: AuditState(adminsvc.EnumName(m.GetState(), "STATE_"))}
-	if m.HasSucceededAt() {
-		out.SucceededAt = m.GetSucceededAt().AsTime()
-	}
-	if m.HasExpiresAt() {
-		out.ExpiresAt = m.GetExpiresAt().AsTime()
-	}
-	return out
-}
-
-func operationKind(op *v.RunningOperation) OperationKind {
-	return OperationKind(adminsvc.EnumName(op.GetKind(), "KIND_"))
-}
-
-func operationStage(op *v.RunningOperation) OperationStage {
-	return OperationStage(adminsvc.EnumName(op.GetStage(), "STAGE_"))
 }
 
 func (a *App) sortedReactors() []string {
@@ -310,31 +120,6 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 		}
 	}
 	return out, nil
-}
-
-func progresses(ps []adminsvc.Progress) []Progress {
-	out := make([]Progress, len(ps))
-	for i, p := range ps {
-		out[i] = Progress{
-			Source:         p.Source,
-			Name:           p.Name,
-			TotalEvents:    p.TotalEvents,
-			Behind:         p.Behind,
-			Lag:            p.Lag,
-			Parked:         p.Parked,
-			Paused:         p.Paused,
-			HandlerVersion: p.HandlerVersion,
-			Outstanding:    Outstanding(p.Standing),
-		}
-		if f := p.Failure; f.Name != "" {
-			out[i].Err = errors.New(f.Error)
-			out[i].Failing = p.Failing
-			out[i].Since = f.Since
-			out[i].UpdatedAt = f.UpdatedAt
-			out[i].Stopped = f.Stopped
-		}
-	}
-	return out
 }
 
 // Check asks the Cell to check the binding and health of the database.
@@ -403,32 +188,29 @@ func (a *App) observeStatus(meter metric.Meter) {
 		if err != nil {
 			return err
 		}
-		now := auditOf(res.GetAudit())
-		if now.State != AuditNotRequired {
-			for _, state := range []AuditState{AuditPending, AuditFresh, AuditStale, AuditDamaged} {
-				o.ObserveInt64(audit, flag(state == now.State), metric.WithAttributes(attribute.String("urdr.audit.state", string(state))))
+		now := res.GetAudit()
+		if now.GetState() != v.AuditStatus_STATE_NOT_REQUIRED {
+			for _, state := range []v.AuditStatus_State{v.AuditStatus_STATE_PENDING, v.AuditStatus_STATE_FRESH, v.AuditStatus_STATE_STALE, v.AuditStatus_STATE_DAMAGED} {
+				o.ObserveInt64(audit, flag(state == now.GetState()), metric.WithAttributes(attribute.String("urdr.audit.state", adminsvc.EnumName(state, "STATE_"))))
 			}
-			if !now.SucceededAt.IsZero() {
-				o.ObserveFloat64(auditAge, sinceSeconds(now.SucceededAt))
+			if now.HasSucceededAt() {
+				o.ObserveFloat64(auditAge, sinceSeconds(now.GetSucceededAt().AsTime()))
 			}
 		}
 		running, err := adminsvc.Operations(ctx, a.cell)
 		if err != nil {
 			return err
 		}
-		type group struct {
-			kind  OperationKind
-			stage OperationStage
-		}
+		type group struct{ kind, stage string }
 		counts, oldest := map[group]int64{}, map[group]time.Time{}
 		for _, op := range running {
-			g := group{operationKind(op), operationStage(op)}
+			g := group{adminsvc.EnumName(op.GetKind(), "KIND_"), adminsvc.EnumName(op.GetStage(), "STAGE_")}
 			if counts[g]++; counts[g] == 1 { // The oldest comes first.
 				oldest[g] = op.GetBegunAt().AsTime()
 			}
 		}
 		for g, n := range counts {
-			attrs := metric.WithAttributes(attribute.String("urdr.operation.kind", string(g.kind)), attribute.String("urdr.operation.stage", string(g.stage)))
+			attrs := metric.WithAttributes(attribute.String("urdr.operation.kind", g.kind), attribute.String("urdr.operation.stage", g.stage))
 			o.ObserveInt64(operations, n, attrs)
 			o.ObserveFloat64(operationsFor, sinceSeconds(oldest[g]), attrs)
 		}
@@ -439,16 +221,13 @@ func (a *App) observeStatus(meter metric.Meter) {
 		if err != nil {
 			return err
 		}
-		type group struct {
-			kind  LedgerKind
-			state LedgerState
-		}
+		type group struct{ kind, state string }
 		counts := map[group]int64{}
 		for _, l := range required {
-			counts[group{ledgerKind(l), ledgerState(l)}]++
+			counts[group{adminsvc.EnumName(l.GetKind(), "KIND_"), adminsvc.EnumName(l.GetState(), "STATE_")}]++
 		}
 		for g, n := range counts {
-			o.ObserveInt64(ledgers, n, metric.WithAttributes(attribute.String("urdr.ledger.kind", string(g.kind)), attribute.String("urdr.ledger.state", string(g.state))))
+			o.ObserveInt64(ledgers, n, metric.WithAttributes(attribute.String("urdr.ledger.kind", g.kind), attribute.String("urdr.ledger.state", g.state)))
 		}
 		return nil
 	}
@@ -461,7 +240,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 			return err
 		}
 		here := a.failingHere()
-		for _, p := range progresses(ps) {
+		for _, p := range ps {
 			tags := followerAttrs("reactor", p.Name)
 			if p.Source != "" {
 				tags = append(tags, attribute.String("urdr.source", p.Source))
@@ -469,7 +248,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 			attrs := metric.WithAttributes(tags...)
 			o.ObserveInt64(behind, int64(p.Behind), attrs)
 			o.ObserveFloat64(lag, p.Lag.Seconds(), attrs)
-			o.ObserveInt64(stopped, flag(p.Stopped || here[localFollower{p.Source, p.Name}] || here[localFollower{"", p.Name}]), attrs)
+			o.ObserveInt64(stopped, flag(p.Failure.Stopped || here[localFollower{p.Source, p.Name}] || here[localFollower{"", p.Name}]), attrs)
 			o.ObserveInt64(parked, int64(p.Parked), attrs)
 			o.ObserveInt64(full, int64(p.FullShards), attrs)
 			o.ObserveFloat64(fullFor, sinceSeconds(p.FullSince), attrs)

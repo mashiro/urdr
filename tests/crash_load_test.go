@@ -21,6 +21,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -222,12 +223,12 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	// The mailer reacts to one event at a time and is far behind after
 	// the rounds: wait for it longer than Settle does.
 	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		s, err := a.app.Status(ctx)
+		s, err := ops.ReadStatus(ctx, a.app)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var behind uint64
-		for _, r := range s.Reactors {
+		for _, r := range s.Groups {
 			behind += uint64(r.Behind)
 		}
 		if behind == 0 {

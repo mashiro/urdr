@@ -435,7 +435,7 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 		return conflict("an erasure made %q useless: use a new generation", r.GetTo())
 	}
 	if !r.GetRebuild() && slices.Contains(view.GetVoid(), r.GetFrom()) {
-		return conflict("an erasure made %q useless: use BeginRebuild", r.GetFrom())
+		return conflict("an erasure made %q useless: use ops.BeginRebuild", r.GetFrom())
 	}
 	if err := viewBusy(view); err != nil {
 		return err

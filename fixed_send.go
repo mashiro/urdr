@@ -16,6 +16,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/decision"
+	"github.com/mashiro/urdr/internal/operator"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -107,7 +108,7 @@ func (s *FixedSends) decided(id string) *v.Decision {
 // The destinations and their contracts are part of the Action's contract, so
 // they cannot change under a processing ID. An event that was delivered can only
 // be skipped or deleted after its decisions are recorded. See
-// Action.ReconcileFixedSends.
+// ops.ReconcileFixedSends.
 //
 // An event from before a restore is never sent again, because a worker of the
 // lost time can have sent it. Its handler looks the decisions up, and fails
@@ -128,7 +129,7 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 	}
 	var h *v.GroupHandler
 	h = onAction(action, stream, get, processingID, opts, func(ctx context.Context, a ActionContext, e V) error {
-		if a.sends == nil {
+		if a.sends == nil || a.sends.grant == nil {
 			return connect.NewError(connect.CodeFailedPrecondition, "a fixed send needs its Action's delivery context")
 		}
 		sent := newFixedSends(ctx, a, a.sends.grant.cell, to)
@@ -324,30 +325,8 @@ func (c *RemoteCommand[C, R]) decide(ctx context.Context, request C, lookupOnly,
 	return nil, err
 }
 
-// UnresolvedSend is a delivered event for which a handler of OnSend has sends
-// without a known decision.
-type UnresolvedSend struct {
-	Position     string
-	Type, ID     string
-	Version      uint64
-	ProcessingID string
-	// Err tells why. A destination that knows no decision does not prove that it
-	// will not get the command later.
-	Err error
-}
-
-// ReconcileFixedSends records what the destinations decided about the events
-// that this Action was given and has not passed. It takes a paused Action whose
-// grants have ended, sends nothing and passes no event. The events that it
-// returns still have sends without a known decision. A resume makes the Action
-// send them again, except for the events from before a restore. For those it only
-// asks again.
-//
-// The Action must be registered with the same handlers and destinations. Its
-// streams that wait for a retry count with all their events before the
-// checkpoint, also those that no worker has got.
-func (a *Action) ReconcileFixedSends(ctx context.Context) ([]UnresolvedSend, error) {
-	r := a.r
+// ReconcileFixedSends implements operator.Group.
+func (r *reactor) ReconcileFixedSends(ctx context.Context) ([]operator.UnresolvedSend, error) {
 	if err := r.app.refuseFormer(ctx); err != nil {
 		return nil, err
 	}
@@ -377,7 +356,7 @@ type fixedReconciler struct {
 	cell       Cell
 	contract   string
 	generation uint64
-	open       []UnresolvedSend
+	open       []operator.UnresolvedSend
 }
 
 // shard reconciles the events after the checkpoint and returns that.
@@ -482,7 +461,7 @@ func (rc *fixedReconciler) event(ctx context.Context, j int, raw *v.ClusterRecor
 			}
 		}
 		if problem != nil {
-			rc.open = append(rc.open, UnresolvedSend{Position: rec.Position, Type: rec.Stream.Type, ID: rec.Stream.ID, Version: rec.Version, ProcessingID: id, Err: problem})
+			rc.open = append(rc.open, operator.UnresolvedSend{Position: rec.Position, Type: rec.Stream.Type, ID: rec.Stream.ID, Version: rec.Version, ProcessingID: id, Err: problem})
 		}
 	}
 	return nil

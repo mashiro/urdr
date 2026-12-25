@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 )
 
 func TestAReactorsFailureIsRecordedUntilItPasses(t *testing.T) {
@@ -29,11 +30,11 @@ func TestAReactorsFailureIsRecordedUntilItPasses(t *testing.T) {
 
 	res := deposits(t, f, 1)
 	reactor := func() urdr.Progress {
-		s, err := other.Status(awaitCtx(t))
+		s, err := ops.ReadStatus(awaitCtx(t), other)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s.Reactors[0]
+		return s.Groups[0]
 	}
 	eventually(t, "the failure is recorded", func() bool { return reactor().Err != nil })
 	if p := reactor(); p.Stopped || p.Failing != endOf(t, res.Token) {

@@ -20,6 +20,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -413,9 +414,9 @@ func FuzzDelivery(f *testing.F) {
 			// A repeated pause or resume is refused, and either can be lost.
 			switch r.IntN(6) {
 			case 0:
-				_ = reactors[0].Pause(ctx)
+				_ = ops.Pause(ctx, reactors[0])
 			case 1:
-				_ = reactors[1].Resume(ctx)
+				_ = ops.Resume(ctx, reactors[1])
 			}
 			time.Sleep(time.Duration(r.IntN(3000)) * time.Millisecond)
 		}
@@ -427,7 +428,7 @@ func FuzzDelivery(f *testing.F) {
 			return ps[0]
 		}
 		for progress().Paused {
-			_ = reactors[0].Resume(ctx)
+			_ = ops.Resume(ctx, reactors[0])
 		}
 		time.Sleep(20 * time.Minute)
 		if p := progress(); p.Behind != 0 {

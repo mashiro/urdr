@@ -17,12 +17,13 @@ import (
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func changeEmission(t *testing.T, app *urdr.App, id string, opts ...urdr.EmissionChangeOption) {
+func changeEmission(t *testing.T, app *urdr.App, id string, opts ...ops.EmissionChangeOption) {
 	t.Helper()
-	change, err := app.BeginEmissionChange(t.Context(), id, opts...)
+	change, err := ops.BeginEmissionChange(t.Context(), app, id, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestUpcasterVersion(t *testing.T) {
 		deposit(t, old.fixture, "a", 1)
 		next.migrate(t)
 
-		wantCode(t, next.app.CheckEmission(ctx), connect.CodeFailedPrecondition)
+		wantCode(t, ops.CheckEmission(ctx, next.app), connect.CodeFailedPrecondition)
 		_, err := next.deposit.Execute(ctx, depositReq("a", 2))
 		wantCode(t, err, connect.CodeUnavailable)
 		run(t, next.app)
@@ -145,7 +146,7 @@ func TestUpcasterVersion(t *testing.T) {
 		}
 
 		changeEmission(t, next.app, "cents")
-		if err := next.app.CheckEmission(ctx); err != nil {
+		if err := ops.CheckEmission(ctx, next.app); err != nil {
 			t.Fatal(err)
 		}
 		// Its cached contract is out of date, and so is its upcaster.
@@ -185,8 +186,8 @@ func TestRequiredProcessing(t *testing.T) {
 		next.onMoney()
 		money := next.moneyIn()
 		next.migrate(t)
-		wantCode(t, next.app.CheckEmission(ctx), connect.CodeFailedPrecondition)
-		change, err := next.app.BeginEmissionChange(ctx, "receipts")
+		wantCode(t, ops.CheckEmission(ctx, next.app), connect.CodeFailedPrecondition)
+		change, err := ops.BeginEmissionChange(ctx, next.app, "receipts")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +211,7 @@ func TestRequiredProcessing(t *testing.T) {
 		later := open(nil)
 		later.migrate(t)
 		changeEmission(t, later.app, "nothing")
-		changeEmission(t, later.app, "no-receipts", urdr.WithEndedProcessing("receipts", "send-receipt", "account"))
+		changeEmission(t, later.app, "no-receipts", ops.WithEndedProcessing("receipts", "send-receipt", "account"))
 		contract, err := later.cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
 		if err != nil || len(contract.GetContract().GetRequired()) != 1 || contract.GetContract().GetRequired()[0].GetUntilOperation() == 0 {
 			t.Fatal(contract, err)
@@ -232,7 +233,7 @@ func TestRequiredProcessingOfANewStreamType(t *testing.T) {
 	_, err := r.deposit.Execute(ctx, depositReq("a", 1))
 	wantCode(t, err, connect.CodeUnavailable)
 	r.migrate(t)
-	if err := r.app.CheckEmission(ctx); err != nil {
+	if err := ops.CheckEmission(ctx, r.app); err != nil {
 		t.Fatal(err)
 	}
 	deposit(t, r.fixture, "a", 1)
@@ -265,9 +266,9 @@ func TestClaimsForStoredEvents(t *testing.T) {
 		next := open(func(c urdr.Cell) urdr.Cell { return &forgetfulCell{Cell: c} })
 		emails := next.emails()
 		next.migrate(t)
-		change, err := next.app.BeginEmissionChange(ctx, "emails")
+		change, err := ops.BeginEmissionChange(ctx, next.app, "emails")
 		for err != nil && connect.CodeOf(err) == connect.CodeUnavailable {
-			change, err = next.app.BeginEmissionChange(ctx, "emails")
+			change, err = ops.BeginEmissionChange(ctx, next.app, "emails")
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -335,7 +336,7 @@ func TestConflictingClaimsAbortTheChange(t *testing.T) {
 		}
 		next := open(nil)
 		next.emails()
-		change, err := next.app.BeginEmissionChange(ctx, "emails")
+		change, err := ops.BeginEmissionChange(ctx, next.app, "emails")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +346,7 @@ func TestConflictingClaimsAbortTheChange(t *testing.T) {
 		if _, err := old.open.Execute(ctx, openReq("c", "c@x")); err != nil {
 			t.Fatal(err)
 		}
-		again, err := next.app.BeginEmissionChange(ctx, "emails")
+		again, err := ops.BeginEmissionChange(ctx, next.app, "emails")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -454,7 +455,7 @@ func TestChangeWaitsForRequiredProcessing(t *testing.T) {
 		next := open(nil)
 		next.onMoney()
 		next.accounts.Upcast("v1", centsInPlace)
-		change, err := next.app.BeginEmissionChange(ctx, "v1")
+		change, err := ops.BeginEmissionChange(ctx, next.app, "v1")
 		if err != nil {
 			t.Fatal(err)
 		}

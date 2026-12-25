@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -100,7 +101,7 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 			ledger := recovery.TimerDirectory(t.TempDir())
 			connected := func(c urdr.Cell) urdr.Cell {
 				if over == "direct" {
-					return urdr.RecordTimers(c, ledger)
+					return ops.RecordTimers(c, ledger)
 				}
 				h := cluster.Handler(c)
 				server.Store(&h)
@@ -108,9 +109,9 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return urdr.RecordTimers(remote, ledger)
+				return ops.RecordTimers(remote, ledger)
 			}
-			if err := urdr.RecordTimers(c, ledger).Migrate(t.Context()); err != nil {
+			if err := ops.RecordTimers(c, ledger).Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			r := &restore{conn: &restoredWorkCell{Cell: connected(c)}}
@@ -485,7 +486,7 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		next, _ := release(r.fixture, "2")
-		change, err := next.app.BeginEmissionChange(ctx, "2")
+		change, err := ops.BeginEmissionChange(ctx, next.app, "2")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -494,13 +495,13 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 			return release(newFixtureFor(nil, func() urdr.Cell { return cell }), version)
 		}
 		wantFormer(t, "Complete", change.Complete(ctx))
-		_, err = next.app.BeginEmissionChange(ctx, "2")
+		_, err = ops.BeginEmissionChange(ctx, next.app, "2")
 		wantFormer(t, "BeginEmissionChange", err)
-		wantFormer(t, "AbortEmissionChange", next.app.AbortEmissionChange(ctx, "2"))
-		wantFormer(t, "CheckEmission", next.app.CheckEmission(ctx))
+		wantFormer(t, "AbortEmissionChange", ops.AbortEmissionChange(ctx, next.app, "2"))
+		wantFormer(t, "CheckEmission", ops.CheckEmission(ctx, next.app))
 
 		later, emails := opened("2")
-		if change, err = later.app.BeginEmissionChange(ctx, "2"); err != nil {
+		if change, err = ops.BeginEmissionChange(ctx, later.app, "2"); err != nil {
 			t.Fatal(err)
 		}
 		if err := change.Complete(ctx); err != nil {
@@ -511,10 +512,10 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 			t.Errorf("a@x belongs to %q, %v, %v", id, ok, err)
 		}
 		third, _ := opened("3")
-		if _, err := third.app.BeginEmissionChange(ctx, "3"); err != nil {
+		if _, err := ops.BeginEmissionChange(ctx, third.app, "3"); err != nil {
 			t.Fatal(err)
 		}
-		if err := later.app.AbortEmissionChange(ctx, "3"); err != nil {
+		if err := ops.AbortEmissionChange(ctx, later.app, "3"); err != nil {
 			t.Fatal(err)
 		}
 		later.wantOpen(t, "c")

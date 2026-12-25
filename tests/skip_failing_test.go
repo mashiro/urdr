@@ -18,6 +18,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -139,7 +140,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
-	wantCode(t, mail.SkipFailed(ctx, nextPosition(t, endOf(t, stuck.Token))), connect.CodeFailedPrecondition)
+	wantCode(t, ops.SkipFailed(ctx, mail, nextPosition(t, endOf(t, stuck.Token))), connect.CodeFailedPrecondition)
 	at, err := store.ParsePosition(endOf(t, stuck.Token))
 	if err != nil {
 		t.Fatal(err)
@@ -147,9 +148,9 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	foreign, earlier := at, at
 	foreign.Source, earlier.Epoch = "foreign", "earlier"
 	for _, bad := range []string{at.Key, foreign.String(), earlier.String(), stuck.Token} {
-		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
+		wantCode(t, ops.SkipFailed(ctx, mail, bad), connect.CodeInvalidArgument)
 	}
-	if err := mail.SkipFailed(ctx, endOf(t, stuck.Token)); err != nil {
+	if err := ops.SkipFailed(ctx, mail, endOf(t, stuck.Token)); err != nil {
 		t.Fatal(err)
 	}
 	// It goes on at once, without waiting out its backoff.
@@ -158,7 +159,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != endOf(t, stuck.Token) || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
-	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
+	wantCode(t, ops.SkipFailed(ctx, mail, ""), connect.CodeFailedPrecondition)
 }
 
 func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {

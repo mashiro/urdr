@@ -16,6 +16,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -63,7 +64,7 @@ func TestAWaitingActionLeavesTheOnlySlotToTheView(t *testing.T) {
 		if err := f.app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := view.Pause(t.Context()); err != nil {
+		if err := ops.Pause(t.Context(), view); err != nil {
 			t.Fatal(err)
 		}
 		run(t, f.app)
@@ -85,7 +86,7 @@ func TestAWaitingActionLeavesTheOnlySlotToTheView(t *testing.T) {
 		if err := action.Err(); err != nil {
 			t.Error("waiting is an error:", err)
 		}
-		if err := view.Resume(t.Context()); err != nil {
+		if err := ops.Resume(t.Context(), view); err != nil {
 			t.Fatal(err)
 		}
 		for _, token := range tokens {
@@ -180,7 +181,7 @@ func TestAnActionWaitsForTheGenerationItNames(t *testing.T) {
 		if err := f.app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := views[0].Pause(t.Context()); err != nil {
+		if err := ops.Pause(t.Context(), views[0]); err != nil {
 			t.Fatal(err)
 		}
 		run(t, f.app)
@@ -199,7 +200,7 @@ func TestAnActionWaitsForTheGenerationItNames(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		if err := views[0].Resume(t.Context()); err != nil {
+		if err := ops.Resume(t.Context(), views[0]); err != nil {
 			t.Fatal(err)
 		}
 		if err := actions["public"].Await(awaitCtx(t), token); err != nil {
@@ -225,7 +226,7 @@ func TestAnActionFailsWithoutTheEvidence(t *testing.T) {
 			t.Parallel()
 			overBoth(t, func(t *testing.T, cell urdr.Cell) {
 				r := newLedger(t, cell, "v1")
-				if err := r.notices.Pause(t.Context()); err != nil {
+				if err := ops.Pause(t.Context(), r.notices); err != nil {
 					t.Fatal(err)
 				}
 				run(t, r.app)
@@ -234,7 +235,7 @@ func TestAnActionFailsWithoutTheEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.books.exec(t, tc.sql)
-				if err := r.notices.Resume(t.Context()); err != nil {
+				if err := ops.Resume(t.Context(), r.notices); err != nil {
 					t.Fatal(err)
 				}
 				eventually(t, "the Action fails", func() bool { return r.notices.Err() != nil })

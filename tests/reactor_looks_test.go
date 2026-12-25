@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -89,20 +90,20 @@ func TestAPausedReactorPassesNoEvent(t *testing.T) {
 	if err := r.Await(ctx, withdraw()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	withdraw()
 	last := withdraw()
 	urdrtest.Settle(t, tr.app)
-	status, err := tr.app.Status(ctx)
+	status, err := ops.ReadStatus(ctx, tr.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(status.Reactors) != 1 || status.Reactors[0].Behind != 2 {
-		t.Fatalf("the paused group is behind as %+v, want the two withdrawals since it was paused", status.Reactors)
+	if len(status.Groups) != 1 || status.Groups[0].Behind != 2 {
+		t.Fatalf("the paused group is behind as %+v, want the two withdrawals since it was paused", status.Groups)
 	}
-	if err := r.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Await(ctx, last); err != nil {

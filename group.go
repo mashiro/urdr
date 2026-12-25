@@ -33,38 +33,19 @@ type ReactionTarget interface {
 
 type group struct {
 	reactionRunner
+	groupAccess
 	r *reactor
 }
 
 func (*group) follower() {}
 
-// SkipFailed asks the Cell to skip an event only if all its handlers in
-// this Action are optional and no send at the position is pending.
-func (a *Action) SkipFailed(ctx context.Context, position string) error {
-	return a.r.SkipFailed(ctx, position)
-}
-
 // Await waits until the group has handled every event of the command that
 // returned token. Filtered events count as handled.
 func (g group) Await(ctx context.Context, token string) error { return g.r.Await(ctx, token) }
 
-// Pause stops new grants. Outstanding work may still finish.
-func (g group) Pause(ctx context.Context) error { return g.r.Pause(ctx) }
-
-// Resume allows the group to acquire grants again.
-func (g group) Resume(ctx context.Context) error { return g.r.Resume(ctx) }
-
 // Err returns the failures this process knows. A group that
 // Run left out returns how its contract differs from the registered one.
 func (g group) Err() error { return g.r.Err() }
-
-// Parked lists one page of the streams that wait because an event of theirs
-// failed, or waits for a View. Pass the next cursor as after to continue. The
-// last page has an empty one, and none has more than 1000 streams. A page can
-// be shorter than limit.
-func (g group) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
-	return g.r.Parked(ctx, after, limit)
-}
 
 func newGroup(app *App, name string, view bool, opts []GroupOption) group {
 	checkFollowerName(name)
@@ -82,7 +63,7 @@ func addGroup(app *App, name string, view bool, opts []GroupOption) group {
 	}
 	r.contract = v.GroupContract_builder{View: view, GiveUpAfterNanos: int64(r.giveUpAfter), Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
 	r.version = 0
-	return group{r.reactionRunner, r}
+	return group{r.reactionRunner, r.operated(), r}
 }
 
 // NewView registers a projection group with a fixed handler contract.
@@ -243,7 +224,7 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 		}
 		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, Metadata: re.Metadata, position: re.Position, processingID: processingID, timerOwner: owner, c: re.c}
 		grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
-		if grant != nil {
+		if grant != nil || re.c.effects != nil {
 			a.sends = &actionSends{grant: grant}
 		}
 		err := fn(ctx, a, e)

@@ -13,6 +13,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -56,8 +57,8 @@ func TestErrIsNilOnceAnotherProcessTookOver(t *testing.T) {
 		urdrtest.Run(t, healthy)
 		time.Sleep(time.Minute)
 
-		s, err := broken.Status(ctx)
-		if err != nil || s.Reactors[0].Behind != 0 {
+		s, err := ops.ReadStatus(ctx, broken)
+		if err != nil || s.Groups[0].Behind != 0 {
 			t.Fatalf("status = %+v, %v, want nothing unread", s, err)
 		}
 		if err := mailer.Err(); err != nil {

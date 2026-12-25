@@ -572,6 +572,9 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	if err := unprepared(cmd); err != nil {
 		return Result[S]{}, nil, err
 	}
+	if !cellatomic.ValidName(effect) {
+		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name")
+	}
 	id, rc := a.effectKey(effect, item), a.c
 	key := "reaction/" + id
 	if !rc.once(c.name + "/" + key) {

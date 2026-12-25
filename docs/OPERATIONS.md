@@ -294,7 +294,7 @@ its last poll of each shard. A poll reads pages of 100 entries, at most 10,
 until it found 100 commands that the process can run or read all that was due.
 Commands that it cannot run count too. It can include a timer being dispatched.
 A retry waiting for its next attempt is excluded.
-Use `App.Status` for a storage count across all shards including retries
+Use `ops.ReadStatus` for a storage count across all shards including retries
 past their original due time.
 
 A scheduled command that is not decided stays scheduled and is tried again
@@ -376,7 +376,7 @@ parked streams makes delivery on that shard slower.
 ### What is unresolved
 
 A position that a group has passed does not tell that everything before it is
-done. `urdr status`, `App.Status` and `AdminService.GetStatus` also show what is
+done. `urdr status`, `ops.ReadStatus` and `AdminService.GetStatus` also show what is
 still open:
 
 | Shown | Metric | Meaning |
@@ -398,7 +398,7 @@ stage as labels. IDs, positions and error texts are only in the status.
 How to read them:
 
 - A [fixed send](#reconciling-fixed-sends) has no record before it is sent.
-  The count excludes these sends. Check them with `ReconcileFixedSends` on
+  The count excludes these sends. Check them with `ops.ReconcileFixedSends` on
   the paused Action.
 - A tracked send that is on its way also counts as unknown. Alert on the duration and
   not on the count. `UNKNOWN_SINCE` is when the first send for the event began,
@@ -481,8 +481,8 @@ have an entry for each stage that they reached, up to `activated`, `erased` or
 | Erasure | The stream, as in `account-42`. In the type only, write `%` as `%25` and `-` as `%2D` | One |
 
 The entry has the actor of the context that ran the stage. Set it with
-`urdr.WithActor` for `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild`,
-`BeginErasure` and the calls that complete or abort them. The extension of the contract that `App.Migrate` makes by
+`urdr.WithActor` for `ops.BeginEmissionChange`, `ops.BeginSwitch`, `ops.BeginRebuild`,
+`ops.BeginErasure` and the calls that complete or abort them. The extension of the contract that `App.Migrate` makes by
 itself and the retirement of a View have no entry.
 
 A restore takes the history back too. `recovery.Storage.Reconcile` then adds that
@@ -553,7 +553,7 @@ give-up deadline requires every matching handler to be optional. Resolve
 outstanding sends first. The skip and history commit together in the Cell.
 Before resuming after a restore, reconcile independent records of skips
 and external writes. A backup can predate both the skip and its history.
-With `Action.RecordSkips`, keep the shared skip directory outside the
+With `ops.RecordSkips`, keep the shared skip directory outside the
 backup and fence writers before recovery. Use the Action API for manual
 skips. The admin service has no access to this ledger. If confirmation
 fails, repeat the call with the original actor and position against the
@@ -628,12 +628,12 @@ closes events, so prepare it well and keep it short:
 1. Release the new generation beside the public one, with tables of its own. Give
    both to the queries (`WithGeneration`) and to the Actions that wait for the
    View (`WithPublicView(v2, v1)`). Stop all processes that know only one.
-2. Wait until `App.Status` shows the new generation caught up.
-3. Call `BeginSwitch` and `Complete` from one process. The log names the
+2. Wait until `ops.ReadStatus` shows the new generation caught up.
+3. Call `ops.BeginSwitch` and `Complete` from one process. The log names the
    subscriber for which it waits. Until the end, commands that store an event for
    an Action with `WithPublicView` get `Unavailable`, both generations stand
    still, and no change of the emission contract can run.
-4. If it takes too long, call `AbortSwitch` with the same ID. Everything goes on as
+4. If it takes too long, call `ops.AbortSwitch` with the same ID. Everything goes on as
    before. Look for a stopped worker, a parked stream or an Action that cannot
    finish without a closed event.
 
@@ -642,17 +642,17 @@ with the same ID again, from any process of the release. `Complete` returns nil 
 the switch is done and an error if it was aborted. Never edit the `urdr_view…`
 tables to end an operation.
 
-While the application's database is away, `Complete` and `AbortSwitch` wait or fail
+While the application's database is away, `Complete` and `ops.AbortSwitch` wait or fail
 with `Unavailable`, because that database decides. The events stay closed until it
 is back. If it is lost for good in the middle of an operation, end the operation
-with `AbortSwitch` once empty tables are there, and rebuild the View.
+with `ops.AbortSwitch` once empty tables are there, and rebuild the View.
 
 **Going back.** Keep the workers of the former generation running after the
-switch. To go back, call `BeginSwitch` on it with a new operation ID. It has to
+switch. To go back, call `ops.BeginSwitch` on it with a new operation ID. It has to
 catch up like any other generation.
 
 **Removing the former generation.** Once nobody wants to go back, take it out of
-the release, stop the processes that run it and call `Retire(ctx, "v1")` on
+the release, stop the processes that run it and call `ops.Retire(ctx, view, "v1")` with
 another generation. It fails while an Action still has an event for which only
 the old generation has evidence. After that drop its tables. The name `v1` stays
 used up. An [erasure](#erasing-a-stream-from-tracked-views) does not wait for a
@@ -670,7 +670,7 @@ tables or evidence are lost, the Cell was restored, or its upcaster was replaced
    start. Keep the default start, so that the new one reads the whole log.
 2. Wait until it has caught up. Queries fail meanwhile. After a restore of the
    Cell resume it first, like any subscriber.
-3. Call `BeginRebuild` and `Complete` on it. The function that `Complete` calls has
+3. Call `ops.BeginRebuild` and `Complete` on it. The function that `Complete` calls has
    nothing to compare with. Check the new tables against what you know from
    elsewhere, for example the totals of the streams.
 
@@ -718,7 +718,7 @@ session.
    the old ones out, because their `Migrate` fails.
 4. After `Resume` and the start, resume the new generation by its name and
    [rebuild the View](#rebuilding-a-lost-view). If the backup has a switch that
-   was running, end it with `AbortSwitch` first. It can no longer be completed.
+   was running, end it with `ops.AbortSwitch` first. It can no longer be completed.
 5. Compare the old tables with the new ones if you must know which removed events
    they had, and then drop them.
 
@@ -733,7 +733,7 @@ the question `read-models`. These steps cover tracked Views alone. An ordinary
 View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
 
 By default, fix the handler without changing the contract or build a new
-generation. Only a generation registered with `AllowOmissions` can use the
+generation. Only a generation registered with `ops.AllowOmissions` can use the
 [operator procedure](#operator-skips-for-tracked-views).
 
 The trouble of a generation that is not public, such as a halted lane,
@@ -747,13 +747,13 @@ itself. A stream whose error says that the evidence is lost or that the update
 was omitted has failed, and only a rebuild of the View brings lost evidence back.
 
 Such an Action stays a dependency of the View, also when no release has it any
-more. A switch waits for its open events and names it in the log, and `Retire`
+more. A switch waits for its open events and names it in the log, and `ops.Retire`
 refuses to drop evidence that it needs. Events that match it go on being stored
 after it is gone. Before you give up the Action, [hand it
 over](#handing-a-view-or-an-action-over) to a release whose handler has no
 condition, or that leaves this handler out and names it in
-`WithEndedProcessing`. The View no longer waits for it then.
-`WithEndedProcessing` without the handover keeps the dependency. urdr cannot
+`ops.WithEndedProcessing`. The View no longer waits for it then.
+`ops.WithEndedProcessing` without the handover keeps the dependency. urdr cannot
 remove an Action from the Cell yet.
 
 The evidence grows by one row per event and generation. To remove a View with all
@@ -787,7 +787,7 @@ another procedure. With a new name:
    processes of the old release.
 2. Deploy it. Old processes go on with the old View. They pass an event of
    the new case to its handler with no case set.
-3. Wait until `App.Status` shows the new View caught up, then switch reads
+3. Wait until `ops.ReadStatus` shows the new View caught up, then switch reads
    to its destination.
 4. Stop the old release before you delete the old destination. The old name
    keeps its progress and holds back
@@ -821,7 +821,7 @@ So for the second kind deploy the readers before anybody writes the case:
    that takes the new case too, with tables of its own.
 2. Deploy it, and stop every process of the old release, also those that only
    answer queries.
-3. Wait until `App.Status` shows the new generation caught up, then
+3. Wait until `ops.ReadStatus` shows the new generation caught up, then
    [switch to it](#switching-a-tracked-view-to-another-generation).
 4. Release the commands that write the case. The old generation passes it, and its
    queries answer `VIEW_NO_TARGETS` for such a command.
@@ -830,14 +830,14 @@ So for the second kind deploy the readers before anybody writes the case:
 
 A release needs an operation when it changes the version of an upcaster or a
 claim rule, or the required processing, of a stream type that has events.
-`App.CheckEmission` returns what is missing. The operation closes events, so
+`ops.CheckEmission` returns what is missing. The operation closes events, so
 plan it for a time when commands of these types may fail for a while.
 
 1. Deploy the new release next to the old one, or run it as a job. Its
    commands on the affected stream types fail with `Unavailable`, and its
    groups leave those events to the old release. Send traffic to the old
    release until the change is active.
-2. Call `BeginEmissionChange` with a new ID and then `Complete`. The affected
+2. Call `ops.BeginEmissionChange` with a new ID and then `Complete`. The affected
    events are closed for both releases. Clients get `Unavailable` and can
    repeat the command with its ID.
 3. Leave the workers of the old release running. If the upcaster changes or
@@ -857,7 +857,7 @@ plan it for a time when commands of these types may fail for a while.
 #### Handing a View or an Action over
 
 A release that registers a View or an Action in another way takes it over with
-`urdr.WithReplace` or `urdr.WithSplit` on
+`ops.WithReplace` or `ops.WithSplit` on
 [an operation](API.md#handing-a-group-over). The steps above stay the same.
 
 1. Deploy the new release next to the old one. Its groups stand by, and
@@ -875,18 +875,18 @@ process that runs `Complete` stops there, they stand still and `urdr.lag`
 grows. Run the same code with the same ID, or abort. Both work from any process
 and after a restore, which the operation survives.
 
-To go back, run an operation with `WithReplace` from the old release, with a new
+To go back, run an operation with `ops.WithReplace` from the old release, with a new
 ID. If the new release has required work that the old one does not know, the
 new release has to handle what is stored, so keep it running. Afterwards
 commands that store such an event fail with `Unavailable` until a release with
 the handler takes the group over again, or an operation ends the work with
-`WithEndedProcessing`. A split cannot be undone this way, because a processing ID
+`ops.WithEndedProcessing`. A split cannot be undone this way, because a processing ID
 cannot go back into the group that it came from. To go back to the former code
 then, release it with both groups.
 
 Skips of failed events are refused with `FailedPrecondition` while the groups
 stand still. Skip before the operation or after it. Handlers that share timers
-with `WithTimersOf` cannot be split into two Actions. `BeginEmissionChange` says
+with `WithTimersOf` cannot be split into two Actions. `ops.BeginEmissionChange` says
 which ones and closes nothing. A switch of a View and a handover exclude each
 other, so finish or abort one before you begin the other.
 
@@ -898,7 +898,7 @@ other, so finish or abort one before you begin the other.
 | An operator omits an event of a View | Repeat [the skip](#operator-skips-for-tracked-views) in the old release with the same ID until it has a result |
 | A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
 
-If `Complete` or `AbortEmissionChange` returns `DataLoss` and names a View or an
+If `Complete` or `ops.AbortEmissionChange` returns `DataLoss` and names a View or an
 Action that changes hands, neither can go on before the record is
 [repaired](#repairing-the-records-of-a-subscriber).
 
@@ -913,7 +913,7 @@ closed events, with the error of the Action. To get out:
    contract, and the Action repeats its command with the same ID.
 2. Let the workers of the old release catch up. Hold back the traffic that
    causes this work, so that the Action has nothing left when the next
-   operation begins. `App.Status` shows how far behind it is.
+   operation begins. `ops.ReadStatus` shows how far behind it is.
 3. Begin another operation with a new ID.
 
 If the traffic cannot be held back, first release an Action with the same
@@ -929,15 +929,15 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | What happens | What to do |
 | --- | --- |
 | The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
-| The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
+| The change must not go on | `ops.AbortEmissionChange` with the ID, from either release. The old contract is active again |
 | `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change, or it has a parked stream, which can also be for a later event. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
 | `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
-| `BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its damaged records. [Repair those](#repairing-the-records-of-a-subscriber) and no others, also a lane without events, or abort the change |
+| `ops.BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its damaged records. [Repair those](#repairing-the-records-of-a-subscriber) and no others, also a lane without events, or abort the change |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
-| `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
-| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
+| `ops.BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
+| `ops.BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
 
 An ID belongs to its change for good. The rebuilt claims
 replace the old ones, which the Cell removes after the activation. If the
@@ -946,7 +946,7 @@ process stops before that, some unused keys remain. They have no effect.
 **Going back.** After activation, going back to the old rules is another
 operation with a new ID. The old release can start it only if it knows every
 event case of the stream types whose upcaster or claim rules change. If the new
-release has added a case to one of them, `BeginEmissionChange` of the old
+release has added a case to one of them, `ops.BeginEmissionChange` of the old
 release returns `FailedPrecondition` and closes nothing, also when no such event
 is stored: the old release cannot tell what these events hold or how to
 convert them. The new contract stays active, and the old release cannot store
@@ -1158,7 +1158,7 @@ new database. FoundationDB layout 45 requires a new domain and source.
 
 `Stream.Delete` refuses a stream that a [tracked View](API.md#tracked-views)
 applies, because it would leave the rows of the View. Use
-[`BeginErasure`](API.md#erasing-a-stream) in an App that has the Views.
+[`ops.BeginErasure`](API.md#erasing-a-stream) in an App that has the Views.
 `urdr erasures` lists the operations that have not ended:
 
 | Column | Meaning |
@@ -1168,7 +1168,7 @@ applies, because it would leave the rows of the View. Use
 | `LEDGER` | Whether a restore would know of the erasure. |
 
 - The stream takes no commands while the operation is open, so do not leave one.
-  After a crash, call `Complete` or `Abort` for each of `App.Erasures`.
+  After a crash, call `Complete` or `Abort` for each of `ops.ListErasures`.
 - `Complete` logs whom it waits for. A paused or failing subscriber holds it back,
   as it holds back a deletion. Resume it, or abort and begin with
   `WithIgnoredSubscribers`.
@@ -1392,7 +1392,7 @@ report, err := storage.Inspect(ctx)
 if err != nil {
 	return err
 }
-// Only if the application uses urdr.RecordTimers.
+// Only if the application uses ops.RecordTimers.
 ledger := recovery.TimerDirectory("/srv/urdr/timers")
 review, findings, err := recovery.ReviewTimers(ctx, storage, ledger)
 ```
@@ -1465,7 +1465,7 @@ left out. The result of an erased event is final. Taking in the
 omissions of an earlier epoch does not change it.
 
 If only the application's database goes back, the Cell does not notice. Stop the
-processes that use the database, restore it, and call `App.ReapplyErasures` in an
+processes that use the database, restore it, and call `ops.ReapplyErasures` in an
 App with these Views and the ledger before you start any other process. What it
 erases again is only what the restored database does not know to be erased.
 
@@ -1532,7 +1532,7 @@ has stays as it is.
 #### The ledger of scheduled commands
 
 An application that opens its Cell with
-[`urdr.RecordTimers`](API.md#timers-and-reservations) writes every reservation,
+[`ops.RecordTimers`](API.md#timers-and-reservations) writes every reservation,
 cancellation, firing and rebooking to a ledger too. For `recovery.TimerDirectory`,
 create a private directory at an absolute path that every process of the
 application and every operator can reach. Its filesystem must support atomic
@@ -1808,7 +1808,7 @@ nor rejection.
 Normally the worker that gets the event again asks the destination and
 records the answer. While the Action has to stay stopped, for example
 after a restore, an operator can record it instead. Build a tool from the application's own registrations that opens
-the source Cell and calls `RemoteCommand.ReconcileSend` with each row of
+the source Cell and calls `ops.ReconcileSend` with each row of
 `ListPendingSends`. Use the `RemoteCommand` and credentials that the Action
 sends with, and name the operator with `urdr.WithActor`.
 
@@ -1819,7 +1819,7 @@ sends with, and name the operator with `urdr.WithActor`.
 2. Wait until its workers returned their grants. A worker that still handles
    an event keeps its grant, and one that crashed loses it after about ten
    seconds. Until then the call fails with FailedPrecondition.
-3. Call `ReconcileSend` for each pending send. It asks the destination for the
+3. Call `ops.ReconcileSend` for each pending send. It asks the destination for the
    recorded decision, and the Cell stores it if the pause, the send and its
    last attempt are still the same. Repeat the call if the answer is lost.
 4. Resume the Action or complete the handover. Its handler runs again,
@@ -1842,7 +1842,7 @@ command ID and the decision as evidence.
 If the live destination replies with `RESEND_EXPIRED` and the deadline
 including clock skew has passed, an operator identified by `WithActor` can
 use `WithDecisionArchive` on the RemoteCommand. This also works during
-isolation with `ConfirmWork`. Use an independent, trusted copy of the
+isolation with `ops.ConfirmWork`. Use an independent, trusted copy of the
 destination's committed decisions. Restrict access to it and authenticate
 operators in the application. urdr checks the request identity and relies on
 the archive for the truth of the outcome. A mismatched decision fails with
@@ -1865,7 +1865,7 @@ After a source restore, the owner can still read a retained decision or
 confirm an existing attempt by querying the destination. A missing entry
 may have been lost with the backup. The Cell refuses new attempts for
 events from before the restore. Keep those deliveries on hold until the
-external work has been accounted for. `ReconcileSend` resolves only an entry
+external work has been accounted for. `ops.ReconcileSend` resolves only an entry
 that the Cell still has, and only by its last attempt there. Attempts after
 the backup are not in that entry. Compare it with independent records first.
 ### Restore Action work from a ledger
@@ -1873,8 +1873,8 @@ the backup are not in that entry. Compare it with independent records first.
 #### Begin to record the work of a running Action
 
 A new Action has its ledger from the start. An Action that already runs without
-one gets it in a release that calls `RecordWork` and hands the Action over with
-`WithReplace`. The change waits while a tracked send has no outcome, because
+one gets it in a release that calls `ops.RecordWork` and hands the Action over with
+`ops.WithReplace`. The change waits while a tracked send has no outcome, because
 the ledger never saw its attempts. Let the former release finish the event, or
 reconcile the send.
 
@@ -1910,7 +1910,7 @@ keep the affected processing closed and reconcile with the business owner.
 
 For each ledger in `Report.Work`, use the original shared directory. If an
 attempt has no result, use the original remote command and authorization
-scope to call `ConfirmWork(ctx, ledger, source, key)`. The key is the full
+scope to call `ops.ConfirmWork(ctx, remote, ledger, source, key)`. The key is the full
 `ActionWork.Key` from `VisitWork`. The call checks every attempt in order
 and looks up the request. It never executes it. An unknown answer, a gap
 before an open attempt or conflicting evidence blocks recovery.
@@ -1924,7 +1924,7 @@ open, err := recovery.ReviewWork(ctx, storage, ledger)
 | Gap | Meaning | What to do |
 | --- | --- | --- |
 | `event-lost` | The restore removed the event. No Action gets it again. | Find out what the destination did, and correct the business state if the event has to exist. A client that repeats the lost command makes a new event and a new send. |
-| `unregistered` | No Action in the backup records this processing ID in the ledger. A release that registers it later gets the event again. | Check that the processing ID belongs to the release that you will deploy. If the send is open, call `ConfirmWork` first. |
+| `unregistered` | No Action in the backup records this processing ID in the ledger. A release that registers it later gets the event again. | Check that the processing ID belongs to the release that you will deploy. If the send is open, call `ops.ConfirmWork` first. |
 
 Record the result for each finding:
 
@@ -1974,10 +1974,10 @@ are not settled". Usually the Action only has to handle the event. If it cannot,
 let the application run this:
 
 ```go
-if err := payments.Pause(ctx); err != nil {
+if err := ops.Pause(ctx, payments); err != nil {
     return err
 }
-open, err := payments.ReconcileFixedSends(ctx)
+open, err := ops.ReconcileFixedSends(ctx, payments)
 ```
 
 The call fails with `FailedPrecondition` while a worker still has a grant. Try
@@ -2017,7 +2017,7 @@ have got it. Reconcile the sends in this order:
    ledger](#restore-action-work-from-a-ledger), if it has one, and resume the
    storage. All Actions stay paused.
 2. Deploy the Action with the same handlers and destinations as before, and
-   call `ReconcileFixedSends`. It records the decisions that the destinations
+   call `ops.ReconcileFixedSends`. It records the decisions that the destinations
    have.
 3. Resume the Action. An event with all decisions goes on with the original
    effect keys. Any other event from before the restore is not sent again. Its
@@ -2176,7 +2176,7 @@ lane loses its position, so repair only what the error names.
 1. Stop the workers of that subscriber. Keep a copy of its lanes on every
    shard and of the records above.
 2. On FoundationDB, run `foundationdb.Audit(ctx, client)`. Repeat
-   `BeginEmissionChange` or `Complete` with the same ID and read the end of
+   `ops.BeginEmissionChange` or `Complete` with the same ID and read the end of
    the error again.
 3. Repair in the order of the table: first the state entries, then the start
    record, then the lanes. A cleared lane relies on the others when it starts
@@ -2216,7 +2216,7 @@ keep running, while `Pull`, `RenewGrant`, `Ack`, and `Passed` for that
 subscriber and shard return `DataLoss`. The subscriber goes on with its
 other shards. A worker that looks at every shard gets their events first, and
 `DataLoss` only when it finds none. A busy subscriber can therefore run
-without an error in the log. `Migrate` and `Run` succeed. `App.Status` shows
+without an error in the log. `Migrate` and `Run` succeed. `ops.ReadStatus` shows
 the subscriber as stopped and `urdr.stopped` is 1 in every process that
 registers it and runs, so alert on those. Both return to normal once the
 lane is repaired. `urdr.lag` leaves the halted shard out.
@@ -2225,7 +2225,7 @@ If the contract does not have the
 [required processing](API.md#emission-contract) of that subscriber yet, it
 cannot get it while the lane is damaged. `Migrate` succeeds and logs what is
 missing, and all other commands go on. Events of a stream type that is new
-with this processing fail with `Unavailable`. `BeginEmissionChange` and
+with this processing fail with `Unavailable`. `ops.BeginEmissionChange` and
 `Complete` return `DataLoss` naming the subscriber. `Complete` also returns it
 for a subscriber whose processing the change waits for. An operation that has
 already begun keeps its events closed, so abort it or repair the lane. Repair
@@ -2288,7 +2288,7 @@ lanes are gone. The other shards go on. A worker that finds no work on them
 asks again after the usual retry backoff of at most 120 ms, so a new event
 on a healthy shard can wait that long. Meanwhile it logs, at most every ten
 seconds, that the subscriber has no position or that the group is no longer
-registered. `App.Status` shows the subscriber as stopped and `urdr.stopped`
+registered. `ops.ReadStatus` shows the subscriber as stopped and `urdr.stopped`
 is 1. An App that does not register the subscriber can delete events that
 the cleared shard has not read, so do not delete streams between the two
 steps.
@@ -2307,7 +2307,7 @@ If registration, a pause, a change of the emission contract or `Inspect` reports
 `DataLoss` naming the start record, check
 `(domain bytes, 0, "started", subscriber)`. It is unreadable, or it names
 another registration than the contract and the healthy lanes. A lane audit
-and `App.Status` can both look healthy meanwhile. Workers with intact lanes
+and `ops.ReadStatus` can both look healthy meanwhile. Workers with intact lanes
 may still deliver events.
 
 Stop all workers for that subscriber. Preserve the damaged record, check
@@ -2396,7 +2396,7 @@ an omission was requested after a backup.
 1. Check the public generation and the failed position. Record a globally
    unique operation ID, the actor and the position before starting. Never
    reuse the ID for another request.
-2. Call `SkipFailed` on that View. The Cell first reserves the operation against
+2. Call `ops.OmitFailed` on that View. The Cell first reserves the operation against
    a switch, a rebuild and new dependencies. It refuses the reservation if
    a dependent Action has yet to pass the position or has a parked stream
    on its shard. It then pins the failure and revokes the grant. The ledger must acknowledge preparation before the application

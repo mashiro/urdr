@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -152,8 +153,8 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 func TestAppReportsHaltedSubscriber(t *testing.T) {
 	app := urdr.New(&remoteSetupProbe{Cell: urdrtest.NewCluster()})
 	urdr.NewAction(app, "halted")
-	got, err := app.Status(t.Context())
-	if err != nil || len(got.Reactors) != 1 || !got.Reactors[0].Stopped || got.Reactors[0].Err == nil {
+	got, err := ops.ReadStatus(t.Context(), app)
+	if err != nil || len(got.Groups) != 1 || !got.Groups[0].Stopped || got.Groups[0].Err == nil {
 		t.Fatalf("lost subscriber halt: %+v, %v", got, err)
 	}
 }

@@ -17,117 +17,45 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/operator"
 	"github.com/mashiro/urdr/store"
 )
 
-// EmissionChange is an operation that makes the emission contract of the Cell
-// follow this release. Complete or AbortEmissionChange ends it.
-type EmissionChange struct {
+// emissionChange is an operation that makes the emission contract of the Cell
+// follow this release.
+type emissionChange struct {
 	app   *App
 	epoch string
 	op    *v.EmissionOperation
 }
 
-// EmissionChangeOption configures BeginEmissionChange.
-type EmissionChangeOption func(*emissionChangeConfig)
-
-type emissionChangeConfig struct {
-	request *v.BeginEmissionChangeRequest
-	// groups are the ones of this release that the operation starts.
-	groups []*reactor
-}
-
-// WithEndedProcessing ends the obligation of a View or an Action to handle the
-// events of a stream type (WithRequiredProcessing). processingID is the one of
-// On, and empty for a View. Taking the handler out of the code does not end it,
-// so that nobody drops the work by mistake.
-func WithEndedProcessing(subscriber, processingID, streamType string) EmissionChangeOption {
-	return func(c *emissionChangeConfig) {
-		c.request.SetEnded(append(c.request.GetEnded(), v.EndedProcessing_builder{Subscriber: subscriber, ProcessingId: processingID, StreamType: streamType}.Build()))
-	}
-}
-
-// WithReplace gives a View or an Action, which another release has started
-// under the same name, to this release. The group keeps its position and its
-// parked streams, and the handlers keep their work by processing ID. A handler
-// or an event case that the new group leaves out has to be ended with
-// WithEndedProcessing, unless it is required: then its events stay closed until
-// a release has the handler again. A tracked View changes by a new generation
-// instead. It panics when group is neither a View nor an Action.
-func WithReplace(group Follower) EmissionChangeOption {
-	r := changedGroup("WithReplace", group)
-	return func(c *emissionChangeConfig) { c.change(r) }
-}
-
-// WithSplit is WithReplace for an Action some of whose handlers move to other
-// Actions of this release. The names of these must be new. Every one of them
-// goes on where the first one is, and handles the parked streams too. An Action
-// that keeps the order of a shard (WithMaxParked(0)) cannot split.
-func WithSplit(from *Action, into ...*Action) EmissionChangeOption {
-	r := changedGroup("WithSplit", from)
-	if len(into) == 0 {
-		panic(fmt.Sprintf("urdr: WithSplit(%q) needs the Actions that split off", r.name))
-	}
-	to := make([]*reactor, len(into))
-	for i, g := range into {
-		to[i] = changedGroup("WithSplit", g)
-	}
-	return func(c *emissionChangeConfig) { c.change(r, to...) }
-}
-
-func changedGroup(option string, f Follower) *reactor {
-	var r *reactor
-	switch g := f.(type) {
-	case *Action:
-		if g != nil {
-			r = g.r
-		}
-	case *View:
-		if g != nil {
-			r = g.r
-		}
-	}
-	if r == nil {
-		panic(fmt.Sprintf("urdr: %s needs a View or an Action of this App", option))
-	}
-	return r
-}
-
-func (c *emissionChangeConfig) change(r *reactor, split ...*reactor) {
-	g := v.GroupChange_builder{Subscriber: r.name, Contract: r.contract}.Build()
-	for _, to := range split {
-		g.SetSplit(append(g.GetSplit(), v.NewGroup_builder{Subscriber: to.name, Contract: to.contract}.Build()))
-	}
-	c.request.SetGroups(append(c.request.GetGroups(), g))
-	c.groups = append(append(c.groups, r), split...)
-}
-
-// BeginEmissionChange starts the change of the emission contract to what this
-// App registers: another version of Upcast or of ClaimUnique, required
-// processing for a stream type that has events, the end of an obligation, or
-// another owner of a View or an Action (WithReplace, WithSplit). Commands that
-// store the events that the change affects fail with Unavailable until Complete
-// or AbortEmissionChange. All other events stay open.
-//
-// operationID names the change for good. Calling again with it, from any
-// process of the release, returns the same operation, also when it has ended.
-// The Cell runs one operation at a time.
-func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts ...EmissionChangeOption) (_ *EmissionChange, err error) {
+// BeginEmissionChange implements operator.App.
+func (a appOperator) BeginEmissionChange(ctx context.Context, operationID string, req operator.EmissionRequest) (_ operator.EmissionChange, err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.emission_change", attribute.String("urdr.operation", operationID))
 	defer func() {
 		err = undecided(err)
 		end(err)
 	}()
-	c := emissionChangeConfig{request: v.BeginEmissionChangeRequest_builder{OperationId: operationID, Actor: ActorFrom(ctx)}.Build()}
-	for _, opt := range opts {
-		opt(&c)
+	request := v.BeginEmissionChangeRequest_builder{OperationId: operationID, Actor: ActorFrom(ctx), Ended: req.Ended}.Build()
+	// groups are the ones of this release that the operation starts.
+	var groups []*reactor
+	for _, change := range req.Groups {
+		r := change.Group.(*reactor)
+		g := v.GroupChange_builder{Subscriber: r.name, Contract: r.contract}.Build()
+		groups = append(groups, r)
+		for _, into := range change.Into {
+			to := into.(*reactor)
+			g.SetSplit(append(g.GetSplit(), v.NewGroup_builder{Subscriber: to.name, Contract: to.contract}.Build()))
+			groups = append(groups, to)
+		}
+		request.SetGroups(append(request.GetGroups(), g))
 	}
-	for _, r := range c.groups {
-		if r.app != a {
+	for _, r := range groups {
+		if r.app != a.App {
 			return nil, connect.Errorf(connect.CodeInvalidArgument, "%q belongs to another App than the one that changes it", r.name)
 		}
 	}
-	if err := a.prepare(ctx, c.groups...); err != nil {
+	if err := a.prepare(ctx, groups...); err != nil {
 		return nil, err
 	}
 	declared, err := a.declared()
@@ -138,40 +66,17 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 	if err != nil {
 		return nil, err
 	}
-	c.request.SetSourceEpoch(current.GetSourceEpoch())
-	c.request.SetDeclared(declared)
-	out, err := a.cell.BeginEmissionChange(ctx, c.request)
+	request.SetSourceEpoch(current.GetSourceEpoch())
+	request.SetDeclared(declared)
+	out, err := a.cell.BeginEmissionChange(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	return &EmissionChange{app: a, epoch: current.GetSourceEpoch(), op: out.GetOperation()}, nil
+	return &emissionChange{app: a.App, epoch: current.GetSourceEpoch(), op: out.GetOperation()}, nil
 }
 
-// Complete rebuilds the unique claims that the change affects from the stored
-// events, waits until the required processing under the former contract has
-// handled everything before the change, and then activates the new contract. A
-// stream that it parked for a later event can make it wait too. It returns nil
-// at once when the operation was activated before.
-//
-// It hands each group of WithReplace and WithSplit over once the former owner
-// has no failed event left that only it can handle, and no effect without a
-// known outcome (RemoteCommand.Send). Its workers get no more events then. Complete
-// waits for those that are still busy, for at most the time of one grant after
-// they stop, and makes what they do later fail. The group stands still in
-// between, also when ctx ends.
-//
-// Keep the workers of the former release running until it returns. A handler
-// among them that stores events which the change has closed cannot finish, and
-// neither can the change: abort it. Complete logs what it waits for. When ctx
-// ends first, or the server ends the call for its own deadline, the events stay
-// closed: call Complete again, or AbortEmissionChange. The error is
-// DeadlineExceeded or Canceled then, matches the one of the context, and says
-// what the Cell answered last.
-// Complete aborts the operation when the stored events do not allow it: it
-// returns AlreadyExists when two streams claim one value under the new rules,
-// and FailedPrecondition when this release cannot read an event that may have
-// claims, or when another group has taken a name or processing ID meanwhile.
-func (c *EmissionChange) Complete(ctx context.Context) (err error) {
+// Complete implements operator.EmissionChange.
+func (c *emissionChange) Complete(ctx context.Context) (err error) {
 	ctx, end := c.app.telemetry.start(ctx, "urdr.emission_complete", attribute.String("urdr.operation", c.op.GetId()))
 	defer func() {
 		err = undecided(err)
@@ -198,7 +103,7 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 		}
 		switch code := connect.CodeOf(err); {
 		case code == connect.CodeAlreadyExists || errors.As(err, new(unreadable)) || emission.IsBlocked(err):
-			if abortErr := c.app.AbortEmissionChange(ctx, c.op.GetId()); abortErr != nil {
+			if abortErr := (appOperator{c.app}).AbortEmissionChange(ctx, c.op.GetId()); abortErr != nil {
 				return fmt.Errorf("%w (and aborting the change: %w)", err, abortErr)
 			}
 			return err
@@ -264,7 +169,7 @@ func (w *changeWait) observe(ctx context.Context, app *App, what, operation stri
 }
 
 // waitsFor names the subscribers that have to finish something before the change.
-func (c *EmissionChange) waitsFor() []string {
+func (c *emissionChange) waitsFor() []string {
 	names := slices.Clone(c.op.GetDraining())
 	for _, g := range c.op.GetGroups() {
 		if name := g.GetChange().GetSubscriber(); !slices.Contains(names, name) {
@@ -311,7 +216,7 @@ func (w *changeWait) end(ctxErr error, answered bool) error {
 }
 
 // advance does the next step of the operation.
-func (c *EmissionChange) advance(ctx context.Context) error {
+func (c *emissionChange) advance(ctx context.Context) error {
 	if !c.op.GetRebuilt() {
 		page, err := c.claims(ctx)
 		if err != nil {
@@ -345,12 +250,12 @@ func (c *EmissionChange) advance(ctx context.Context) error {
 	return err
 }
 
-func (c *EmissionChange) stage(ctx context.Context) *v.EmissionStage {
+func (c *emissionChange) stage(ctx context.Context) *v.EmissionStage {
 	return v.EmissionStage_builder{SourceEpoch: c.epoch, OperationId: c.op.GetId(), Number: c.op.GetNumber(), Actor: ActorFrom(ctx)}.Build()
 }
 
 // reload finds out what another process did, or a call whose answer got lost.
-func (c *EmissionChange) reload(ctx context.Context) error {
+func (c *emissionChange) reload(ctx context.Context) error {
 	op, _, err := c.app.emissionOperation(ctx, c.op.GetId())
 	if err == nil {
 		c.op = op
@@ -369,10 +274,8 @@ func (a *App) emissionOperation(ctx context.Context, id string) (*v.EmissionOper
 	return out.GetOperation(), out.GetSourceEpoch(), nil
 }
 
-// AbortEmissionChange ends an operation without its change and opens the events
-// again under the former contract. Any release can call it. It returns nil when
-// the operation was aborted before, and FailedPrecondition once it is active.
-func (a *App) AbortEmissionChange(ctx context.Context, operationID string) (err error) {
+// AbortEmissionChange implements operator.App.
+func (a appOperator) AbortEmissionChange(ctx context.Context, operationID string) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.emission_abort", attribute.String("urdr.operation", operationID))
 	defer func() {
 		err = undecided(err)
@@ -382,7 +285,7 @@ func (a *App) AbortEmissionChange(ctx context.Context, operationID string) (err 
 	if err != nil {
 		return err
 	}
-	c := &EmissionChange{app: a, epoch: epoch, op: op}
+	c := &emissionChange{app: a.App, epoch: epoch, op: op}
 	if _, err := a.cell.AbortEmission(ctx, v.AbortEmissionRequest_builder{Stage: c.stage(ctx)}.Build()); err != nil {
 		return err
 	}
@@ -413,7 +316,7 @@ const claimPage = cellatomic.MaxClaims
 
 // claims reads the stored events of the next streams and returns the values
 // that they hold under this App's rules.
-func (c *EmissionChange) claims(ctx context.Context) (*v.RebuildClaimsRequest, error) {
+func (c *emissionChange) claims(ctx context.Context) (*v.RebuildClaimsRequest, error) {
 	var at claimCursor
 	if s := c.op.GetRebuildCursor(); s != "" {
 		if err := json.Unmarshal([]byte(s), &at); err != nil {

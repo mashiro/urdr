@@ -550,7 +550,7 @@ release wait in the same way before activation.
   give-up deadline only if every matching handler is optional and no send
   at that position awaits a decision. One transaction records the skip
   and revokes the grant. A later grant cannot reserve another send at
-  that position. With `RecordSkips`, the Action records intent outside
+  that position. With `ops.RecordSkips`, the Action records intent outside
   the backup first and confirms it after the Cell commits. The contract
   fixes the identity of that ledger. The Cell checks that the skip still
   belongs to the registered contract and ledger when it revokes the grant.
@@ -613,7 +613,7 @@ release wait in the same way before activation.
   subscriber's undecided send blocks deletion of its source stream. A source
   restore blocks new attempts for events from an earlier epoch. While the
   subscriber is paused or frozen and no worker holds a grant on its lane,
-  `ReconcileSend` records
+  `ops.ReconcileSend` records
   the destination's decision for the last attempt. One transaction checks the
   epoch, the stop generation, the send, the attempt and that no other decision
   exists. It starts no attempt and does not move the subscriber. After
@@ -623,7 +623,7 @@ release wait in the same way before activation.
   leaves the send unresolved. There is no
   atomic commit across the two Cells.
 
-  With `Action.RecordWork`, the external ledger must confirm each choice
+  With `ops.RecordWork`, the external ledger must confirm each choice
   before use, each attempt before transmission and each outcome before
   returning it. During isolation, a recovery operation binds the epoch and
   ledger to a digest of the evidence. Resume requires a complete import for
@@ -661,7 +661,7 @@ release wait in the same way before activation.
   restored, each lane that started therefore counts every event that the last
   restore kept as delivered, unless the lane has passed it. This also holds for
   subscribers that the backup does not know until they start. Such an event is
-  never sent again. Its handler and `ReconcileFixedSends` only look up the
+  never sent again. Its handler and `ops.ReconcileFixedSends` only look up the
   decisions under the original command IDs. Without a decision the event stays
   unresolved, and a request that arrives late settles it. Sends of events that
   the restore removed need evidence from outside the Cell.

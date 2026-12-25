@@ -442,7 +442,7 @@ app.Handler(
   drops the `Decision` gives the client the error `Unknown`, never a success.
 - The command needs `WithAuthorization`. A question does not run the handler,
   so a check that exists only there would not protect it. Without the option,
-  `ServeCart…` panics when the process starts. Pass `urdr.AllowEveryone` in its
+  `ServeCart…` panics when the process starts. Pass `urdr.WithoutAuthorization` in its
   place when every caller of the server may run the command and learn what was
   decided.
 - `App.Handler` and `App.Serve` panic when the server does not serve the RPC
@@ -939,7 +939,7 @@ read the actor with `urdr.ActorFrom(ctx)`.
     `DeleteStreamRequest.ignored_subscribers`.
   - `Delete` erases in the Cell alone. It fails with `FailedPrecondition` for a
     stream that a tracked View applies, and when erasures are recorded in a
-    ledger. Use [`BeginErasure`](#erasing-a-stream) for these. It also fails
+    ledger. Use [`ops.BeginErasure`](#erasing-a-stream) for these. It also fails
     while a [scheduled command](#timers-and-reservations) targets the stream or was
     scheduled by one of its events. Let it run or cancel it first.
 
@@ -1046,20 +1046,20 @@ one. Do not use a loop index that may change on retry.
   after a success. The database keeps no record of it. In a required handler
   `Skip` is a failure like any other.
 - `WithGiveUpAfter(d)` skips an event that has failed for `d`, and
-  `action.SkipFailed(ctx, position)` lets an operator do it. Both need every
+  `ops.SkipFailed(ctx, action, position)` lets an operator do it. Both need every
   handler of the event's case to be optional. The skip and its entry in
   `urdr requests` commit together, with the last error. See
   [Operations](OPERATIONS.md#an-event-that-keeps-failing).
-- `page, next, err := action.Parked(ctx, after, limit)` lists the parked
+- `page, next, err := ops.ListParked(ctx, action, after, limit)` lists the parked
   streams with the failed event, its error and the next retry. A page has
   at most 1000 and can be shorter than `limit`. Go on until `next` is empty.
-- `action.Pause(ctx)` and `action.Resume(ctx)` stop and resume new grants
+- `ops.Pause(ctx, action)` and `ops.Resume(ctx, action)` stop and resume new grants
   across all processes. An outstanding grant may still finish. A resume retries
   every failed event at once, including those `WithMaxRetries` left.
 - An error text is cut at 4096 bytes. The counter `urdr.events.skipped` counts
   all skips per group.
 - A View and a relay fail, wait and pause in the same way. A View has no
-  `SkipFailed`.
+  `ops.SkipFailed`.
 
 **Limiting calls to a service.** Create one `d := urdr.NewDestination(8, 200)`
 per service in a process. Pass `urdr.WithDestination(d)` to each group or
@@ -1192,26 +1192,26 @@ events, and the last one always does:
 | Another version of the upcaster | `Upcast(version, …)` |
 | Another version of a claim rule, or a new or removed rule | `ClaimUnique(…, urdr.WithClaimVersion(…))` |
 | A new handler that the contract requires | `urdr.WithRequiredProcessing()` on the View or Action |
-| The end of such an obligation | `urdr.WithEndedProcessing(…)` on the operation |
-| Another registration of a View or an Action, or a split of an Action | `urdr.WithReplace(…)` or `urdr.WithSplit(…)` on the operation |
+| The end of such an obligation | `ops.WithEndedProcessing(…)` on the operation |
+| Another registration of a View or an Action, or a split of an Action | `ops.WithReplace(…)` or `ops.WithSplit(…)` on the operation |
 
 Without the operation the new release runs, and logs a warning. Its commands
 that store events of that stream type fail with `Unavailable`. Its
 groups leave events with another upcaster version to the former release.
-`app.CheckEmission(ctx)` adds what needs no operation and returns the rest as
+`ops.CheckEmission(ctx, app)` adds what needs no operation and returns the rest as
 an error, so that a deployment can stop before it starts the new processes.
 
 Run the operation from the new release, for example in a job:
 
 ```go
-change, err := app.BeginEmissionChange(ctx, "orders-currency-2026-12")
+change, err := ops.BeginEmissionChange(ctx, app, "orders-currency-2026-12")
 if err != nil {
     return err
 }
 return change.Complete(ctx)
 ```
 
-- `BeginEmissionChange` closes the affected events for every writer.
+- `ops.BeginEmissionChange` closes the affected events for every writer.
   Commands that would store them fail with `Unavailable` and can be retried.
   All other events stay open.
 - `Complete` rebuilds the claims that change and activates the contract. If
@@ -1224,7 +1224,7 @@ return change.Complete(ctx)
   finish](OPERATIONS.md#changing-the-emission-contract). Abort the change then.
 - The ID names the change for good. A job that restarts calls both functions
   again with the same ID.
-- `app.AbortEmissionChange(ctx, id)` goes back to the former contract until
+- `ops.AbortEmissionChange(ctx, app, id)` goes back to the former contract until
   the change is active. `Complete` does so itself in three cases. It returns
   `AlreadyExists` if two streams claim one value under the new rules, and
   `FailedPrecondition` if this release cannot read a stored event that may
@@ -1233,7 +1233,7 @@ return change.Complete(ctx)
 - Each stage is in the [history](OPERATIONS.md#what-operators-did). Name who
   runs it with `urdr.WithActor(ctx, actor)`.
 - To change a claim rule, the App registers every stream type that claims in
-  the namespace and knows all of their event cases. `BeginEmissionChange`
+  the namespace and knows all of their event cases. `ops.BeginEmissionChange`
   fails otherwise and closes nothing.
 
 See [changing the emission
@@ -1249,8 +1249,8 @@ urdr.On(billing, orders, (*orderv1.OrderEvent).GetPlaced, "charge", charge)
 
 From then on the Cell stores `Placed` only while `charge` has an owner. A
 release that takes the handler out keeps the obligation, and the old name
-keeps its events. To end it, pass `urdr.WithEndedProcessing("billing",
-"charge", "order")` to `BeginEmissionChange`. The processing ID is empty for
+keeps its events. To end it, pass `ops.WithEndedProcessing("billing",
+"charge", "order")` to `ops.BeginEmissionChange`. The processing ID is empty for
 a View. To give the work to another Action or to another registration of this
 one, hand the group over.
 
@@ -1265,14 +1265,14 @@ billing := urdr.NewAction(app, "billing", urdr.WithRequiredProcessing(), urdr.Wi
 urdr.On(billing, orders, (*orderv1.OrderEvent).GetPlaced, "charge", charge)
 urdr.On(billing, orders, (*orderv1.OrderEvent).GetCancelled, "refund", refund)
 
-change, err := app.BeginEmissionChange(ctx, "billing-2", urdr.WithReplace(billing))
+change, err := ops.BeginEmissionChange(ctx, app, "billing-2", ops.WithReplace(billing))
 if err != nil {
     return err
 }
 return change.Complete(ctx)
 ```
 
-`urdr.WithSplit(billing, mail)` also moves the processing IDs that `mail`
+`ops.WithSplit(billing, mail)` also moves the processing IDs that `mail`
 registers from `billing` to the new Action `mail`. Both go on where `billing`
 stopped. Each gets the streams that `billing` had parked.
 
@@ -1300,7 +1300,7 @@ stopped. Each gets the streams that `billing` had parked.
   it. The new release reuses a recorded result for a parked event, so the step
   has to keep its name and type.
 - Handlers that share timers through `WithTimersOf` stay in one Action.
-  `BeginEmissionChange` refuses a split that separates them, because the owner
+  `ops.BeginEmissionChange` refuses a split that separates them, because the owner
   of a timer checks the order of its changes in one group.
 - A condition on a [View](#actions-that-wait-for-a-view) goes with its handler.
   An event that waits also waits in the new Action. A condition that the
@@ -1309,7 +1309,7 @@ stopped. Each gets the streams that `billing` had parked.
   without it before. Its events are closed until the former release has handled
   all that are stored.
 - A handler or an event case that the new registration leaves out has to be
-  named with `WithEndedProcessing`. Required work is different: without the
+  named with `ops.WithEndedProcessing`. Required work is different: without the
   name, the former release handles what is stored, and then nobody can store
   these events until a release takes the work up again. This is what going back
   to an older release does. A handler of required work that becomes optional
@@ -1330,6 +1330,11 @@ changes by a new [generation](#tracked-views) instead.
 
 ## 9. Telemetry, Status, and Administration
 
+Handlers need nothing from package `github.com/mashiro/urdr/ops`. It is for
+whoever runs the application: a deployment job, an operator tool or a test calls
+its functions on an App with the registrations of the running one. The CLI and
+the console offer the common ones without code.
+
 - **OpenTelemetry**: pass `urdr.WithExtensions(otel.New(otel.WithServiceName("cart")))`
   to emit traces (with `urdr.position`, `urdr.token`, `urdr.stream`,
   `urdr.version`), metrics, and OTLP logs. A process without an `App`, such
@@ -1345,7 +1350,7 @@ changes by a new [generation](#tracked-views) instead.
   decision), `prepared` (a question before a new request) or the Connect code of any
   other error. `urdr.queue_us` on the span is how long the command waited for
   its turn on the stream.
-- **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
+- **Status & health**: `ops.ReadStatus(ctx, app)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every View, Action and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
@@ -1590,7 +1595,7 @@ app := urdr.New(cell,
   and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
   Shards: 4, OutcomeRetention: time.Minute})`.
   Commands, snapshots, `History`, `HistoryBefore`,
-  `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `App.Status`,
+  `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `ops.ReadStatus`,
   `urdrtest.Run(t, app)`, and `urdrtest.Settle(t, app)` all run in-process.
 - **Starting a test from events**: `urdrtest.Given` stores events in a stream
   of the App, without the commands that lead there. A test of the service then
@@ -1635,10 +1640,11 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -1797,7 +1803,7 @@ time but no command data. It cannot prove that the destination received or
 rejected the command.
 
 To preserve choices and tracked sends across a rollback, call
-`action.RecordWork(ctx, recovery.WorkDirectory(path))` before starting
+`ops.RecordWork(ctx, action, recovery.WorkDirectory(path))` before starting
 and check the returned error. Use an absolute path on durable shared
 storage outside the backup set. The directory holds private requests,
 Step results, group contracts and decisions. All replacement owners must use the same
@@ -1806,12 +1812,12 @@ result, making an attempt or reporting a confirmed outcome. An unavailable
 ledger stops processing at that point. A Step function that writes to
 another system still needs its own idempotency key.
 
-An Action that already runs gets a ledger with `WithReplace`, after its tracked
+An Action that already runs gets a ledger with `ops.WithReplace`, after its tracked
 sends have an outcome. Take a new backup then. An older one does not name the
 ledger, and `RestoreWork` refuses it. See
 [the conditions](OPERATIONS.md#begin-to-record-the-work-of-a-running-action).
 
-During isolation, `bank.ConfirmWork(ctx, ledger, source, key)` can retrieve
+During isolation, `ops.ConfirmWork(ctx, bank, ledger, source, key)` can retrieve
 a lost reply from the original destination. `recovery.ReviewWork` lists the
 entries whose event or Action the backup does not have, and
 `recovery.ReconcileWork` records in the ledger how an operator accounted for
@@ -1822,7 +1828,7 @@ While the Action is paused or frozen for a handover, an operator can
 record the destination's decision for a row.
 
 ```go
-decision, err := bank.ReconcileSend(urdr.WithActor(ctx, "ops"), action, send)
+decision, err := ops.ReconcileSend(urdr.WithActor(ctx, "ops"), bank, action, send)
 ```
 
 `action` is the registered Action on an App with the source Cell, and `bank`
@@ -1837,7 +1843,7 @@ If the destination forgets old decisions, pass
 `urdr.WithDecisionArchive(lookup)` to `NewRemoteCommand`. The callback
 has type `func(context.Context, *urdrv1.Resend) (*urdrv1.Decision, error)`.
 Return the destination's original committed decision or nil if unavailable.
-Only `ReconcileSend` and `ConfirmWork` use the archive. Authenticate the
+Only `ops.ReconcileSend` and `ops.ConfirmWork` use the archive. Authenticate the
 operator and pass their name with `WithActor`. Ordinary delivery never
 calls the archive.
 
@@ -1882,7 +1888,7 @@ cannot run these handlers.
 
 Once such an event was delivered, it can be skipped or its stream deleted or
 [erased](#erasing-a-stream) only if the decisions of all its sends are recorded. An operator can record them with
-`action.ReconcileFixedSends(ctx)`. See
+`ops.ReconcileFixedSends(ctx, action)`. See
 [reconciling fixed sends](OPERATIONS.md#reconciling-fixed-sends).
 
 After a restore of the sender's Cell, `SendFixed` does not send for an event
@@ -1912,7 +1918,7 @@ name, processing ID and `WithStart`.
 
 `Migrate` fails when a registration differs. `Run` goes on with the rest,
 starts the group once an operation gives it to this release, and the group's
-`Err` says what differs until then. `App.Status`
+`Err` says what differs until then. `ops.ReadStatus`
 shows what the Cell knows and not whether this process runs the group. See
 [operating fixed groups](OPERATIONS.md#operating-fixed-groups).
 
@@ -1925,7 +1931,7 @@ an existing emission obligation. For a new Action with
 
 The other handlers still run. If one fails or the Ack is lost, the optional
 handler can run again. A pending tracked send must still be resolved.
-For a failed event, `action.SkipFailed(ctx, position)` and the admin
+For a failed event, `ops.SkipFailed(ctx, action, position)` and the admin
 service can skip the event only if **all** handlers of its case in that
 Action are optional. A required handler for another case does not prevent
 a skip. Use `WithGiveUpAfter(d)` on the Action to make the same decision
@@ -1937,7 +1943,7 @@ event and can repeat earlier work from the grant. A skip cannot retract
 an external write. By default the mark and operation history are local
 to the Cell.
 
-Call `action.RecordSkips(ctx, recovery.SkipDirectory(path))` before startup
+Call `ops.RecordSkips(ctx, action, recovery.SkipDirectory(path))` before startup
 to retain operator and automatic skips outside the backup, and check its
 error. All owners of these processing IDs must use the same ledger. The
 registration fixes the ledger's stable `Identity`. Implementations of
@@ -1947,7 +1953,7 @@ storage opened for that operation, even on an empty scan. A restart, a
 replacement owner and a group split from a protected Action are refused
 with another ledger or without one. An Action without a ledger can adopt one
 in a replacement. The Cell cannot compare the ledger of a new group with
-that of a former owner that gave up a processing ID. Use `action.SkipFailed` with the exact
+that of a former owner that gave up a processing ID. Use `ops.SkipFailed` with the exact
 position. A standby process with a different contract cannot prepare a
 skip. The Cell checks the contract and ledger again when committing it.
 The admin service cannot supply this ledger and refuses the
@@ -2049,7 +2055,7 @@ commands over a restore, keep the evidence outside every backup and open the
 Cell with it:
 
 ```go
-cell = urdr.RecordTimers(cell, recovery.TimerDirectory("/srv/urdr/timers"))
+cell = ops.RecordTimers(cell, recovery.TimerDirectory("/srv/urdr/timers"))
 app := urdr.New(cell)
 ```
 
@@ -2235,7 +2241,8 @@ return nil
 
 `addItem.SendAccepted(ctx, a, "add-item", request)` is for a handler that
 expects no rejection. It returns only an error, and a rejection is a `urdr.Skip`
-error that carries the `*connect.Error`. `addItem.SendItem` takes an item.
+error. That error does not have the reason, because the recorded `Decision` has
+none. The worker that gets the answer logs it. `addItem.SendItem` takes an item.
 
 A send works like this:
 
@@ -2429,7 +2436,7 @@ transition returns `FailedPrecondition`. A client that calls
 its first grant.
 
 `StartSubscriber` raises the subscriber's handler version and returns the
-current one. `SetHandlerVersion` can also lower it. Either change gives
+current one. `ops.SetHandlerVersion` can also lower it. Either change gives
 outstanding grants a new ID, so their holders can neither renew nor
 acknowledge them, and leaves the leases in place. `PullDelivery` at any
 other version returns an empty grant with `superseded` set.
@@ -2531,7 +2538,7 @@ support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
 `Relay.Await`), Actions (`Command.Send`, `RemoteCommand.Send`,
 `Step`), and `Await`.
-`App.Status`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
+`ops.ReadStatus`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
 subscriber's progress. A Cell supports administration, steps,
 commands, timers, unique claims and commands on any two streams of that Cell. Use a new
 subscriber name to consume the log from the beginning.
@@ -2803,7 +2810,7 @@ generation gets no events of the stream type, and afterwards the old one gets
 none. Queries read the old generation until you
 [make the new one public](#switching-the-public-generation), so new events are
 missing from them while it catches up. The old generation can never reach a cut
-with the new one, so use `BeginRebuild` and not `BeginSwitch` here.
+with the new one, so use `ops.BeginRebuild` and not `ops.BeginSwitch` here.
 
 A tracked View cannot have `WithRequiredProcessing()`. `NewTrackedView` panics
 with it, because each generation is another owner and the obligation could not
@@ -2823,7 +2830,7 @@ to the epoch in which it was registered. After the Cell was
 [restored](OPERATIONS.md#restoring-an-earlier-state), queries, `Applied`,
 `Migrate` and the worker of an old generation fail with an error that
 `urdr.BeforeRestore` recognizes, in old processes and in new ones. Register
-another generation with new tables and make it public with `BeginRebuild`.
+another generation with new tables and make it public with `ops.BeginRebuild`.
 [Restoring the Cell under tracked Views](OPERATIONS.md#restoring-the-cell-under-tracked-views)
 has the steps.
 
@@ -2914,7 +2921,7 @@ every process with the query knows both (`WithGeneration`). Then one process or
 an administrative command calls:
 
 ```go
-sw, err := v2.BeginSwitch(ctx, "order-list-v2")
+sw, err := ops.BeginSwitch(ctx, v2, "order-list-v2")
 if err != nil {
     return err
 }
@@ -2931,7 +2938,7 @@ err = sw.Complete(ctx, func(ctx context.Context, tx pgx.Tx) error {
 })
 ```
 
-`BeginSwitch` finds a common cut of the log at which both generations stop.
+`ops.BeginSwitch` finds a common cut of the log at which both generations stop.
 `Complete` waits until they and the Actions that need the public generation have
 handled what lies before it. It then calls the function with one snapshot in
 which both generations are at the cut. If that returns nil, the new generation
@@ -2951,20 +2958,20 @@ compared aborts the switch too.
 
 The operation ID names one switch forever. Every step can be repeated with it
 from any process, also after a crash or a lost answer. The Cell runs one operation
-at a time, those of `BeginEmissionChange` included. `Complete` without an end
-leaves the operation running. `AbortSwitch(ctx, id)` ends it as long as the new
+at a time, those of `ops.BeginEmissionChange` included. `Complete` without an end
+leaves the operation running. `ops.AbortSwitch(ctx, view, id)` ends it as long as the new
 generation is not public. After that only `Complete` can.
 
-| Method of `TrackedView` | What it does |
+| Function | What it does to the View it gets |
 | --- | --- |
-| `BeginSwitch` | begins to replace the public generation by this one |
-| `BeginRebuild` | the same when the public one cannot go on: its tables or evidence are lost, the Cell was restored, or an upcaster was replaced |
-| `AbortSwitch` | ends either without its change |
-| `Retire` | ends a generation that is not public for good, so that its tables can be dropped |
+| `ops.BeginSwitch` | begins to replace the public generation by the one it gets |
+| `ops.BeginRebuild` | the same when the public one cannot go on: its tables or evidence are lost, the Cell was restored, or an upcaster was replaced |
+| `ops.AbortSwitch` | ends either without its change |
+| `ops.Retire` | ends a generation that is not public for good, so that its tables can be dropped |
 
 To go back, switch to the former generation. That needs its workers to keep
-running and the queries to know both generations. After `Retire` there is no way
-back. `BeginRebuild` compares nothing with the lost generation, so its function
+running and the queries to know both generations. After `ops.Retire` there is no way
+back. `ops.BeginRebuild` compares nothing with the lost generation, so its function
 checks the new one alone. The Actions that need the public generation stop during
 a rebuild, because their evidence is gone, and go on with that of the new one under
 the same keys. If they have events left, the new one must have the same handlers,
@@ -2998,7 +3005,7 @@ An event that waits gives back its grant. The worker, the grant and the connecti
 are free for the View, so an App with one worker and one connection makes progress.
 The stream is parked, and its later events wait. Other streams go on, up to
 `WithMaxParked`. The event is checked again within two seconds.
-`Action.Parked` has `Waiting`, and the console and `urdr parked` say `waiting`.
+`ops.ListParked` has `Waiting`, and the console and `urdr parked` say `waiting`.
 Waiting counts as no failure and ends no retry limit. An application's database
 that is away also makes events wait. An event that the View omitted, or whose
 evidence is lost, fails, because waiting cannot help.
@@ -3027,7 +3034,7 @@ The first transaction to commit decides the result. Retrying `Omit` returns
 that result, even if an update won. Use the View to coordinate this with
 the Cell and a durable record outside both backups.
 
-Call `view.AllowOmissions(ctx, ledger)` before registration, only for a View whose
+Call `ops.AllowOmissions(ctx, view, ledger)` before registration, only for a View whose
 events the business allows an operator to discard. Every process must agree
 on the option and use the same `recovery.SkipLedger`. For example, pass
 `recovery.SkipDirectory("/srv/urdr/skips")` on a shared, durable filesystem.
@@ -3043,7 +3050,7 @@ See [operator skips](OPERATIONS.md#operator-skips-for-tracked-views).
 
 In a trusted operator tool, authenticate the caller and persist a fresh
 operation ID, the actor and the failed position. Call
-`view.SkipFailed(ctx, position, operationID, actor)` on the started public
+`ops.OmitFailed(ctx, view, position, operationID, actor)` on the started public
 generation. Repeat the same call after an uncertain answer. `urdr.ViewApplied`
 means the update committed first. `urdr.ViewOmitted` means that generation
 can never apply the event. In both cases a worker still has to advance
@@ -3060,7 +3067,7 @@ complete application with two databases.
 
 #### Erasing a stream
 
-`Stream.BeginErasure` erases a stream from the Cell and from the tables of every
+`ops.BeginErasure` erases a stream from the Cell and from the tables of every
 tracked View that applies it. Say once per View and stream type how the View does
 that:
 
@@ -3070,7 +3077,7 @@ urdr.OnErase(ledger, accounts, func(ctx context.Context, tx pgx.Tx, generation, 
 	return err
 })
 
-op, err := accounts.BeginErasure(ctx, "42", "forget-42") // The ID is yours.
+op, err := ops.BeginErasure(ctx, accounts, "42", "forget-42") // The ID is yours.
 if err != nil {
 	return err
 }
@@ -3082,7 +3089,7 @@ release no longer has. It must remove what the generation has of the stream, onl
 through `tx`. The evidence of the events changes in the same transaction, and
 `Applied` returns `AppliedDeleted`.
 
-- `BeginErasure` closes the stream. Its commands return `Unavailable`, reads go
+- `ops.BeginErasure` closes the stream. Its commands return `Unavailable`, reads go
   on, and other streams are not affected. Switches of these Views wait, and
   so does a new subscriber that would get events of this stream type. It fails
   when a View of this App has no `OnErase` or a subscriber has not started yet.
@@ -3113,8 +3120,8 @@ the closed stream. Cancel it, give up on a committed firing, or `Abort`. Once th
 stream is erased, `Schedule` returns `FailedPrecondition`, and a handler of an
 event of another stream goes on without scheduling anything on it.
 
-An operation outlives its process. `App.Erasures` returns the ones that run, and
-`App.Erasure(ctx, id)` finds one by its ID, also after its end. Repeating any
+An operation outlives its process. `ops.ListErasures` returns the ones that run, and
+`ops.FindErasure(ctx, app, id)` finds one by its ID, also after its end. Repeating any
 call is safe.
 
 If totals or other rows include the stream and cannot be corrected, pass
@@ -3185,7 +3192,7 @@ code or the reason: after `DATABASE_RESTORED` the token or cursor can still be
 good, and only the process is old.
 
 A token is not a position. `Delivery.Position` identifies one event, for
-receipts, `SkipFailed` and `caused_by`. `Await` takes only tokens, and nothing
+receipts, `ops.SkipFailed` and `caused_by`. `Await` takes only tokens, and nothing
 that takes a position accepts a token.
 
 The Cell signs its tokens with a key that it never sends. It refuses one that

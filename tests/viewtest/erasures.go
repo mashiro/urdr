@@ -18,6 +18,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
+	"github.com/mashiro/urdr/ops"
 	pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -94,7 +95,7 @@ func (l *ledger) erase(t *testing.T, id string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	op, err := l.accounts.BeginErasure(ctx, id, "forget-"+id)
+	op, err := ops.BeginErasure(ctx, l.accounts, id, "forget-"+id)
 	if err == nil {
 		err = op.Complete(ctx)
 	}
@@ -164,13 +165,13 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 	l.erase(t, "gone")
 	wantRows(t, "after the erasure", pool, "v1:kept")
 	bare := startLedger(cell, pool, "v1", true)
-	_, err := bare.accounts.BeginErasure(ctx, "kept", "bare")
+	_, err := ops.BeginErasure(ctx, bare.accounts, "kept", "bare")
 	refusedWith(t, "an erasure without the ledger", err, "ledger")
-	unfinished, err := l.accounts.BeginErasure(ctx, "kept", "open")
+	unfinished, err := ops.BeginErasure(ctx, l.accounts, "kept", "open")
 	if err != nil {
 		t.Fatal(err)
 	}
-	found, err := bare.app.Erasure(ctx, "open")
+	found, err := ops.FindErasure(ctx, bare.app, "open")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +201,11 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 	// Only the application's database goes back.
 	views := restoreViews()
 	wantRows(t, "the database alone, restored", views, "v1:gone", "v1:kept")
-	refusedWith(t, "erasing again without the ledger", startLedger(cell, views, "v1", true).app.ReapplyErasures(ctx), "WithErasureLedger")
-	refusedWith(t, "erasing again without OnErase", startLedger(cell, views, "v1", false, recorded).app.ReapplyErasures(ctx), "OnErase")
+	refusedWith(t, "erasing again without the ledger", ops.ReapplyErasures(ctx, startLedger(cell, views, "v1", true).app), "WithErasureLedger")
+	refusedWith(t, "erasing again without OnErase", ops.ReapplyErasures(ctx, startLedger(cell, views, "v1", false, recorded).app), "OnErase")
 	again := startLedger(cell, views, "v1", true, recorded)
 	for range 2 {
-		if err := again.app.ReapplyErasures(ctx); err != nil {
+		if err := ops.ReapplyErasures(ctx, again.app); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -249,7 +250,7 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 	if err := next.app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := next.view.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, next.view); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, next.app)

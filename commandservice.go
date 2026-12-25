@@ -35,7 +35,7 @@ type CommandRPC struct {
 // The command needs WithAuthorization, because a question does not run handle
 // and says whether a command was decided. ServeCommand panics without it, and
 // when the RPC, the command and the handler do not belong together. Use
-// AllowEveryone for a command that every caller of the server may run.
+// WithoutAuthorization for a command that every caller of the server may run.
 func ServeCommand[S any, C, R proto.Message](procedure string, command *Command[S, C], handle Handler[C, R]) CommandRPC {
 	rpc := newCommandRPC[C, R](procedure)
 	if command == nil || handle == nil {
@@ -120,10 +120,10 @@ func ForwardCommand[C, R proto.Message](procedure string, to urdrv1connect.Comma
 	return rpc
 }
 
-// AllowEveryone is WithAuthorization with a check that allows every caller.
-// Pass it by name. Use it when everyone who reaches the server may run the
-// command and learn what was decided.
-func AllowEveryone[C proto.Message](o *CommandOptions[C]) {
+// WithoutAuthorization is WithAuthorization with a check that allows every
+// caller. Pass it by name. Use it when everyone who reaches the server may run
+// the command and learn what was decided.
+func WithoutAuthorization[C proto.Message](o *CommandOptions[C]) {
 	WithAuthorization(func(context.Context, C) *connect.Error { return nil })(o)
 }
 

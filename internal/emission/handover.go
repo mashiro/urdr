@@ -355,7 +355,7 @@ func (m *move) optional(active *v.EmissionContract, named endings) error {
 			gone = without(gone, r.GetCases())
 		}
 		if len(gone) > 0 && !named.has(w) {
-			return conflict("%s handles %s of the stream type %q, which the new contract leaves out: end this work by name (WithEndedProcessing), or keep the handler", work(w), strings.Join(gone, ", "), old.GetStreamType())
+			return conflict("%s handles %s of the stream type %q, which the new contract leaves out: end this work by name (ops.WithEndedProcessing), or keep the handler", work(w), strings.Join(gone, ", "), old.GetStreamType())
 		}
 	}
 	return nil

@@ -21,6 +21,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -255,7 +256,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := r.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -267,7 +268,7 @@ func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
 	if calls[3].Load() != 1 || calls[4].Load() != 0 {
 		t.Fatal("suffix delivered during pause")
 	}
-	if err := r.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Await(ctx, written[4]); err != nil {
@@ -319,7 +320,7 @@ func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	app := urdr.New(c)
 	r := reacting.NewRelay(app, "paused", urdr.WithStart(urdr.FromNow()))
-	if err := r.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	first := appendCartEvent(t, c, 1)
@@ -341,7 +342,7 @@ func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	if pull().GetGrantId() != "" {
 		t.Fatal("start resumed paused subscriber")
 	}
-	if err := r.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	recs := pull().GetRecords()

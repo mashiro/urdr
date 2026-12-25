@@ -25,6 +25,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/ops"
 )
 
 // Decision is what a handler decided.
@@ -347,7 +348,7 @@ var SettleTimeout = 10 * time.Second
 // after the other are settled at the same positions, since one status can
 // miss a scheduled command scheduled and run while it is read. A command
 // whose schedule is cancelled or replaced while it runs is missed if it
-// still runs at both reads. A paused group (Reactor.Pause) is not
+// still runs at both reads. A paused group (ops.Pause) is not
 // waited for, since it passes no event until it is resumed: Settle
 // returns with its events not reacted to, though a reaction that was in
 // progress when it was paused may still be running.
@@ -357,12 +358,12 @@ func Settle(t testing.TB, app *urdr.App) {
 	var settled []uint64 // the positions of the last status, if settled
 	once := false
 	for {
-		s, err := app.Status(t.Context())
+		s, err := ops.ReadStatus(t.Context(), app)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var waiting, failing []string
-		for _, p := range s.Reactors {
+		for _, p := range s.Groups {
 			if p.Behind > 0 && !p.Paused {
 				waiting = append(waiting, fmt.Sprintf("%s (%d behind)", p.Name, p.Behind))
 				if p.Err != nil {
@@ -372,7 +373,7 @@ func Settle(t testing.TB, app *urdr.App) {
 		}
 		if len(waiting) == 0 && s.Overdue == 0 {
 			var at []uint64
-			for _, p := range s.Reactors {
+			for _, p := range s.Groups {
 				at = append(at, p.TotalEvents)
 			}
 			if once && slices.Equal(at, settled) {

@@ -136,9 +136,9 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	server := &Server{
 		// Everyone may change every cart here. Put your own check in its place.
 		CartServiceCommands: cartv1.BindCartServiceCommands(
-			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create, urdr.AllowEveryone),
-			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem, urdr.AllowEveryone),
-			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem, urdr.AllowEveryone),
+			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create, urdr.WithoutAuthorization),
+			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem, urdr.WithoutAuthorization),
+			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem, urdr.WithoutAuthorization),
 		),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),

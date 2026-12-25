@@ -25,6 +25,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/gauges"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -665,7 +666,7 @@ func TestSupersededReleaseAsksOnceASecond(t *testing.T) {
 				return g
 			},
 			take: func(ctx context.Context, app *urdr.App, group urdr.Follower) error {
-				change, err := app.BeginEmissionChange(ctx, "take", urdr.WithReplace(group))
+				change, err := ops.BeginEmissionChange(ctx, app, "take", ops.WithReplace(group.(*urdr.Action)))
 				if err != nil {
 					return err
 				}

@@ -96,7 +96,7 @@ func WithWorkers(n int) GroupOption {
 
 // WithGiveUpAfter makes a Relay give up on an event after failing for d, and
 // an Action on an event whose handlers there are all optional. It records that
-// with the last error, as SkipFailed does. Without it, the event is retried
+// with the last error, as ops.SkipFailed does. Without it, the event is retried
 // until it succeeds or is skipped, and the later events of its stream wait.
 func WithGiveUpAfter(d time.Duration) GroupOption {
 	if d <= 0 {
@@ -126,7 +126,7 @@ func WithMaxParked(n int) GroupOption {
 }
 
 // WithMaxRetries sets how often a failing event is retried before its stream
-// waits for an operator (default UnlimitedRetries). SkipFailed goes on after
+// waits for an operator (default UnlimitedRetries). ops.SkipFailed goes on after
 // the event. Resume after Pause, or a higher WithHandlerVersion, retries all
 // waiting streams. An event at which the shard itself waits is always retried.
 // It excludes WithGiveUpAfter, which ends the retries by skipping the event.
@@ -164,7 +164,7 @@ func FromNow() StartPosition { return StartPosition{now: true} }
 // FromRelay starts a relay after the events the named one has acknowledged on
 // each shard. The new relay misses nothing, and can repeat what the other one is
 // publishing at that moment or publishes until its old release stops. Views and
-// Actions hand their work over with App.BeginEmissionChange instead.
+// Actions hand their work over with ops.BeginEmissionChange instead.
 //
 // Migrate fails with FailedPrecondition when the named relay has never
 // started and there are events: the new one would publish all of them. The same
@@ -190,7 +190,7 @@ func WithStart(p StartPosition) GroupOption {
 // release has started version n, processes registering a lower version receive
 // no more events and cannot acknowledge those they hold. Unacknowledged events
 // are delivered again to the new release. Events acknowledged before stay
-// passed. Rolling back needs Relay.SetHandlerVersion or "urdr handler-version".
+// passed. Rolling back needs ops.SetHandlerVersion or "urdr handler-version".
 // Without the option the version is 0.
 func WithHandlerVersion(n int) GroupOption {
 	if n < 1 {
@@ -352,48 +352,10 @@ func (e skipError) Unwrap() error { return e.err }
 // pageLimit bounds the size of a page. Zero uses the default of the Cell.
 func pageLimit(limit int) uint32 { return uint32(min(max(0, limit), 1000)) }
 
-// Parked is a stream that waits because an event of it failed, or waits for a
-// View, while its group or relay goes on with other streams (WithMaxParked).
-type Parked struct {
-	Type, ID string
-	// Version is that of the event, at Position. Later events follow in order.
-	Version  uint64
-	Position string
-	// Error is what the event last failed with, Failures times in a row
-	// since Since. They are zero while the stream catches up, as is Position.
-	Error    string
-	Failures int
-	Since    time.Time
-	// RetryAt is when it is tried again. It is zero when the stream waits for
-	// an operator (WithMaxRetries). Nothing is retried during a pause.
-	RetryAt time.Time
-	// Waiting says that the event did not fail, but waits for a View
-	// (WithPublicView, WithAppliedView). Error names the View then, and Failures
-	// is zero.
-	Waiting bool
-}
-
-// Parked lists one page of parked streams. Pass the next cursor as after to
-// continue. The last page has an empty one, and none has more than 1000
-// streams. A page can be shorter than limit. SkipFailed goes on after the event.
-func (r *reactor) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
+// ListParked implements operator.Group.
+func (r *reactor) ListParked(ctx context.Context, after string, limit int) (*v.ListParkedResponse, error) {
 	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
-	if err != nil {
-		return nil, "", undecided(err)
-	}
-	out := make([]Parked, len(page.GetStreams()))
-	for i, f := range page.GetStreams() {
-		out[i] = Parked{Type: f.GetStreamType(), ID: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: int(f.GetFailures()), Since: micros(f.GetSinceMicros()), RetryAt: micros(f.GetRetryMicros()), Waiting: f.GetWaiting()}
-	}
-	return out, page.GetNext(), nil
-}
-
-// micros reads a time that is zero when unset.
-func micros(n int64) time.Time {
-	if n == 0 {
-		return time.Time{}
-	}
-	return time.UnixMicro(n).UTC()
+	return page, undecided(err)
 }
 
 // SkipFailed gives up on the failed event at position, or on that of the first
@@ -418,12 +380,7 @@ func (r *reactor) Resume(ctx context.Context) (err error) {
 	return r.pauseRemote(ctx, false)
 }
 
-// SetHandlerVersion hands the group to the processes registering version n,
-// in every process and shard. Migrate and Run only raise the version. After a
-// rollback, call it with the older release's version (0 without
-// WithHandlerVersion) once no process of the newer release is left: one that
-// starts later raises the version again. It fails with FailedPrecondition when
-// the group has never started or is already at n.
+// SetHandlerVersion implements operator.Group.
 func (r *reactor) SetHandlerVersion(ctx context.Context, n int) error {
 	if n < 0 {
 		return connect.NewError(connect.CodeInvalidArgument, "handler version must not be negative")
@@ -443,7 +400,7 @@ func (r *reactor) setHandlerVersion(ctx context.Context, version uint64) (err er
 // Run tries to start it. If r gets no events here, because the Cell refuses its
 // registration or the emission contract upcasts them in another way than this
 // release, Err returns that until it is over. Err is about this process alone:
-// App.Status tells what the Cell knows, and another release may be running r.
+// ops.ReadStatus tells what the Cell knows, and another release may be running r.
 func (r *reactor) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

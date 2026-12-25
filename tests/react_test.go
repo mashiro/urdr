@@ -14,6 +14,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
@@ -364,4 +366,94 @@ func TestScheduleRefusesACommandWithoutAStream(t *testing.T) {
 		return deposit.Schedule(ctx, re.A, "deposit", feeDue, depositReq("", 1))
 	})
 	wantCode(t, urdrtest.React(t, r, accounts, accountEvent("1", opened)).Err, connect.CodeInvalidArgument)
+}
+
+// actionOn returns an Action and the accounts that it follows, without a store.
+func actionOn(name string) (*urdr.Action, *urdr.Stream[Account, *testv1.AccountEvent]) {
+	app := urdr.New(urdrtest.NewCluster())
+	return urdr.NewAction(app, name), urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+}
+
+// The steps of two handlers are apart, as they are in a Cell.
+func TestReactKeepsTheStepsOfHandlersApart(t *testing.T) {
+	t.Parallel()
+	action, accounts := actionOn("calls")
+	var ran []string
+	for _, id := range []string{"charge", "notify"} {
+		urdr.On(action, accounts, (*testv1.AccountEvent).GetOpened, id, func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+			return urdr.Step(ctx, a, "call", func(context.Context) error { ran = append(ran, id); return nil })
+		})
+	}
+	res := urdrtest.React(t, action, accounts, accountEvent("1", opened))
+	if res.Err != nil || !slices.Equal(ran, []string{"charge", "notify"}) || !slices.Equal(res.Steps, []string{"call", "call"}) {
+		t.Errorf("ran %q, steps %q: %v", ran, res.Steps, res.Err)
+	}
+	ran = nil
+	res = urdrtest.React(t, action, accounts, accountEvent("1", opened), urdrtest.Recorded("call"))
+	if res.Err != nil || len(ran) != 0 || len(res.Steps) != 0 {
+		t.Errorf("ran %q, steps %q although recorded: %v", ran, res.Steps, res.Err)
+	}
+}
+
+// fakeBank is a destination that prepares every request and then answers with
+// the response and the error.
+type fakeBank struct {
+	urdrv1connect.CommandServiceClient
+	response *testv1.DepositResponse
+	err      error
+}
+
+func (c fakeBank) PrepareCommand(context.Context, *v.PrepareCommandRequest) (*v.PrepareCommandResponse, error) {
+	return v.PrepareCommandResponse_builder{Contract: v.CommandContract_builder{Source: "bank", Epoch: "1", Operation: "urdrtest.v1.DepositRequest", TargetRules: "test"}.Build()}.Build(), nil
+}
+
+func (c fakeBank) ExecuteCommand(context.Context, *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	body, err := proto.Marshal(c.response)
+	return v.ExecuteCommandResponse_builder{Response: body}.Build(), err
+}
+
+// A handler cannot lose a send without a known decision, as with a Cell.
+func TestReactFailsForASendWithoutADecision(t *testing.T) {
+	t.Parallel()
+	for name, bank := range map[string]fakeBank{
+		"an error":          {err: connect.NewError(connect.CodeUnavailable, "away")},
+		"no decision in it": {response: &testv1.DepositResponse{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			action, accounts := actionOn("payments")
+			var got error
+			urdr.On(action, accounts, (*testv1.AccountEvent).GetOpened, "pay", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+				_, got = trackedDeposit(bank).Send(ctx, a, "credit", depositReq("target", 1))
+				return nil
+			})
+			res := urdrtest.React(t, action, accounts, accountEvent("1", opened))
+			if got == nil || res.Err == nil {
+				t.Errorf("Send returned %v and the handler %v", got, res.Err)
+			}
+		})
+	}
+}
+
+// A handler can send its items at the same time.
+func TestReactRecordsConcurrentSends(t *testing.T) {
+	t.Parallel()
+	action, accounts := actionOn("gifts")
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	const items = 50
+	urdr.On(action, accounts, (*testv1.AccountEvent).GetOpened, "gifts", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+		var all sync.WaitGroup
+		errs := make([]error, items)
+		for i := range items {
+			all.Go(func() { _, _, errs[i] = deposit.SendItem(ctx, a, "gift", fmt.Sprint(i), depositReq(a.ID, 1)) })
+		}
+		all.Wait()
+		return errors.Join(errs...)
+	})
+	res := urdrtest.React(t, action, accounts, accountEvent("1", opened))
+	if n := len(urdrtest.Sent[*testv1.DepositRequest](res)); res.Err != nil || n != items {
+		t.Errorf("%d commands: %v", n, res.Err)
+	}
 }

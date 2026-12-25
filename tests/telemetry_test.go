@@ -25,6 +25,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -570,11 +571,11 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 			}
 		}
 	}
-	s, err := tr.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, tr.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range s.Reactors {
+	for _, r := range s.Groups {
 		if r.Behind != 0 {
 			t.Errorf("group %s is %d events behind", r.Name, r.Behind)
 		}

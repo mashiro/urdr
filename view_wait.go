@@ -18,18 +18,18 @@ import (
 //
 // Name every generation that this release may meet: view and more are of one
 // View and in one database. While another one is public, the events wait. A
-// switch of the View (TrackedView.BeginSwitch) holds back the commands that
+// switch of the View (ops.BeginSwitch) holds back the commands that
 // store such events.
 //
 // A waiting event gives back its grant, and with it the worker and the
 // connection. Its stream is parked, and the event is checked again within two
 // seconds. That is no failure: WithMaxRetries does not count it, and Err does not
-// report it. Action.Parked and the console show it as waiting. An event that the
+// report it. ops.ListParked and the console show it as waiting. An event that the
 // View omitted, or whose evidence it lost, does fail.
 //
 // Registration fails unless the View applies every event of the handler, from the
 // first one that the Action gets on. The Cell keeps the condition with the
-// contract of the Action. WithReplace can add one later, for new events only.
+// contract of the Action. ops.WithReplace can add one later, for new events only.
 func WithPublicView[Tx any](view *TrackedView[Tx], more ...*TrackedView[Tx]) ActionOption {
 	return waitFor(true, view, more)
 }

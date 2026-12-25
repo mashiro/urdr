@@ -19,6 +19,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -69,11 +70,11 @@ func (r *reacted) settled(t *testing.T, app *urdr.App, keys ...string) {
 // group returns the status of the group partition of the name.
 func reactor(t *testing.T, app *urdr.App, name string) urdr.Progress {
 	t.Helper()
-	s, err := app.Status(awaitCtx(t))
+	s, err := ops.ReadStatus(awaitCtx(t), app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range s.Reactors {
+	for _, p := range s.Groups {
 		if p.Name == name {
 			return p
 		}
@@ -97,10 +98,10 @@ func TestAPausedReactorWaitsWithItsEventsUntilItIsResumed(t *testing.T) {
 
 	first := deposits(t, f, 1)
 	urdrtest.Settle(t, f.app)
-	if err := mailer.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, mailer.Pause(ctx), connect.CodeFailedPrecondition)
+	wantCode(t, ops.Pause(ctx, mailer), connect.CodeFailedPrecondition)
 	second := deposits(t, f, 2)
 	third := deposits(t, f, 3)
 	// Settle waits for the witness, and not for the paused group.
@@ -124,10 +125,10 @@ func TestAPausedReactorWaitsWithItsEventsUntilItIsResumed(t *testing.T) {
 		t.Errorf("Check = %v, want a paused group not to fail it", err)
 	}
 
-	if err := mailer.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, mailer.Resume(ctx), connect.CodeFailedPrecondition)
+	wantCode(t, ops.Resume(ctx, mailer), connect.CodeFailedPrecondition)
 	urdrtest.Settle(t, f.app)
 	if got, want := mails.to(), []string{endOf(t, first.Token), endOf(t, second.Token), endOf(t, third.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the resumed group reacted to %v, want each event once: %v", got, want)
@@ -146,7 +147,7 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 	operator := urdr.NewAction(f.app, "mailer", urdr.WithWorkers(2))
 	reacting.OnEvery(operator, f.accounts, "mailer", (&reacted{}).react)
 	f.migrate(t)
-	if err := operator.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, operator); err != nil {
 		t.Fatal(err)
 	}
 	first := deposits(t, f, 1)
@@ -178,7 +179,7 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 		t.Errorf("the paused group reacted to %v, want nothing", got)
 	}
 	// Resumed from the process that does not run it.
-	if err := operator.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, operator); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
@@ -223,7 +224,7 @@ func TestAPauseAllowsTheGrantedBatchToFinish(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the group did not begin the first reaction")
 	}
-	if err := mailer.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -237,7 +238,7 @@ func TestAPauseAllowsTheGrantedBatchToFinish(t *testing.T) {
 	if p := reactor(t, f.app, "mailer"); !p.Paused || p.Behind != 1 {
 		t.Errorf("progress = %+v, want one ungranted event", p)
 	}
-	if err := mailer.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
@@ -270,7 +271,7 @@ func TestPausingForgetsTheFailureAReactorRetries(t *testing.T) {
 	// The process reports the error once it has recorded the failure:
 	// waited for, so that finding none below is the pause's doing.
 	eventually(t, "the group reports the error it retries", func() bool { return mailer.Err() != nil })
-	if err := mailer.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	// It stops retrying once it finds that it is paused: at its next
@@ -285,7 +286,7 @@ func TestPausingForgetsTheFailureAReactorRetries(t *testing.T) {
 	}
 
 	fixed.Store(true)
-	if err := mailer.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
@@ -327,7 +328,7 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the group did not begin the reaction")
 	}
-	if err := mailer.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -341,7 +342,7 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 		t.Errorf("the reaction was tried %d times, want only the one in progress when the group was paused", got)
 	}
 
-	if err := mailer.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, tr.app)
@@ -403,7 +404,7 @@ func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
 	}
 	stuckKey := endOf(t, stuck.Token)
 	eventually(t, "the failure is recorded", func() bool { return reactor(t, f.app, "mail").Failing == stuckKey })
-	if err := mail.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mail); err != nil {
 		t.Fatal(err)
 	}
 	close(paused)
@@ -413,7 +414,7 @@ func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
 	}
 
 	resumed := time.Now()
-	if err := mail.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mail); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the resumed group gives up on the event", func() bool { return skipped("mail") == 1 })
@@ -458,7 +459,7 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 	app, mailer, stop := start()
 	before := to("a", "b")
 	urdrtest.Settle(t, app)
-	if err := mailer.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	waiting := to("c", "d", "e", "f")
@@ -480,7 +481,7 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 		t.Errorf("progress = %+v, want the group paused with %d waiting", p, len(waiting))
 	}
 
-	if err := mailer.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
@@ -506,7 +507,7 @@ func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
 
 	first := deposits(t, f, 1)
 	urdrtest.Settle(t, f.app)
-	if err := relay.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, relay); err != nil {
 		t.Fatal(err)
 	}
 	second := deposits(t, f, 2)
@@ -518,7 +519,7 @@ func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
 		t.Errorf("progress = %+v, want the relay paused, an event behind", p)
 	}
 
-	if err := relay.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, relay); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
@@ -638,14 +639,14 @@ func TestPausingAndResumingAReactorIsTracedAndAMetric(t *testing.T) {
 	deposits(t, tr.fixture, 1)
 	urdrtest.Settle(t, tr.app)
 	ctx, operator := tr.tracer.Start(t.Context(), "operator")
-	if err := mailer.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	if got := paused(); got != 1 {
 		t.Errorf("urdr.paused = %d while the group is paused, want 1", got)
 	}
-	wantCode(t, mailer.Pause(ctx), connect.CodeFailedPrecondition)
-	if err := mailer.Resume(ctx); err != nil {
+	wantCode(t, ops.Pause(ctx, mailer), connect.CodeFailedPrecondition)
+	if err := ops.Resume(ctx, mailer); err != nil {
 		t.Fatal(err)
 	}
 	operator.End()
@@ -832,11 +833,11 @@ func TestMigrateLeavesAReactorWithOtherWorkersToRun(t *testing.T) {
 	}
 	failing := func(app *urdr.App, key string) bool {
 		t.Helper()
-		s, err := app.Status(ctx)
+		s, err := ops.ReadStatus(ctx, app)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return slices.ContainsFunc(s.Reactors, func(p urdr.Progress) bool { return p.Failing == key })
+		return slices.ContainsFunc(s.Groups, func(p urdr.Progress) bool { return p.Failing == key })
 	}
 
 	old := version(2)

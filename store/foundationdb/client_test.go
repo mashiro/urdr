@@ -28,6 +28,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/gauges"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
@@ -224,8 +225,8 @@ func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
 			for range 2 { // A process that has read the contract, and a new one.
 				must(newTask())
 				want(connect.CodeUnavailable, archive())
-				want(connect.CodeFailedPrecondition, first.CheckEmission(ctx))
-				_, err = first.BeginEmissionChange(ctx, "receipts")
+				want(connect.CodeFailedPrecondition, ops.CheckEmission(ctx, first))
+				_, err = ops.BeginEmissionChange(ctx, first, "receipts")
 				want(connect.CodeDataLoss, err)
 				must(oldTask())
 				first, newTask, archive = open(cell, "receipts", "mails")
@@ -235,12 +236,12 @@ func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
 			// A lane can also be damaged during the change. It stays closed until
 			// someone ends it.
 			other, otherTask, _ := open(cell, "other-receipts", "")
-			change, err := other.BeginEmissionChange(ctx, "other")
+			change, err := ops.BeginEmissionChange(ctx, other, "other")
 			must(err)
 			damage("other-receipts")
 			want(connect.CodeDataLoss, change.Complete(ctx))
 			want(connect.CodeUnavailable, otherTask())
-			must(old.AbortEmissionChange(ctx, "other"))
+			must(ops.AbortEmissionChange(ctx, old, "other"))
 			must(errors.Join(oldTask(), otherTask()))
 		})
 	}
@@ -332,11 +333,11 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 			// this process.
 			stopped := func(when string, want map[string]int64) {
 				t.Helper()
-				st, err := app.Status(ctx)
+				st, err := ops.ReadStatus(ctx, app)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, p := range st.Reactors {
+				for _, p := range st.Groups {
 					if p.Stopped != (want[p.Name] == 1) {
 						t.Errorf("%s: status = %+v", when, p)
 					}
@@ -429,8 +430,8 @@ func TestRunningViewGoesOnBesideAClearedLane(t *testing.T) {
 			}
 			stopped := func(when string, want bool) {
 				t.Helper()
-				st, err := app.Status(ctx)
-				if err != nil || st.Reactors[0].Stopped != want || (gauges.ByReactor(t, reader, "urdr.stopped")["list"] == 1) != want {
+				st, err := ops.ReadStatus(ctx, app)
+				if err != nil || st.Groups[0].Stopped != want || (gauges.ByReactor(t, reader, "urdr.stopped")["list"] == 1) != want {
 					t.Errorf("%s: status = %+v, %v, want stopped %t", when, st, err, want)
 				}
 			}
@@ -603,8 +604,8 @@ func TestClearedLaneRetriesFailures(t *testing.T) {
 				if n := failures.Load(); n >= 0 {
 					t.Error("the handler did not fail after the recovery")
 				}
-				st, err := second.Status(ctx)
-				if err != nil || st.Reactors[0].Parked != 0 || st.Reactors[0].Behind != 0 || st.Reactors[0].Stopped {
+				st, err := ops.ReadStatus(ctx, second)
+				if err != nil || st.Groups[0].Parked != 0 || st.Groups[0].Behind != 0 || st.Groups[0].Stopped {
 					t.Errorf("status = %+v, %v", st, err)
 				}
 			})
@@ -677,8 +678,8 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 				t.Fatal(err)
 			}
 			write()
-			st, err := app.Status(ctx)
-			if err != nil || !st.Reactors[0].Stopped || gauges.ByReactor(t, reader, "urdr.stopped")["mail"] != 1 {
+			st, err := ops.ReadStatus(ctx, app)
+			if err != nil || !st.Groups[0].Stopped || gauges.ByReactor(t, reader, "urdr.stopped")["mail"] != 1 {
 				t.Errorf("status without a lane = %+v, %v", st, err)
 			}
 			// Ask as the worker does, so that it had its chance.
@@ -699,7 +700,7 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 			if a, b := <-got, <-got; len(got) != 0 || a != tokens.End(t, first) || b != tokens.End(t, last) {
 				t.Errorf("the group got %s, %s and %d more", a, b, len(got))
 			}
-			if st, err := app.Status(ctx); err != nil || st.Reactors[0].Stopped {
+			if st, err := ops.ReadStatus(ctx, app); err != nil || st.Groups[0].Stopped {
 				t.Errorf("status after the start = %+v, %v", st, err)
 			}
 		})
@@ -778,8 +779,8 @@ func TestTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, coldApp)
-	st, err := coldApp.Status(ctx)
-	if err != nil || len(st.Reactors) != 2 || st.Reactors[0].Behind != 0 || st.Reactors[1].Behind != 0 {
+	st, err := ops.ReadStatus(ctx, coldApp)
+	if err != nil || len(st.Groups) != 2 || st.Groups[0].Behind != 0 || st.Groups[1].Behind != 0 {
 		t.Fatalf("Status = %+v, %v", st, err)
 	}
 	if err := foundationdb.Audit(ctx, probe.Cell); err != nil {

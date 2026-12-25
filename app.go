@@ -23,6 +23,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/operator"
 	"github.com/mashiro/urdr/recovery"
 )
 
@@ -30,6 +31,7 @@ import (
 // groups, and relays. Register everything before calling Migrate or Run.
 type App struct {
 	eventAppender
+	appAccess
 	cell         Cell
 	source       string
 	engine       *engine.Engine
@@ -123,6 +125,7 @@ func New(cell Cell, opts ...Option) *App {
 		emitted:      emissionKnown{turn: make(chan struct{}, 1)},
 	}
 	a.eventAppender = a.appendEvents
+	a.appAccess = func() operator.App { return appOperator{a} }
 	a.initLifecycle()
 	for _, opt := range opts {
 		opt(a)
@@ -351,7 +354,7 @@ func (a *App) seedForRun(ctx context.Context, reactors []*reactor) bool {
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
 				r.setRefused(err)
 				if r.standsBy(err) {
-					slog.WarnContext(ctx, "urdr: a group stands by until an operation gives it to this release; see App.BeginEmissionChange", "reactor", r.name, "err", err)
+					slog.WarnContext(ctx, "urdr: a group stands by until an operation gives it to this release; see ops.BeginEmissionChange", "reactor", r.name, "err", err)
 				} else {
 					slog.ErrorContext(ctx, "urdr: not running a group that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				}
@@ -406,7 +409,7 @@ func (r *reactor) standBy(ctx context.Context) bool {
 
 // Migrate initializes the event database, seeds new groups and adds what the
 // App registers to the emission contract. It logs a warning about what needs an
-// operation (BeginEmissionChange), without which the rest of the App works.
+// operation (ops.BeginEmissionChange), without which the rest of the App works.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()

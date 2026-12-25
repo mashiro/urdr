@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -135,4 +136,26 @@ func TestASendNeedsTheContextOfAHandler(t *testing.T) {
 		}
 	}()
 	_ = f.deposit.SendAccepted(t.Context(), urdr.ActionContext{}, "deposit", depositReq("1", 1))
+}
+
+// A name can come from the event, so a bad one fails the event and not the
+// process.
+func TestASendRefusesAnInvalidName(t *testing.T) {
+	t.Parallel()
+	bonus, accounts := actionOn("bonus")
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	var errs []error
+	urdr.On(bonus, accounts, (*testv1.AccountEvent).GetOpened, "bonus", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+		for _, name := range []string{"", strings.Repeat("x", 10_000)} {
+			errs = append(errs, deposit.SendAccepted(ctx, a, name, depositReq(a.ID, 1)))
+		}
+		return nil
+	})
+	urdrtest.React(t, bonus, accounts, accountEvent("1", opened))
+	if len(errs) != 2 {
+		t.Fatal(errs)
+	}
+	for _, err := range errs {
+		wantCode(t, err, connect.CodeInvalidArgument)
+	}
 }

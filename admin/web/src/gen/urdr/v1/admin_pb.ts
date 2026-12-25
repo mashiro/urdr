@@ -359,14 +359,14 @@ export enum LedgerStatus_Kind {
   UNSPECIFIED = 0,
 
   /**
-   * Scheduled commands (urdr.RecordTimers).
+   * Scheduled commands (ops.RecordTimers).
    *
    * @generated from enum value: KIND_TIMERS = 1;
    */
   TIMERS = 1,
 
   /**
-   * Step results and tracked sends (urdr.Action.RecordWork).
+   * Step results and tracked sends (ops.RecordWork).
    *
    * @generated from enum value: KIND_WORK = 2;
    */
@@ -629,7 +629,7 @@ export enum RunningOperation_Kind {
   GROUP_HANDOVER = 4,
 
   /**
-   * The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+   * The erasure of a stream (ops.BeginErasure). ListRunningErasures
    * also has the Views that take part.
    *
    * @generated from enum value: KIND_STREAM_ERASURE = 5;
@@ -2370,14 +2370,14 @@ export enum RequestKind {
   UNSPECIFIED = 0,
 
   /**
-   * ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
+   * ResumeReactor, or ops.Resume, of a paused reactor.
    *
    * @generated from enum value: REQUEST_KIND_RESUME = 1;
    */
   RESUME = 1,
 
   /**
-   * SkipFailedEvent, or urdr.Reactor.SkipFailed.
+   * SkipFailedEvent, or ops.SkipFailed.
    *
    * @generated from enum value: REQUEST_KIND_SKIP_FAILED = 2;
    */
@@ -2405,14 +2405,14 @@ export enum RequestKind {
   REBOOK = 8,
 
   /**
-   * PauseReactor, or urdr.Reactor.Pause.
+   * PauseReactor, or ops.Pause.
    *
    * @generated from enum value: REQUEST_KIND_PAUSE = 4;
    */
   PAUSE = 4,
 
   /**
-   * SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
+   * SetReactorHandlerVersion, or ops.SetHandlerVersion.
    *
    * @generated from enum value: REQUEST_KIND_HANDLER_VERSION = 5;
    */
@@ -2426,14 +2426,14 @@ export enum RequestKind {
   VIEW_APPLIED = 6,
 
   /**
-   * urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+   * ops.ReconcileSend; its name is the Action's.
    *
    * @generated from enum value: REQUEST_KIND_RECONCILE_SEND = 9;
    */
   RECONCILE_SEND = 9,
 
   /**
-   * urdr.Action.ReconcileFixedSends recorded what destinations decided about
+   * ops.ReconcileFixedSends recorded what destinations decided about
    * an event.
    *
    * @generated from enum value: REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
@@ -2441,7 +2441,7 @@ export enum RequestKind {
   RECONCILE_FIXED_SENDS = 80,
 
   /**
-   * A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+   * A change of the emission contract (ops.BeginEmissionChange). It has an
    * entry for each stage that it reached, like the next two.
    *
    * @generated from enum value: REQUEST_KIND_EMISSION_CHANGE = 90;
@@ -2449,7 +2449,7 @@ export enum RequestKind {
   EMISSION_CHANGE = 90,
 
   /**
-   * A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+   * A change with ops.WithReplace or ops.WithSplit. Each group that it changes
    * and each one that splits off has an entry.
    *
    * @generated from enum value: REQUEST_KIND_GROUP_HANDOVER = 91;
@@ -2457,14 +2457,14 @@ export enum RequestKind {
   GROUP_HANDOVER = 91,
 
   /**
-   * urdr.TrackedView.BeginSwitch or BeginRebuild.
+   * ops.BeginSwitch or BeginRebuild.
    *
    * @generated from enum value: REQUEST_KIND_VIEW_SWITCH = 92;
    */
   VIEW_SWITCH = 92,
 
   /**
-   * urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+   * ops.BeginErasure; its name is the stream, as in "account-42".
    *
    * @generated from enum value: REQUEST_KIND_STREAM_ERASURE = 93;
    */
@@ -2643,7 +2643,7 @@ export const AdminService: GenService<{
     output: typeof ListPendingSendsResponseSchema;
   },
   /**
-   * The erasures that have not ended (Stream.BeginErasure). Each names the
+   * The erasures that have not ended (ops.BeginErasure). Each names the
    * tracked Views that it erases from besides the Cell. One without any erases
    * in the Cell alone, whatever handlers keep elsewhere.
    *

@@ -12,6 +12,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
+	"github.com/mashiro/urdr/internal/operator"
 )
 
 // RemoteCommand sends a typed command from an Action to another urdr
@@ -19,6 +20,7 @@ import (
 // ID from the proto contract. Each send has a stable effect name, independent
 // of handler call order.
 type RemoteCommand[C, R proto.Message] struct {
+	remoteAccess
 	name   string
 	client *CommandClient[C, R]
 	remoteOptions
@@ -32,7 +34,7 @@ type remoteOptions struct {
 	archive  func(context.Context, *v.Resend) (*v.Decision, error)
 }
 
-// WithDecisionArchive lets ReconcileSend and ConfirmWork consult a trusted
+// WithDecisionArchive lets ops.ReconcileSend and ops.ConfirmWork consult a trusted
 // archive of the destination's decisions after the live record expires.
 // Return the original committed decision, or nil if it is missing. Never
 // infer a rejection from the absence of a record. Authenticate the operator
@@ -91,7 +93,9 @@ func NewRemoteCommand[C, R proto.Message](name, procedure string, commands urdrv
 		}
 		client = fixed
 	}
-	return &RemoteCommand[C, R]{name: name, client: client, remoteOptions: o}
+	c := &RemoteCommand[C, R]{name: name, client: client, remoteOptions: o}
+	c.remoteAccess = func() operator.Remote { return remoteOperator[C, R]{c} }
+	return c
 }
 
 // sends reports whether a prepared request is of the request.

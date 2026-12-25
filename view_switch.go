@@ -11,57 +11,28 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/operator"
 )
 
-// ViewSwitch is an operation that makes another generation of a tracked View
-// public. Complete or TrackedView.AbortSwitch ends it.
-type ViewSwitch[Tx any] struct {
+// viewSwitch is an operation that makes another generation of a tracked View
+// public.
+type viewSwitch[Tx any] struct {
 	to    *TrackedView[Tx]
 	epoch string
 	op    *v.ViewSwitch
 }
 
-// BeginSwitch starts to replace the View's public generation by t, in the same
-// database. Let t catch up first, because the operation holds back work: until
-// Complete or AbortSwitch, commands that store events for an Action with
-// WithPublicView on this View fail with Unavailable. All other events stay open.
-// Both generations stop at a common cut of the log, which is behind the last of
-// the events that were closed.
-//
-// operationID names the switch for good. Calling again with it, from any process
-// of the release, returns the same operation, also when it has ended. The Cell
-// runs one operation at a time, together with those of BeginEmissionChange.
-//
-// The operation also waits for an Action that no release has any more, because
-// nothing tells the Cell that it will not come back.
-//
-// To go back to the former generation, switch to it in the same way. Keep it
-// running until then, and see Retire.
-func (t *TrackedView[Tx]) BeginSwitch(ctx context.Context, operationID string) (*ViewSwitch[Tx], error) {
+// BeginSwitch implements operator.View.
+func (t viewOperator[Tx]) BeginSwitch(ctx context.Context, operationID string) (operator.ViewSwitch[Tx], error) {
 	return t.begin(ctx, operationID, false)
 }
 
-// BeginRebuild starts to replace a public generation whose tables or evidence
-// are lost by t, which was built from the log anew. It does not wait for what
-// needs the lost generation. Instead no Action with WithPublicView on this View
-// runs until the end of the operation. Then they go on with the evidence of t,
-// under the same processing IDs and effect keys.
-//
-// If such an Action has events left, t must have the same handlers, cases,
-// revision and order as the lost generation, and start before these events.
-// Otherwise Complete aborts the operation. The lost generation is retired.
-//
-// A generation from before a change of an upcaster gets no more events, so
-// BeginSwitch cannot replace it, and BeginRebuild can. Its own upcaster does not
-// have to be the same.
-//
-// BeginRebuild needs no TrackedView of the lost generation, which this App may
-// be unable to register. Otherwise it is like BeginSwitch.
-func (t *TrackedView[Tx]) BeginRebuild(ctx context.Context, operationID string) (*ViewSwitch[Tx], error) {
+// BeginRebuild implements operator.View.
+func (t viewOperator[Tx]) BeginRebuild(ctx context.Context, operationID string) (operator.ViewSwitch[Tx], error) {
 	return t.begin(ctx, operationID, true)
 }
 
-func (t *TrackedView[Tx]) begin(ctx context.Context, id string, rebuild bool) (_ *ViewSwitch[Tx], err error) {
+func (t *TrackedView[Tx]) begin(ctx context.Context, id string, rebuild bool) (_ operator.ViewSwitch[Tx], err error) {
 	ctx, end := t.r.app.telemetry.start(ctx, "urdr.view_switch", attribute.String("urdr.operation", id), attribute.String("urdr.reactor", t.r.name))
 	defer func() {
 		err = undecided(err)
@@ -97,28 +68,11 @@ func (t *TrackedView[Tx]) begin(ctx context.Context, id string, rebuild bool) (_
 	if err != nil {
 		return nil, err
 	}
-	return &ViewSwitch[Tx]{to: t, epoch: now.GetSourceEpoch(), op: out.GetOperation()}, nil
+	return &viewSwitch[Tx]{to: t, epoch: now.GetSourceEpoch(), op: out.GetOperation()}, nil
 }
 
-// Complete waits until both generations have applied everything up to the cut
-// and the Actions with WithPublicView have handled all events that needed the
-// former generation. Then it keeps both generations from writing, calls compare
-// and makes the new one public. It returns nil at once when that happened before.
-//
-// Compare gets one snapshot of the application's database, in which both
-// generations are at the same cut. Return an error if the new one is not what
-// you expect: compare counts, keys and totals, and take into account what the
-// new contract changes on purpose. After a rebuild only the new generation can
-// be there. An error aborts the switch for good, and the former generation goes
-// on. An erasure in the tables of the View meanwhile aborts it too. Compare runs
-// again after a crash or when the database was away.
-//
-// Keep the workers of both generations and of the Actions running until it
-// returns. When ctx ends first, the operation stays: call Complete again, from
-// any process, or AbortSwitch. The error is like that of
-// EmissionChange.Complete. Once the new generation is public, only Complete can
-// end the operation. Queries can read it from then on.
-func (s *ViewSwitch[Tx]) Complete(ctx context.Context, compare func(ctx context.Context, tx Tx) error) (err error) {
+// Complete implements operator.ViewSwitch.
+func (s *viewSwitch[Tx]) Complete(ctx context.Context, compare func(ctx context.Context, tx Tx) error) (err error) {
 	if compare == nil {
 		panic("urdr: ViewSwitch.Complete needs a function that compares the generations")
 	}
@@ -173,13 +127,13 @@ func (s *ViewSwitch[Tx]) Complete(ctx context.Context, compare func(ctx context.
 	}
 }
 
-func (s *ViewSwitch[Tx]) stage(ctx context.Context) *v.EmissionStage {
+func (s *viewSwitch[Tx]) stage(ctx context.Context) *v.EmissionStage {
 	return v.EmissionStage_builder{SourceEpoch: s.epoch, OperationId: s.op.GetId(), Number: s.op.GetNumber(), Actor: ActorFrom(ctx)}.Build()
 }
 
 // advance does the next step of the operation. After an error that says why the
 // operation cannot go on, it is aborted.
-func (s *ViewSwitch[Tx]) advance(ctx context.Context, compare func(context.Context, Tx) error) error {
+func (s *viewSwitch[Tx]) advance(ctx context.Context, compare func(context.Context, Tx) error) error {
 	cell := s.to.r.app.cell
 	switch s.op.GetStage() {
 	case v.ViewSwitch_STAGE_UNSPECIFIED, v.ViewSwitch_STAGE_CLOSING:
@@ -221,7 +175,7 @@ func (s *ViewSwitch[Tx]) advance(ctx context.Context, compare func(context.Conte
 // finds the same reason again, or the abort in the application's database. It
 // returns nil if another process has completed the operation, because the reason
 // can come from what followed.
-func (s *ViewSwitch[Tx]) giveUp(ctx context.Context, why error) error {
+func (s *viewSwitch[Tx]) giveUp(ctx context.Context, why error) error {
 	op, err := s.to.abort(ctx, s.epoch, s.op)
 	if err != nil {
 		now, unread := s.to.r.app.cell.ReadView(ctx, v.ReadViewRequest_builder{View: s.to.name, OperationId: s.op.GetId()}.Build())
@@ -237,13 +191,13 @@ func (s *ViewSwitch[Tx]) giveUp(ctx context.Context, why error) error {
 
 // errAborted is why a switch does not go on, when the application's database
 // says no more than that.
-func (s *ViewSwitch[Tx]) errAborted() error {
+func (s *viewSwitch[Tx]) errAborted() error {
 	return connect.Errorf(connect.CodeFailedPrecondition, "the switch %q to %s was aborted in the application's database", s.op.GetId(), s.op.GetTo())
 }
 
 // publish decides the operation in the application's database, or finds out how
 // it was decided. Nothing but a committed record of that database decides.
-func (s *ViewSwitch[Tx]) publish(ctx context.Context, compare func(context.Context, Tx) error) (published bool, why, err error) {
+func (s *viewSwitch[Tx]) publish(ctx context.Context, compare func(context.Context, Tx) error) (published bool, why, err error) {
 	var stage ViewSwitchStage
 	step := func(next func(ViewAuthority, *v.ViewSwitch) (ViewAuthority, error)) error {
 		return s.to.authority(ctx, func(a ViewAuthority) (ViewAuthority, bool) {
@@ -327,7 +281,7 @@ func (a ViewAuthority) replaceable(op *v.ViewSwitch) error {
 		return connect.Errorf(connect.CodeFailedPrecondition, "%s is retired in the application's database", op.GetTo())
 	}
 	if !op.GetRebuild() && (a.Public == "" || a.Public != op.GetFromGeneration()) {
-		return connect.Errorf(connect.CodeFailedPrecondition, "%s is not the public generation in the application's database, although the Cell serves it: use BeginRebuild", op.GetFrom())
+		return connect.Errorf(connect.CodeFailedPrecondition, "%s is not the public generation in the application's database, although the Cell serves it: use ops.BeginRebuild", op.GetFrom())
 	}
 	return nil
 }
@@ -398,11 +352,8 @@ func (t *TrackedView[Tx]) errDecision(ctx context.Context, err error) error {
 	return t.errEvidence(err)
 }
 
-// AbortSwitch ends a switch or a rebuild of this View without its change. The
-// former generation stays public, and everything goes on as before. Any
-// generation of the View can call it. It returns nil when the operation was
-// aborted before, and FailedPrecondition once the new generation is public.
-func (t *TrackedView[Tx]) AbortSwitch(ctx context.Context, operationID string) (err error) {
+// AbortSwitch implements operator.View.
+func (t viewOperator[Tx]) AbortSwitch(ctx context.Context, operationID string) (err error) {
 	ctx, end := t.r.app.telemetry.start(ctx, "urdr.view_abort", attribute.String("urdr.operation", operationID), attribute.String("urdr.reactor", t.r.name))
 	defer func() {
 		err = undecided(err)
@@ -446,15 +397,8 @@ func (t *TrackedView[Tx]) abort(ctx context.Context, epoch string, op *v.ViewSwi
 	return out.GetOperation(), nil
 }
 
-// Retire ends a generation of this View, named as in NewTrackedView, which no
-// longer has to be in the App. It never runs or writes again, and its name is
-// used up. After Retire returned nil, the application may drop its tables.
-//
-// It fails with NotFound for a generation that never was, and with
-// FailedPrecondition for the one that the Cell serves and
-// while an Action that waits for the View has events for which only an older
-// generation has evidence. Without the former generation nothing can switch back.
-func (t *TrackedView[Tx]) Retire(ctx context.Context, generation string) (err error) {
+// Retire implements operator.View.
+func (t viewOperator[Tx]) Retire(ctx context.Context, generation string) (err error) {
 	name := t.name + "@" + generation
 	ctx, end := t.r.app.telemetry.start(ctx, "urdr.view_retire", attribute.String("urdr.reactor", name))
 	defer func() {

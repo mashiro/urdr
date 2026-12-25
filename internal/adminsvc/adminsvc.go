@@ -43,7 +43,7 @@ type Reader interface {
 	// Events returns what reads the events, as the application is now.
 	Events(ctx context.Context) (Events, error)
 	// Pause makes the group begin no more reactions until ResumeReactor
-	// makes it go on, as urdr.Reactor's Pause and Resume do.
+	// makes it go on, as ops.Pause and ops.Resume do.
 	Pause(ctx context.Context, reactor string) error
 	ResumeReactor(ctx context.Context, reactor string) error
 	// SetHandlerVersion hands the group to the processes registering the
@@ -242,7 +242,7 @@ func (s *Service) ListRunningErasures(ctx context.Context, _ *urdrv1.ListRunning
 	return urdrv1.ListRunningErasuresResponse_builder{Erasures: all.GetErasures(), RecordedOutside: all.GetRecordedOutside()}.Build(), nil
 }
 
-// group checks that the application has the group.
+// reactor checks that the application has the group.
 func (s *Service) reactor(ctx context.Context, name string) error {
 	app, err := s.app.Application(ctx)
 	if err != nil {
@@ -416,7 +416,7 @@ var verdicts = map[recovery.TimerVerdict]urdrv1.ScheduledCommandVerdict{
 func (s *Service) ReviewScheduledCommands(ctx context.Context, req *urdrv1.ReviewScheduledCommandsRequest) (*urdrv1.ReviewScheduledCommandsResponse, error) {
 	recorded, ok := s.cell.(recordedTimers)
 	if !ok {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "the admin server has no ledger of the timers: open the Cell with urdr.RecordTimers")
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the admin server has no ledger of the timers: open the Cell with ops.RecordTimers")
 	}
 	findings, err := recorded.ReviewTimers(ctx)
 	if err != nil {

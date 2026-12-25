@@ -322,7 +322,7 @@ func transferTo(f *fixture, rules string, second func(*testv1.TransferRequest) s
 	opts = append([]urdr.CommandOption[*testv1.TransferRequest]{
 		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId),
 		urdr.WithTargetRules[*testv1.TransferRequest](rules),
-		urdr.AllowEveryone[*testv1.TransferRequest],
+		urdr.WithoutAuthorization[*testv1.TransferRequest],
 	}, opts...)
 	return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, second, transfer, opts...)
 }
@@ -447,7 +447,7 @@ func TestOneCodeForTwoRefusals(t *testing.T) {
 		urdr.ClaimUnique(urdr.NewUnique(f.app, "email"), f.accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
 			tx.Claim(e.Event.GetOpened().GetEmail())
 		})
-		create := testv1.NewAccountServiceOpenCommand(f.accounts, Account.OpenAccount, urdr.WithNewStream[*testv1.OpenRequest], urdr.AllowEveryone)
+		create := testv1.NewAccountServiceOpenCommand(f.accounts, Account.OpenAccount, urdr.WithNewStream[*testv1.OpenRequest], urdr.WithoutAuthorization)
 		f.migrate(t)
 		server := path(t, over, f, serveOpen(create))
 		client := testv1.NewAccountServiceOpenClient(server.commands)

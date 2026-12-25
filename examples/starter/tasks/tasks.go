@@ -98,11 +98,11 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 
 	server := &Server{
 		// Everyone may change every task. Put your own checks, made with
-		// urdr.WithAuthorization, in place of AllowEveryone.
+		// urdr.WithAuthorization, in place of WithoutAuthorization.
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
-			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create, urdr.AllowEveryone),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, urdr.AllowEveryone),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, urdr.AllowEveryone),
+			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create, urdr.WithoutAuthorization),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, urdr.WithoutAuthorization),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, urdr.WithoutAuthorization),
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),

@@ -11,6 +11,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 )
 
 // partitioned sizes a test's pool for Run with multiple shard worker groups,
@@ -62,12 +63,12 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 		}
 	}
 	mu.Unlock()
-	s, err := f.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, f.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Reactors) != 1 || s.Reactors[0].Name != "mail" || s.Reactors[0].Err == nil {
-		t.Errorf("groups = %+v, want mail retrying", s.Reactors)
+	if len(s.Groups) != 1 || s.Groups[0].Name != "mail" || s.Groups[0].Err == nil {
+		t.Errorf("groups = %+v, want mail retrying", s.Groups)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -141,12 +142,12 @@ func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
 	}
 
 	// A relay is listed among the groups.
-	st, err := f.app.Status(ctx)
+	st, err := ops.ReadStatus(ctx, f.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Reactors) != 1 || st.Reactors[0].Name != "broker" || st.Reactors[0].TotalEvents != 2 {
-		t.Errorf("the status lists the groups %+v, want the relay at 2 total events", st.Reactors)
+	if len(st.Groups) != 1 || st.Groups[0].Name != "broker" || st.Groups[0].TotalEvents != 2 {
+		t.Errorf("the status lists the groups %+v, want the relay at 2 total events", st.Groups)
 	}
 }
 
@@ -424,10 +425,10 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	// The relay comes to fail on the refused event itself, not on the
 	// first of the batch it was in.
 	eventually(t, "the relay fails on the refused event", func() bool {
-		st, err := f.app.Status(ctx)
-		return err == nil && st.Reactors[0].Failing == unlucky && st.Reactors[0].TotalEvents == uint64(len(tokens))
+		st, err := ops.ReadStatus(ctx, f.app)
+		return err == nil && st.Groups[0].Failing == unlucky && st.Groups[0].TotalEvents == uint64(len(tokens))
 	})
-	if err := relay.SkipFailed(ctx, ""); err != nil {
+	if err := ops.SkipFailed(ctx, relay, ""); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)

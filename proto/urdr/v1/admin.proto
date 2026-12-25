@@ -34,7 +34,7 @@ service AdminService {
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
   // Tracked sends that still need a decision, ordered by shard and key.
   rpc ListPendingSends(ListPendingSendsRequest) returns (ListPendingSendsResponse);
-  // The erasures that have not ended (Stream.BeginErasure). Each names the
+  // The erasures that have not ended (ops.BeginErasure). Each names the
   // tracked Views that it erases from besides the Cell. One without any erases
   // in the Cell alone, whatever handlers keep elsewhere.
   rpc ListRunningErasures(ListRunningErasuresRequest) returns (ListRunningErasuresResponse);
@@ -161,9 +161,9 @@ message GetStatusResponse {
 message LedgerStatus {
   enum Kind {
     KIND_UNSPECIFIED = 0;
-    // Scheduled commands (urdr.RecordTimers).
+    // Scheduled commands (ops.RecordTimers).
     KIND_TIMERS = 1;
-    // Step results and tracked sends (urdr.Action.RecordWork).
+    // Step results and tracked sends (ops.RecordWork).
     KIND_WORK = 2;
     // Action skips and tracked View omissions.
     KIND_SKIPS = 3;
@@ -227,7 +227,7 @@ message RunningOperation {
     // A change of the emission contract that also gives groups to other
     // contracts or owners.
     KIND_GROUP_HANDOVER = 4;
-    // The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+    // The erasure of a stream (ops.BeginErasure). ListRunningErasures
     // also has the Views that take part.
     KIND_STREAM_ERASURE = 5;
   }
@@ -500,9 +500,9 @@ message Request {
 
 enum RequestKind {
   REQUEST_KIND_UNSPECIFIED = 0;
-  // ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
+  // ResumeReactor, or ops.Resume, of a paused reactor.
   REQUEST_KIND_RESUME = 1;
-  // SkipFailedEvent, or urdr.Reactor.SkipFailed.
+  // SkipFailedEvent, or ops.SkipFailed.
   REQUEST_KIND_SKIP_FAILED = 2;
   // CancelScheduledCommand; its name is the command's key.
   REQUEST_KIND_UNSCHEDULE = 3;
@@ -510,26 +510,26 @@ enum RequestKind {
   REQUEST_KIND_GIVE_UP_FIRING = 7;
   // RebookScheduledCommand; its name is the key of the held command.
   REQUEST_KIND_REBOOK = 8;
-  // PauseReactor, or urdr.Reactor.Pause.
+  // PauseReactor, or ops.Pause.
   REQUEST_KIND_PAUSE = 4;
-  // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
+  // SetReactorHandlerVersion, or ops.SetHandlerVersion.
   REQUEST_KIND_HANDLER_VERSION = 5;
   // Recovery of a View update that committed before an operator omission.
   REQUEST_KIND_VIEW_APPLIED = 6;
-  // urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+  // ops.ReconcileSend; its name is the Action's.
   REQUEST_KIND_RECONCILE_SEND = 9;
-  // urdr.Action.ReconcileFixedSends recorded what destinations decided about
+  // ops.ReconcileFixedSends recorded what destinations decided about
   // an event.
   REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
-  // A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+  // A change of the emission contract (ops.BeginEmissionChange). It has an
   // entry for each stage that it reached, like the next two.
   REQUEST_KIND_EMISSION_CHANGE = 90;
-  // A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+  // A change with ops.WithReplace or ops.WithSplit. Each group that it changes
   // and each one that splits off has an entry.
   REQUEST_KIND_GROUP_HANDOVER = 91;
-  // urdr.TrackedView.BeginSwitch or BeginRebuild.
+  // ops.BeginSwitch or BeginRebuild.
   REQUEST_KIND_VIEW_SWITCH = 92;
-  // urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+  // ops.BeginErasure; its name is the stream, as in "account-42".
   REQUEST_KIND_STREAM_ERASURE = 93;
 }
 

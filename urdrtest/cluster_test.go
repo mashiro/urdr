@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -111,11 +112,11 @@ func TestClusterEndToEnd(t *testing.T) {
 	if err := r.Await(ctx, res3.Token); err != nil {
 		t.Fatalf("Await = %v", err)
 	}
-	st, err := app.Status(ctx)
-	if err != nil || len(st.Reactors) != 2 {
+	st, err := ops.ReadStatus(ctx, app)
+	if err != nil || len(st.Groups) != 2 {
 		t.Fatalf("Status = %+v, %v", st, err)
 	}
-	for _, p := range st.Reactors {
+	for _, p := range st.Groups {
 		if p.TotalEvents != 3 || p.Behind != 0 {
 			t.Fatalf("unexpected group progress: %+v", p)
 		}

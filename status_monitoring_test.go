@@ -20,6 +20,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -72,18 +73,18 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, err := app.Status(t.Context())
+	st, err := ops.ReadStatus(t.Context(), app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (urdr.Audit{State: urdr.AuditStale, SucceededAt: since, ExpiresAt: since}); st.Audit != want {
+	if want := (ops.Audit{State: ops.AuditStale, SucceededAt: since, ExpiresAt: since}); st.Audit != want {
 		t.Errorf("audit = %+v, want %+v", st.Audit, want)
 	}
-	operations := []urdr.Operation{
-		{Kind: urdr.OperationStreamErasure, ID: "secret-3", Stage: urdr.StageDecided, StreamType: "account", StreamID: "secret-stream", BegunAt: since.Add(-2 * time.Hour)},
-		{Kind: urdr.OperationViewOmission, ID: "secret-1", Stage: urdr.StageReserved, View: "list", BegunAt: since.Add(-time.Hour)},
-		{Kind: urdr.OperationViewSwitch, ID: "secret-switch", Stage: urdr.StagePrepared, Number: 7, View: "list", BegunAt: since},
-		{Kind: urdr.OperationViewOmission, ID: "secret-2", Stage: urdr.StageReserved, View: "list", BegunAt: since},
+	operations := []ops.Operation{
+		{Kind: ops.OperationStreamErasure, ID: "secret-3", Stage: ops.StageDecided, StreamType: "account", StreamID: "secret-stream", BegunAt: since.Add(-2 * time.Hour)},
+		{Kind: ops.OperationViewOmission, ID: "secret-1", Stage: ops.StageReserved, View: "list", BegunAt: since.Add(-time.Hour)},
+		{Kind: ops.OperationViewSwitch, ID: "secret-switch", Stage: ops.StagePrepared, Number: 7, View: "list", BegunAt: since},
+		{Kind: ops.OperationViewOmission, ID: "secret-2", Stage: ops.StageReserved, View: "list", BegunAt: since},
 	}
 	if !reflect.DeepEqual(st.Operations, operations) {
 		t.Errorf("operations = %+v, want %+v", st.Operations, operations)

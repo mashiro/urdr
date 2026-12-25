@@ -15,6 +15,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 )
 
@@ -37,9 +38,9 @@ func erasable(t *testing.T, cell urdr.Cell, generations ...string) *ledgerReleas
 	return releaseOn(t, b, b, cell, &notices{keys: map[string]int{}}, generations...).withErasure(eraseFrom)
 }
 
-func (r *ledgerRelease) erase(t *testing.T, operation, account string) *urdr.Erasure {
+func (r *ledgerRelease) erase(t *testing.T, operation, account string) ops.Erasure {
 	t.Helper()
-	op, err := r.accounts.BeginErasure(awaitCtx(t), account, operation)
+	op, err := ops.BeginErasure(awaitCtx(t), r.accounts, account, operation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func (r *ledgerRelease) wantTotals(t *testing.T, account string, want int64, gen
 
 func (r *ledgerRelease) running(t *testing.T) (ids []string) {
 	t.Helper()
-	all, err := r.app.Erasures(t.Context())
+	all, err := ops.ListErasures(t.Context(), r.app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestAnErasureReachesEveryGeneration(t *testing.T) {
 		r.passed(t, r.put(t, "2", 1))
 		// Nothing gets around the operation.
 		wantCode(t, r.accounts.Delete(ctx, "1", urdr.WithIgnoredSubscribers("ledger@v1", "ledger@v2", "notices")), connect.CodeFailedPrecondition)
-		if _, err := r.views["v2"].BeginSwitch(ctx, "beside"); connect.CodeOf(err) != connect.CodeUnavailable {
+		if _, err := ops.BeginSwitch(ctx, r.views["v2"], "beside"); connect.CodeOf(err) != connect.CodeUnavailable {
 			t.Error("a switch beside the erasure:", err)
 		}
 		if s, err := r.view.Applied(ctx, gone); s != urdr.AppliedAll || err != nil {
@@ -157,9 +158,9 @@ func TestAnErasureReachesEveryGeneration(t *testing.T) {
 		if again := r.erase(t, "forget-1", "1"); again.Complete(ctx) != nil {
 			t.Error("the finished operation:", again.Complete(ctx))
 		}
-		_, err = r.accounts.BeginErasure(ctx, "2", "forget-1")
+		_, err = ops.BeginErasure(ctx, r.accounts, "2", "forget-1")
 		wantCode(t, err, connect.CodeFailedPrecondition)
-		_, err = r.app.Erasure(ctx, "never")
+		_, err = ops.FindErasure(ctx, r.app, "never")
 		wantCode(t, err, connect.CodeNotFound)
 		wantCode(t, r.accounts.Delete(ctx, "2"), connect.CodeFailedPrecondition)
 		// The View goes on, and can switch.
@@ -257,7 +258,7 @@ func TestAnErasureGoesOnAfterEveryInterruption(t *testing.T) {
 					f.at.Store(at)
 					crashing := releaseOn(t, r.books, f, f, r.sent, "v1", "v2").withErasure(eraseFrom)
 					urdr.WithErasureLedger(failingLedger{ledger, f})(crashing.app)
-					op, err := crashing.accounts.BeginErasure(ctx, account, id)
+					op, err := ops.BeginErasure(ctx, crashing.accounts, account, id)
 					if err == nil {
 						err = op.Complete(ctx)
 					}
@@ -267,7 +268,7 @@ func TestAnErasureGoesOnAfterEveryInterruption(t *testing.T) {
 					}
 					crash()
 					if then == "abort" {
-						found, err := r.app.Erasure(awaitCtx(t), id)
+						found, err := ops.FindErasure(awaitCtx(t), r.app, id)
 						if err == nil {
 							err = found.Abort(awaitCtx(t))
 						}
@@ -317,7 +318,7 @@ func TestAnErasureThatCannotSucceed(t *testing.T) {
 	r.passed(t, r.put(t, "1", 7))
 
 	silent := releaseOn(t, r.books, r.books, cell, r.sent, "v1")
-	_, err := silent.accounts.BeginErasure(ctx, "1", "silent")
+	_, err := ops.BeginErasure(ctx, silent.accounts, "1", "silent")
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "OnErase") {
 		t.Error("a View that cannot erase:", err)
 	}
@@ -335,7 +336,7 @@ func TestAnErasureThatCannotSucceed(t *testing.T) {
 	}
 	r.wantTotals(t, "1", 8, "v1")
 	// Another process has the right function, and can still abort.
-	again, err := r.app.Erasure(ctx, "broken")
+	again, err := ops.FindErasure(ctx, r.app, "broken")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,14 +368,14 @@ func TestAnErasureOfTwoApplications(t *testing.T) {
 	run(t, r.app)
 	r.passed(t, r.put(t, "1", 7))
 	other := newFixtureFor(nil, func() urdr.Cell { return cell })
-	op, err := other.accounts.BeginErasure(ctx, "1", "both")
+	op, err := ops.BeginErasure(ctx, other.accounts, "1", "both")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- op.Complete(ctx) }()
 	r.wantTotals(t, "1", 7, "v1")
-	mine, err := r.app.Erasure(ctx, "both")
+	mine, err := ops.FindErasure(ctx, r.app, "both")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +419,7 @@ func TestAnErasureThatNeedsARebuild(t *testing.T) {
 		}
 		// Commands go on, and what needs the View waits.
 		r.put(t, "2", 1)
-		if _, err := r.views["v2"].BeginSwitch(ctx, "useless"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, err := ops.BeginSwitch(ctx, r.views["v2"], "useless"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Error("a switch between useless generations:", err)
 		}
 		// One rebuild is enough for several erasures.
@@ -429,7 +430,7 @@ func TestAnErasureThatNeedsARebuild(t *testing.T) {
 
 		next := releaseOn(t, b, b, cell, sent, "v3", "v1", "v2").withErasure(clear, urdr.WithRebuildAfterErase()).migratedRelease(t)
 		run(t, next.app)
-		op, err := next.views["v3"].BeginRebuild(ctx, "rebuild")
+		op, err := ops.BeginRebuild(ctx, next.views["v3"], "rebuild")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -474,9 +475,9 @@ func TestErasuresBesideSwitches(t *testing.T) {
 				return
 			default:
 			}
-			op, err := r.views[to[i%2]].BeginSwitch(ctx, fmt.Sprint("switch-", i))
+			op, err := ops.BeginSwitch(ctx, r.views[to[i%2]], fmt.Sprint("switch-", i))
 			for again(err) {
-				op, err = r.views[to[i%2]].BeginSwitch(ctx, fmt.Sprint("switch-", i))
+				op, err = ops.BeginSwitch(ctx, r.views[to[i%2]], fmt.Sprint("switch-", i))
 			}
 			if err == nil {
 				err = op.Complete(ctx, sameTotals)
@@ -488,9 +489,9 @@ func TestErasuresBesideSwitches(t *testing.T) {
 		}
 	}()
 	for i := range 6 {
-		op, err := r.accounts.BeginErasure(ctx, fmt.Sprint(i), fmt.Sprint("forget-", i))
+		op, err := ops.BeginErasure(ctx, r.accounts, fmt.Sprint(i), fmt.Sprint("forget-", i))
 		for again(err) {
-			op, err = r.accounts.BeginErasure(ctx, fmt.Sprint(i), fmt.Sprint("forget-", i))
+			op, err = ops.BeginErasure(ctx, r.accounts, fmt.Sprint(i), fmt.Sprint("forget-", i))
 		}
 		if err == nil {
 			err = op.Complete(ctx)
@@ -599,15 +600,15 @@ func TestTheStatusHasAnErasure(t *testing.T) {
 	urdr.WithErasureLedger(ledger)(r.app)
 	run(t, r.app)
 	r.passed(t, r.put(t, "1", 7))
-	runs := func(want ...urdr.OperationStage) {
+	runs := func(want ...ops.OperationStage) {
 		t.Helper()
-		st, err := r.app.Status(ctx)
+		st, err := ops.ReadStatus(ctx, r.app)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []urdr.OperationStage
+		var got []ops.OperationStage
 		for _, op := range st.Operations {
-			if op.Kind != urdr.OperationStreamErasure || op.ID != "one" || op.StreamType != "account" || op.StreamID != "1" || time.Since(op.BegunAt) > time.Minute {
+			if op.Kind != ops.OperationStreamErasure || op.ID != "one" || op.StreamType != "account" || op.StreamID != "1" || time.Since(op.BegunAt) > time.Minute {
 				t.Errorf("the status has %+v", op)
 			}
 			got = append(got, op.Stage)
@@ -616,15 +617,15 @@ func TestTheStatusHasAnErasure(t *testing.T) {
 			t.Errorf("the status has the stages %q, want %q", got, want)
 		}
 	}
-	op, err := r.accounts.BeginErasure(ctx, "1", "one")
+	op, err := ops.BeginErasure(ctx, r.accounts, "1", "one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs(urdr.StagePreparing)
+	runs(ops.StagePreparing)
 	if err := op.Complete(ctx); !op.Decided() {
 		t.Fatal(err)
 	}
-	runs(urdr.StageDecided)
+	runs(ops.StageDecided)
 	ledger.finish = nil
 	if err := op.Complete(ctx); err != nil {
 		t.Fatal(err)
@@ -633,7 +634,7 @@ func TestTheStatusHasAnErasure(t *testing.T) {
 	wantHistory(t, r.app, urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE, "one", "account-1",
 		urdrv1.RunningOperation_STAGE_ERASED, urdrv1.RunningOperation_STAGE_DECIDED, urdrv1.RunningOperation_STAGE_PREPARING)
 
-	if op, err = r.accounts.BeginErasure(ctx, "2", "two"); err != nil {
+	if op, err = ops.BeginErasure(ctx, r.accounts, "2", "two"); err != nil {
 		t.Fatal(err)
 	}
 	if err := op.Abort(ctx); err != nil {

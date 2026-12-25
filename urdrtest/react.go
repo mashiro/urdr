@@ -128,7 +128,9 @@ func (e *reactionEffects) Send(command string, message proto.Message, refs []sto
 	if err != nil {
 		return err
 	}
+	e.mu.Lock()
 	e.sent = append(e.sent, sentCommand{command, data})
+	e.mu.Unlock()
 	for _, ref := range refs {
 		if ref.ID == "" {
 			return connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
@@ -155,13 +157,17 @@ func recordedAs(command string, err *connect.Error) error {
 }
 
 // Step runs a step unless the test recorded it, or it ran in this reaction.
-func (e *reactionEffects) Step(name string, item *string, typ string, run func() ([]byte, error)) ([]byte, error) {
+func (e *reactionEffects) Step(processingID, name string, item *string, typ string, run func() ([]byte, error)) ([]byte, error) {
 	key := stepID{name: name}
 	if item != nil {
 		key.item, key.hasItem = *item, true
 	}
 	e.mu.Lock()
-	recorded, ok := e.recorded[key]
+	recorded, ok := e.recorded[key] // By the test, for any handler.
+	key.processingID = processingID
+	if !ok {
+		recorded, ok = e.recorded[key]
+	}
 	if !ok {
 		e.steps = append(e.steps, name)
 	}
@@ -185,10 +191,11 @@ func (e *reactionEffects) Step(name string, item *string, typ string, run func()
 	return data, nil
 }
 
-// stepID tells the steps of one handler apart.
+// stepID tells the steps of an event apart. The processing ID is empty for one
+// that the test recorded.
 type stepID struct {
-	name, item string
-	hasItem    bool
+	processingID, name, item string
+	hasItem                  bool
 }
 
 // stepValue is the result of a step, without a type for urdr.Step.
@@ -222,10 +229,10 @@ func WithHistory[E proto.Message](events ...E) ReactOption {
 	}
 }
 
-// Recorded gives the step with the name as recorded for the event, as it
-// is when the handler runs again after the step was done: urdr.Step
-// returns nil without running its function. It is a step without
-// urdr.WithStepItem. The step fails when the handler
+// Recorded gives the step with the name as recorded for the event, in every
+// handler that has it, as it is when a handler runs again after the step was
+// done: urdr.Step returns nil without running its function. It is a step
+// without urdr.WithStepItem. The step fails when the handler
 // calls the step with urdr.StepResult, as it does on a step recorded with
 // another result.
 func Recorded(name string) ReactOption {

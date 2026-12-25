@@ -14,6 +14,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -74,9 +75,9 @@ func depositTo(t *testing.T, f *fixture, id string, amount int64) string {
 	return res.Token
 }
 
-func parkedStreams(t *testing.T, r *urdr.Action) []urdr.Parked {
+func parkedStreams(t *testing.T, r *urdr.Action) []ops.Parked {
 	t.Helper()
-	parked, next, err := r.Parked(t.Context(), "", 100)
+	parked, next, err := ops.ListParked(t.Context(), r, "", 100)
 	if err != nil || next != "" {
 		t.Fatal(next, err)
 	}
@@ -166,10 +167,10 @@ func TestMaxParkedStopsTheShard(t *testing.T) {
 			}
 			m.mend("a", "b")
 			if limit > 0 { // Its only try is used up.
-				if err := mail.Pause(t.Context()); err != nil {
+				if err := ops.Pause(t.Context(), mail); err != nil {
 					t.Fatal(err)
 				}
-				if err := mail.Resume(t.Context()); err != nil {
+				if err := ops.Resume(t.Context(), mail); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -202,17 +203,17 @@ func TestMaxRetriesLeavesTheStreamToAnOperator(t *testing.T) {
 	}
 
 	// Pause and Resume give every parked stream its retries again.
-	if err := mail.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, mail); err != nil {
 		t.Fatal(err)
 	}
-	if err := mail.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, mail); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "it is retried after Resume", func() bool { return m.tried("bad") == 6 && stopped() })
 
 	// SkipFailed goes on after the event.
 	m.mend("bad")
-	if err := mail.SkipFailed(ctx, endOf(t, stuck)); err != nil {
+	if err := ops.SkipFailed(ctx, mail, endOf(t, stuck)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)

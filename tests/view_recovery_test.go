@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -47,7 +48,7 @@ func TestRecoverViewOmissions(t *testing.T) {
 		b := newBooks(t)
 		owner := func() *trackedProcess {
 			p := process(b, after, "v2", nil)
-			if err := p.view.AllowOmissions(t.Context(), ledger); err != nil {
+			if err := ops.AllowOmissions(t.Context(), p.view, ledger); err != nil {
 				t.Fatal(err)
 			}
 			return p
@@ -61,7 +62,7 @@ func TestRecoverViewOmissions(t *testing.T) {
 		owner().migrated(t)
 		// Registration can lose its answer after restoring the prohibition.
 		p := owner().migrated(t)
-		if err := p.view.Resume(ctx); err != nil {
+		if err := ops.Resume(ctx, p.view); err != nil {
 			t.Fatal(err)
 		}
 		stop := run(t, p.app)
@@ -104,7 +105,7 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			b := newBooks(t)
 			ledger := recovery.SkipDirectory(t.TempDir())
 			p := process(b, c, "v1", nil)
-			if err := p.view.AllowOmissions(t.Context(), ledger); err != nil {
+			if err := ops.AllowOmissions(t.Context(), p.view, ledger); err != nil {
 				t.Fatal(err)
 			}
 			p.migrated(t)
@@ -123,7 +124,7 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			// An erasure is final, whatever the operator did before.
 			b.exec(t, "INSERT INTO urdr_view_results (view, generation_id, position, result) VALUES ('ledger', $1, $2, 'erased')", id, pos)
 			erased := process(b, c, "v1", nil)
-			if err := erased.view.AllowOmissions(t.Context(), ledger); err != nil {
+			if err := ops.AllowOmissions(t.Context(), erased.view, ledger); err != nil {
 				t.Fatal(err)
 			}
 			if err := erased.app.Migrate(ctx); err != nil {
@@ -135,7 +136,7 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			}
 			b.exec(t, "DELETE FROM urdr_view_results WHERE position=$1", pos)
 			next := process(b, c, "v1", nil)
-			if err := next.view.AllowOmissions(t.Context(), ledger); err != nil {
+			if err := ops.AllowOmissions(t.Context(), next.view, ledger); err != nil {
 				t.Fatal(err)
 			}
 			err := next.app.Migrate(ctx)
@@ -152,7 +153,7 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			}
 			b.exec(t, "UPDATE urdr_view_results SET result='applied' WHERE position=$1", pos)
 			again := process(b, c, "v1", nil)
-			if err := again.view.AllowOmissions(t.Context(), ledger); err != nil {
+			if err := ops.AllowOmissions(t.Context(), again.view, ledger); err != nil {
 				t.Fatal(err)
 			}
 			wantCode(t, again.app.Migrate(ctx), connect.CodeDataLoss)
@@ -168,7 +169,7 @@ func TestRecoverReservedOmission(t *testing.T) {
 		ledger := recovery.SkipDirectory(t.TempDir())
 		b := newBooks(t)
 		p := process(b, c, "v1", nil)
-		if err := p.view.AllowOmissions(t.Context(), ledger); err != nil {
+		if err := ops.AllowOmissions(t.Context(), p.view, ledger); err != nil {
 			t.Fatal(err)
 		}
 		p.migrated(t)
@@ -186,7 +187,7 @@ func TestRecoverReservedOmission(t *testing.T) {
 		after := restore()
 		owner := func() *trackedProcess {
 			next := process(b, after, "v2", nil)
-			if err := next.view.AllowOmissions(t.Context(), ledger); err != nil {
+			if err := ops.AllowOmissions(t.Context(), next.view, ledger); err != nil {
 				t.Fatal(err)
 			}
 			return next
@@ -201,7 +202,7 @@ func TestRecoverReservedOmission(t *testing.T) {
 		owner().migrated(t)
 		checkOmissions(t, after, "", true)
 		replacement := owner().migrated(t)
-		if _, err := replacement.view.BeginRebuild(ctx, "rebuild"); err != nil {
+		if _, err := ops.BeginRebuild(ctx, replacement.view, "rebuild"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -213,7 +214,7 @@ func TestAnotherSkipLedgerIsRefusedForANewGeneration(t *testing.T) {
 		path := t.TempDir()
 		migrate := func(c urdr.Cell, version, dir string) error {
 			p := process(b, c, version, nil)
-			if err := p.view.AllowOmissions(t.Context(), recovery.SkipDirectory(dir)); err != nil {
+			if err := ops.AllowOmissions(t.Context(), p.view, recovery.SkipDirectory(dir)); err != nil {
 				t.Fatal(err)
 			}
 			return p.app.Migrate(t.Context())

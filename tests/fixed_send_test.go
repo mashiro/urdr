@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -235,10 +236,10 @@ func TestAnOperatorReconcilesFixedSends(t *testing.T) {
 	}
 	parked(2)
 	stop()
-	if _, err := action.ReconcileFixedSends(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err := ops.ReconcileFixedSends(ctx, action); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("reconciled a running Action: %v", err)
 	}
-	if err := action.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, action); err != nil {
 		t.Fatal(err)
 	}
 	erase := func(id string) error {
@@ -247,7 +248,7 @@ func TestAnOperatorReconcilesFixedSends(t *testing.T) {
 	}
 	wantCode(t, erase("source"), connect.CodeFailedPrecondition)
 	for range 2 { // The second run finds the settlement.
-		open, err := action.ReconcileFixedSends(ctx)
+		open, err := ops.ReconcileFixedSends(ctx, action)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,17 +307,17 @@ func TestASplitKeepsFixedSends(t *testing.T) {
 		urdr.OnSend(pay, next.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(bank))
 		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
 		run(t, next.app)
-		changeEmission(t, next.app, "split", urdr.WithSplit(ledger, pay))
+		changeEmission(t, next.app, "split", ops.WithSplit(ledger, pay))
 		stop()
-		if err := pay.Pause(ctx); err != nil {
+		if err := ops.Pause(ctx, pay); err != nil {
 			t.Fatal(err)
 		}
 		urdrtest.Settle(t, next.app)
 		eventually(t, "the new owner can reconcile", func() bool {
-			open, err := pay.ReconcileFixedSends(ctx)
+			open, err := ops.ReconcileFixedSends(ctx, pay)
 			return err == nil && len(open) == 0
 		})
-		if err := pay.Resume(ctx); err != nil {
+		if err := ops.Resume(ctx, pay); err != nil {
 			t.Fatal(err)
 		}
 		urdrtest.Settle(t, next.app)
@@ -356,7 +357,7 @@ func TestRestoreFixedSends(t *testing.T) {
 	owner := func(c urdr.Cell) (*fixture, *urdr.Action) {
 		src := newFixtureFor(nil, func() urdr.Cell { return c })
 		a := urdr.NewAction(src.app, "payments", urdr.WithMaxBackoff(10*time.Millisecond))
-		if err := a.RecordWork(ctx, ledger); err != nil {
+		if err := ops.RecordWork(ctx, a, ledger); err != nil {
 			t.Fatal(err)
 		}
 		urdr.OnSend(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", urdr.SendPlan[*testv1.Deposited]{
@@ -417,7 +418,7 @@ func TestRestoreFixedSends(t *testing.T) {
 	}
 	after, a := owner(current)
 	executed := delayed.calls.Load()
-	open, err := a.ReconcileFixedSends(ctx)
+	open, err := ops.ReconcileFixedSends(ctx, a)
 	if err != nil || len(open) != 1 || open[0].ID != "other" {
 		t.Fatalf("unresolved %+v, %v", open, err)
 	}
@@ -433,7 +434,7 @@ func TestRestoreFixedSends(t *testing.T) {
 			}
 		}
 	}
-	if err := a.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	stop = run(t, after.app)

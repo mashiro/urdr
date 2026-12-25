@@ -20,6 +20,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -615,7 +616,7 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 			if how == "SkipFailed" {
 				key := endOf(t, res.Token)
 				eventually(t, "the group fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == key })
-				if err := billing.SkipFailed(ctx, key); err != nil {
+				if err := ops.SkipFailed(ctx, billing, key); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 )
 
 // worker is an app on the fixture's database with the ledger observer and
@@ -93,7 +94,7 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	if err := witness.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	s, err := api.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, api.app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the group runs", func() bool { return passed(t, f.cell, "mail", res.Token) })
-	s, err := w.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, w.app)
 	if err != nil {
 		t.Fatal(err)
 	}
