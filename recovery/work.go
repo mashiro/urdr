@@ -158,6 +158,10 @@ func (d WorkDirectory) RecordWork(ctx context.Context, w ActionWork) error {
 		if !ok || old.Key != f.Key || old.Source != f.Source || old.Ledger != f.Ledger || old.Step != f.Step || !bytes.Equal(old.Data, f.Data) {
 			return invalidWork()
 		}
+		// A valid checksum alone does not bind the record to this file.
+		if _, err := old.decode(name); err != nil {
+			return err
+		}
 		if w.Verdict != nil && *old.Verdict != *w.Verdict {
 			return connect.NewError(connect.CodeAlreadyExists, "the Action work ledger already has another verdict about this entry")
 		}

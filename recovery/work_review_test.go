@@ -2,6 +2,9 @@ package recovery_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -70,6 +73,21 @@ func TestReconcileWork(t *testing.T) {
 	}
 	if got := find(); !proto.Equal(got.Effect, w.Effect) {
 		t.Errorf("a verdict changed the fact: %+v", got)
+	}
+
+	// A backup can contain a valid copy of the decision under the name
+	// of the verdict. Retrying the same write must detect the misplaced file.
+	const suffix = "-verdict-event-lost-decision"
+	names, err := filepath.Glob(filepath.Join(string(ledger), "work-*"+suffix))
+	if err != nil || len(names) != 1 {
+		t.Fatal(names, err)
+	}
+	if err := os.Rename(strings.TrimSuffix(names[0], suffix)+"-decision", names[0]); err != nil {
+		t.Fatal(err)
+	}
+	w.Verdict = &recovery.WorkVerdict{Gap: recovery.WorkEventLost, Operator: "ops", Evidence: "case 3"}
+	if err := ledger.RecordWork(ctx, w); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Errorf("a decision in place of the verdict: %v", err)
 	}
 
 	// An entry of a group without the processing ID is not evidence.
