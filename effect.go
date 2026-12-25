@@ -266,7 +266,8 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 // unresolved: a delayed request can still arrive. ReconcileSend never sends the
 // command, acknowledges the event or replaces a recorded decision. Once the
 // Action is resumed, its handler gets the decision from SendAction. A repeated
-// call returns the recorded decision.
+// call returns the recorded decision. WithDecisionArchive permits a lookup
+// of an archived decision if the destination has forgotten its copy.
 func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send *v.PendingSend) (*v.Decision, error) {
 	if a.r.name != send.GetSubscriber() || c.name != send.GetDestination() {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "this is a send of %q to %q", send.GetSubscriber(), send.GetDestination())
@@ -293,6 +294,15 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	}
 	if saved.GetDestination() != c.name || saved.GetProcedure() != c.client.procedure {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "the send has a different destination or procedure")
+	}
+	// A standby release can have the same name but a different work ledger.
+	// Check ownership after reading the generation that fences reconciliation.
+	groups, err := cellstate.Contracts(ctx, cell, []string{a.r.name})
+	if err != nil {
+		return nil, err
+	}
+	if groups[0] == nil || cellstate.ContractID(groups[0]) != cellstate.ContractID(a.r.contract) {
+		return nil, cellstate.ProtectedGroup()
 	}
 	if record.HasDecision() {
 		if err := a.r.saveWork(ctx, key, nil, record); err != nil {
@@ -333,7 +343,23 @@ func (c *RemoteCommand[C, R]) lookupWork(ctx context.Context, saved *v.EffectSen
 	defer cancel()
 	d, err := c.client.Lookup(asked, request)
 	if err != nil {
-		return nil, err
+		if c.archive == nil || !over(request, err) || !cellatomic.ValidName(ActorFrom(ctx)) {
+			return nil, err
+		}
+		// Expiry only closes the window for new decisions. The evidence
+		// still has to be the destination's decision for this exact input.
+		r := saved.GetResend()
+		archived, lookupErr := c.archive(asked, proto.CloneOf(r))
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if archived == nil {
+			return nil, err
+		}
+		if !decision.Matches(archived, r) || len(r.GetInputDigest()) == 0 {
+			return nil, connect.NewError(connect.CodeDataLoss, "the archived decision does not match the pending send")
+		}
+		return proto.CloneOf(archived), nil
 	}
 	if d == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "the destination has not decided this command; a delayed request can still arrive")

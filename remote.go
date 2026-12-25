@@ -35,6 +35,19 @@ type remoteOptions struct {
 	contract  *v.CommandContract
 	timeout   time.Duration
 	retention time.Duration
+	archive   func(context.Context, *v.Resend) (*v.Decision, error)
+}
+
+// WithDecisionArchive lets ReconcileSend and ConfirmWork consult a trusted
+// archive of the destination's decisions after the live record expires.
+// Return the original committed decision, or nil if it is missing. Never
+// infer a rejection from the absence of a record. Authenticate the operator
+// and identify them with WithActor before calling either operation.
+func WithDecisionArchive(lookup func(context.Context, *v.Resend) (*v.Decision, error)) RemoteOption {
+	if lookup == nil {
+		panic("urdr: a decision archive needs a lookup")
+	}
+	return func(o *remoteOptions) { o.archive = lookup }
 }
 
 // WithRemoteTimeout bounds one delivery attempt (default 10 seconds). A timeout

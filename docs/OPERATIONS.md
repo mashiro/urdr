@@ -1839,6 +1839,16 @@ says, leave the Action paused and find out why. `urdr requests` lists each
 recorded reconciliation and its operator. With `--json` it includes the
 command ID and the decision as evidence.
 
+If the live destination replies with `RESEND_EXPIRED` and the deadline
+including clock skew has passed, an operator identified by `WithActor` can
+use `WithDecisionArchive` on the RemoteCommand. This also works during
+isolation with `ConfirmWork`. Use an independent, trusted copy of the
+destination's committed decisions. Restrict access to it and authenticate
+operators in the application. urdr checks the request identity and relies on
+the archive for the truth of the outcome. A mismatched decision fails with
+DataLoss. If the copy is missing, keep the send open. Never infer a rejection
+from expiry or create a replacement command to resolve the entry.
+
 The index stores one summary for each open tracked send and removes it
 with the decision. A page reads at most one bounded range per shard visited.
 It does not scan past decisions or fetch request bodies.

@@ -1863,6 +1863,14 @@ worker holds a grant, and when the destination has no decision. The handler
 gets the decision from `SendAction` once the Action is resumed. See
 [the procedure](OPERATIONS.md#reconcile-a-send-of-a-paused-action).
 
+If the destination forgets old decisions, pass
+`urdr.WithDecisionArchive(lookup)` to `NewRemoteCommand`. The callback
+has type `func(context.Context, *urdrv1.Resend) (*urdrv1.Decision, error)`.
+Return the destination's original committed decision or nil if unavailable.
+Only `ReconcileSend` and `ConfirmWork` use the archive. Authenticate the
+operator and pass their name with `WithActor`. Ordinary delivery never
+calls the archive.
+
 A decision records acceptance or a final business rejection. A timeout or
 a duplicate without that evidence is an error. Return the error and make
 the same calls on redelivery. The worker also fails the invocation if it

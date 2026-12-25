@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
@@ -14,6 +15,7 @@ import (
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 	"github.com/mashiro/urdr/urdrtest"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type loseEffectReply struct {
@@ -332,6 +334,102 @@ func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
 	}
 	if calls.calls.Load() != 1 || accountBalance(t, dst.cell, "target") != 7 {
 		t.Errorf("%d executions", calls.calls.Load())
+	}
+}
+
+// archivedBank simulates losing the reply and then the live decision. Only
+// the archive retains the outcome of the original attempt.
+type archivedBank struct {
+	urdrv1connect.CommandServiceClient
+	decision *v.Decision
+	sends    int
+}
+
+func (b *archivedBank) PrepareCommand(ctx context.Context, r *v.PrepareCommandRequest) (*v.PrepareCommandResponse, error) {
+	answer, err := b.CommandServiceClient.PrepareCommand(ctx, r)
+	if err == nil {
+		answer.GetContract().SetDecideBefore(timestamppb.New(time.Now().Add(-time.Hour)))
+	}
+	return answer, err
+}
+
+func (b *archivedBank) ExecuteCommand(_ context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	req := new(testv1.DepositRequest)
+	if err := proto.Unmarshal(r.GetRequest(), req); err != nil {
+		return nil, err
+	}
+	b.sends++
+	s := req.GetResend()
+	b.decision = v.Decision_builder{Source: s.GetSource(), Epoch: s.GetEpoch(), CommandId: s.GetCommandId(),
+		Operation: s.GetOperation(), InputDigest: s.GetInputDigest(), Outcome: v.Decision_OUTCOME_ACCEPTED,
+		StreamType: "account", StreamId: req.GetAccountId(), Versions: []uint64{1}}.Build()
+	return nil, connect.NewError(connect.CodeUnavailable, "lost reply")
+}
+
+func (*archivedBank) LookupCommand(context.Context, *v.LookupCommandRequest) (*v.LookupCommandResponse, error) {
+	return nil, refusal(urdr.ReasonResendExpired)
+}
+
+func TestReconcileArchivedDecision(t *testing.T) {
+	ctx := awaitCtx(t)
+	src, dst := newFixture(t), newFixture(t)
+	dst.migrate(t)
+	bank := &archivedBank{CommandServiceClient: depositEndpoint(t, dst)}
+	answers := make(chan error, 1)
+	leave := make(chan struct{})
+	a := payingAction(t, src, bank, answers, leave)
+	cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, src.app)
+	wantCode(t, answer(ctx, answers), connect.CodeUnavailable)
+	ops := urdr.WithActor(ctx, "ops")
+	if err := a.Pause(ops); err != nil {
+		t.Fatal(err)
+	}
+	send := onlyPendingSend(t, src.app)
+	var proof *v.Decision
+	queries := 0
+	lookup := func(_ context.Context, r *v.Resend) (*v.Decision, error) {
+		queries++
+		if r.GetCommandId() != send.GetKey() {
+			t.Fatal("asked about another command")
+		}
+		return proof, nil
+	}
+	c := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("bank", urdrtestv1connect.AccountServiceDepositProcedure, bank, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithDecisionArchive(lookup))
+	standby := urdr.NewAction(newFixtureFor(src.db, src.another).app, "payments")
+	if _, err := c.ReconcileSend(ops, standby, send); connect.CodeOf(err) != connect.CodeFailedPrecondition || queries != 0 {
+		t.Fatal("standby lookup", err, queries)
+	}
+	if _, err := c.ReconcileSend(ctx, a, send); err == nil || queries != 0 {
+		t.Fatal("anonymous lookup", err, queries)
+	}
+	if _, err := c.ReconcileSend(ops, a, send); err == nil {
+		t.Fatal("absence of evidence resolved the send")
+	}
+	proof = proto.CloneOf(bank.decision)
+	proof.SetInputDigest([]byte("another command"))
+	if _, err := c.ReconcileSend(ops, a, send); err == nil {
+		t.Fatal("used a decision on a different input")
+	}
+	proof = bank.decision
+	close(leave)
+	var d *v.Decision
+	eventually(t, "the worker releases its grant", func() bool {
+		d, err = c.ReconcileSend(ops, a, send)
+		return err == nil
+	})
+	if !proto.Equal(d, proof) || queries < 3 {
+		t.Fatalf("archived decision: %v, queries: %d", d, queries)
+	}
+	before := queries
+	if err := a.Resume(ops); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(answer(ctx, answers), a.Await(ctx, cmd.Token)); err != nil || bank.sends != 1 || queries != before {
+		t.Fatal(err, bank.sends, queries)
 	}
 }
 

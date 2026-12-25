@@ -608,7 +608,11 @@ release wait in the same way before activation.
   `ReconcileSend` records
   the destination's decision for the last attempt. One transaction checks the
   epoch, the stop generation, the send, the attempt and that no other decision
-  exists. It starts no attempt and does not move the subscriber. There is no
+  exists. It starts no attempt and does not move the subscriber. After
+  the destination confirms expiry, an identified operator may recover its
+  original decision from a trusted archive. The source checks the source ID,
+  epoch, command ID, operation, input digest and outcome. Missing evidence
+  leaves the send unresolved. There is no
   atomic commit across the two Cells.
 
   With `Action.RecordWork`, the external ledger must confirm each choice

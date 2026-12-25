@@ -843,6 +843,10 @@ Not started → InFlight ── confirmed acceptance or business rejection → A
   attempt 2 was rejected, the state is `Unknown`. An expired deadline, a
   permission error or a communication error alone does not confirm a business
   rejection.
+- Once the destination confirms expiry and the clock allowance has elapsed,
+  an identified operator may consult an independent archive of its decisions.
+  The original request identity and input digest must match. The archive
+  must be trusted and a missing entry leaves the outcome unknown.
 - If the only response is "duplicate" and the original outcome is unknown, the
   state stays `Unknown`. Compensation such as a refund does not start before a
   business rejection is confirmed. If reconciliation is impossible, automatic

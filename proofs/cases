@@ -32,6 +32,12 @@ Applied-refused accepted
 Applied-separate together
 Applied-unpublished truthful
 Applied-wait truthful
+ArchivedDecisions-absent confirmed
+ArchivedDecisions-actor identified
+ArchivedDecisions-early expired
+ArchivedDecisions-input bound
+ArchivedDecisions-normal 12 confirmed identified bound expired
+ArchivedDecisions-owner bound
 AuditAge-age damage
 AuditAge-expiry age
 AuditAge-normal 40 damage age
