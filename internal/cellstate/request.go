@@ -310,7 +310,7 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 	}
 	if g.GetSkipLedger() != "" {
 		last := len(history) - 1
-		if last == 0 || !validSkipDecision(r, history[last], f, audit, ids) {
+		if last == 0 || !validSkipDecision(g, r, history[last], f, audit, ids) {
 			return ProtectedGroup()
 		}
 		history = history[:last]

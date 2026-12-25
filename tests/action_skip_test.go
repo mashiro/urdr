@@ -1,8 +1,11 @@
 package urdr_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +29,93 @@ func (d *interruptedSkip) FinishActionSkip(ctx context.Context, s recovery.Actio
 		return errLostSkip
 	}
 	return d.SkipDirectory.FinishActionSkip(ctx, s)
+}
+
+// staleSkip simulates a contract change after the caller checked the owner
+// and before the Cell commits. The event and processing IDs still match.
+type staleSkip struct {
+	urdr.Cell
+	stale atomic.Bool
+}
+
+func (s *staleSkip) ApplyState(ctx context.Context, req *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	for _, change := range req.GetChanges() {
+		if strings.HasPrefix(change.GetKey(), "action-skip/") && s.stale.Load() {
+			var data map[string]json.RawMessage
+			if err := json.Unmarshal(change.GetValue(), &data); err != nil {
+				return nil, err
+			}
+			if id, ok := data["Contract"]; ok {
+				change.SetValue(bytes.Replace(change.GetValue(), id, []byte(`"previous"`), 1))
+			}
+		}
+	}
+	return s.Cell.ApplyState(ctx, req)
+}
+
+func TestActionChecksLedgerAtStartup(t *testing.T) {
+	ctx := t.Context()
+	c := urdrtest.NewCluster()
+	f := newFixtureFor(nil, func() urdr.Cell { return c })
+	a := urdr.NewAction(f.app, "notices")
+	dir := &interruptedSkip{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
+	if err := a.RecordSkips(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil }, urdr.WithOptionalProcessing())
+	dir.SkipDirectory = recovery.SkipDirectory(t.TempDir())
+	wantCode(t, f.app.Migrate(ctx), connect.CodeFailedPrecondition)
+}
+
+func TestStandbyCannotSkip(t *testing.T) {
+	overBoth(t, func(t *testing.T, c urdr.Cell) {
+		ctx := awaitCtx(t)
+		gate := &staleSkip{Cell: c}
+		owner := func(dir recovery.SkipDirectory) (*fixture, *urdr.Action) {
+			f := newFixtureFor(nil, func() urdr.Cell { return gate })
+			a := urdr.NewAction(f.app, "notices", urdr.WithMaxRetries(0))
+			if err := a.RecordSkips(ctx, dir); err != nil {
+				t.Fatal(err)
+			}
+			urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+				return errors.New("unavailable")
+			}, urdr.WithOptionalProcessing())
+			return f, a
+		}
+		f, a := owner(recovery.SkipDirectory(t.TempDir()))
+		f.migrate(t)
+		out, err := f.deposit.Execute(ctx, depositReq("x", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pos := endOf(t, out.Token)
+		run(t, f.app)
+		eventually(t, "failed event", func() bool {
+			reply, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "notices"}.Build())
+			return err == nil && reply.GetFailure().GetPosition() == pos
+		})
+		other := recovery.SkipDirectory(t.TempDir())
+		next, standby := owner(other)
+		run(t, next.app)
+		eventually(t, "standby", func() bool { return connect.CodeOf(standby.Err()) == connect.CodeFailedPrecondition })
+		wantCode(t, standby.SkipFailed(ctx, pos), connect.CodeFailedPrecondition)
+		gate.stale.Store(true)
+		wantCode(t, a.SkipFailed(ctx, pos), connect.CodeFailedPrecondition)
+		gate.stale.Store(false)
+		if err := a.SkipFailed(ctx, pos); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Await(ctx, out.Token); err != nil {
+			t.Fatal(err)
+		}
+		// A repeat after the worker has passed must not confirm on another ledger.
+		wantCode(t, standby.SkipFailed(ctx, pos), connect.CodeFailedPrecondition)
+		if err := other.VisitActionSkips(ctx, func(recovery.ActionSkip, bool) error {
+			return errors.New("standby wrote a skip")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestDurableActionSkip(t *testing.T) {

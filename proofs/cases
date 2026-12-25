@@ -2,8 +2,11 @@ ActionSkips-all scoped
 ActionSkips-blind intent
 ActionSkips-downgrade prohibited
 ActionSkips-early truthful
+ActionSkips-misconfirm pinned
 ActionSkips-move prohibited
-ActionSkips-normal 28 intent truthful known prohibited scoped
+ActionSkips-normal 28 intent truthful known prohibited scoped pinned
+ActionSkips-race pinned
+ActionSkips-standby pinned
 ActionSkips-swap prohibited
 ActionSkips-unknown known
 ActionSteps-early kept

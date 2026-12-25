@@ -545,7 +545,10 @@ release wait in the same way before activation.
   and revokes the grant. A later grant cannot reserve another send at
   that position. With `RecordSkips`, the Action records intent outside
   the backup first and confirms it after the Cell commits. The contract
-  fixes the identity of that ledger. A restart, a replacement and a split
+  fixes the identity of that ledger. The Cell checks that the skip still
+  belongs to the registered contract and ledger when it revokes the grant.
+  A retry confirms the stored result only on its original ledger.
+  A restart, a replacement and a split
   are refused with another one. After a restore,
   a confirmed skip prevents delivery to those processing IDs at that
   position, including under a new group name. An unresolved intent

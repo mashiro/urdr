@@ -555,7 +555,11 @@ passing the whole event with `WithGiveUpAfter` are forbidden too. `urdr.Skip`
 returned by an optional handler counts as success of that handler, which can
 run again after another handler fails or an Ack is lost. For operator skips and
 an explicitly permitted `WithGiveUpAfter`, the Cell keeps the mark, the
-operation history and progress consistent.
+operation history and progress consistent. A process can call the operator
+API even if registration failed. Before writing intent, check the ledger
+identity and the current owner. Bind the Cell decision to both in the
+transaction that revokes the grant. Keep that binding for confirmation
+after a handover.
 
 While a delivery result is unresolved, the Cell rejects operations that treat
 its processing as successful, skips, automatic give-up, and a completion Ack

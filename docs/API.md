@@ -1982,7 +1982,9 @@ replacement owner and a group split from a protected Action are refused
 with another ledger or without one. An Action without a ledger can adopt one
 in a replacement. The Cell cannot compare the ledger of a new group with
 that of a former owner that gave up a processing ID. Use `action.SkipFailed` with the exact
-position. The admin service cannot supply this ledger and refuses the
+position. A standby process with a different contract cannot prepare a
+skip. The Cell checks the contract and ledger again when committing it.
+The admin service cannot supply this ledger and refuses the
 skip. Retry an interrupted operation with the same position and actor.
 After a restore, registration reads the ledger once and remembers the
 confirmed positions for its processing IDs. A different handler at the

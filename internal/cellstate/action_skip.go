@@ -18,8 +18,15 @@ import (
 type actionSkip struct {
 	ledger recovery.ActionSkipLedger
 	group  *v.GroupContract
-	record recovery.ActionSkip
+	record skipDecision
 	shard  int
+}
+
+// The Cell checks the contract again when revoking the grant. A replacement
+// can confirm the old result only through the same ledger.
+type skipDecision struct {
+	recovery.ActionSkip
+	Contract, Ledger string
 }
 
 func skipOperation(source, epoch, name, position string) string {
@@ -41,13 +48,21 @@ func SkipAction(ctx context.Context, c Storage, source string, g *v.GroupContrac
 	}
 	s := recovery.ActionSkip{Source: source, Epoch: c.Epoch(), Group: r.GetSubscriber(), Position: pos, Actor: r.GetActor()}
 	s.Operation = skipOperation(source, s.Epoch, s.Group, pos)
-	op := &actionSkip{ledger: ledger, group: g, record: s, shard: shard}
+	id, err := ledger.Identity(ctx)
+	if err != nil {
+		return err
+	}
+	if id == "" || id != g.GetSkipLedger() {
+		return ProtectedGroup()
+	}
+	record := skipDecision{ActionSkip: s, Contract: ContractID(g), Ledger: id}
+	op := &actionSkip{ledger: ledger, group: g, record: record, shard: shard}
 	_, err = skip(ctx, c, r, op)
 	return err
 }
 
 func (op *actionSkip) confirm(ctx context.Context, c Storage) (bool, error) {
-	var stored recovery.ActionSkip
+	var stored skipDecision
 	n, err := Get(ctx, c, op.shard, op.key(), &stored)
 	if err != nil || n == 0 {
 		return false, err
@@ -56,7 +71,10 @@ func (op *actionSkip) confirm(ctx context.Context, c Storage) (bool, error) {
 	if n != 1 || stored.Operation != s.Operation || stored.Source != s.Source || stored.Epoch != s.Epoch || stored.Group != s.Group || stored.Position != s.Position || len(stored.Processing) == 0 {
 		return false, connect.NewError(connect.CodeDataLoss, "invalid Action skip decision")
 	}
-	return true, op.ledger.FinishActionSkip(ctx, stored)
+	if stored.Ledger != s.Ledger || stored.Contract == "" {
+		return false, ProtectedGroup()
+	}
+	return true, op.ledger.FinishActionSkip(ctx, stored.ActionSkip)
 }
 
 func skippable(g *v.GroupContract, f Failure) []string {
@@ -73,17 +91,25 @@ func skippable(g *v.GroupContract, f Failure) []string {
 	return ids
 }
 
-func (op *actionSkip) prepare(ctx context.Context, f Failure) error {
+func (op *actionSkip) prepare(ctx context.Context, c Storage, f Failure) error {
 	op.record.Processing = skippable(op.group, f)
 	if len(op.record.Processing) == 0 {
 		return ProtectedGroup()
 	}
-	return op.ledger.PrepareActionSkip(ctx, op.record)
+	registered, err := Contracts(ctx, c, []string{op.record.Group})
+	if err != nil {
+		return err
+	}
+	if ContractID(registered[0]) != op.record.Contract {
+		return ProtectedGroup()
+	}
+	return op.ledger.PrepareActionSkip(ctx, op.record.ActionSkip)
 }
 
-func validSkipDecision(r *v.ApplyStateRequest, change *v.StateChange, f Failure, audit Request, ids []string) bool {
-	var s recovery.ActionSkip
+func validSkipDecision(g *v.GroupContract, r *v.ApplyStateRequest, change *v.StateChange, f Failure, audit Request, ids []string) bool {
+	var s skipDecision
 	if json.Unmarshal(change.GetValue(), &s) != nil || s.Source == "" || s.Epoch == "" || s.Epoch != r.GetSourceEpoch() ||
+		s.Contract != ContractID(g) || s.Ledger != g.GetSkipLedger() ||
 		s.Group != audit.Name || s.Actor != audit.Actor || s.Position != f.Position || !slices.Equal(s.Processing, ids) ||
 		s.Operation != audit.Operation || s.Operation != skipOperation(s.Source, s.Epoch, s.Group, s.Position) {
 		return false

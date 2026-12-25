@@ -213,7 +213,7 @@ func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSki
 		}
 		request := skipRequest(j, name, f, r.GetActor())
 		if op != nil {
-			if err := op.prepare(ctx, f); err != nil {
+			if err := op.prepare(ctx, c, f); err != nil {
 				return nil, err
 			}
 			request.Operation = op.record.Operation
@@ -229,7 +229,7 @@ func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSki
 		done := v.SkipFailureResponse_builder{Position: f.Position}.Build()
 		if err == nil {
 			if op != nil {
-				return done, op.ledger.FinishActionSkip(ctx, op.record)
+				return done, op.ledger.FinishActionSkip(ctx, op.record.ActionSkip)
 			}
 			return done, nil
 		}

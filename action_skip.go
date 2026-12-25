@@ -65,6 +65,13 @@ func (r *Reactor) loadActionSkips(ctx context.Context) error {
 	if r.actionLedger == nil {
 		return nil
 	}
+	id, err := r.actionLedger.Identity(ctx)
+	if err != nil {
+		return err
+	}
+	if id != r.contract.GetSkipLedger() {
+		return cellstate.ProtectedGroup()
+	}
 	c := r.app.cell
 	source, epoch := c.PositionInfo().GetSource(), c.Epoch()
 	handlers := map[string]bool{}
@@ -72,7 +79,7 @@ func (r *Reactor) loadActionSkips(ctx context.Context) error {
 		handlers[h.GetProcessingId()] = true
 	}
 	index := skipIndex{}
-	err := r.actionLedger.VisitActionSkips(ctx, func(s recovery.ActionSkip, confirmed bool) error {
+	err = r.actionLedger.VisitActionSkips(ctx, func(s recovery.ActionSkip, confirmed bool) error {
 		if s.Source != source || s.Epoch == epoch {
 			return nil
 		}
