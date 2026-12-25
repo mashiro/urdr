@@ -23,6 +23,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/gauges"
@@ -683,9 +684,13 @@ func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
 				t.Errorf("status without a lane = %+v, %v", st, err)
 			}
 			// Ask as the worker does, so that it had its chance.
+			contracts, err := cellstate.Contracts(ctx, cell, []string{"mail"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			for range 3 {
-				d, err := cell.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail"}.Build())
-				if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				d, err := cell.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail", ContractId: cellstate.ContractID(contracts[0])}.Build())
+				if err != nil || !d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
 					t.Fatalf("a pull = %v, %v", d, err)
 				}
 			}
