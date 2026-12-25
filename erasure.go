@@ -59,7 +59,8 @@ type eraseOptions struct{ rebuild bool }
 //
 // Before such an erasure is decided it holds back the commands that store events
 // for these Actions, and waits until they have handled the earlier ones, also of
-// other streams.
+// other streams. Further erasures before the rebuild do neither, so one rebuild is
+// enough for all of them.
 func WithRebuildAfterErase() EraseOption { return func(o *eraseOptions) { o.rebuild = true } }
 
 // viewEraser erases from one View, whose transaction type it hides.

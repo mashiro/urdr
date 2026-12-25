@@ -452,15 +452,21 @@ release wait in the same way before activation.
   2. *Prepare*. Each application tries its part in a transaction that it rolls
      back. If a View has to be rebuilt afterwards, the Cell also closes the events
      of the Actions that need its public generation, and waits until they have
-     handled the stored ones, also of other streams.
+     handled the stored ones, also of other streams. If an earlier erasure has
+     already left the View without a public generation, the Cell does neither.
+     Such events wait for the rebuild, which waits for the end of the erasure.
   3. *Decide*. One transaction of the Cell checks that everything has handled the
-     stream and that no scheduled command targets it or comes from one of its
+     stream, apart from generations that are retired or that an erasure has made
+     useless, and that no scheduled command targets it or comes from one of its
      events, and marks it erased. A reservation made at the same time either is
      refused or holds the decision back. Like a deletion, it is refused while a
      delivered event has fixed sends (`OnSend`) that are not settled, also of an
      ignored subscriber and of an event that was delivered after step 1.
      Afterwards no worker gets the events or records work for them, although they
-     are still there. An abort before the decision leaves the stream as it was.
+     are still there. A replay, a subscription and the operator's reads of the log
+     leave them out too, and their positions and cursors stay valid. Only a read of
+     the stream itself still finds them, because the next step needs it, and a
+     list of streams still has its ID and version. An abort before the decision leaves the stream as it was.
      There is none afterwards.
   4. *Erase*. Each application erases its tables and turns the evidence of the
      events into `ViewErased` in one transaction, so a late update finds nothing
@@ -492,7 +498,8 @@ release wait in the same way before activation.
      operation was aborted or data was erased since the freeze. The Cell then
      opens the events and both generations go on.
 
-  An abort is possible until the publication and restores everything. Switching
+  An abort is possible until the publication and restores everything. A generation
+  that an erasure has made useless still gets no events after it. Switching
   back is another operation. A generation is retired explicitly and never when an
   Action still needs evidence that only older generations have. A *rebuild*
   replaces a generation that is lost or can get no more events. It stops the

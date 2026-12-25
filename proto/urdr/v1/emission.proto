@@ -97,10 +97,11 @@ service CellEmissionService {
   rpc BeginErasure(BeginErasureRequest) returns (BeginErasureResponse);
   // ReadyErasure records that the application has a way to erase the stream in
   // a View. With rebuild it closes the events of the Actions that need the
-  // public generation. It is Unavailable while another operation closes events.
+  // public generation, if the View has one. It is Unavailable while another operation closes events.
   rpc ReadyErasure(ReadyErasureRequest) returns (ReadyErasureResponse);
   // DecideErasure makes the erasure irrevocable. FailedPrecondition while a
-  // participant is not ready or a subscriber is not done with the stream.
+  // participant is not ready or a subscriber is not done with the stream. From
+  // then on only the reads of one stream still have its events.
   rpc DecideErasure(DecideErasureRequest) returns (DecideErasureResponse);
   // ConfirmErasure follows the committed erasure in the database of a View.
   rpc ConfirmErasure(ConfirmErasureRequest) returns (ConfirmErasureResponse);

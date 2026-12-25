@@ -120,6 +120,7 @@ type reverseLane struct {
 	rows      []fdb.KeyValue
 	remaining uint64
 	gone      store.StreamRef
+	erased    map[store.StreamRef]bool
 }
 
 func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseScan, error) {
@@ -130,6 +131,7 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 			counters[j] = tx.Get(g.key(j, "counter"))
 		}
 		ranges := make([]fdb.RangeResult, g.shards)
+		erasing := make([]func() (map[store.StreamRef]bool, error), g.shards)
 		for j, f := range counters {
 			n, err := g.total(f.MustGet())
 			if err != nil {
@@ -145,6 +147,7 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 				return nil, err
 			}
 			ranges[j] = tx.GetRange(rng, fdb.RangeOptions{Limit: 1, Reverse: true})
+			erasing[j] = g.erasing(tx, j)
 			gone, err := g.deletingRef(tx, j, f.MustGet())
 			if err != nil {
 				return nil, err
@@ -156,6 +159,10 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 			l.rows = ranges[l.shard].GetSliceOrPanic()
 			if len(l.rows) != 1 {
 				return nil, gap()
+			}
+			var err error
+			if l.erased, err = erasing[l.shard](); err != nil {
+				return nil, err
 			}
 			stamp, err := g.decodeLogRow(l.shard, l.prefix, l.rows[0], new(v.ClusterRecord))
 			if err != nil {
@@ -211,7 +218,7 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 			return err
 		}
 		rec.SetPosition(g.position(l.shard, stamp.Bytes()))
-		if rec.HasEvent() && streamRef(rec) != l.gone && !visit(rec) {
+		if rec.HasEvent() && streamRef(rec) != l.gone && !l.erased[streamRef(rec)] && !visit(rec) {
 			return nil
 		}
 		l.rows = l.rows[1:]

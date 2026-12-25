@@ -401,11 +401,12 @@ func TestAnErasureThatNeedsARebuild(t *testing.T) {
 		run(t, r.app)
 		r.passed(t, r.put(t, "1", 7))
 		kept := r.put(t, "2", 5)
+		r.passed(t, r.put(t, "3", 9))
 		if err := r.erase(t, "forget", "1").Complete(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(sent.all()); got != 2 {
-			t.Errorf("%d notices were sent before the decision, want 2", got)
+		if got := len(sent.all()); got != 3 {
+			t.Errorf("%d notices were sent before the decision, want 3", got)
 		}
 		r.wantTotals(t, "2", 0, "v1", "v2")
 		if _, database := r.serving(t); database != "" {
@@ -416,10 +417,15 @@ func TestAnErasureThatNeedsARebuild(t *testing.T) {
 			t.Error("a query without a public generation:", err)
 		}
 		// Commands go on, and what needs the View waits.
-		waiting := r.put(t, "2", 1)
+		r.put(t, "2", 1)
 		if _, err := r.views["v2"].BeginSwitch(ctx, "useless"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Error("a switch between useless generations:", err)
 		}
+		// One rebuild is enough for several erasures.
+		if err := r.erase(t, "forget-3", "3").Complete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waiting := r.put(t, "2", 1)
 
 		next := releaseOn(t, b, b, cell, sent, "v3", "v1", "v2").withErasure(clear, urdr.WithRebuildAfterErase()).migratedRelease(t)
 		run(t, next.app)
@@ -431,12 +437,13 @@ func TestAnErasureThatNeedsARebuild(t *testing.T) {
 			t.Fatal(err)
 		}
 		next.awaitNotice(t, waiting)
-		if got := len(sent.all()); got != 3 {
-			t.Errorf("%d notices were sent, want 3", got)
+		if got := len(sent.all()); got != 5 {
+			t.Errorf("%d notices were sent, want 5", got)
 		}
 		next.wantTotals(t, "1", 0, "v3")
-		next.wantTotals(t, "2", 6, "v3")
-		next.wantList(t, "2", waiting, 6)
+		next.wantTotals(t, "3", 0, "v3")
+		next.wantTotals(t, "2", 7, "v3")
+		next.wantList(t, "2", waiting, 7)
 	})
 }
 

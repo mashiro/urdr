@@ -799,7 +799,12 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 		}
 		rng.End = append(g.key(j, "log", endStamp), 0)
 		iter := tx.GetRange(rng, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeLarge}).Iterator()
+		erasing := g.erasing(tx, j)
 		pending, err := g.pendingDelete(tx, j)
+		if err != nil {
+			return nil, err
+		}
+		erased, err := erasing()
 		if err != nil {
 			return nil, err
 		}
@@ -827,7 +832,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 			rec.SetPosition(pos)
 			lastStamp, lastPos = s, pos
 			scanned++
-			if rec.HasEvent() && (pending == nil || pending.Ref != streamRef(rec)) && (typ == "" || rec.GetStreamType() == typ) {
+			if rec.HasEvent() && (pending == nil || pending.Ref != streamRef(rec)) && !erased[streamRef(rec)] && (typ == "" || rec.GetStreamType() == typ) {
 				records = append(records, rec)
 			}
 		}

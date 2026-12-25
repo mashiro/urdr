@@ -757,6 +757,8 @@ func (s *Service) endSwitch(ctx context.Context, at *v.EmissionStage, last v.Vie
 				open = open[1:] // Its evidence is lost, so it never goes on.
 			}
 		}
+		// The switch did not stop these, so its end does not let them go on.
+		open = slices.DeleteFunc(open, func(name string) bool { return slices.Contains(view.GetVoid(), name) })
 		view.SetOperationId("")
 		if err := tx.Open(open); err != nil {
 			return err

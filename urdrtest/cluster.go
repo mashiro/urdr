@@ -833,7 +833,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	var budget cellatomic.PageBudget
 	for idx := afterSeq; idx < stop; idx++ {
 		rec := c.logs[j][idx]
-		if rec.HasEvent() && (typ == "" || rec.GetStreamType() == typ) {
+		if c.readable(rec) && (typ == "" || rec.GetStreamType() == typ) {
 			if !budget.Add(rec) {
 				stop = idx
 				break

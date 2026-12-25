@@ -109,14 +109,15 @@ func (g *gateway) deletingRef(tx fdb.ReadTransaction, j int, counter []byte) (st
 
 // erasingKey is there from the decision of an erasure until the deletion of the
 // events begins. The keys of a shard are together, so that a grant finds the
-// streams to leave out with one read, which is almost always empty.
+// streams to leave out with one read, which is almost always empty. A reader of the
+// log does the same.
 func (g *gateway) erasingKey(ref store.StreamRef) fdb.Key {
 	return g.key(g.shard(ref), "erasing", ref.Type, ref.ID)
 }
 
 // erasing starts to read these streams. A grant in the same transaction conflicts
 // with a decision that it has not seen.
-func (g *gateway) erasing(tx fdb.Transaction, j int) func() (map[store.StreamRef]bool, error) {
+func (g *gateway) erasing(tx fdb.ReadTransaction, j int) func() (map[store.StreamRef]bool, error) {
 	prefix := g.key(j, "erasing")
 	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 	return func() (map[store.StreamRef]bool, error) {

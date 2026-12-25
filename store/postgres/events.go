@@ -158,15 +158,15 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 	}
 }
 
-// Event returns the stored event at key.
+// Event returns the stored event at key, unless its erasure is decided.
 func (s *database) Event(ctx context.Context, key eventKey) (event, error) {
-	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL+" AND "+s.inEpoch(), key.shard, int64(key.seq)))
+	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL+" AND NOT "+erasingEvent+" AND "+s.inEpoch(), key.shard, int64(key.seq)))
 }
 
 const eventByKeySQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
 		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
-		FROM urdr_events
+		FROM urdr_events e
 		WHERE shard = $1 AND seq = $2`
 
 // scanRecord decodes the event columns shared by point reads and log batches.
