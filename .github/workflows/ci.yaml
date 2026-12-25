@@ -72,7 +72,19 @@ jobs:
       - *checkout
       - *mise
 
+      # One archive per input set. The checker validates each model separately
+      # even on an exact hit, so an older archive can supply unchanged models.
+      - name: Restore and save successful Quint checks
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/quint-results
+          key: quint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proofs/**/*.qnt', 'proofs/cases', 'proofs/design-cases', 'proofs/*.mjs', 'proofs/Checker.java', 'proofs/tlc.json', 'mise-tasks/test/proofs', 'mise.toml', 'mise.lock') }}
+          restore-keys: |
+            quint-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Verify the Quint models
+        env:
+          URDR_PROOF_CACHE: ${{ runner.temp }}/quint-results
         run: mise run test:proofs
 
   lint:
