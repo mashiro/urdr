@@ -16,15 +16,15 @@ import (
 )
 
 // Row lists an account that has an email.
-func (a Account) Row(id string) *testv1.GetAccountResponse {
+func (a Account) Row(id string) *testv1.ListedAccount {
 	if a.Email == "" {
 		return nil
 	}
-	return testv1.GetAccountResponse_builder{Version: uint64(len(id)), Email: a.Email, Balance: a.Balance}.Build()
+	return testv1.ListedAccount_builder{AccountId: id, Email: a.Email, Balance: a.Balance}.Build()
 }
 
 type (
-	accountRow  = testv1.GetAccountResponse
+	accountRow  = testv1.ListedAccount
 	accountList = urdr.List[*accountRow]
 )
 
@@ -104,6 +104,17 @@ func TestAListHasEveryCommandThatReturned(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantPages(t, with(byEmail.Page, "x@a"), "x@a 29", "x@a -100")
+
+		// The generated query.
+		query := testv1.NewAccountServiceListAccountsQuery(byEmail, urdr.WithPageSize(1, 1))
+		answer, err := query(ctx, testv1.ListAccountsRequest_builder{Email: "x@a", PageSize: 10}.Build())
+		if err != nil || len(answer.GetAccounts()) != 1 || answer.GetAccounts()[0].GetAccountId() != "b" || answer.GetNextPageToken() == "" {
+			t.Fatal(answer, err)
+		}
+		answer, err = query(ctx, testv1.ListAccountsRequest_builder{Email: "x@a", PageToken: answer.GetNextPageToken()}.Build())
+		if err != nil || len(answer.GetAccounts()) != 1 || answer.GetAccounts()[0].GetAccountId() != "c" || answer.GetNextPageToken() != "" {
+			t.Fatal(answer, err)
+		}
 
 		for name, read := range map[string]func() error{
 			"a negative size": func() error { _, err := list.Page(ctx, "", -1); return err },

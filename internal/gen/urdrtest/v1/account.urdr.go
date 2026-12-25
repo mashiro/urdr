@@ -295,19 +295,36 @@ func NewAccountServiceListLedgerQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.H
 	return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)
 }
 
+// NewAccountServiceListAccountsQuery answers ListAccounts with a page of the rows
+// that have the request's email (urdr.Index.Page).
+func NewAccountServiceListAccountsQuery(urdrList *urdr.Index[*ListedAccount, string], urdrOptions ...urdr.PageOption) urdr.Handler[*ListAccountsRequest, *ListAccountsResponse] {
+	return func(ctx context.Context, q *ListAccountsRequest) (*ListAccountsResponse, error) {
+		page, err := urdrList.Page(ctx, q.GetEmail(), q.GetPageToken(), q.GetPageSize(), urdrOptions...)
+		if err != nil {
+			return nil, err
+		}
+		r := new(ListAccountsResponse)
+		r.SetAccounts(page.Items)
+		r.SetNextPageToken(page.Next)
+		return r, nil
+	}
+}
+
 // AccountServiceQueries serves the query RPCs of AccountService marked (urdr.v1.query) with
 // their handlers (from New<Service><RPC>Query). Embed it in the service's
 // implementation, which adds the other RPCs.
 type AccountServiceQueries struct {
-	GetAccountHandler urdr.Handler[*GetAccountRequest, *GetAccountResponse]
-	ListLedgerHandler urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]
+	GetAccountHandler   urdr.Handler[*GetAccountRequest, *GetAccountResponse]
+	ListLedgerHandler   urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]
+	ListAccountsHandler urdr.Handler[*ListAccountsRequest, *ListAccountsResponse]
 }
 
 // BindAccountServiceQueries serves the query RPCs of AccountService with the queries.
-func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {
+func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse], listAccountsQuery urdr.Handler[*ListAccountsRequest, *ListAccountsResponse]) AccountServiceQueries {
 	return AccountServiceQueries{
-		GetAccountHandler: getAccountQuery,
-		ListLedgerHandler: listLedgerQuery,
+		GetAccountHandler:   getAccountQuery,
+		ListLedgerHandler:   listLedgerQuery,
+		ListAccountsHandler: listAccountsQuery,
 	}
 }
 
@@ -319,6 +336,11 @@ func (q AccountServiceQueries) GetAccount(ctx context.Context, req *GetAccountRe
 // ListLedger serves the ListLedger RPC.
 func (q AccountServiceQueries) ListLedger(ctx context.Context, req *ListLedgerRequest) (*ListLedgerResponse, error) {
 	return q.ListLedgerHandler(ctx, req)
+}
+
+// ListAccounts serves the ListAccounts RPC.
+func (q AccountServiceQueries) ListAccounts(ctx context.Context, req *ListAccountsRequest) (*ListAccountsResponse, error) {
+	return q.ListAccountsHandler(ctx, req)
 }
 
 // AccountEvent wraps the event in a AccountEvent.

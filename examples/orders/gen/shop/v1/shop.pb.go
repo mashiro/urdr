@@ -832,9 +832,8 @@ func (b0 GetOrderResponse_builder) Build() *GetOrderResponse {
 type ListOrdersRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Email     string                 `protobuf:"bytes,1,opt,name=email,proto3"`
-	xxx_hidden_After     string                 `protobuf:"bytes,2,opt,name=after,proto3"`
-	xxx_hidden_PageToken string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3"`
-	xxx_hidden_PageSize  int32                  `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3"`
+	xxx_hidden_PageToken string                 `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3"`
+	xxx_hidden_PageSize  int32                  `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -871,13 +870,6 @@ func (x *ListOrdersRequest) GetEmail() string {
 	return ""
 }
 
-func (x *ListOrdersRequest) GetAfter() string {
-	if x != nil {
-		return x.xxx_hidden_After
-	}
-	return ""
-}
-
 func (x *ListOrdersRequest) GetPageToken() string {
 	if x != nil {
 		return x.xxx_hidden_PageToken
@@ -896,10 +888,6 @@ func (x *ListOrdersRequest) SetEmail(v string) {
 	x.xxx_hidden_Email = v
 }
 
-func (x *ListOrdersRequest) SetAfter(v string) {
-	x.xxx_hidden_After = v
-}
-
 func (x *ListOrdersRequest) SetPageToken(v string) {
 	x.xxx_hidden_PageToken = v
 }
@@ -911,9 +899,7 @@ func (x *ListOrdersRequest) SetPageSize(v int32) {
 type ListOrdersRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Email string
-	// The token of the command whose changes the list must show, or empty.
-	After     string
+	Email     string
 	PageToken string
 	PageSize  int32
 }
@@ -923,7 +909,6 @@ func (b0 ListOrdersRequest_builder) Build() *ListOrdersRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Email = b.Email
-	x.xxx_hidden_After = b.After
 	x.xxx_hidden_PageToken = b.PageToken
 	x.xxx_hidden_PageSize = b.PageSize
 	return m0
@@ -1543,15 +1528,14 @@ const file_shop_v1_shop_proto_rawDesc = "" +
 	"\border_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\aorderId\"Y\n" +
 	"\x10GetOrderResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12$\n" +
-	"\x05order\x18\x02 \x01(\v2\x0e.shop.v1.OrderR\x05order\"\x94\x01\n" +
-	"\x11ListOrdersRequest\x12\x1d\n" +
-	"\x05email\x18\x01 \x01(\tB\a\xbaH\x04r\x02`\x01R\x05email\x12\x1b\n" +
-	"\x05after\x18\x02 \x01(\tB\x05\xd0˴\x01\x01R\x05after\x12\x1d\n" +
+	"\x05order\x18\x02 \x01(\v2\x0e.shop.v1.OrderR\x05order\"|\n" +
+	"\x11ListOrdersRequest\x12\"\n" +
+	"\x05email\x18\x01 \x01(\tB\f\xbaH\x04r\x02`\x01\xe0˴\x01\x01R\x05email\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\x12$\n" +
-	"\tpage_size\x18\x04 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\bpageSize\"d\n" +
-	"\x12ListOrdersResponse\x12&\n" +
-	"\x06orders\x18\x01 \x03(\v2\x0e.shop.v1.OrderR\x06orders\x12&\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\x12$\n" +
+	"\tpage_size\x18\x03 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\bpageSize\"k\n" +
+	"\x12ListOrdersResponse\x12-\n" +
+	"\x06orders\x18\x01 \x03(\v2\x0e.shop.v1.OrderB\x05\xd8˴\x01\x01R\x06orders\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x87\x01\n" +
 	"\x05Order\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x14\n" +

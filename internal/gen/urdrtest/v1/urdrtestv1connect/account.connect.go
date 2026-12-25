@@ -36,6 +36,9 @@ const (
 	AccountServiceGetAccountProcedure = "/urdrtest.v1.AccountService/GetAccount"
 	// AccountServiceListLedgerProcedure is the procedure name of the AccountService's ListLedger RPC.
 	AccountServiceListLedgerProcedure = "/urdrtest.v1.AccountService/ListLedger"
+	// AccountServiceListAccountsProcedure is the procedure name of the AccountService's ListAccounts
+	// RPC.
+	AccountServiceListAccountsProcedure = "/urdrtest.v1.AccountService/ListAccounts"
 )
 
 var (
@@ -81,6 +84,13 @@ var (
 			Procedure:  AccountServiceListLedgerProcedure,
 		}
 	})
+	accountServiceListAccountsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdrtest_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListAccounts"),
+			Procedure:  AccountServiceListAccountsProcedure,
+		}
+	})
 )
 
 // AccountServiceClient is a client for the urdrtest.v1.AccountService service.
@@ -93,6 +103,7 @@ type AccountServiceClient interface {
 	Transfer(context.Context, *v1.TransferRequest) (*v1.TransferResponse, error)
 	GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error)
 	ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error)
+	ListAccounts(context.Context, *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error)
 }
 
 // NewAccountServiceClient constructs a client for the urdrtest.v1.AccountService service. Multiple
@@ -111,6 +122,7 @@ type AccountServiceHandler interface {
 	Transfer(context.Context, *v1.TransferRequest) (*v1.TransferResponse, error)
 	GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error)
 	ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error)
+	ListAccounts(context.Context, *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error)
 }
 
 // RegisterAccountServiceHandler registers svc as the urdrtest.v1.AccountService implementation on
@@ -124,6 +136,7 @@ func RegisterAccountServiceHandler(server *connect.Server, svc AccountServiceHan
 		connect.Method{Spec: accountServiceTransferSpec(), Handler: adapter.transfer},
 		connect.Method{Spec: accountServiceGetAccountSpec(), Handler: adapter.getAccount},
 		connect.Method{Spec: accountServiceListLedgerSpec(), Handler: adapter.listLedger},
+		connect.Method{Spec: accountServiceListAccountsSpec(), Handler: adapter.listAccounts},
 	)
 }
 
@@ -152,6 +165,10 @@ func (UnimplementedAccountServiceHandler) GetAccount(context.Context, *v1.GetAcc
 
 func (UnimplementedAccountServiceHandler) ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.ListLedger is not implemented")
+}
+
+func (UnimplementedAccountServiceHandler) ListAccounts(context.Context, *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.ListAccounts is not implemented")
 }
 
 type accountServiceClient struct {
@@ -201,6 +218,14 @@ func (c *accountServiceClient) GetAccount(ctx context.Context, req *v1.GetAccoun
 func (c *accountServiceClient) ListLedger(ctx context.Context, req *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error) {
 	var res v1.ListLedgerResponse
 	if err := c.client.CallUnary(ctx, accountServiceListLedgerSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error) {
+	var res v1.ListAccountsResponse
+	if err := c.client.CallUnary(ctx, accountServiceListAccountsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -274,6 +299,18 @@ func (h accountServiceHandler) listLedger(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.ListLedger(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) listAccounts(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListAccountsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListAccounts(ctx, &req)
 	if err != nil {
 		return err
 	}
