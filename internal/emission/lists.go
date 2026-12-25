@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -247,27 +249,44 @@ func (s *Service) dropRetired(ctx context.Context) error {
 	})
 }
 
-// StoreRows stores the rows that still are what the events say.
-func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.StoreRowsResponse, error) {
-	if err := s.checkEpoch(r.GetSourceEpoch()); err != nil {
-		return nil, err
-	}
+func checkStreamRows(typ string, rows []*v.StreamRow) error {
 	values, copies := 0, 0
-	for i, c := range r.GetRows() {
-		if !cellatomic.ValidStream(r.GetStreamType(), c.GetStreamId()) || i > 0 && r.GetRows()[i-1].GetStreamId() >= c.GetStreamId() {
-			return nil, invalid("rows need stream IDs in their order")
+	for i, c := range rows {
+		if !cellatomic.ValidStream(typ, c.GetStreamId()) || i > 0 && rows[i-1].GetStreamId() >= c.GetStreamId() {
+			return invalid("rows need stream IDs in their order")
 		}
 		if err := cellatomic.CheckRow(c.GetRow()); err != nil {
-			return nil, err
+			return err
 		}
 		values += len(c.GetRow().GetIndexes())
 		copies += cellatomic.RowCopies(c.GetRow())
 	}
 	if values > cellatomic.MaxClaims {
-		return nil, cellatomic.ClaimLimit()
+		return cellatomic.ClaimLimit()
 	}
 	if copies > cellatomic.MaxRowCopies {
-		return nil, cellatomic.RowLimit()
+		return cellatomic.RowLimit()
+	}
+	return nil
+}
+
+// storedRows names the rows as they are stored.
+func storedRows(l *v.ListVersion, rows []*v.StreamRow) []*v.StreamRow {
+	out := make([]*v.StreamRow, len(rows))
+	for i, row := range rows {
+		out[i] = proto.CloneOf(row)
+		out[i].GetRow().SetList(storedList(l))
+	}
+	return out
+}
+
+// StoreRows stores rows that are newer than the ones that are there.
+func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.StoreRowsResponse, error) {
+	if err := s.checkEpoch(r.GetSourceEpoch()); err != nil {
+		return nil, err
+	}
+	if err := checkStreamRows(r.GetStreamType(), r.GetRows()); err != nil {
+		return nil, err
 	}
 	fill := r.GetFill()
 	if len(fill.GetNextCursor()) > 4096 || r.HasFill() && !fill.GetDone() && fill.GetNextCursor() == fill.GetCursor() {
@@ -307,12 +326,7 @@ func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 			complete = fill.GetDone()
 		}
 		out.SetReady(l.GetReady())
-		rows := make([]*v.StreamRow, len(r.GetRows()))
-		for i, row := range r.GetRows() {
-			rows[i] = proto.CloneOf(row)
-			rows[i].GetRow().SetList(storedList(l))
-		}
-		return tx.StoreRows(r.GetStreamType(), rows, r.HasFill())
+		return tx.StoreRows(r.GetStreamType(), storedRows(l, r.GetRows()), r.HasFill())
 	})
 	if err != nil || !complete {
 		return out, err
@@ -335,7 +349,85 @@ func (s *Service) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 	return out, nil
 }
 
-// RetireLists removes the versions that the caller does not have.
+func checkKey(l *v.ListVersion) string { return fmt.Sprint("list-check/", l.GetNumber()) }
+
+// CheckRows finds rows that the caller makes in another way than they are stored.
+func (s *Service) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.CheckRowsResponse, error) {
+	if err := s.checkEpoch(r.GetSourceEpoch()); err != nil {
+		return nil, err
+	}
+	if err := checkStreamRows(r.GetStreamType(), r.GetRows()); err != nil {
+		return nil, err
+	}
+	if len(r.GetPage().GetNextCursor()) > 4096 {
+		return nil, invalid("the cursor is too long")
+	}
+	want := v.ListVersion_builder{StreamType: r.GetStreamType(), List: r.GetList(), Version: r.GetVersion()}.Build()
+	var out *v.CheckRowsResponse
+	err := s.store.Update(ctx, func(tx Tx) error {
+		_, active, err := current(tx.Get)
+		if err != nil {
+			return err
+		}
+		l := findList(active.GetLists(), want)
+		if l == nil {
+			return Refused("the emission contract does not have the list %q in the version %q", r.GetList(), r.GetVersion())
+		}
+		check := new(v.RowCheck)
+		if _, err := load(tx.Get, checkKey(l), check); err != nil {
+			return err
+		}
+		out = v.CheckRowsResponse_builder{Check: check}.Build()
+		if !r.HasPage() || !l.GetReady() {
+			return nil
+		}
+		different, err := tx.Differ(r.GetStreamType(), storedRows(l, r.GetRows()))
+		if err != nil {
+			return err
+		}
+		out.SetDifferent(different)
+		if check.GetCursor() != r.GetPage().GetCursor() {
+			return nil // Another process is ahead.
+		}
+		check.SetCursor(r.GetPage().GetNextCursor())
+		if r.GetPage().GetDone() {
+			check.SetCursor("")
+		}
+		check.SetCheckedAt(timestamppb.Now())
+		return save(tx, checkKey(l), check)
+	})
+	return out, err
+}
+
+const usesKey = "list-uses"
+
+// unused returns the numbers of the lists that go, and records the use of the
+// declared ones. A list that nobody has recorded counts from now on.
+func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration) (map[uint64]bool, error) {
+	uses := new(v.ListUses)
+	if _, err := load(tx.Get, usesKey, uses); err != nil {
+		return nil, err
+	}
+	now, gone, used := time.Now(), map[uint64]bool{}, map[uint64]*timestamppb.Timestamp{}
+	for _, l := range active.GetLists() {
+		n := l.GetNumber()
+		at := uses.GetUsedAt()[n]
+		mine := findList(declared.GetLists(), l) != nil
+		if mine || at == nil {
+			at = timestamppb.New(now)
+		}
+		if !mine && find(declared, l.GetStreamType()) != nil && now.Sub(at.AsTime()) >= unusedFor {
+			gone[n] = true
+			continue
+		}
+		used[n] = at
+	}
+	uses.SetUsedAt(used)
+	return gone, save(tx, usesKey, uses)
+}
+
+// RetireLists removes the versions that the caller does not have and nobody has
+// used for the given time.
 func (s *Service) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.RetireListsResponse, error) {
 	if err := s.checkEpoch(r.GetSourceEpoch()); err != nil {
 		return nil, err
@@ -344,11 +436,20 @@ func (s *Service) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.
 	if err != nil {
 		return nil, err
 	}
+	if r.GetUnusedFor().AsDuration() < 0 {
+		return nil, invalid("a list cannot be unused for less than no time")
+	}
 	err = s.store.Update(ctx, func(tx Tx) error {
+		_, active, err := current(tx.Get)
+		if err != nil {
+			return err
+		}
+		gone, err := unused(tx, active, declared, r.GetUnusedFor().AsDuration())
+		if err != nil || len(gone) == 0 {
+			return err // The writers have nothing to wait for.
+		}
 		return changeLists(tx, func(next *v.EmissionContract) error {
-			next.SetLists(slices.DeleteFunc(next.GetLists(), func(l *v.ListVersion) bool {
-				return find(declared, l.GetStreamType()) != nil && findList(declared.GetLists(), l) == nil
-			}))
+			next.SetLists(slices.DeleteFunc(next.GetLists(), func(l *v.ListVersion) bool { return gone[l.GetNumber()] }))
 			return nil
 		})
 	})

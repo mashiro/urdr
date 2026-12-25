@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "urdr/v1/erasure.proto";
 import "urdr/v1/group.proto";
@@ -33,12 +34,16 @@ service CellEmissionService {
   // RebuildClaims records one page of the claims that the new rules make for
   // stored events. AlreadyExists when two streams claim one value.
   rpc RebuildClaims(RebuildClaimsRequest) returns (RebuildClaimsResponse);
-  // StoreRows stores rows of a list that no command has made. It leaves out the
-  // row of a stream that has another version by now, which stays outdated. No
-  // command waits for it.
+  // StoreRows stores rows of a list that no command has made, unless a newer one
+  // is there. The row of a stream that has another version by now stays
+  // outdated. No command waits for it.
   rpc StoreRows(StoreRowsRequest) returns (StoreRowsResponse);
-  // RetireLists forgets all other versions of the lists. A release that still
-  // has one registers it again and makes its rows from the events.
+  // CheckRows compares rows with the stored ones. The processes of a release go
+  // through a list together, a page at a time.
+  rpc CheckRows(CheckRowsRequest) returns (CheckRowsResponse);
+  // RetireLists records that the caller uses its lists. It forgets the others of
+  // the same stream types that nobody has used for some time. A release that
+  // still has one registers it again and makes its rows from the events.
   rpc RetireLists(RetireListsRequest) returns (RetireListsResponse);
   // FreezeGroups stops new grants and renewals of the groups that the operation
   // changes, and then ends their grants. FailedPrecondition while one of them
@@ -429,10 +434,36 @@ message StoreRowsResponse {
   string cursor = 1;
   bool ready = 2;
 }
+// RowCheck is how far the rows of a list have been compared.
+message RowCheck {
+  string cursor = 1;
+  google.protobuf.Timestamp checked_at = 2;
+}
+message CheckRowsRequest {
+  string source_epoch = 1;
+  string stream_type = 2;
+  string list = 3;
+  string version = 4;
+  repeated StreamRow rows = 5;
+  // Unset to read only how far the check is. After the last page it starts
+  // again.
+  RowFill page = 6;
+}
+message CheckRowsResponse {
+  RowCheck check = 1;
+  // The streams whose stored row is not the given one of the same version.
+  repeated string different = 2;
+}
 message RetireListsRequest {
   string source_epoch = 1;
   // The lists that stay, of the stream types it has.
   EmissionContract declared = 2;
+  // How long nobody has used a list that goes. Zero for all others at once.
+  google.protobuf.Duration unused_for = 3;
+}
+// ListUses has when a version of a list was used last, by its number.
+message ListUses {
+  map<uint64, google.protobuf.Timestamp> used_at = 1;
 }
 message RetireListsResponse {}
 message RebuildClaimsResponse {

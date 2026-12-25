@@ -1,6 +1,7 @@
 package cellatomic
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -53,6 +54,10 @@ func CheckRow(r *v.RowChange) error {
 	if len(r.GetData()) > MaxRow {
 		return connect.Errorf(connect.CodeResourceExhausted, "a row of the list %q has %d bytes, more than %d", r.GetList(), len(r.GetData()), MaxRow)
 	}
+	// The whole list has every row.
+	if r.GetIndexes()[0] != "" || len(r.GetKeys()) > 0 && RowKey(r, "") == nil {
+		return invalid()
+	}
 	names := map[string]bool{}
 	for _, index := range r.GetIndexes() {
 		if !ValidIndex(index) || names[index] {
@@ -70,6 +75,22 @@ func CheckRow(r *v.RowChange) error {
 	return nil
 }
 
+// VersionAfter returns the version of the stream once the decision is stored.
+func VersionAfter(d *v.CommitDecisionRequest) uint64 {
+	return d.GetExpectedVersion() + uint64(len(d.GetEvents()))
+}
+
+// SameRow tells whether two rows are the same in every index.
+func SameRow(a, b *v.RowChange) bool {
+	if len(a.GetKeys()) != len(b.GetKeys()) || !bytes.Equal(a.GetData(), b.GetData()) {
+		return false
+	}
+	return !slices.ContainsFunc(a.GetKeys(), func(k *v.RowKey) bool {
+		o := RowKey(b, k.GetIndex())
+		return o == nil || o.GetValue() != k.GetValue() || o.GetSort() != k.GetSort()
+	})
+}
+
 // RowKey returns where the row is in an index, or nil if it is not there.
 func RowKey(r *v.RowChange, index string) *v.RowKey {
 	i := slices.IndexFunc(r.GetKeys(), func(k *v.RowKey) bool { return k.GetIndex() == index })
@@ -82,7 +103,8 @@ func RowKey(r *v.RowChange, index string) *v.RowKey {
 // CheckList validates a request for a page and returns its size.
 func CheckList(r *v.ListRowsRequest) (int, error) {
 	if !ValidNamespace(r.GetList()) || !validVersion(r.GetVersion()) || !ValidIndex(r.GetIndex()) || !ValidRowValue(r.GetValue()) ||
-		r.HasAfter() && (!ValidRowValue(r.GetAfter().GetSort()) || !ValidName(r.GetAfter().GetStreamId())) || r.GetLimit() < 0 || r.GetLimit() > MaxRowPage {
+		r.HasAfter() && (!ValidRowValue(r.GetAfter().GetSort()) || !ValidName(r.GetAfter().GetStreamId())) || r.GetLimit() < 0 || r.GetLimit() > MaxRowPage ||
+		r.GetOutdatedAfter() != "" && !ValidName(r.GetOutdatedAfter()) {
 		return 0, invalid()
 	}
 	if r.GetLimit() == 0 {

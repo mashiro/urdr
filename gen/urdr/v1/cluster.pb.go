@@ -10834,16 +10834,18 @@ func (b0 LookupUniqueResponse_builder) Build() *LookupUniqueResponse {
 }
 
 type ListRowsRequest struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_List       string                 `protobuf:"bytes,1,opt,name=list,proto3"`
-	xxx_hidden_Version    string                 `protobuf:"bytes,2,opt,name=version,proto3"`
-	xxx_hidden_Index      string                 `protobuf:"bytes,3,opt,name=index,proto3"`
-	xxx_hidden_Value      string                 `protobuf:"bytes,4,opt,name=value,proto3"`
-	xxx_hidden_After      *RowPlace              `protobuf:"bytes,5,opt,name=after,proto3"`
-	xxx_hidden_Descending bool                   `protobuf:"varint,6,opt,name=descending,proto3"`
-	xxx_hidden_Limit      int32                  `protobuf:"varint,7,opt,name=limit,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_List          string                 `protobuf:"bytes,1,opt,name=list,proto3"`
+	xxx_hidden_Version       string                 `protobuf:"bytes,2,opt,name=version,proto3"`
+	xxx_hidden_Index         string                 `protobuf:"bytes,3,opt,name=index,proto3"`
+	xxx_hidden_Value         string                 `protobuf:"bytes,4,opt,name=value,proto3"`
+	xxx_hidden_After         *RowPlace              `protobuf:"bytes,5,opt,name=after,proto3"`
+	xxx_hidden_Descending    bool                   `protobuf:"varint,6,opt,name=descending,proto3"`
+	xxx_hidden_Limit         int32                  `protobuf:"varint,7,opt,name=limit,proto3"`
+	xxx_hidden_OutdatedAfter string                 `protobuf:"bytes,8,opt,name=outdated_after,json=outdatedAfter,proto3"`
+	xxx_hidden_Settled       bool                   `protobuf:"varint,9,opt,name=settled,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *ListRowsRequest) Reset() {
@@ -10920,6 +10922,20 @@ func (x *ListRowsRequest) GetLimit() int32 {
 	return 0
 }
 
+func (x *ListRowsRequest) GetOutdatedAfter() string {
+	if x != nil {
+		return x.xxx_hidden_OutdatedAfter
+	}
+	return ""
+}
+
+func (x *ListRowsRequest) GetSettled() bool {
+	if x != nil {
+		return x.xxx_hidden_Settled
+	}
+	return false
+}
+
 func (x *ListRowsRequest) SetList(v string) {
 	x.xxx_hidden_List = v
 }
@@ -10946,6 +10962,14 @@ func (x *ListRowsRequest) SetDescending(v bool) {
 
 func (x *ListRowsRequest) SetLimit(v int32) {
 	x.xxx_hidden_Limit = v
+}
+
+func (x *ListRowsRequest) SetOutdatedAfter(v string) {
+	x.xxx_hidden_OutdatedAfter = v
+}
+
+func (x *ListRowsRequest) SetSettled(v bool) {
+	x.xxx_hidden_Settled = v
 }
 
 func (x *ListRowsRequest) HasAfter() bool {
@@ -10975,6 +10999,12 @@ type ListRowsRequest_builder struct {
 	Descending bool
 	// At most 1000. Zero means 100.
 	Limit int32
+	// Asks only for the outdated streams with a later ID, without rows.
+	OutdatedAfter string
+	// The rows are wanted as they are, also when more of them are outdated than a
+	// response can tell. A caller that has stored the outdated ones up to
+	// last_outdated gets every command that returned before it began.
+	Settled bool
 }
 
 func (b0 ListRowsRequest_builder) Build() *ListRowsRequest {
@@ -10988,6 +11018,8 @@ func (b0 ListRowsRequest_builder) Build() *ListRowsRequest {
 	x.xxx_hidden_After = b.After
 	x.xxx_hidden_Descending = b.Descending
 	x.xxx_hidden_Limit = b.Limit
+	x.xxx_hidden_OutdatedAfter = b.OutdatedAfter
+	x.xxx_hidden_Settled = b.Settled
 	return m0
 }
 
@@ -11068,6 +11100,7 @@ type ListRowsResponse struct {
 	xxx_hidden_More         bool                   `protobuf:"varint,2,opt,name=more,proto3"`
 	xxx_hidden_Outdated     *[]*OutdatedRow        `protobuf:"bytes,3,rep,name=outdated,proto3"`
 	xxx_hidden_MoreOutdated bool                   `protobuf:"varint,4,opt,name=more_outdated,json=moreOutdated,proto3"`
+	xxx_hidden_LastOutdated string                 `protobuf:"bytes,5,opt,name=last_outdated,json=lastOutdated,proto3"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -11129,6 +11162,13 @@ func (x *ListRowsResponse) GetMoreOutdated() bool {
 	return false
 }
 
+func (x *ListRowsResponse) GetLastOutdated() string {
+	if x != nil {
+		return x.xxx_hidden_LastOutdated
+	}
+	return ""
+}
+
 func (x *ListRowsResponse) SetRows(v []*ListedRow) {
 	x.xxx_hidden_Rows = &v
 }
@@ -11145,6 +11185,10 @@ func (x *ListRowsResponse) SetMoreOutdated(v bool) {
 	x.xxx_hidden_MoreOutdated = v
 }
 
+func (x *ListRowsResponse) SetLastOutdated(v string) {
+	x.xxx_hidden_LastOutdated = v
+}
+
 type ListRowsResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -11156,9 +11200,11 @@ type ListRowsResponse_builder struct {
 	// moment as the rows. The caller makes their rows from this version of the
 	// stream and leaves out the ones in rows.
 	Outdated []*OutdatedRow
-	// There are more of them. rows is empty then: store the ones in outdated
-	// (StoreRows) and ask again.
+	// There are more of them. rows is empty then, unless the request is settled:
+	// store the ones in outdated (StoreRows) and go on after the last one.
 	MoreOutdated bool
+	// The highest ID of an outdated stream.
+	LastOutdated string
 }
 
 func (b0 ListRowsResponse_builder) Build() *ListRowsResponse {
@@ -11169,6 +11215,7 @@ func (b0 ListRowsResponse_builder) Build() *ListRowsResponse {
 	x.xxx_hidden_More = b.More
 	x.xxx_hidden_Outdated = &b.Outdated
 	x.xxx_hidden_MoreOutdated = b.MoreOutdated
+	x.xxx_hidden_LastOutdated = b.LastOutdated
 	return m0
 }
 
@@ -12454,7 +12501,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x14LookupUniqueResponse\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
-	"\tstream_id\x18\x02 \x01(\tR\bstreamId\"\xca\x01\n" +
+	"\tstream_id\x18\x02 \x01(\tR\bstreamId\"\x8b\x02\n" +
 	"\x0fListRowsRequest\x12\x12\n" +
 	"\x04list\x18\x01 \x01(\tR\x04list\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
@@ -12464,15 +12511,18 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"descending\x18\x06 \x01(\bR\n" +
 	"descending\x12\x14\n" +
-	"\x05limit\x18\a \x01(\x05R\x05limit\";\n" +
+	"\x05limit\x18\a \x01(\x05R\x05limit\x12%\n" +
+	"\x0eoutdated_after\x18\b \x01(\tR\routdatedAfter\x12\x18\n" +
+	"\asettled\x18\t \x01(\bR\asettled\";\n" +
 	"\bRowPlace\x12\x12\n" +
 	"\x04sort\x18\x01 \x01(\tR\x04sort\x12\x1b\n" +
-	"\tstream_id\x18\x02 \x01(\tR\bstreamId\"\xa5\x01\n" +
+	"\tstream_id\x18\x02 \x01(\tR\bstreamId\"\xca\x01\n" +
 	"\x10ListRowsResponse\x12&\n" +
 	"\x04rows\x18\x01 \x03(\v2\x12.urdr.v1.ListedRowR\x04rows\x12\x12\n" +
 	"\x04more\x18\x02 \x01(\bR\x04more\x120\n" +
 	"\boutdated\x18\x03 \x03(\v2\x14.urdr.v1.OutdatedRowR\boutdated\x12#\n" +
-	"\rmore_outdated\x18\x04 \x01(\bR\fmoreOutdated\"D\n" +
+	"\rmore_outdated\x18\x04 \x01(\bR\fmoreOutdated\x12#\n" +
+	"\rlast_outdated\x18\x05 \x01(\tR\flastOutdated\"D\n" +
 	"\vOutdatedRow\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\"P\n" +

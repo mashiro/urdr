@@ -69,12 +69,15 @@ type Tx interface {
 	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
-	// StoreRows replaces the row of each stream that has the version, and then it
-	// is not outdated any more. Of the others it does nothing, or with mark it
-	// records that the row is outdated. A deleted stream has no row, also before
-	// its events are gone. The rows have the name of the stored list, and the
-	// streams are in the order of their IDs.
+	// StoreRows replaces the row of each stream unless a newer one is there. The
+	// row is not outdated any more if the stream has its version. If it has a
+	// later one, mark records that the row is outdated. A deleted stream has no
+	// row, also before its events are gone. The rows have the name of the stored
+	// list, and the streams are in the order of their IDs.
 	StoreRows(streamType string, rows []*v.StreamRow, mark bool) error
+	// Differ returns the streams that have the version and another row, which is
+	// not outdated. It reads everything at one moment.
+	Differ(streamType string, rows []*v.StreamRow) ([]string, error)
 	Lanes
 	Streams
 }

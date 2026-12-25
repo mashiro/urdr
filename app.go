@@ -47,9 +47,11 @@ type App struct {
 	processors   map[string]bool
 	uniques      map[string]bool
 	lists        map[string]*listRows
-	reactors     []*reactor
-	erasers      map[eraserKey]*viewEraser
-	ledger       recovery.ErasureLedger
+	// listsUsed is when this App recorded that it uses them.
+	listsUsed atomic.Int64
+	reactors  []*reactor
+	erasers   map[eraserKey]*viewEraser
+	ledger    recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
 	// claims read what a stream holds under the rules of this release.

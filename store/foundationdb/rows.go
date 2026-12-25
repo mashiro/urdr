@@ -19,6 +19,10 @@ import (
 //	row    [list, index, value, sort, stream ID, stream type] = data
 //	row-of [list, index]                                      = [value, sort]
 //
+// For the whole list, which has the empty index, row-of ends with the version of
+// the stream that the row was made from. A stream that is not in the list has
+// only that there, and an empty row in the index absent.
+//
 // The rows of one value are together, and other values are on other shards.
 
 func (g *gateway) rowPrefix(list, index, value string) fdb.Key {
@@ -29,19 +33,65 @@ func (g *gateway) rowKey(list, index string, k *v.RowKey, ref store.StreamRef) f
 	return append(g.rowPrefix(list, index, k.GetValue()), tuple.Tuple{k.GetSort(), ref.ID, ref.Type}.Pack()...)
 }
 
-func packPlace(k *v.RowKey) []byte { return tuple.Tuple{k.GetValue(), k.GetSort()}.Pack() }
+// absent is an index that no list can have.
+const absent = "\x00"
 
-func unpackPlace(b []byte) (*v.RowKey, error) {
+// place is what row-of has. key is nil for a stream that is not in the list.
+type place struct {
+	key     *v.RowKey
+	version uint64
+}
+
+func (p place) pack(index string) []byte {
+	var t tuple.Tuple
+	if p.key != nil {
+		t = tuple.Tuple{p.key.GetValue(), p.key.GetSort()}
+	}
+	if index == "" {
+		t = append(t, p.version)
+	}
+	return t.Pack()
+}
+
+func unpackPlace(index string, b []byte) (p place, err error) {
 	fields, err := tuple.Unpack(b)
-	if err != nil || len(fields) != 2 {
-		return nil, gap()
+	if err != nil {
+		return p, gap()
+	}
+	if index == "" {
+		if len(fields) == 0 {
+			return p, gap()
+		}
+		switch n := fields[len(fields)-1].(type) {
+		case int64:
+			p.version = uint64(n)
+		case uint64:
+			p.version = n
+		default:
+			return p, gap()
+		}
+		if fields = fields[:len(fields)-1]; len(fields) == 0 {
+			return p, nil
+		}
+	}
+	if len(fields) != 2 {
+		return p, gap()
 	}
 	value, a := fields[0].(string)
 	sort, b2 := fields[1].(string)
 	if !a || !b2 {
-		return nil, gap()
+		return p, gap()
 	}
-	return v.RowKey_builder{Value: value, Sort: sort}.Build(), nil
+	p.key = v.RowKey_builder{Value: value, Sort: sort}.Build()
+	return p, nil
+}
+
+// placeKey is where the row is, or that there is none.
+func (g *gateway) placeKey(list, index string, p place, ref store.StreamRef) fdb.Key {
+	if p.key == nil {
+		return g.rowKey(list, absent, new(v.RowKey), ref)
+	}
+	return g.rowKey(list, index, p.key, ref)
 }
 
 // A marked stream has a row that is not the one of its events:
@@ -71,7 +121,7 @@ func (g *gateway) readRows(tx fdb.Transaction, contract *emission.Definition, ro
 	var w rowsWrite
 	stored, outdated := contract.Rows(ds, rows)
 	for _, row := range stored {
-		w.rows = append(w.rows, g.readRow(tx, streamRef(ds[row.GetStreamIndex()]), row))
+		w.rows = append(w.rows, g.readRow(tx, streamRef(ds[row.GetStreamIndex()]), cellatomic.VersionAfter(ds[row.GetStreamIndex()]), row))
 	}
 	for _, o := range outdated {
 		w.marks = append(w.marks, g.markKey(o.List, ds[o.Stream].GetStreamId()))
@@ -93,14 +143,17 @@ func (g *gateway) writeRows(tx fdb.Transaction, w rowsWrite) error {
 
 // rowWrite is the new row of a stream, with the reads of where the old one is.
 type rowWrite struct {
-	ref    store.StreamRef
-	row    *v.RowChange
+	ref     store.StreamRef
+	version uint64
+	row     *v.RowChange
+	// gone takes the stream out for good.
+	gone   bool
 	of     []fdb.Key
 	former []fdb.FutureByteSlice
 }
 
-func (g *gateway) readRow(tx fdb.Transaction, ref store.StreamRef, row *v.RowChange) rowWrite {
-	w := rowWrite{ref: ref, row: row}
+func (g *gateway) readRow(tx fdb.Transaction, ref store.StreamRef, version uint64, row *v.RowChange) rowWrite {
+	w := rowWrite{ref: ref, version: version, row: row}
 	for _, index := range row.GetIndexes() {
 		of := g.streamKey("row-of", ref, row.GetList(), index)
 		w.of, w.former = append(w.of, of), append(w.former, tx.Get(of))
@@ -108,29 +161,38 @@ func (g *gateway) readRow(tx fdb.Transaction, ref store.StreamRef, row *v.RowCha
 	return w
 }
 
+// writeRow leaves a row that was made from the same version or a later one. The
+// empty index is the first one.
 func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
+	list := w.row.GetList()
 	for i, index := range w.row.GetIndexes() {
-		key := cellatomic.RowKey(w.row, index)
-		var place []byte
-		if key != nil {
-			place = packPlace(key)
-			tx.Set(g.rowKey(w.row.GetList(), index, key, w.ref), w.row.GetData())
-		}
-		former := w.former[i].MustGet()
-		if bytes.Equal(former, place) {
-			continue
-		}
-		if former != nil {
-			k, err := unpackPlace(former)
+		var former fdb.Key
+		raw := w.former[i].MustGet()
+		if raw != nil {
+			p, err := unpackPlace(index, raw)
 			if err != nil {
 				return err
 			}
-			tx.Clear(g.rowKey(w.row.GetList(), index, k, w.ref))
+			if index == "" && !w.gone && p.version >= w.version {
+				return nil
+			}
+			former = g.placeKey(list, index, p, w.ref)
 		}
-		if key != nil {
-			tx.Set(w.of[i], place)
-		} else {
-			tx.Clear(w.of[i])
+		now := place{cellatomic.RowKey(w.row, index), w.version}
+		if w.gone || now.key == nil && index != "" {
+			if former != nil {
+				tx.Clear(former)
+				tx.Clear(w.of[i])
+			}
+			continue
+		}
+		key := g.placeKey(list, index, now, w.ref)
+		if former != nil && !bytes.Equal(former, key) {
+			tx.Clear(former)
+		}
+		tx.Set(key, w.row.GetData())
+		if packed := now.pack(index); !bytes.Equal(raw, packed) {
+			tx.Set(w.of[i], packed)
 		}
 	}
 	return nil
@@ -142,9 +204,9 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error
 	heads, writes := make([]fdb.FutureByteSlice, len(rows)), make([]rowWrite, len(rows))
 	for i, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
-		heads[i], writes[i] = t.tx.Get(t.g.streamKey("head", ref)), t.g.readRow(t.tx, ref, r.GetRow())
+		heads[i], writes[i] = t.tx.Get(t.g.streamKey("head", ref)), t.g.readRow(t.tx, ref, r.GetVersion(), r.GetRow())
 	}
-	for i, r := range rows {
+	for i := range rows {
 		raw, w := heads[i].MustGet(), writes[i]
 		now, err := t.g.headNumber(raw)
 		if err != nil {
@@ -153,19 +215,77 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) error
 		key := t.g.markKey(w.row.GetList(), w.ref.ID)
 		switch {
 		case gone(raw) || now == 0:
-			w.row = v.RowChange_builder{List: w.row.GetList(), Indexes: w.row.GetIndexes()}.Build()
-		case now != r.GetVersion():
-			if mark {
-				t.tx.Set(key, nil)
-			}
+			w.gone = true
+			t.tx.Clear(key)
+		case w.version == 0 || w.version > now:
 			continue
+		case w.version == now:
+			t.tx.Clear(key)
+		case mark:
+			t.tx.Set(key, nil)
 		}
-		t.tx.Clear(key)
 		if err := t.g.writeRow(t.tx, w); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Differ reads at the version of the transaction, and conflicts with nothing.
+func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
+	tx := t.tx.Snapshot()
+	heads, marks := make([]fdb.FutureByteSlice, len(rows)), make([]fdb.FutureByteSlice, len(rows))
+	places, data := make([][]fdb.FutureByteSlice, len(rows)), make([]fdb.FutureByteSlice, len(rows))
+	refs := make([]store.StreamRef, len(rows))
+	for i, r := range rows {
+		refs[i] = store.StreamRef{Type: typ, ID: r.GetStreamId()}
+		heads[i], marks[i] = tx.Get(t.g.streamKey("head", refs[i])), tx.Get(t.g.markKey(r.GetRow().GetList(), refs[i].ID))
+		for _, index := range r.GetRow().GetIndexes() {
+			places[i] = append(places[i], tx.Get(t.g.streamKey("row-of", refs[i], r.GetRow().GetList(), index)))
+		}
+	}
+	stored := make([]*v.RowChange, len(rows))
+	for i, r := range rows {
+		raw := heads[i].MustGet()
+		now, err := t.g.headNumber(raw)
+		if err != nil {
+			return nil, err
+		}
+		if gone(raw) || now != r.GetVersion() || marks[i].MustGet() != nil {
+			continue
+		}
+		stored[i] = new(v.RowChange)
+		for j, index := range r.GetRow().GetIndexes() {
+			raw := places[i][j].MustGet()
+			if raw == nil {
+				continue
+			}
+			p, err := unpackPlace(index, raw)
+			if err != nil {
+				return nil, err
+			}
+			if p.key == nil {
+				continue
+			}
+			p.key.SetIndex(index)
+			stored[i].SetKeys(append(stored[i].GetKeys(), p.key))
+			if index == "" {
+				data[i] = tx.Get(t.g.placeKey(r.GetRow().GetList(), index, p, refs[i]))
+			}
+		}
+	}
+	for i, r := range rows {
+		if stored[i] == nil {
+			continue
+		}
+		if data[i] != nil {
+			stored[i].SetData(data[i].MustGet())
+		}
+		if !cellatomic.SameRow(stored[i], r.GetRow()) {
+			different = append(different, r.GetStreamId())
+		}
+	}
+	return different, nil
 }
 
 func (e emissionStore) DropRows(ctx context.Context, list string) (bool, error) {
@@ -206,11 +326,11 @@ func (g *gateway) clearRows(tx fdb.Transaction, ref store.StreamRef, rows []fdb.
 		if !ok || !valid {
 			return gap()
 		}
-		k, err := unpackPlace(row.Value)
+		p, err := unpackPlace(index, row.Value)
 		if err != nil {
 			return err
 		}
-		tx.Clear(g.rowKey(list, index, k, ref))
+		tx.Clear(g.placeKey(list, index, p, ref))
 		tx.Clear(row.Key)
 	}
 	return nil
@@ -234,6 +354,9 @@ func (g *gateway) dropRows(tx fdb.Transaction, j int, list string) (more bool, e
 		typ, c := fields[4].(string)
 		if !a || !b || !c {
 			return false, gap()
+		}
+		if index == absent {
+			index = ""
 		}
 		tx.Clear(row.Key)
 		tx.Clear(g.streamKey("row-of", store.StreamRef{Type: typ, ID: id}, list, index))
@@ -263,7 +386,8 @@ func (g *gateway) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 			return nil, err
 		}
 		page := cellatomic.RowPage{Limit: limit}
-		if err := g.outdated(tx, &page, typ, list); err != nil || page.Out.GetMoreOutdated() {
+		if err := g.outdated(tx, &page, typ, list, r.GetOutdatedAfter()); err != nil ||
+			page.Out.GetMoreOutdated() && !r.GetSettled() || r.GetOutdatedAfter() != "" {
 			return &page.Out, err
 		}
 		prefix := g.rowPrefix(list, index, value)
@@ -299,16 +423,38 @@ func (g *gateway) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 }
 
 // outdated reads the marked streams of a list with their versions.
-func (g *gateway) outdated(tx fdb.ReadTransaction, page *cellatomic.RowPage, typ, list string) error {
+func (g *gateway) outdated(tx fdb.ReadTransaction, page *cellatomic.RowPage, typ, list, after string) error {
 	prefix := g.markPrefix(list)
-	marks := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Limit: cellatomic.MaxOutdated + 1, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
-	ids, heads := make([]string, len(marks)), make([]fdb.FutureByteSlice, len(marks))
-	for i, m := range marks {
+	rng := tupleChildren(prefix)
+	last := tx.GetRange(rng, fdb.RangeOptions{Limit: 1, Reverse: true})
+	if after != "" {
+		rng.Begin = append(g.markKey(list, after), 0)
+	}
+	marks := tx.GetRange(rng, fdb.RangeOptions{Limit: cellatomic.MaxOutdated + 1, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+	id := func(m fdb.KeyValue) (string, error) {
 		fields, err := tuple.Unpack(m.Key[len(prefix):])
 		if err != nil || len(fields) != 1 {
-			return gap()
+			return "", gap()
 		}
-		ids[i], _ = fields[0].(string)
+		id, ok := fields[0].(string)
+		if !ok {
+			return "", gap()
+		}
+		return id, nil
+	}
+	for _, m := range last.GetSliceOrPanic() {
+		highest, err := id(m)
+		if err != nil {
+			return err
+		}
+		page.Out.SetLastOutdated(highest)
+	}
+	ids, heads := make([]string, len(marks)), make([]fdb.FutureByteSlice, len(marks))
+	for i, m := range marks {
+		var err error
+		if ids[i], err = id(m); err != nil {
+			return err
+		}
 		heads[i] = tx.Get(g.streamKey("head", store.StreamRef{Type: typ, ID: ids[i]}))
 	}
 	for i, id := range ids {

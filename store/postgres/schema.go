@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "38"
+const schemaVersion = "39"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -155,6 +155,8 @@ var schemaDDL = []string{
 		value       TEXT COLLATE "C",
 		sort        TEXT COLLATE "C",
 		data        BYTEA,
+		-- What the row was made from.
+		version     INT8 NOT NULL,
 		PRIMARY KEY (stream_type, stream_id, list, idx)
 	)`,
 	`CREATE INDEX IF NOT EXISTS urdr_rows_page ON urdr_rows (list, idx, value, sort, stream_id)`,

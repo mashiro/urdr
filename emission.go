@@ -269,6 +269,7 @@ func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDeci
 		if view, err = a.emissionNow(ctx); err != nil {
 			return none, err
 		}
+		a.useLists(ctx, view)
 		for _, d := range decisions {
 			d.SetEmission(view.permits[d.GetStreamType()])
 		}

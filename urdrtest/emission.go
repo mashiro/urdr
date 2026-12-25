@@ -58,7 +58,7 @@ func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
 			c.closed[ref] = true
 		case emission.Erased:
 			c.deleted[ref] = true
-			maps.DeleteFunc(c.rows, func(k rowKey, _ *v.RowChange) bool { return k.ref == ref })
+			maps.DeleteFunc(c.rows, func(k rowKey, _ madeRow) bool { return k.ref == ref })
 		case emission.Open:
 		}
 	}

@@ -12,15 +12,21 @@ import (
 // go on meanwhile, also those of the former release. Several processes can call
 // it at once, and a call that ends early loses nothing. urdr.Run does it before it
 // serves.
+//
+// It also makes some of the rows that were there once more. FailedPrecondition
+// when one comes out differently: the code has changed and the version has not
+// (urdr.WithListVersion). Call it in a job before a deployment to find that out.
 func PrepareLists(ctx context.Context, app *urdr.App) error {
 	return operator.Of[operator.App](app).PrepareLists(ctx)
 }
 
 // RetireLists removes the lists, and the versions of lists, that this release
-// does not have, from the stream types that it has. Call it when no process of
-// the former release is left: until then every command also records for them that
-// a row is outdated. Calling it too early costs time but no data. A process that
-// still uses a list makes its rows once more.
+// does not have, from the stream types that it has. Until then every command also
+// records for them that a row is outdated. Without a call they go by themselves
+// once no process has used them for 24 hours. Call it when no process of the
+// former release is left and you do not want to go back to it. Calling it too
+// early costs time but no data. A process that still uses a list makes its rows
+// once more.
 //
 // Of one list the Cell keeps at most four versions. A fifth one replaces the
 // oldest.

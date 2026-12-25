@@ -39,6 +39,9 @@ const (
 	// CellEmissionServiceStoreRowsProcedure is the procedure name of the CellEmissionService's
 	// StoreRows RPC.
 	CellEmissionServiceStoreRowsProcedure = "/urdr.v1.CellEmissionService/StoreRows"
+	// CellEmissionServiceCheckRowsProcedure is the procedure name of the CellEmissionService's
+	// CheckRows RPC.
+	CellEmissionServiceCheckRowsProcedure = "/urdr.v1.CellEmissionService/CheckRows"
 	// CellEmissionServiceRetireListsProcedure is the procedure name of the CellEmissionService's
 	// RetireLists RPC.
 	CellEmissionServiceRetireListsProcedure = "/urdr.v1.CellEmissionService/RetireLists"
@@ -144,6 +147,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("StoreRows"),
 			Procedure:  CellEmissionServiceStoreRowsProcedure,
+		}
+	})
+	cellEmissionServiceCheckRowsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("CheckRows"),
+			Procedure:  CellEmissionServiceCheckRowsProcedure,
 		}
 	})
 	cellEmissionServiceRetireListsSpec = sync.OnceValue(func() connect.Spec {
@@ -323,12 +333,16 @@ type CellEmissionServiceClient interface {
 	// RebuildClaims records one page of the claims that the new rules make for
 	// stored events. AlreadyExists when two streams claim one value.
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
-	// StoreRows stores rows of a list that no command has made. It leaves out the
-	// row of a stream that has another version by now, which stays outdated. No
-	// command waits for it.
+	// StoreRows stores rows of a list that no command has made, unless a newer one
+	// is there. The row of a stream that has another version by now stays
+	// outdated. No command waits for it.
 	StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error)
-	// RetireLists forgets all other versions of the lists. A release that still
-	// has one registers it again and makes its rows from the events.
+	// CheckRows compares rows with the stored ones. The processes of a release go
+	// through a list together, a page at a time.
+	CheckRows(context.Context, *v1.CheckRowsRequest) (*v1.CheckRowsResponse, error)
+	// RetireLists records that the caller uses its lists. It forgets the others of
+	// the same stream types that nobody has used for some time. A release that
+	// still has one registers it again and makes its rows from the events.
 	RetireLists(context.Context, *v1.RetireListsRequest) (*v1.RetireListsResponse, error)
 	// FreezeGroups stops new grants and renewals of the groups that the operation
 	// changes, and then ends their grants. FailedPrecondition while one of them
@@ -421,12 +435,16 @@ type CellEmissionServiceHandler interface {
 	// RebuildClaims records one page of the claims that the new rules make for
 	// stored events. AlreadyExists when two streams claim one value.
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
-	// StoreRows stores rows of a list that no command has made. It leaves out the
-	// row of a stream that has another version by now, which stays outdated. No
-	// command waits for it.
+	// StoreRows stores rows of a list that no command has made, unless a newer one
+	// is there. The row of a stream that has another version by now stays
+	// outdated. No command waits for it.
 	StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error)
-	// RetireLists forgets all other versions of the lists. A release that still
-	// has one registers it again and makes its rows from the events.
+	// CheckRows compares rows with the stored ones. The processes of a release go
+	// through a list together, a page at a time.
+	CheckRows(context.Context, *v1.CheckRowsRequest) (*v1.CheckRowsResponse, error)
+	// RetireLists records that the caller uses its lists. It forgets the others of
+	// the same stream types that nobody has used for some time. A release that
+	// still has one registers it again and makes its rows from the events.
 	RetireLists(context.Context, *v1.RetireListsRequest) (*v1.RetireListsResponse, error)
 	// FreezeGroups stops new grants and renewals of the groups that the operation
 	// changes, and then ends their grants. FailedPrecondition while one of them
@@ -509,6 +527,7 @@ func RegisterCellEmissionServiceHandler(server *connect.Server, svc CellEmission
 		connect.Method{Spec: cellEmissionServiceBeginEmissionChangeSpec(), Handler: adapter.beginEmissionChange},
 		connect.Method{Spec: cellEmissionServiceRebuildClaimsSpec(), Handler: adapter.rebuildClaims},
 		connect.Method{Spec: cellEmissionServiceStoreRowsSpec(), Handler: adapter.storeRows},
+		connect.Method{Spec: cellEmissionServiceCheckRowsSpec(), Handler: adapter.checkRows},
 		connect.Method{Spec: cellEmissionServiceRetireListsSpec(), Handler: adapter.retireLists},
 		connect.Method{Spec: cellEmissionServiceFreezeGroupsSpec(), Handler: adapter.freezeGroups},
 		connect.Method{Spec: cellEmissionServiceMoveGroupsSpec(), Handler: adapter.moveGroups},
@@ -556,6 +575,10 @@ func (UnimplementedCellEmissionServiceHandler) RebuildClaims(context.Context, *v
 
 func (UnimplementedCellEmissionServiceHandler) StoreRows(context.Context, *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.StoreRows is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) CheckRows(context.Context, *v1.CheckRowsRequest) (*v1.CheckRowsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.CheckRows is not implemented")
 }
 
 func (UnimplementedCellEmissionServiceHandler) RetireLists(context.Context, *v1.RetireListsRequest) (*v1.RetireListsResponse, error) {
@@ -689,6 +712,14 @@ func (c *cellEmissionServiceClient) RebuildClaims(ctx context.Context, req *v1.R
 func (c *cellEmissionServiceClient) StoreRows(ctx context.Context, req *v1.StoreRowsRequest) (*v1.StoreRowsResponse, error) {
 	var res v1.StoreRowsResponse
 	if err := c.client.CallUnary(ctx, cellEmissionServiceStoreRowsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) CheckRows(ctx context.Context, req *v1.CheckRowsRequest) (*v1.CheckRowsResponse, error) {
+	var res v1.CheckRowsResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceCheckRowsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -934,6 +965,18 @@ func (h cellEmissionServiceHandler) storeRows(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.StoreRows(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) checkRows(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CheckRowsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CheckRows(ctx, &req)
 	if err != nil {
 		return err
 	}

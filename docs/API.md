@@ -858,14 +858,18 @@ hidden one.
   row, a new event of the stream and another version of the upcaster or of
   the snapshots make a new version by themselves. Pass
   `urdr.WithListVersion("2")` when a function returns something else for the
-  same events: urdr cannot see that. Commands go on while the rows of the
+  same events. If you forget it, `ops.PrepareLists` fails and a running App
+  logs an error once it finds a row that differs. Commands go on while the rows of the
   stored events are made. `urdr.Run` waits for them before it serves. With
   `App.Serve`, `App.Run` makes them in the background, and a page is
   `Unavailable` until then. See
   [Changing a list](OPERATIONS.md#changing-a-list) for a deployment and for
-  `ops.RetireLists`.
+  what happens to the rows of the old release.
 
-A list does not add up streams or search in text. Use a View for that.
+A list finds rows by one value and sorts them by one. It does not add up
+streams, search in text or look for a range of values. Use a View for that. For
+the rows since some time, sort by it with `Descending` and stop at the first row
+that is older.
 
 ### `Unique` (cross-stream uniqueness)
 

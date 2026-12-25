@@ -1021,6 +1021,12 @@ message ListRowsRequest {
   bool descending = 6;
   // At most 1000. Zero means 100.
   int32 limit = 7;
+  // Asks only for the outdated streams with a later ID, without rows.
+  string outdated_after = 8;
+  // The rows are wanted as they are, also when more of them are outdated than a
+  // response can tell. A caller that has stored the outdated ones up to
+  // last_outdated gets every command that returned before it began.
+  bool settled = 9;
 }
 message RowPlace {
   string sort = 1;
@@ -1035,9 +1041,11 @@ message ListRowsResponse {
   // moment as the rows. The caller makes their rows from this version of the
   // stream and leaves out the ones in rows.
   repeated OutdatedRow outdated = 3;
-  // There are more of them. rows is empty then: store the ones in outdated
-  // (StoreRows) and ask again.
+  // There are more of them. rows is empty then, unless the request is settled:
+  // store the ones in outdated (StoreRows) and go on after the last one.
   bool more_outdated = 4;
+  // The highest ID of an outdated stream.
+  string last_outdated = 5;
 }
 message OutdatedRow {
   string stream_id = 1;

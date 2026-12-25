@@ -261,6 +261,12 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+ListReads-again ends
+ListReads-cleared exact
+ListReads-current returned
+ListReads-early returned
+ListReads-normal 12620 exact returned ends
+ListReads-regress exact
 ListVersions-apart moment
 ListVersions-blind exact
 ListVersions-cleared exact

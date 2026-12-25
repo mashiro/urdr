@@ -18,21 +18,26 @@ type rowKey struct {
 	ref  store.StreamRef
 }
 
+// madeRow is the row of a version of the stream. It has no keys when the stream
+// is not in the list.
+type madeRow struct {
+	*v.RowChange
+	version uint64
+}
+
 // applyRows replaces what each list has of the streams.
 func (c *Cluster) applyRows(r *v.CommitAtomicRequest, outdated []emission.Outdated) {
 	for _, row := range r.GetRows() {
-		c.putRow(rowKey{row.GetList(), cellatomic.Ref(r.GetDecisions()[row.GetStreamIndex()])}, row)
+		d := r.GetDecisions()[row.GetStreamIndex()]
+		c.putRow(rowKey{row.GetList(), cellatomic.Ref(d)}, madeRow{row, cellatomic.VersionAfter(d)})
 	}
 	for _, o := range outdated {
 		c.outdated[rowKey{o.List, cellatomic.Ref(r.GetDecisions()[o.Stream])}] = true
 	}
 }
 
-func (c *Cluster) putRow(k rowKey, row *v.RowChange) {
-	delete(c.outdated, k)
-	if len(row.GetKeys()) == 0 {
-		delete(c.rows, k)
-	} else {
+func (c *Cluster) putRow(k rowKey, row madeRow) {
+	if c.rows[k].version < row.version {
 		c.rows[k] = row
 	}
 }
@@ -41,16 +46,33 @@ func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, mark bool) erro
 	for _, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
 		k, now := rowKey{r.GetRow().GetList(), ref}, uint64(len(tx.c.streams[ref]))
-		switch {
-		case now == 0 || tx.c.deleted[ref]:
-			tx.rows = append(tx.rows, func() { tx.c.putRow(k, new(v.RowChange)) })
-		case now == r.GetVersion():
-			tx.rows = append(tx.rows, func() { tx.c.putRow(k, r.GetRow()) })
-		case mark:
-			tx.rows = append(tx.rows, func() { tx.c.outdated[k] = true })
-		}
+		tx.rows = append(tx.rows, func() {
+			switch {
+			case now == 0 || tx.c.deleted[ref]:
+				delete(tx.c.rows, k)
+				delete(tx.c.outdated, k)
+			case r.GetVersion() <= now:
+				tx.c.putRow(k, madeRow{r.GetRow(), r.GetVersion()})
+				if r.GetVersion() == now {
+					delete(tx.c.outdated, k)
+				} else if mark {
+					tx.c.outdated[k] = true
+				}
+			}
+		})
 	}
 	return nil
+}
+
+func (tx *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
+	for _, r := range rows {
+		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
+		k := rowKey{r.GetRow().GetList(), ref}
+		if !tx.c.deleted[ref] && !tx.c.outdated[k] && uint64(len(tx.c.streams[ref])) == r.GetVersion() && !cellatomic.SameRow(tx.c.rows[k].RowChange, r.GetRow()) {
+			different = append(different, ref.ID)
+		}
+	}
+	return different, nil
 }
 
 func (e emissions) DropRows(ctx context.Context, list string) (bool, error) {
@@ -91,7 +113,7 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 	after := v.ListedRow_builder{Sort: r.GetAfter().GetSort(), StreamId: r.GetAfter().GetStreamId()}.Build()
 	var rows []*v.ListedRow
 	for k, change := range c.rows {
-		key := cellatomic.RowKey(change, r.GetIndex())
+		key := cellatomic.RowKey(change.RowChange, r.GetIndex())
 		if k.list != list || key == nil || key.GetValue() != r.GetValue() {
 			continue
 		}
@@ -109,15 +131,24 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 		}
 	}
 	slices.Sort(outdated)
+	if n := len(outdated); n > 0 {
+		page.Out.SetLastOutdated(outdated[n-1])
+	}
 	for _, id := range outdated {
+		if id <= r.GetOutdatedAfter() {
+			continue
+		}
 		ref := store.StreamRef{Type: typ, ID: id}
 		version := uint64(len(c.streams[ref]))
 		if c.deleted[ref] {
 			version = 0
 		}
 		if !page.AddOutdated(id, version) {
-			return &page.Out, nil
+			break
 		}
+	}
+	if page.Out.GetMoreOutdated() && !r.GetSettled() || r.GetOutdatedAfter() != "" {
+		return &page.Out, nil
 	}
 	for _, row := range rows {
 		if !page.Add(row.GetSort(), row.GetStreamId(), slices.Clone(row.GetData())) {
@@ -128,6 +159,6 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 }
 
 func (c *Cluster) dropRows(of func(rowKey) bool) {
-	maps.DeleteFunc(c.rows, func(k rowKey, _ *v.RowChange) bool { return of(k) })
+	maps.DeleteFunc(c.rows, func(k rowKey, _ madeRow) bool { return of(k) })
 	maps.DeleteFunc(c.outdated, func(k rowKey, _ bool) bool { return of(k) })
 }

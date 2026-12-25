@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -379,9 +381,9 @@ func checkRowVersions(t *testing.T, e *emissionCell) {
 	stored(e.storeRows("1", fillRows("b", "", true), "c=1", "d=1"))("", true)
 	e.read()
 	// Both rows that came late are outdated, also the one that a command has made.
-	e.wantList("1", []string{"a/2", "d/1"}, "a=2", "b=2")
+	e.wantList("1", []string{"a/2", "b/1", "d/1"}, "a=2", "b=2")
 	stored(e.storeRows("1", nil, "a=2", "b=1"))("", true)
-	e.wantList("1", []string{"a/2", "d/1"}, "b=2")
+	e.wantList("1", []string{"a/2", "b/1", "d/1"}, "b=2")
 	stored(e.storeRows("1", nil, "b=2"))("", true)
 	e.wantList("1", []string{"a/2", "b/2", "d/1"})
 
@@ -506,6 +508,129 @@ func checkRowsBesideWaiting(t *testing.T, e *emissionCell) {
 	e.wantRows("1", "")
 }
 
+// checkRowsBehind stores rows of streams that go on changing.
+func checkRowsBehind(t *testing.T, e *emissionCell) {
+	e.extend(listed("1"))
+	store := func(rows ...string) {
+		t.Helper()
+		if _, err := e.storeRows("1", nil, rows...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for version := range uint64(3) {
+		e.must(e.placeAs(listed(), "a", version))
+	}
+	// The row is as new as what the caller has read, and is still outdated.
+	store("a=1")
+	e.wantList("1", []string{"a/1"}, "a=3")
+	store("a=2")
+	store("a=1")
+	e.wantList("1", []string{"a/2"}, "a=3")
+	// Neither does a late one replace the row of a command.
+	e.must(e.placeAs(listed("1"), "a", 3, orderRow(0, "x@a", "a/4")))
+	store("a=3")
+	e.wantList("1", []string{"a/4"}, "a=4")
+	store("a=4")
+	e.wantList("1", []string{"a/4"})
+	// A stream that has left the list does not come back with an older row.
+	e.must(e.placeAs(listed(), "a", 4))
+	e.must(e.placeAs(listed("1"), "a", 5, orderRow(0, "", "")))
+	store("a=5")
+	e.wantList("1", nil, "a=6")
+	e.must(e.placeAs(listed("1"), "a", 6, orderRow(0, "x@a", "a/7")))
+	e.wantList("1", []string{"a/7"}, "a=7")
+	e.remove("a")
+	store("a=0")
+	e.wantList("1", nil)
+}
+
+// checkRowsOfOtherCode compares the rows that a release makes with the stored ones.
+func checkRowsOfOtherCode(t *testing.T, e *emissionCell) {
+	e.extend(listed("1"))
+	e.must(e.placeAs(listed("1"), "a", 0, orderRow(0, "x@a", "a/1")))
+	e.must(e.placeAs(listed("1"), "b", 0, orderRow(0, "y@a", "b/1")))
+	e.must(e.placeAs(listed("1"), "c", 0, orderRow(0, "", "")))
+	e.must(e.placeAs(listed("1"), "d", 0, orderRow(0, "x@a", "former")))
+	e.must(e.placeAs(listed("1"), "e", 0, orderRow(0, "x@a", "e/1")))
+	e.must(e.placeAs(listed(), "e", 1))
+	e.must(e.placeAs(listed("1"), "f", 0, orderRow(0, "x@a", "f/1")))
+	check := func(page *v.RowFill, ids ...string) *v.CheckRowsResponse {
+		t.Helper()
+		r := v.CheckRowsRequest_builder{SourceEpoch: e.epoch, StreamType: "order", List: "orders", Version: "1", Page: page}.Build()
+		for _, id := range ids {
+			row := orderRow(0, "x@a", id+"/1")
+			if id == "f" {
+				row = orderRow(0, "", "")
+			}
+			r.SetRows(append(r.GetRows(), v.StreamRow_builder{StreamId: id, Version: 1, Row: row}.Build()))
+		}
+		out, err := e.CheckRows(t.Context(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := check(nil); out.GetCheck().GetCursor() != "" || out.GetCheck().HasCheckedAt() {
+		t.Fatal(out)
+	}
+	// "b" has another value in an index, "c" none, "d" other data and "f" a row
+	// too many. "e" is outdated anyway.
+	if out := check(fillRows("", "f", false), "a", "b", "c", "d", "e", "f"); !slices.Equal(out.GetDifferent(), []string{"b", "c", "d", "f"}) || out.GetCheck().GetCursor() != "f" || !out.GetCheck().HasCheckedAt() {
+		t.Fatal(out)
+	}
+	if out := check(fillRows("", "x", false), "a"); len(out.GetDifferent()) != 0 || out.GetCheck().GetCursor() != "f" {
+		t.Fatal(out) // It is late.
+	}
+	if out := check(fillRows("f", "", true)); out.GetCheck().GetCursor() != "" {
+		t.Fatal(out)
+	}
+	e.wantList("1", []string{"a/1", "former", "e/1", "f/1"}, "e=2")
+}
+
+// checkUnusedRows lets a version go that no release has used for some time.
+func checkUnusedRows(t *testing.T, e *emissionCell) {
+	use := func(lists *v.EmissionContract, unused time.Duration) {
+		t.Helper()
+		if _, err := e.RetireLists(t.Context(), v.RetireListsRequest_builder{SourceEpoch: e.epoch, Declared: lists, UnusedFor: durationpb.New(unused)}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		e.read()
+	}
+	has := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, l := range e.contract.GetLists() {
+			got = append(got, l.GetVersion())
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the versions are %q, want %q", got, want)
+		}
+	}
+	e.extend(listed("1"))
+	e.extend(listed("2"))
+	version := e.state.GetVersion()
+	use(listed("2"), time.Nanosecond)
+	has("1", "2") // Its time has only begun.
+	use(listed("1"), time.Hour)
+	use(listed("2"), time.Hour)
+	has("1", "2")
+	if e.state.GetVersion() != version {
+		t.Fatal("recording a use has changed the contract")
+	}
+	// A release without the list lets it go, and one that does not know the stream
+	// type says nothing about it.
+	other := declare(proto.CloneOf(orders()))
+	other.GetTypes()[0].SetStreamType("parcel")
+	use(other, 0)
+	has("1", "2")
+	use(listed("2"), time.Nanosecond)
+	has("2")
+	use(listed("2"), time.Nanosecond)
+	has("2")
+	use(listed(), time.Nanosecond)
+	has()
+}
+
 // checkManyOutdated has more outdated rows than a page tells.
 func checkManyOutdated(t *testing.T, e *emissionCell) {
 	e.extend(listed("1"))
@@ -541,6 +666,20 @@ func checkManyOutdated(t *testing.T, e *emissionCell) {
 	out, err = e.page("1", "", "", 0)
 	if err != nil || out.GetMoreOutdated() || len(out.GetOutdated()) != n-len(rows) || len(out.GetRows()) != 100 {
 		t.Fatal(len(out.GetOutdated()), len(out.GetRows()), err)
+	}
+	// A reader goes on after the ones that it has, up to the last one of now.
+	after := v.ListRowsRequest_builder{List: "orders", Version: "1", OutdatedAfter: fmt.Sprintf("%03d", n-3)}.Build()
+	out, err = e.ListRows(t.Context(), after)
+	if err != nil || len(out.GetOutdated()) != 2 || len(out.GetRows()) != 0 || out.GetLastOutdated() != fmt.Sprintf("%03d", n-1) {
+		t.Fatal(out, err)
+	}
+	for i := range len(rows) {
+		e.must(e.placeAs(listed(), fmt.Sprintf("%03d", i), 1))
+	}
+	settled := v.ListRowsRequest_builder{List: "orders", Version: "1", Settled: true, Limit: 3}.Build()
+	out, err = e.ListRows(t.Context(), settled)
+	if err != nil || !out.GetMoreOutdated() || len(out.GetOutdated()) != cellatomic.MaxOutdated || len(out.GetRows()) != 3 || !out.GetMore() {
+		t.Fatal(out, err)
 	}
 	_, err = e.storeRows("1", nil, append(rows, "x=1")...)
 	e.want("too many rows", err, code(connect.CodeResourceExhausted))

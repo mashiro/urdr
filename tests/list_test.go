@@ -360,6 +360,88 @@ func TestAnInterruptedListIsWhole(t *testing.T) {
 	})
 }
 
+// A page is there however many rows another release has left behind, and while
+// it goes on.
+func TestAPageBehindManyCommands(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old, r := open(nil), open(nil)
+		list, _ := newAccountList(r.fixture)
+		wantPages(t, list.Page)
+		const n, writers = 2500, 16
+		each := func(do func(id string) error) {
+			var wg sync.WaitGroup
+			for w := range writers {
+				wg.Go(func() {
+					for i := w; i < n; i += writers {
+						if err := do(fmt.Sprintf("%04d", i)); err != nil {
+							t.Error(err)
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
+		}
+		each(func(id string) error {
+			_, err := old.open.Execute(ctx, openReq(id, id+"@a"))
+			return err
+		})
+		busy, end := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for i := 0; busy.Err() == nil; i++ {
+				if _, err := old.deposit.Execute(ctx, depositReq(fmt.Sprintf("%04d", i%n), 1)); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+		if _, err := old.deposit.Execute(ctx, depositReq("0007", 1000)); err != nil {
+			t.Error(err)
+		}
+		page, err := list.Page(ctx, "", 1000)
+		end()
+		wg.Wait()
+		if err != nil || len(page.Items) != 1000 || page.Items[7].GetBalance() < 1000 {
+			t.Fatal(len(page.Items), err)
+		}
+	})
+}
+
+// A row that comes out differently without another version is found.
+func TestAListOfOtherCode(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old := open(nil)
+		newAccountList(old.fixture)
+		if _, err := old.open.Execute(ctx, openReq("a", "x@a")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, old.app); err != nil {
+			t.Fatal(err)
+		}
+		prepare := func(opts ...urdr.ListOption[*accountRow]) error {
+			next := open(nil)
+			list := urdr.NewList(next.accounts, "accounts", func(a Account, id string) *accountRow {
+				row := a.Row(id)
+				row.SetBalance(-1)
+				return row
+			}, opts...)
+			urdr.By(list, "email", (*accountRow).GetEmail, urdr.Descending((*accountRow).GetBalance))
+			return ops.PrepareLists(ctx, next.app)
+		}
+		err := prepare()
+		wantCode(t, err, connect.CodeFailedPrecondition)
+		if !strings.Contains(err.Error(), "WithListVersion") {
+			t.Fatal(err)
+		}
+		if err := prepare(urdr.WithListVersion[*accountRow]("2")); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // slowRepair is a Cell that takes no repaired rows until the test ends.
 type slowRepair struct {
 	urdr.Cell

@@ -28,8 +28,8 @@ import (
 // View, no table and no token to await.
 //
 // Its rows are found by a value of the row (By) and sorted by one (Ascending,
-// Descending). For anything else, such as totals over many streams or a search
-// for words, use a View and a database of the application.
+// Descending). For anything else, such as totals over many streams, a range of
+// values or a search for words, use a View and a database of the application.
 type List[R proto.Message] struct {
 	rows    *listRows
 	name    string
@@ -81,7 +81,8 @@ type listOptions[R proto.Message] struct {
 
 // WithListVersion names what the rows are. Change it whenever the function of
 // NewList, a function of By or of the order, or Apply gives something else for
-// the stored events. Nothing else tells the Cell that its rows are out of date.
+// the stored events. If you forget it, the list keeps former rows until their
+// streams change, and ops.PrepareLists and a running App report that.
 // An index that is added or removed, a new event of the stream, and another
 // version of its upcaster or snapshots are a new version by themselves.
 func WithListVersion[R proto.Message](version string) ListOption[R] {
@@ -131,8 +132,8 @@ func sorted[R proto.Message, V SortValue](value func(R) V, descending bool) List
 // A new list, or another version of one (WithListVersion), gets the rows of the
 // stored events while commands go on. urdr.Run waits for them before it serves.
 // Elsewhere App.Run makes them, or ops.PrepareLists, and until then a page is
-// Unavailable. The rows of the former release stay for its processes until
-// ops.RetireLists.
+// Unavailable. The rows of the former release stay until none of its processes has
+// used them for 24 hours, or until ops.RetireLists.
 func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name string, row func(state S, id string) R, opts ...ListOption[R]) *List[R] {
 	app := stream.app
 	app.register("registering list " + name)

@@ -45,6 +45,9 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"rows-operation": checkRowOperation,
 		"rows-many":      checkManyOutdated,
 		"rows-waiting":   checkRowsBesideWaiting,
+		"rows-behind":    checkRowsBehind,
+		"rows-check":     checkRowsOfOtherCode,
+		"rows-unused":    checkUnusedRows,
 		"rows-race":      checkRowRace,
 	} {
 		t.Run(name, func(t *testing.T) {

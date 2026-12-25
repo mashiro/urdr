@@ -74,7 +74,7 @@ type database struct {
 	proofs    map[[32]byte][]byte
 	claims    map[cellatomic.Key]*claimGroup
 	groups    map[store.StreamRef]map[string]*claimGroup
-	rows      map[rowKey]*v1.RowChange
+	rows      map[rowKey]madeRow
 	// outdated has the rows that a command has not made.
 	outdated map[rowKey]bool
 	stale    []map[string]*claimGroup
@@ -229,7 +229,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		proofs:   map[[32]byte][]byte{},
 		claims:   make(map[cellatomic.Key]*claimGroup),
 		groups:   make(map[store.StreamRef]map[string]*claimGroup),
-		rows:     make(map[rowKey]*v1.RowChange),
+		rows:     make(map[rowKey]madeRow),
 		outdated: map[rowKey]bool{},
 		deliveries: deliveries{lanes: map[laneKey]*testLane{}, grants: map[string]laneKey{}, processors: map[string]string{},
 			state: map[int32]map[string]*v1.StateEntry{}},
