@@ -247,7 +247,7 @@ func checkTimerLedger(t *testing.T, c urdr.Cell) {
 	}
 	for j := range c.Shards() {
 		ledger.step, ledger.after = recovery.TimerFired, false
-		err := cellstate.FireDue(ctx, w, j, "", func(int) {}, func(sc store.Scheduled) bool { t.Error("ran", sc.Key); return true })
+		err := cellstate.FireDue(ctx, w, j, timerWorker("", func(sc store.Scheduled) bool { t.Error("ran", sc.Key); return true }), new(cellstate.DueSweep), func(int) {})
 		if err != nil {
 			wantCode(t, "a firing without the ledger", err, connect.CodeUnavailable)
 		}

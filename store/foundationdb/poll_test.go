@@ -90,6 +90,10 @@ func TestIdleWorkerPolls(t *testing.T) {
 	if poll(first, "a") != 2 {
 		t.Fatal("owner lost work")
 	}
+	page, err := other.ScanState(ctx, v.ScanStateRequest_builder{Poller: "c", PollerGroup: "other commands", Prefix: other.dueQueue(), Limit: 100}.Build())
+	if err != nil || len(page.GetEntries()) != 2 {
+		t.Fatalf("a poller of another group = %v, %v, want 2 rows", page, err)
+	}
 	clock := newTestClock(time.Now().Add(time.Minute))
 	other.setClock(clock.Now)
 	if poll(other, "b") != 2 {
@@ -148,7 +152,7 @@ func TestWorkerDeadline(t *testing.T) {
 	if err := g.Close(); err != nil {
 		t.Fatal(err)
 	}
-	slot, _ := g.polls.Load(queueKey{0, dueWake})
+	slot, _ := g.polls.Load(queueKey{prefix: dueWake})
 	if slot.(*queuePoll).watch != nil {
 		t.Fatal("watch still held")
 	}
@@ -160,7 +164,7 @@ func (sleepingWatch) IsReady() bool { return false }
 
 func TestIdleWatchAllocations(t *testing.T) {
 	g := &gateway{shards: 64, domain: "shop", log: logposition.New("src", 64, logposition.Started("one"))}
-	g.polls.Store(queueKey{0, dueWake}, &queuePoll{watch: sleepingWatch{}})
+	g.polls.Store(queueKey{prefix: dueWake}, &queuePoll{watch: sleepingWatch{}})
 	req := v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: "worker", Limit: 100}.Build()
 	got := testing.AllocsPerRun(100, func() {
 		res, err := g.ScanState(t.Context(), req)
@@ -180,12 +184,13 @@ func TestIdleTimerScan(t *testing.T) {
 		*gateway
 		logposition.Log
 	}{&gateway{domain: "shop", shards: 64, log: log}, log}
-	cell.polls.Store(queueKey{0, dueWake}, &queuePoll{watch: sleepingWatch{}})
+	cell.polls.Store(queueKey{prefix: dueWake}, &queuePoll{watch: sleepingWatch{}})
 	ctx := t.Context()
 	ready := -1
+	var sweep cellstate.DueSweep
 	got := testing.AllocsPerRun(100, func() {
 		ready = -1
-		err := cellstate.FireDue(ctx, cell, 0, "worker", func(n int) { ready = n }, nil)
+		err := cellstate.FireDue(ctx, cell, 0, cellstate.TimerWorker{Poller: "worker"}, &sweep, func(n int) { ready = n })
 		if err != nil || ready != 0 {
 			t.Fatal(ready, err)
 		}

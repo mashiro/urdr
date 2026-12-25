@@ -398,29 +398,37 @@ func (r *Reactor) skipCell(ctx context.Context, pos string) error {
 
 func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
-	poller := NewID()
-	observed := make([]int, cell.Shards())
+	work := cellstate.TimerWorker{Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Accepts: a.engine.Accepts, Run: func(sc store.Scheduled) bool {
+		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
+	}}
+	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())
 	defer func() {
 		for _, n := range observed {
 			a.overdue.Add(-int64(n))
 		}
 	}()
 	for ctx.Err() == nil {
+		var failed error
+		failures := 0
 		for j := range cell.Shards() {
-			err := cellstate.FireDue(ctx, a.stateIn(ctx), j, poller, func(n int) {
+			err := cellstate.FireDue(ctx, a.stateIn(ctx), j, work, &sweeps[j], func(n int) {
 				if prior := observed[j]; prior != n {
 					observed[j] = n
 					a.overdue.Add(int64(n - prior))
 				}
-			}, func(sc store.Scheduled) bool {
-				return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 			})
-			if err != nil {
-				if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
-					slog.WarnContext(ctx, "urdr: processing cell timers", "err", err)
-				}
-				break
+			if ctx.Err() != nil {
+				return
 			}
+			// The timers of the other shards do not wait for this one.
+			if err != nil {
+				if failures++; failures == 1 {
+					failed = fmt.Errorf("shard %d: %w", j, err)
+				}
+			}
+		}
+		if failed != nil {
+			slog.WarnContext(ctx, "urdr: processing cell timers", "failed_shards", failures, "err", failed)
 		}
 		if !engine.Sleep(ctx, 250*time.Millisecond) {
 			return

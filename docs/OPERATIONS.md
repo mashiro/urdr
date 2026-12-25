@@ -286,12 +286,17 @@ firing removes the command and the due index, and keeps the stream, the version
 and a digest of the last change so that an older delivery cannot recreate the
 timer. The scheduler checks each shard. FoundationDB workers watch idle queues
 and use a three-second lease to limit concurrent scans of a busy shard.
-A failed Cell prevents progress on all shards. Adding storage does not
-split one busy timer across machines.
+A failed Cell prevents progress on all shards. If one shard fails, the scheduler
+goes on with the others. If one timer fails to be read or changed, the next poll
+goes on behind it. The scheduler logs `urdr: processing cell timers` with the
+number of failed shards and the first error. A call that hangs delays the others
+until it times out. Adding storage does not split one busy timer across machines.
 
-`urdr.scheduled.overdue` counts ready entries on the last page each
-scheduler read per shard, up to 100 per shard. It can include a timer
-being dispatched. A retry waiting for its next attempt is excluded.
+`urdr.scheduled.overdue` counts the ready entries that each scheduler read in
+its last poll of each shard. A poll reads pages of 100 entries, at most 10,
+until it found 100 commands that the process can run or read all that was due.
+Commands that it cannot run count too. It can include a timer being dispatched.
+A retry waiting for its next attempt is excluded.
 Use `App.Status` for a storage count across all shards including retries
 past their original due time.
 
@@ -301,10 +306,26 @@ shows it as `firing`. When its error can never go away, such as a value that
 another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
-committed. A schedule also keeps the target rules of the command. After a
-deployment that changes them, only a process with the old rules runs it. Keep
-one until these schedules are done, or remove them and schedule the commands
-again. First check whether the command was already decided.
+committed.
+
+A schedule also keeps the target rules of the command. After a deployment that
+changes them or removes the command, only a process of the old release runs it.
+A process that cannot run a due command does not take it, also when it would
+choose another stream for the request under the same rules. The command keeps its
+attempts, stays cancelable unless it is already `firing`, and counts as overdue.
+Nothing is logged about it, so look in `urdr scheduled` for one past its time.
+
+Such commands never stop other shards. On their own shard a scheduler has to read
+past the ones that were due earlier. It goes on where the last poll ended, up to
+1,000 entries in each poll, so thousands of them delay the commands behind them by
+several polls. A poll follows 250 ms after the end of the one before. If new
+ones with an earlier due time keep arriving faster than that, the commands
+behind them on the shard wait until this ends.
+
+During a rollout the commands wait until the new release starts. After it, keep a
+process of the old release until its schedules are done, or remove them and
+schedule the commands again. First check whether a command that is `firing` was
+already decided.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
@@ -492,7 +513,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 44. On
+checks. Use a fresh FoundationDB domain and source for layout 45. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -1137,8 +1158,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 36 requires a
-new database. FoundationDB layout 44 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 37 requires a
+new database. FoundationDB layout 45 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1244,7 +1265,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 36 and refuses a database of any other schema
+This version needs schema 37 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1621,7 +1642,7 @@ An old process can keep reporting no work during the intervals below.
 | Poll | How long |
 | --- | --- |
 | Due timers and released claims on FoundationDB, while the process waits for a watch | Until FoundationDB reports the change that `Isolate` makes. That normally takes milliseconds, but nothing limits it, for example while the process has no connection. |
-| Due timers on FoundationDB, while another worker has the lease of the shard | Until the lease that the process knows of ends, at most 3 seconds. |
+| Due timers on FoundationDB, while another worker with the same commands has the lease of the shard | Until the lease that the process knows of ends, at most 3 seconds. |
 | Released claims on PostgreSQL | At most 30 seconds after the last poll that asked the database. |
 
 Such an answer does no work. The process must claim a timer or sweep a claim in a

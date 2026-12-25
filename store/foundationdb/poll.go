@@ -34,6 +34,8 @@ const dueWake = "due/"
 type queueKey struct {
 	shard  int
 	prefix string
+	// group is the one of the poller.
+	group string
 }
 
 func (q *queuePoll) cancel() {
@@ -55,7 +57,8 @@ func (g *gateway) Close() error {
 	return nil
 }
 
-// A poll lease suppresses competing scans of a busy shard. It does not
+// A poll lease suppresses competing scans of a busy shard by workers of one
+// group. Another group can have work that this one leaves alone. It does not
 // authorize a timer to fire. The timer's own version and claim do that.
 const pollLease = 3 * time.Second
 
@@ -71,7 +74,7 @@ func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.Sca
 		return nil, err
 	}
 	j := int(r.GetShard())
-	key := queueKey{j, dueWake}
+	key := queueKey{j, dueWake, r.GetPollerGroup()}
 	slot, ok := g.polls.Load(key)
 	if !ok {
 		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})
@@ -92,7 +95,7 @@ func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.Sca
 		now := g.clockNow()
 		var until time.Time
 		// A standby checks the lease before touching the due index.
-		k := g.key(j, "timer-poller")
+		k := g.key(j, "timer-poller", r.GetPollerGroup())
 		data := tx.Get(k).MustGet()
 		if len(data) >= 8 {
 			until = time.UnixMicro(int64(binary.BigEndian.Uint64(data)))

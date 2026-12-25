@@ -1370,7 +1370,7 @@ func checkStalePolls(t *testing.T, s Storage) {
 	isolated, fired := false, 0
 	var refused error
 	fire := func(c cellstate.Storage, j int) error {
-		return cellstate.FireDue(ctx, c, j, "old", func(int) {}, func(store.Scheduled) bool { fired++; return true })
+		return cellstate.FireDue(ctx, c, j, timerWorker("old", func(store.Scheduled) bool { fired++; return true }), new(cellstate.DueSweep), func(int) {})
 	}
 	for j := range stale.Shards() {
 		refused = errors.Join(refused, fire(afterScan{stale.Cell, func() { isolated = true; r.restart() }}, j))

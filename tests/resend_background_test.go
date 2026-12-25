@@ -10,9 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -64,7 +62,7 @@ func TestAScheduledCommandOutlastsAConflict(t *testing.T) {
 func TestAScheduledCommandKeepsItsTargets(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	f := newFixture(t)
+	f := newFixtureFor(testCellStore(t, 1, 0))
 	toB := transferTo(f, "v1", (*testv1.TransferRequest).GetToId)
 	f.migrate(t)
 	if _, err := f.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
@@ -78,12 +76,14 @@ func TestAScheduledCommandKeepsItsTargets(t *testing.T) {
 	nextCtx, stop := context.WithCancel(ctx)
 	ended := make(chan struct{})
 	go func() { defer close(ended); next.app.Run(nextCtx) }()
-	eventually(t, "the new rules refuse the command", func() bool {
-		waiting, err := cellstate.Schedules(ctx, f.cell, store.ScheduleFilter{})
-		return err == nil && len(waiting) == 1 && waiting[0].Attempts > 0
-	})
+	fireNext(t, next, "after")
 	stop()
 	<-ended
+	for _, sc := range schedules(t, f.cell) {
+		if sc.Timer.ID == "later" && (sc.Firing || sc.Attempts != 0) {
+			t.Errorf("%+v: the new rules took the command", sc)
+		}
+	}
 	if got := f.balance(t, "c"); got != 0 {
 		t.Errorf("the new rules moved %d to c", got)
 	}

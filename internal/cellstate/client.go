@@ -79,11 +79,11 @@ func Apply(ctx context.Context, c Storage, j int, changes ...*v.StateChange) err
 
 // Scan reads a bounded, exclusive page.
 func Scan(ctx context.Context, c Storage, j int, prefix, after string, limit int) ([]*v.StateEntry, error) {
-	return scan(ctx, c, j, prefix, after, limit, "")
+	return scan(ctx, c, j, prefix, after, limit, "", "")
 }
 
-func scan(ctx context.Context, c Storage, j int, prefix, after string, limit int, poller string) ([]*v.StateEntry, error) {
-	res, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(j), Prefix: prefix, After: after, Limit: uint32(limit), Poller: poller}.Build())
+func scan(ctx context.Context, c Storage, j int, prefix, after string, limit int, poller, group string) ([]*v.StateEntry, error) {
+	res, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(j), Prefix: prefix, After: after, Limit: uint32(limit), Poller: poller, PollerGroup: group}.Build())
 	if err != nil {
 		return nil, err
 	}

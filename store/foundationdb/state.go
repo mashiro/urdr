@@ -93,7 +93,7 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 		return nil, err
 	}
 	if id := r.GetPoller(); id != "" && r.GetLimit() != 0 && r.GetAfter() == "" && r.GetPrefix() == g.dueQueue() {
-		if len(id) > 128 {
+		if len(id) > 128 || len(r.GetPollerGroup()) > 128 {
 			return nil, invalid()
 		}
 		return g.pollTimers(ctx, r)

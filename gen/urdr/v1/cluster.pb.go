@@ -9640,14 +9640,15 @@ func (b0 GetStateResponse_builder) Build() *GetStateResponse {
 }
 
 type ScanStateRequest struct {
-	state             protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Shard  int32                  `protobuf:"varint,1,opt,name=shard,proto3"`
-	xxx_hidden_Prefix string                 `protobuf:"bytes,2,opt,name=prefix,proto3"`
-	xxx_hidden_After  string                 `protobuf:"bytes,3,opt,name=after,proto3"`
-	xxx_hidden_Limit  uint32                 `protobuf:"varint,4,opt,name=limit,proto3"`
-	xxx_hidden_Poller string                 `protobuf:"bytes,5,opt,name=poller,proto3"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Shard       int32                  `protobuf:"varint,1,opt,name=shard,proto3"`
+	xxx_hidden_Prefix      string                 `protobuf:"bytes,2,opt,name=prefix,proto3"`
+	xxx_hidden_After       string                 `protobuf:"bytes,3,opt,name=after,proto3"`
+	xxx_hidden_Limit       uint32                 `protobuf:"varint,4,opt,name=limit,proto3"`
+	xxx_hidden_Poller      string                 `protobuf:"bytes,5,opt,name=poller,proto3"`
+	xxx_hidden_PollerGroup string                 `protobuf:"bytes,6,opt,name=poller_group,json=pollerGroup,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *ScanStateRequest) Reset() {
@@ -9710,6 +9711,13 @@ func (x *ScanStateRequest) GetPoller() string {
 	return ""
 }
 
+func (x *ScanStateRequest) GetPollerGroup() string {
+	if x != nil {
+		return x.xxx_hidden_PollerGroup
+	}
+	return ""
+}
+
 func (x *ScanStateRequest) SetShard(v int32) {
 	x.xxx_hidden_Shard = v
 }
@@ -9730,6 +9738,10 @@ func (x *ScanStateRequest) SetPoller(v string) {
 	x.xxx_hidden_Poller = v
 }
 
+func (x *ScanStateRequest) SetPollerGroup(v string) {
+	x.xxx_hidden_PollerGroup = v
+}
+
 type ScanStateRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -9742,6 +9754,9 @@ type ScanStateRequest_builder struct {
 	// page while the queue is idle or another worker is polling the shard.
 	// Leave unset for a current snapshot, including administrative reads.
 	Poller string
+	// Names the workers that can do the same work. A worker receives an empty
+	// page only on behalf of another one of its group.
+	PollerGroup string
 }
 
 func (b0 ScanStateRequest_builder) Build() *ScanStateRequest {
@@ -9753,6 +9768,7 @@ func (b0 ScanStateRequest_builder) Build() *ScanStateRequest {
 	x.xxx_hidden_After = b.After
 	x.xxx_hidden_Limit = b.Limit
 	x.xxx_hidden_Poller = b.Poller
+	x.xxx_hidden_PollerGroup = b.PollerGroup
 	return m0
 }
 
@@ -11860,13 +11876,14 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x12\x16\n" +
 	"\x06paused\x18\x03 \x01(\bR\x06paused\x12'\n" +
-	"\x0fhandler_version\x18\x04 \x01(\x04R\x0ehandlerVersion\"\x84\x01\n" +
+	"\x0fhandler_version\x18\x04 \x01(\x04R\x0ehandlerVersion\"\xa7\x01\n" +
 	"\x10ScanStateRequest\x12\x14\n" +
 	"\x05shard\x18\x01 \x01(\x05R\x05shard\x12\x16\n" +
 	"\x06prefix\x18\x02 \x01(\tR\x06prefix\x12\x14\n" +
 	"\x05after\x18\x03 \x01(\tR\x05after\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\rR\x05limit\x12\x16\n" +
-	"\x06poller\x18\x05 \x01(\tR\x06poller\"B\n" +
+	"\x06poller\x18\x05 \x01(\tR\x06poller\x12!\n" +
+	"\fpoller_group\x18\x06 \x01(\tR\vpollerGroup\"B\n" +
 	"\x11ScanStateResponse\x12-\n" +
 	"\aentries\x18\x01 \x03(\v2\x13.urdr.v1.StateEntryR\aentries\"\xfd\x01\n" +
 	"\x11ApplyStateRequest\x12\x14\n" +
