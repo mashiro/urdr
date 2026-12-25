@@ -100,3 +100,55 @@ func TestChangeMeetsTheFirstRegistration(t *testing.T) {
 		t.Fatalf("after the registration = %v, %v", got, err)
 	}
 }
+
+// A worker can change a lane while an operation waits for the lock on it. The
+// operation has to reach that lane too. One that stays closed gets no events
+// from then on, without an error.
+func TestAnOperationReachesALaneThatChanges(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, hold := range []bool{true, false} {
+		worker, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = worker.Rollback(context.Background()) }()
+		var pid int
+		if err := worker.QueryRow(ctx, `UPDATE urdr_grants SET issued_at=clock_timestamp() WHERE name='mail' AND shard=0 RETURNING pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- postgres.LimitLanes(ctx, c, "mail", hold) }()
+		for waits := false; !waits; {
+			if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				t.Fatal("the operation did not wait for the lane:", err)
+			default:
+			}
+		}
+		if err := worker.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		var missed int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_grants WHERE name='mail' AND (limit_seq IS NOT NULL)<>$1`, hold).Scan(&missed); err != nil {
+			t.Fatal(err)
+		}
+		if missed != 0 {
+			t.Errorf("hold=%v missed %d lanes", hold, missed)
+		}
+	}
+}
