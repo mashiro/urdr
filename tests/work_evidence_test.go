@@ -3,13 +3,17 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
@@ -473,5 +477,150 @@ func TestRestoreWorkWithGaps(t *testing.T) {
 				t.Errorf("%d sends after the restore, balance %d, want none and %d", n-sent, got, tc.target)
 			}
 		})
+	}
+}
+
+// refusedOnce fails the first command before the destination gets it.
+type refusedOnce struct {
+	urdrv1connect.CommandServiceClient
+	calls atomic.Int32
+}
+
+func (c *refusedOnce) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	if c.calls.Add(1) == 1 {
+		return nil, connect.NewError(connect.CodeUnavailable, "the destination is down")
+	}
+	return c.CommandServiceClient.ExecuteCommand(ctx, r)
+}
+
+// An Action sends twice before a release records its work. The change waits for
+// the outcome. The ledger then gets the decision, and no start that it never saw.
+func TestRecordWorkAfterRetries(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	cell, dst := urdrtest.NewCluster(), newFixture(t)
+	dst.migrate(t)
+	calls := &refusedOnce{CommandServiceClient: depositEndpoint(t, dst)}
+	ledger := recovery.WorkDirectory(t.TempDir())
+	answers := make(chan error, 10)
+	var finish atomic.Bool
+	release := func(c urdr.Cell, records bool) (*fixture, *urdr.Action) {
+		src := newFixtureFor(nil, func() urdr.Cell { return c })
+		a := urdr.NewAction(src.app, "payments")
+		if records {
+			if err := a.RecordWork(ctx, ledger); err != nil {
+				t.Fatal(err)
+			}
+		}
+		urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+			_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+			answers <- err
+			if finish.Load() {
+				return err
+			}
+			// The process ends before it acknowledges the event.
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		return src, a
+	}
+	once := func(app *urdr.App) error {
+		t.Helper()
+		stop := run(t, app)
+		defer stop()
+		return answer(ctx, answers)
+	}
+	old, _ := release(cell, false)
+	old.migrate(t)
+	deposit(t, old, "source", 7)
+	if err := once(old.app); err == nil {
+		t.Fatal("the first attempt did not fail")
+	}
+
+	next, action := release(cell, true)
+	change, err := next.app.BeginEmissionChange(ctx, "early", urdr.WithReplace(action))
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if err := change.Complete(short); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "without a known outcome") {
+		t.Fatalf("began to record with an open send: %v", err)
+	}
+	if err := next.app.AbortEmissionChange(ctx, "early"); err != nil {
+		t.Fatal(err)
+	}
+	old, _ = release(cell, false)
+	old.migrate(t)
+	if err := once(old.app); err != nil {
+		t.Fatal(err)
+	}
+
+	older := cell.Backup()
+	next, action = release(cell, true)
+	changeEmission(t, next.app, "record", urdr.WithReplace(action))
+	next.migrate(t)
+	backup := cell.Backup()
+	finish.Store(true)
+	stop := run(t, next.app)
+	urdrtest.Settle(t, next.app)
+	stop()
+	var work []recovery.ActionWork
+	if err := ledger.VisitWork(ctx, func(w recovery.ActionWork) error { work = append(work, w); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(work) != 1 || !work[0].Effect.HasDecision() || work[0].Effect.GetAttempt() != 2 {
+		t.Errorf("the ledger has %+v, want only the decision of the second attempt", work)
+	}
+
+	// Nothing in a backup from before the change names the ledger.
+	unaware := older().Recovery(recovery.EpochDirectory(t.TempDir()))
+	defer func() { _ = unaware.Close() }()
+	epoch := recovery.NewEpoch()
+	if err := unaware.Isolate(ctx, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.RestoreWork(ctx, unaware, epoch, "older", ledger); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("a ledger that the backup does not name: %v", err)
+	}
+	if report, err := unaware.Inspect(ctx); err != nil || len(report.Work) != 0 {
+		t.Errorf("report of the older backup: %+v, %v", report, err)
+	}
+
+	restored := backup()
+	s := restored.Recovery(recovery.EpochDirectory(t.TempDir()))
+	defer func() { _ = s.Close() }()
+	epoch = recovery.NewEpoch()
+	if err := s.Isolate(ctx, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.RestoreWork(ctx, s, epoch, "retries", ledger); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	report, err := s.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := recovery.Approval{Epoch: epoch, Operator: "test", Digest: report.Digest(), Evidence: map[recovery.Question]string{}}
+	for _, q := range report.Questions {
+		approval.Evidence[q] = "checked"
+	}
+	if err := s.Resume(ctx, approval); err != nil {
+		t.Fatal(err)
+	}
+	current, err := restored.Reopen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, action := release(current, true)
+	after.migrate(t)
+	if err := action.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stop = run(t, after.app)
+	defer stop()
+	urdrtest.Settle(t, after.app)
+	if n, got := calls.calls.Load(), accountBalance(t, dst.cell, "target"); n != 2 || got != 7 {
+		t.Errorf("%d sends, balance %d, want 2 and 7", n, got)
 	}
 }

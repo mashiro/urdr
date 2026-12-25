@@ -102,3 +102,45 @@ func TestReconcileWork(t *testing.T) {
 		t.Errorf("a copy by a group without the handler: %v", err)
 	}
 }
+
+// A decision stands without the starts from before its Action had a ledger. An
+// open history does not, and a gap after a recorded start is damage.
+func TestWorkHistory(t *testing.T) {
+	ctx := t.Context()
+	send := v.EffectSend_builder{ProcessingId: "pay", Position: store.Position{Source: "shop", Epoch: "one", Key: "a"}.String()}.Build()
+	for name, tc := range map[string]struct {
+		starts   []uint64
+		decision uint64
+		want     connect.Code
+	}{
+		"every start":              {starts: []uint64{1, 2}, decision: 2},
+		"last start not copied":    {starts: []uint64{1}, decision: 2},
+		"decided before recording": {decision: 3},
+		"two starts missing":       {starts: []uint64{1}, decision: 3, want: connect.CodeDataLoss},
+		"first start missing":      {starts: []uint64{2}, want: connect.CodeDataLoss},
+		"open with a gap":          {starts: []uint64{1, 3}, want: connect.CodeDataLoss},
+	} {
+		ledger := recovery.WorkDirectory(t.TempDir())
+		id, err := ledger.Identity(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := func(attempt uint64, d *v.Decision) {
+			group := v.GroupContract_builder{WorkLedger: id, Handlers: []*v.GroupHandler{v.GroupHandler_builder{ProcessingId: "pay"}.Build()}}.Build()
+			if err := ledger.RecordWork(ctx, recovery.ActionWork{Group: group, Ledger: id, Source: "shop", Subscriber: "payments", Contract: "one", Key: "key",
+				Effect: v.EffectRecord_builder{Send: send, Attempt: attempt, Decision: d}.Build()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, n := range tc.starts {
+			write(n, nil)
+		}
+		if tc.decision > 0 {
+			write(tc.decision, &v.Decision{})
+		}
+		w, err := recovery.FindWork(ctx, ledger, "shop", "key")
+		if tc.want == 0 && (err != nil || w.Effect.GetAttempt() != tc.decision) || tc.want != 0 && connect.CodeOf(err) != tc.want {
+			t.Errorf("%s: %v, %v", name, w.Effect, err)
+		}
+	}
+}

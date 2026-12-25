@@ -32,8 +32,8 @@ type ActionWork struct {
 // WorkLedger must retain each fact outside the backup, durably and without
 // replacement. During recovery, fence writers and visit in stable order.
 // Group entries by key, in ascending attempt order with the decision after
-// the attempts and the verdicts last. A key can have a verdict for each gap
-// and each fact.
+// the attempts and the verdicts last. A decision can come without the start of
+// its attempt. A key can have a verdict for each gap and each fact.
 type WorkLedger interface {
 	Identity(context.Context) (string, error)
 	RecordWork(context.Context, ActionWork) error
