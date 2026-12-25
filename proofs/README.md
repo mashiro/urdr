@@ -16,6 +16,20 @@ Apalache (including TLC) and the Quint evaluator. The task shares one Apalache
 server on the loopback interface across checks. The first run needs
 network access to install the tools. No database is needed.
 
+CI caches successful checks by model. To reuse results locally, set
+`URDR_PROOF_CACHE` to an absolute directory outside the checkout. Leave it
+unset to run the checks from scratch.
+
+    URDR_PROOF_CACHE="$HOME/.cache/urdr/proofs" mise run test:proofs
+
+Each entry covers one model's source, expected states, invariants, tests
+and fault cases. A change to the checker, TLC configuration, mise task,
+tool configuration or lockfile invalidates all entries. Models that import
+other modules always run. A full cache hit skips starting Apalache.
+The task still checks the Go references and, on a full run, the model list.
+Editing Go alone does not change the model. Update the model when the
+protocol changes.
+
 ## Current protocols
 
 Each model covers a protocol whose steps interleave between processes.

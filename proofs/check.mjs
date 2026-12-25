@@ -8,6 +8,7 @@ import { basename, relative, resolve } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
+import { digest, modelCache } from './cache.mjs'
 
 const work = process.env.QUINT_HOME
 const version = '0.62.4'
@@ -38,6 +39,26 @@ if (!selected.length) {
   selected.push(...models.keys())
 }
 for (const model of selected) assert(models.has(model), 'Unknown model ' + model)
+
+// Always check the inventory above and the Go references in test:proofs.
+// The tool lock includes the digest of Quint's npm dependencies.
+const cache = modelCache(process.env.URDR_PROOF_CACHE, digest([
+  process.platform, process.arch, process.version,
+  ...['../mise.toml', '../mise.lock', '../mise-tasks/test/proofs',
+    'check.mjs', 'cache.mjs', 'Checker.java', 'tlc.json'].map(read),
+]))
+const pending = []
+for (const model of selected) {
+  const spec = models.get(model)
+  const file = resolve(model + '.qnt')
+  const src = read(file)
+  // Only self-contained models have all their inputs in the fingerprint.
+  const imports = /\bimport\b/.test(code(src).replace(/"[^"]*"/g, ''))
+  const entry = imports ? undefined : cache(model, src, spec)
+  if (entry?.hit) console.log('Cached', model)
+  else pending.push({ model, spec, file, src, entry })
+}
+if (!pending.length) process.exit(0)
 
 // Share a checker across calls. Each task has its own port and working directory.
 const socket = createServer().listen(0, '127.0.0.1')
@@ -198,11 +219,8 @@ try {
       break
     }
   }
-  for (const model of selected) {
+  for (const { model, spec, file, src, entry } of pending) {
     console.log('Checking', model)
-    const spec = models.get(model)
-    const file = resolve(model + '.qnt')
-    const src = read(file)
     await quint(['typecheck', file])
     const runs = [...src.matchAll(/^  run /gm)].length
     assert.equal(runs, spec.tests ?? 0)
@@ -213,6 +231,7 @@ try {
       else await design(file, src, spec)
       console.log(model, spec.states, 'tests:', runs, 'faults:', spec.faults)
     }
+    entry?.save()
   }
 } finally {
   server.kill()
