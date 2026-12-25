@@ -73,3 +73,14 @@ func NewClockedCell(ctx context.Context, pool *pgxpool.Pool, now func() time.Tim
 	db.now = now
 	return bindCell(ctx, db)
 }
+
+// LimitLanes holds the lanes of a group or opens them again, like the steps of an
+// operation.
+func LimitLanes(ctx context.Context, c urdr.Cell, name string, hold bool) error {
+	return c.(*cell).emission.Update(ctx, func(tx emission.Tx) error {
+		if hold {
+			return tx.Hold([]string{name})
+		}
+		return tx.Open([]string{name})
+	})
+}

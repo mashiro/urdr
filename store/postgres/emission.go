@@ -354,14 +354,16 @@ func (t *emissionTx) Cut(names []string) ([]string, error) {
 			seqs[j] = int64(key.seq)
 		}
 	}
-	return ends, t.limit(names, "($2::int8[])[shard+1]", seqs)
+	return ends, t.limit(names, "($2::int8[])[g.shard+1]", seqs)
 }
 
 func (t *emissionTx) Open(names []string) error { return t.limit(names, "NULL") }
 
+// limit names a lane by its key. A worker that changes the lane meanwhile gives
+// it another ctid, and an update by that would leave it out.
 func (t *emissionTx) limit(names []string, value string, args ...any) error {
 	_, err := t.tx.Exec(t.ctx, `UPDATE urdr_grants g SET limit_seq=`+value+`
- FROM (SELECT ctid FROM urdr_grants WHERE name=ANY($1) ORDER BY name,shard FOR UPDATE) l WHERE g.ctid=l.ctid`, append([]any{names}, args...)...)
+ FROM (SELECT name,shard FROM urdr_grants WHERE name=ANY($1) ORDER BY name,shard FOR UPDATE) l WHERE g.name=l.name AND g.shard=l.shard`, append([]any{names}, args...)...)
 	return err
 }
 
