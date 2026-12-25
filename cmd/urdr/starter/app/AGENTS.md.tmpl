@@ -36,9 +36,9 @@ go run ./cmd/server
   expected version are marked `(urdr.v1.command_id)` and
   `(urdr.v1.expected_version)`. With a command id, the request also has a
   `urdr.v1.Resend` and the response a `urdr.v1.Decision`, which urdr and the
-  generated client fill in. The generated client reaches only the RPCs that
-  `urdr.ServeCommands` names in `tasks.New`. Such a command needs
-  `urdr.WithAuthorization`, and no interceptor may change its request.
+  generated client fill in. The generated client reaches only the commands
+  of a service that `tasks.New` serves with `Serve…WithResend`. Such a command
+  needs `urdr.WithAuthorization` or `urdr.AllowEveryone`, and no interceptor may change its request.
   protovalidate rules check an RPC's request before the handler, not a
   command a reactor sends or schedules: a rule it must keep is in the
   handler too.

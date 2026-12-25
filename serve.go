@@ -109,8 +109,12 @@ func newAdminConfig(opts []AdminOption) serveConfig {
 // implementation, e.g.
 //
 //	urdr.Service(cartv1connect.RegisterCartServiceHandler, server)
-func Service[H any](register func(*connect.Server, H), impl H) HandlerOption {
+//
+// resend are RPCs of the service whose requests a client can send again, as
+// ServeCommands serves them.
+func Service[H any](register func(*connect.Server, H), impl H, resend ...CommandRPC) HandlerOption {
 	return func(c *serveConfig) {
+		c.commands = append(c.commands, resend...)
 		c.register = append(c.register, func(_ *App, s *connect.Server) { register(s, impl) })
 	}
 }

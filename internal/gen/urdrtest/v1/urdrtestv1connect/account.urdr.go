@@ -5,10 +5,24 @@ package urdrtestv1connect
 
 import (
 	urdr "github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
 // ServeAccountService serves AccountService with the implementation, for urdr's
 // App.Serve and App.Handler, or its admin server.
 func ServeAccountService(svc AccountServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterAccountServiceHandler, svc)
+}
+
+// ServeAccountServiceWithResend is ServeAccountService that also lets the generated clients
+// send a command again after they lost the response (urdr.ServeCommands). The
+// implementation embeds AccountServiceCommands from BindAccountServiceCommands. Every command
+// with a command id needs urdr.WithAuthorization, or this panics: requests
+// arrive on the path of urdr's CommandService, so a check of the path in HTTP
+// middleware does not protect them.
+func ServeAccountServiceWithResend(svc interface {
+	AccountServiceHandler
+	AccountServiceCommandRPCs(urdr.Handler[*v1.OpenRequest, *v1.OpenResponse], urdr.Handler[*v1.DepositRequest, *v1.DepositResponse], urdr.Handler[*v1.WithdrawRequest, *v1.WithdrawResponse], urdr.Handler[*v1.TransferRequest, *v1.TransferResponse]) []urdr.CommandRPC
+}) urdr.HandlerOption {
+	return urdr.Service[AccountServiceHandler](RegisterAccountServiceHandler, svc, svc.AccountServiceCommandRPCs(svc.Open, svc.Deposit, svc.Withdraw, svc.Transfer)...)
 }

@@ -175,6 +175,9 @@ type CartServiceCommands struct {
 	CreateCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse]
 	AddItemHandler    urdr.Handler[*AddItemRequest, *AddItemResponse]
 	RemoveItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]
+
+	// commandRPCs is set by BindCartServiceCommands.
+	commandRPCs func(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse], removeItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) []urdr.CommandRPC
 }
 
 // BindCartServiceCommands serves the command RPCs of CartService with the commands,
@@ -184,7 +187,24 @@ func BindCartServiceCommands[s1, s2, s3 any](createCartCommand *urdr.Command[s1,
 		CreateCartHandler: RespondCartServiceCreateCart(createCartCommand),
 		AddItemHandler:    RespondCartServiceAddItem(addItemCommand),
 		RemoveItemHandler: RespondCartServiceRemoveItem(removeItemCommand),
+		commandRPCs: func(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse], removeItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) []urdr.CommandRPC {
+			return []urdr.CommandRPC{
+				ServeCartServiceCreateCart(createCartCommand, createCartHandler),
+				ServeCartServiceAddItem(addItemCommand, addItemHandler),
+				ServeCartServiceRemoveItem(removeItemCommand, removeItemHandler),
+			}
+		},
 	}
+}
+
+// CartServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
+// handlers. ServeCartServiceWithResend calls it with the methods of the service's
+// implementation. It panics without BindCartServiceCommands.
+func (c CartServiceCommands) CartServiceCommandRPCs(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse], removeItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) []urdr.CommandRPC {
+	if c.commandRPCs == nil {
+		panic("urdr: CartServiceCommands does not come from BindCartServiceCommands")
+	}
+	return c.commandRPCs(createCartHandler, addItemHandler, removeItemHandler)
 }
 
 // CreateCart serves the CreateCart RPC.

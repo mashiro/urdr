@@ -5,12 +5,26 @@ package urdrtestv1connect
 
 import (
 	urdr "github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
 // ServeUserService serves UserService with the implementation, for urdr's
 // App.Serve and App.Handler, or its admin server.
 func ServeUserService(svc UserServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterUserServiceHandler, svc)
+}
+
+// ServeUserServiceWithResend is ServeUserService that also lets the generated clients
+// send a command again after they lost the response (urdr.ServeCommands). The
+// implementation embeds UserServiceCommands from BindUserServiceCommands. Every command
+// with a command id needs urdr.WithAuthorization, or this panics: requests
+// arrive on the path of urdr's CommandService, so a check of the path in HTTP
+// middleware does not protect them.
+func ServeUserServiceWithResend(svc interface {
+	UserServiceHandler
+	UserServiceCommandRPCs(urdr.Handler[*v1.UserServiceCreateRequest, *v1.UserServiceCreateResponse]) []urdr.CommandRPC
+}) urdr.HandlerOption {
+	return urdr.Service[UserServiceHandler](RegisterUserServiceHandler, svc, svc.UserServiceCommandRPCs(svc.Create)...)
 }
 
 // ServeOrderService serves OrderService with the implementation, for urdr's

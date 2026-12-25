@@ -229,6 +229,9 @@ type AccountServiceCommands struct {
 	DepositHandler  urdr.Handler[*DepositRequest, *DepositResponse]
 	WithdrawHandler urdr.Handler[*WithdrawRequest, *WithdrawResponse]
 	TransferHandler urdr.Handler[*TransferRequest, *TransferResponse]
+
+	// commandRPCs is set by BindAccountServiceCommands.
+	commandRPCs func(openHandler urdr.Handler[*OpenRequest, *OpenResponse], depositHandler urdr.Handler[*DepositRequest, *DepositResponse], withdrawHandler urdr.Handler[*WithdrawRequest, *WithdrawResponse], transferHandler urdr.Handler[*TransferRequest, *TransferResponse]) []urdr.CommandRPC
 }
 
 // BindAccountServiceCommands serves the command RPCs of AccountService with the commands,
@@ -239,7 +242,25 @@ func BindAccountServiceCommands[s1, s2, s3, s4a, s4b any](openCommand *urdr.Comm
 		DepositHandler:  RespondAccountServiceDeposit(depositCommand),
 		WithdrawHandler: RespondAccountServiceWithdraw(withdrawCommand),
 		TransferHandler: RespondAccountServiceTransfer(transferCommand),
+		commandRPCs: func(openHandler urdr.Handler[*OpenRequest, *OpenResponse], depositHandler urdr.Handler[*DepositRequest, *DepositResponse], withdrawHandler urdr.Handler[*WithdrawRequest, *WithdrawResponse], transferHandler urdr.Handler[*TransferRequest, *TransferResponse]) []urdr.CommandRPC {
+			return []urdr.CommandRPC{
+				ServeAccountServiceOpen(openCommand, openHandler),
+				ServeAccountServiceDeposit(depositCommand, depositHandler),
+				ServeAccountServiceWithdraw(withdrawCommand, withdrawHandler),
+				ServeAccountServiceTransfer(transferCommand, transferHandler),
+			}
+		},
 	}
+}
+
+// AccountServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
+// handlers. ServeAccountServiceWithResend calls it with the methods of the service's
+// implementation. It panics without BindAccountServiceCommands.
+func (c AccountServiceCommands) AccountServiceCommandRPCs(openHandler urdr.Handler[*OpenRequest, *OpenResponse], depositHandler urdr.Handler[*DepositRequest, *DepositResponse], withdrawHandler urdr.Handler[*WithdrawRequest, *WithdrawResponse], transferHandler urdr.Handler[*TransferRequest, *TransferResponse]) []urdr.CommandRPC {
+	if c.commandRPCs == nil {
+		panic("urdr: AccountServiceCommands does not come from BindAccountServiceCommands")
+	}
+	return c.commandRPCs(openHandler, depositHandler, withdrawHandler, transferHandler)
 }
 
 // Open serves the Open RPC.

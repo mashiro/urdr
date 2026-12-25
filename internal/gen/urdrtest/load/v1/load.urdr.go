@@ -122,6 +122,9 @@ func ForwardLoadServiceAddItem(commands urdrv1connect.CommandServiceClient, auth
 type LoadServiceCommands struct {
 	CreateCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse]
 	AddItemHandler    urdr.Handler[*AddItemRequest, *AddItemResponse]
+
+	// commandRPCs is set by BindLoadServiceCommands.
+	commandRPCs func(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse]) []urdr.CommandRPC
 }
 
 // BindLoadServiceCommands serves the command RPCs of LoadService with the commands,
@@ -130,7 +133,23 @@ func BindLoadServiceCommands[s1, s2 any](createCartCommand *urdr.Command[s1, *Cr
 	return LoadServiceCommands{
 		CreateCartHandler: RespondLoadServiceCreateCart(createCartCommand),
 		AddItemHandler:    RespondLoadServiceAddItem(addItemCommand),
+		commandRPCs: func(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse]) []urdr.CommandRPC {
+			return []urdr.CommandRPC{
+				ServeLoadServiceCreateCart(createCartCommand, createCartHandler),
+				ServeLoadServiceAddItem(addItemCommand, addItemHandler),
+			}
+		},
 	}
+}
+
+// LoadServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
+// handlers. ServeLoadServiceWithResend calls it with the methods of the service's
+// implementation. It panics without BindLoadServiceCommands.
+func (c LoadServiceCommands) LoadServiceCommandRPCs(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse]) []urdr.CommandRPC {
+	if c.commandRPCs == nil {
+		panic("urdr: LoadServiceCommands does not come from BindLoadServiceCommands")
+	}
+	return c.commandRPCs(createCartHandler, addItemHandler)
 }
 
 // CreateCart serves the CreateCart RPC.

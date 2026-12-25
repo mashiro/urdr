@@ -11,6 +11,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
@@ -253,12 +254,12 @@ func accountFixture(db *pgxpool.Pool, another func() urdr.Cell, app *urdr.App) *
 		accounts: accounts,
 		// From protoc-gen-urdr: with its command id, and a new account id
 		// when the request names none.
-		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount, urdr.WithAuthorization(urdr.AllowEveryone[*testv1.OpenRequest])),
+		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount, urdr.AllowEveryone),
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"), urdr.WithAuthorization(urdr.AllowEveryone[*testv1.DepositRequest])),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"), urdr.AllowEveryone),
 		// From protoc-gen-urdr: with its command id and the version it
 		// expects.
-		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw, urdr.WithAuthorization(urdr.AllowEveryone[*testv1.WithdrawRequest])),
+		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw, urdr.AllowEveryone),
 	}
 }
 
@@ -353,3 +354,6 @@ func unknownCursor(cell urdr.Cell) string {
 	pos := store.Position{Source: source, Epoch: cell.Epoch(), Key: "unknown"}.String()
 	return logposition.New(source, cell.Shards(), logposition.Started(cell.Epoch())).Cursor(map[int]string{0: pos})
 }
+
+// allowAny is a check of a gateway that lets everyone pass.
+func allowAny[C proto.Message](context.Context, C) *connect.Error { return nil }

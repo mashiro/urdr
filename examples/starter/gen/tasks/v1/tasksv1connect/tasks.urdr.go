@@ -5,10 +5,24 @@ package tasksv1connect
 
 import (
 	urdr "github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 )
 
 // ServeTaskService serves TaskService with the implementation, for urdr's
 // App.Serve and App.Handler, or its admin server.
 func ServeTaskService(svc TaskServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterTaskServiceHandler, svc)
+}
+
+// ServeTaskServiceWithResend is ServeTaskService that also lets the generated clients
+// send a command again after they lost the response (urdr.ServeCommands). The
+// implementation embeds TaskServiceCommands from BindTaskServiceCommands. Every command
+// with a command id needs urdr.WithAuthorization, or this panics: requests
+// arrive on the path of urdr's CommandService, so a check of the path in HTTP
+// middleware does not protect them.
+func ServeTaskServiceWithResend(svc interface {
+	TaskServiceHandler
+	TaskServiceCommandRPCs(urdr.Handler[*v1.CreateTaskRequest, *v1.CreateTaskResponse], urdr.Handler[*v1.RenameTaskRequest, *v1.RenameTaskResponse], urdr.Handler[*v1.CompleteTaskRequest, *v1.CompleteTaskResponse]) []urdr.CommandRPC
+}) urdr.HandlerOption {
+	return urdr.Service[TaskServiceHandler](RegisterTaskServiceHandler, svc, svc.TaskServiceCommandRPCs(svc.CreateTask, svc.RenameTask, svc.CompleteTask)...)
 }

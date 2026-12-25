@@ -414,25 +414,37 @@ its decision and one to execute it. A server serves none of them until it names
 the RPCs of its commands:
 
 ```go
-addItem := cartv1.NewCartServiceAddItemCommand(carts, handler, urdr.WithAuthorization(mayChangeCart))
-server := &CartServer{AddItem: cartv1.RespondCartServiceAddItem(addItem)}
+server := &Server{CartServiceCommands: cartv1.BindCartServiceCommands(
+	cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create, signedIn),
+	cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem, urdr.WithAuthorization(mayChangeCart)),
+	cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem, urdr.WithAuthorization(mayRemove)),
+)}
 
+app.Handler(cartv1connect.ServeCartServiceWithResend(server))
+```
+
+`ServeCartServiceWithResend` names every command of the service that has a
+command ID. It calls the methods of `server`, so one that you write in place of
+the embedded method also handles a request that is sent again. To name only
+some commands, serve the service without it and name each one:
+
+```go
 app.Handler(
 	cartv1connect.ServeCartService(server),
 	urdr.ServeCommands(cartv1.ServeCartServiceAddItem(addItem, server.AddItem)),
 )
 ```
 
-- The second argument is what serves the RPC, also when you write it by hand. It
+- The second argument of `ServeCartServiceAddItem` is what serves the RPC, also when you write it by hand. It
   has to pass the request with its `Resend` to `Execute` of the command, and the
   `Decision` of the result to the response. A handler that drops the `Resend`
   is refused with `ReasonRequestChanged` and decides nothing. A handler that
   drops the `Decision` gives the client the error `Unknown`, never a success.
 - The command needs `WithAuthorization`. A question does not run the handler,
   so a check that exists only there would not protect it. Without the option,
-  `ServeCart…` panics when the process starts. Pass
-  `urdr.AllowEveryone[*cartv1.AddItemRequest]` when every caller of the server
-  may run the command and learn what was decided.
+  `ServeCart…` panics when the process starts. Pass `urdr.AllowEveryone` in its
+  place when every caller of the server may run the command and learn what was
+  decided.
 - `App.Handler` and `App.Serve` panic when the server does not serve the RPC
   itself, or when it is named twice, such as once as a command of this process
   and once as a forwarded one.
@@ -455,7 +467,7 @@ does not count a question. One that allows callers by the procedure has to
 allow the questions too, and checks `Question.Procedure` for them. Middleware
 that allows callers by the path cannot tell the commands apart. Move such a
 check to `WithAuthorization` or to an interceptor before you name the command
-in `ServeCommands`.
+in `ServeCommands` or use `Serve<Service>WithResend`.
 
 An interceptor or a handler must not change a prepared request, because the
 digest is of the input that the client sent. The server refuses a changed one
@@ -784,7 +796,8 @@ for a field that means something else.
   stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`;
   `urdr.AppliedQuery` taking a tracked View for one that marks `applied`)
 - `<Service>Queries` and `Bind<Service>Queries`
-- `Serve<Service>` in `<pkg>connect`
+- `Serve<Service>` in `<pkg>connect`, and `Serve<Service>WithResend` when
+  `Bind<Service>Commands` is there and a command marks its ID
 - Event wrapper helpers on `(urdr.v1.events)` unions. With a `stream_type`,
   also `New<Stream>Stream`, the constant `<Stream>StreamType` and a constant
   for each event's name, such as `CartEvent_ItemAdded_name`. `<Stream>` is

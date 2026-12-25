@@ -120,10 +120,12 @@ func ForwardCommand[C, R proto.Message](procedure string, to urdrv1connect.Comma
 	return rpc
 }
 
-// AllowEveryone is a check for WithAuthorization and ForwardCommand that
-// allows every caller. Use it when everyone who reaches the server may run the
+// AllowEveryone is WithAuthorization with a check that allows every caller.
+// Pass it by name. Use it when everyone who reaches the server may run the
 // command and learn what was decided.
-func AllowEveryone[C proto.Message](context.Context, C) *connect.Error { return nil }
+func AllowEveryone[C proto.Message](o *CommandOptions[C]) {
+	WithAuthorization(func(context.Context, C) *connect.Error { return nil })(o)
+}
 
 // newCommandRPC finds the RPC among the compiled protos.
 func newCommandRPC[C, R proto.Message](procedure string) CommandRPC {

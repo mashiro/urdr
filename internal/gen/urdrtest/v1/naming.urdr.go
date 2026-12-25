@@ -68,6 +68,9 @@ func ForwardUserServiceCreate(commands urdrv1connect.CommandServiceClient, autho
 // implementation, which adds the queries.
 type UserServiceCommands struct {
 	CreateHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]
+
+	// commandRPCs is set by BindUserServiceCommands.
+	commandRPCs func(createHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) []urdr.CommandRPC
 }
 
 // BindUserServiceCommands serves the command RPCs of UserService with the commands,
@@ -75,7 +78,22 @@ type UserServiceCommands struct {
 func BindUserServiceCommands[s1 any](createCommand *urdr.Command[s1, *UserServiceCreateRequest]) UserServiceCommands {
 	return UserServiceCommands{
 		CreateHandler: RespondUserServiceCreate(createCommand),
+		commandRPCs: func(createHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) []urdr.CommandRPC {
+			return []urdr.CommandRPC{
+				ServeUserServiceCreate(createCommand, createHandler),
+			}
+		},
 	}
+}
+
+// UserServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
+// handlers. ServeUserServiceWithResend calls it with the methods of the service's
+// implementation. It panics without BindUserServiceCommands.
+func (c UserServiceCommands) UserServiceCommandRPCs(createHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) []urdr.CommandRPC {
+	if c.commandRPCs == nil {
+		panic("urdr: UserServiceCommands does not come from BindUserServiceCommands")
+	}
+	return c.commandRPCs(createHandler)
 }
 
 // Create serves the Create RPC.

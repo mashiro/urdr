@@ -2,9 +2,11 @@ package urdr_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -674,5 +676,73 @@ func TestAnotherSourceStopsTheApp(t *testing.T) {
 	}
 	if _, err := f.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
 		t.Error(err)
+	}
+}
+
+// boundServer serves the generated account commands and handles deposits itself.
+type boundServer struct {
+	testv1.AccountServiceCommands
+	testv1.AccountServiceQueries
+	deposits atomic.Int32
+}
+
+func (s *boundServer) Deposit(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	s.deposits.Add(1)
+	return s.AccountServiceCommands.Deposit(ctx, r)
+}
+
+// TestAServiceWithResendRunsItsOwnMethods sends prepared requests to a server
+// that names no RPC. One is for the embedded method and one for its own.
+func TestAServiceWithResendRunsItsOwnMethods(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	server := &boundServer{AccountServiceCommands: testv1.BindAccountServiceCommands(f.open, f.deposit, f.withdraw, newTransfer(f))}
+	f.migrate(t)
+	remote := dial(t, f.app.Handler(urdrtestv1connect.ServeAccountServiceWithResend(server)))
+	if _, err := testv1.NewAccountServiceOpenClient(remote.commands).Execute(ctx, prepareOpen(t, remote, "a")); err != nil {
+		t.Fatal(err)
+	}
+	deposit := testv1.NewAccountServiceDepositClient(remote.commands)
+	saved, err := deposit.Prepare(ctx, depositReq("a", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := server.deposits.Load(); n != 0 {
+		t.Errorf("preparing ran the server's method %d times", n)
+	}
+	for range 2 {
+		if _, err := deposit.Execute(ctx, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := server.deposits.Load(); n != 2 {
+		t.Errorf("the server's method ran %d times for two attempts", n)
+	}
+	if got := f.balance(t, "a"); got != 5 {
+		t.Errorf("balance = %d, want one deposit of 5", got)
+	}
+}
+
+// TestAServiceWithResendRefusesUncheckedCommands must not tell callers what
+// was decided when a command has no authorization, or when Bind did not make
+// the commands.
+func TestAServiceWithResendRefusesUncheckedCommands(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other := testv1.NewAccountStream[Account](urdr.New(urdrtest.NewCluster()))
+	unchecked := testv1.NewAccountServiceOpenCommand(other, Account.OpenAccount)
+	for reason, server := range map[string]*boundServer{
+		"needs WithAuthorization": {AccountServiceCommands: testv1.BindAccountServiceCommands(unchecked, f.deposit, f.withdraw, newTransfer(f))},
+		"does not come from Bind": {},
+	} {
+		func() {
+			defer func() {
+				if got := fmt.Sprint(recover()); !strings.Contains(got, reason) {
+					t.Errorf("serving panics with %q, want %q", got, reason)
+				}
+			}()
+			urdrtestv1connect.ServeAccountServiceWithResend(server)
+		}()
 	}
 }

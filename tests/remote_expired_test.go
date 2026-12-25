@@ -159,7 +159,7 @@ func TestAnExpiredSendIsNeverRunAgain(t *testing.T) {
 				accounts := testv1.NewAccountStream[Account](urdr.New(restored))
 				return depositCommands(&fixture{deposit: urdr.NewCommand(accounts, stream, Account.Deposit,
 					urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId),
-					urdr.WithTargetRules[*testv1.DepositRequest](rules), urdr.WithAuthorization(urdr.AllowEveryone[*testv1.DepositRequest]))})
+					urdr.WithTargetRules[*testv1.DepositRequest](rules), urdr.AllowEveryone)})
 			}
 			first := serve("test", (*testv1.DepositRequest).GetAccountId)
 			destination := &movedDestination{deployedCommands: &deployedCommands{CommandServiceClient: first}}

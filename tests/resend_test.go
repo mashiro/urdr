@@ -322,7 +322,7 @@ func transferTo(f *fixture, rules string, second func(*testv1.TransferRequest) s
 	opts = append([]urdr.CommandOption[*testv1.TransferRequest]{
 		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId),
 		urdr.WithTargetRules[*testv1.TransferRequest](rules),
-		urdr.WithAuthorization(urdr.AllowEveryone[*testv1.TransferRequest]),
+		urdr.AllowEveryone[*testv1.TransferRequest],
 	}, opts...)
 	return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, second, transfer, opts...)
 }
@@ -447,7 +447,7 @@ func TestOneCodeForTwoRefusals(t *testing.T) {
 		urdr.ClaimUnique(urdr.NewUnique(f.app, "email"), f.accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
 			tx.Claim(e.Event.GetOpened().GetEmail())
 		})
-		create := testv1.NewAccountServiceOpenCommand(f.accounts, Account.OpenAccount, urdr.WithNewStream[*testv1.OpenRequest], urdr.WithAuthorization(urdr.AllowEveryone[*testv1.OpenRequest]))
+		create := testv1.NewAccountServiceOpenCommand(f.accounts, Account.OpenAccount, urdr.WithNewStream[*testv1.OpenRequest], urdr.AllowEveryone)
 		f.migrate(t)
 		server := path(t, over, f, serveOpen(create))
 		client := testv1.NewAccountServiceOpenClient(server.commands)
@@ -713,7 +713,7 @@ func TestAForwardedDecisionReachesTheClient(t *testing.T) {
 	inner := path(t, "http", f, serveOpen(f.open))
 	outer := dial(t, urdr.New(urdrtest.NewCluster()).Handler(
 		urdrtestv1connect.ServeAccountService(&commandServer{open: urdr.Forward(inner.open)}),
-		urdr.ServeCommands(testv1.ForwardAccountServiceOpen(inner.commands, urdr.AllowEveryone))))
+		urdr.ServeCommands(testv1.ForwardAccountServiceOpen(inner.commands, allowAny))))
 	client := testv1.NewAccountServiceOpenClient(outer.commands)
 	if _, err := client.Execute(ctx, testv1.OpenRequest_builder{AccountId: "a"}.Build()); err != nil {
 		t.Fatal(err)

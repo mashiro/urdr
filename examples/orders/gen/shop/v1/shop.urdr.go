@@ -175,6 +175,9 @@ type OrderServiceCommands struct {
 	PlaceOrderHandler   urdr.Handler[*PlaceOrderRequest, *PlaceOrderResponse]
 	ConfirmOrderHandler urdr.Handler[*ConfirmOrderRequest, *ConfirmOrderResponse]
 	CancelOrderHandler  urdr.Handler[*CancelOrderRequest, *CancelOrderResponse]
+
+	// commandRPCs is set by BindOrderServiceCommands.
+	commandRPCs func(placeOrderHandler urdr.Handler[*PlaceOrderRequest, *PlaceOrderResponse], confirmOrderHandler urdr.Handler[*ConfirmOrderRequest, *ConfirmOrderResponse], cancelOrderHandler urdr.Handler[*CancelOrderRequest, *CancelOrderResponse]) []urdr.CommandRPC
 }
 
 // BindOrderServiceCommands serves the command RPCs of OrderService with the commands,
@@ -184,7 +187,24 @@ func BindOrderServiceCommands[s1, s2, s3 any](placeOrderCommand *urdr.Command[s1
 		PlaceOrderHandler:   RespondOrderServicePlaceOrder(placeOrderCommand),
 		ConfirmOrderHandler: RespondOrderServiceConfirmOrder(confirmOrderCommand),
 		CancelOrderHandler:  RespondOrderServiceCancelOrder(cancelOrderCommand),
+		commandRPCs: func(placeOrderHandler urdr.Handler[*PlaceOrderRequest, *PlaceOrderResponse], confirmOrderHandler urdr.Handler[*ConfirmOrderRequest, *ConfirmOrderResponse], cancelOrderHandler urdr.Handler[*CancelOrderRequest, *CancelOrderResponse]) []urdr.CommandRPC {
+			return []urdr.CommandRPC{
+				ServeOrderServicePlaceOrder(placeOrderCommand, placeOrderHandler),
+				ServeOrderServiceConfirmOrder(confirmOrderCommand, confirmOrderHandler),
+				ServeOrderServiceCancelOrder(cancelOrderCommand, cancelOrderHandler),
+			}
+		},
 	}
+}
+
+// OrderServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
+// handlers. ServeOrderServiceWithResend calls it with the methods of the service's
+// implementation. It panics without BindOrderServiceCommands.
+func (c OrderServiceCommands) OrderServiceCommandRPCs(placeOrderHandler urdr.Handler[*PlaceOrderRequest, *PlaceOrderResponse], confirmOrderHandler urdr.Handler[*ConfirmOrderRequest, *ConfirmOrderResponse], cancelOrderHandler urdr.Handler[*CancelOrderRequest, *CancelOrderResponse]) []urdr.CommandRPC {
+	if c.commandRPCs == nil {
+		panic("urdr: OrderServiceCommands does not come from BindOrderServiceCommands")
+	}
+	return c.commandRPCs(placeOrderHandler, confirmOrderHandler, cancelOrderHandler)
 }
 
 // PlaceOrder serves the PlaceOrder RPC.

@@ -417,6 +417,39 @@ func TestBindNamesItsParameters(t *testing.T) {
 	}
 }
 
+// TestAServiceServesItsCommandsForResending names each RPC once: the commands
+// remember what Bind got, and the server's own methods handle them.
+func TestAServiceServesItsCommandsForResending(t *testing.T) {
+	generated := func(edit func(*descriptorpb.FileDescriptorProto)) (code, connectCode string) {
+		t.Helper()
+		out, err := run(t, edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out["internal/gen/urdrtest/v1/account.urdr.go"], out["internal/gen/urdrtest/v1/urdrtestv1connect/account.urdr.go"]
+	}
+	const with = "func ServeAccountServiceWithResend("
+	code, connectCode := generated(func(*descriptorpb.FileDescriptorProto) {})
+	if want := "ServeAccountServiceOpen(openCommand, openHandler)"; !strings.Contains(code, want) {
+		t.Errorf("the generated code has no %q", want)
+	}
+	for _, want := range []string{with, "svc.AccountServiceCommandRPCs(svc.Open, svc.Deposit, svc.Withdraw, svc.Transfer)"} {
+		if !strings.Contains(connectCode, want) {
+			t.Errorf("the generated Connect code has no %q", want)
+		}
+	}
+	// Without a Bind, nothing knows all of the commands.
+	code, connectCode = generated(func(f *descriptorpb.FileDescriptorProto) {
+		flag(f, "OpenResponse", "version", urdrv1.E_Version, proto.Bool(false))
+		flag(f, "OpenResponse", "token", urdrv1.E_Token, proto.Bool(false))
+		mark(f, "OpenResponse", "account_id", nil)
+		rename(field(f, "OpenResponse", "account_id"), "opened")
+	})
+	if strings.Contains(code, "AccountServiceCommandRPCs") || strings.Contains(connectCode, with) {
+		t.Error("a service without a Bind serves its commands for resending")
+	}
+}
+
 func TestCommandHelpersAreScopedByService(t *testing.T) {
 	out, err := runFile(t, "module=github.com/mashiro/urdr,default_api_level=API_OPAQUE",
 		testv1.File_urdrtest_v1_naming_proto, func(*descriptorpb.FileDescriptorProto) {})

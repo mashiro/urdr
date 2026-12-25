@@ -412,7 +412,7 @@ func TestRemoteCommandChangedWhenSentAgainFails(t *testing.T) {
 		"in the process": func(_ *testing.T, d *fixture) urdrv1connect.CommandServiceClient { return depositCommands(d) },
 		"over an RPC":    depositEndpoint,
 		"forwarded": func(t *testing.T, d *fixture) urdrv1connect.CommandServiceClient {
-			return commandEndpoint(t, urdr.NewCommandService(testv1.ForwardAccountServiceDeposit(depositEndpoint(t, d), urdr.AllowEveryone)))
+			return commandEndpoint(t, urdr.NewCommandService(testv1.ForwardAccountServiceDeposit(depositEndpoint(t, d), allowAny)))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

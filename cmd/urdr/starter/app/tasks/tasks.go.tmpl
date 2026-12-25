@@ -96,28 +96,23 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 			return nil
 		})
 
-	// Everyone may change every task. Put your own checks in place of these.
-	create := tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create, urdr.WithAuthorization(urdr.AllowEveryone[*tasksv1.CreateTaskRequest]))
-	rename := tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, urdr.WithAuthorization(urdr.AllowEveryone[*tasksv1.RenameTaskRequest]))
-	complete := tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, urdr.WithAuthorization(urdr.AllowEveryone[*tasksv1.CompleteTaskRequest]))
 	server := &Server{
-		TaskServiceCommands: tasksv1.BindTaskServiceCommands(create, rename, complete),
+		// Everyone may change every task. Put your own checks, made with
+		// urdr.WithAuthorization, in place of AllowEveryone.
+		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
+			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create, urdr.AllowEveryone),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, urdr.AllowEveryone),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, urdr.AllowEveryone),
+		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
 		),
 		Tasks: tasks,
 	}
 	return app, urdr.Server{
-		Services: []urdr.ServeOption{
-			tasksv1connect.ServeTaskService(server),
-			// What a client can send again after it lost the response.
-			urdr.ServeCommands(
-				tasksv1.ServeTaskServiceCreateTask(create, server.CreateTask),
-				tasksv1.ServeTaskServiceRenameTask(rename, server.RenameTask),
-				tasksv1.ServeTaskServiceCompleteTask(complete, server.CompleteTask),
-			),
-		},
-		Admin: []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
+		// A client can send a command again after it lost the response.
+		Services: []urdr.ServeOption{tasksv1connect.ServeTaskServiceWithResend(server)},
+		Admin:    []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
 	}
 }
 

@@ -90,7 +90,7 @@ func TestARemoteCommandNeedsLastingOutcomes(t *testing.T) {
 	ctx := t.Context()
 	forgetful := urdr.New(urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Hour}))
 	target := urdr.NewStream[tasks.Task, *task.TaskEvent](forgetful, "task")
-	createThere := task.NewTaskServiceCreateTaskCommand(target, tasks.Task.Create, urdr.WithAuthorization(urdr.AllowEveryone[*task.CreateTaskRequest]))
+	createThere := task.NewTaskServiceCreateTaskCommand(target, tasks.Task.Create, urdr.AllowEveryone)
 	commands := urdr.NewCommandService(task.ServeTaskServiceCreateTask(createThere, task.RespondTaskServiceCreateTask(createThere)))
 	for _, c := range []struct {
 		least  time.Duration
