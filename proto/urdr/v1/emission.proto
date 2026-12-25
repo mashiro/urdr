@@ -162,10 +162,13 @@ message EmissionCase {
   repeated int32 becomes = 3;
 }
 
-// ClaimRule is how a stream type claims values in a namespace.
+// ClaimRule is how a stream type claims values in a namespace, or which rows it
+// has in a list with this name.
 message ClaimRule {
   string namespace = 1;
   string version = 2;
+  // Whether it is a list. The Cell keeps its rows apart from claims.
+  bool list = 3;
 }
 
 // ClaimGeneration is the number of the operation that rebuilt a namespace.
@@ -349,6 +352,34 @@ message RebuildClaimsRequest {
   repeated StreamClaims claims = 3;
   string next_cursor = 4;
   bool done = 5;
+  // The rows of lists. They count as values. Their data has at most 4 MiB in
+  // total, counted for each index.
+  repeated StreamRow rows = 6;
+}
+// RowChange replaces what a list has of a stream. Nothing of the former row
+// stays.
+message RowChange {
+  uint32 stream_index = 1;
+  string list = 2;
+  // Where to find the row, one key for each index of the list. A stream without
+  // a row has none.
+  repeated RowKey keys = 3;
+  // The names of all indexes of the list.
+  repeated string indexes = 4;
+  bytes data = 5;
+}
+message RowKey {
+  // Empty for the list as a whole.
+  string index = 1;
+  string value = 2;
+  // The place among the rows of the same value, compared by its bytes. The
+  // stream ID decides between equal ones.
+  string sort = 3;
+}
+message StreamRow {
+  string stream_type = 1;
+  string stream_id = 2;
+  RowChange row = 3;
 }
 message RebuildClaimsResponse {
   EmissionOperation operation = 1;

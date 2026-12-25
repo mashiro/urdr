@@ -74,6 +74,7 @@ type database struct {
 	proofs    map[[32]byte][]byte
 	claims    map[cellatomic.Key]*claimGroup
 	groups    map[store.StreamRef]map[string]*claimGroup
+	rows      map[rowKey]*v1.RowChange
 	stale     []map[string]*claimGroup
 	deliveries
 	// emission is what the control record of every shard says, and the records
@@ -226,6 +227,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		proofs:  map[[32]byte][]byte{},
 		claims:  make(map[cellatomic.Key]*claimGroup),
 		groups:  make(map[store.StreamRef]map[string]*claimGroup),
+		rows:    make(map[rowKey]*v1.RowChange),
 		deliveries: deliveries{lanes: map[laneKey]*testLane{}, grants: map[string]laneKey{}, processors: map[string]string{},
 			state: map[int32]map[string]*v1.StateEntry{}},
 

@@ -157,6 +157,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			return nil, err
 		}
 	}
+	c.applyRows(proto.CloneOf(r))
 	written := make([]commandtoken.Range, len(ds))
 	for i, d := range ds {
 		written[i] = c.appendDecision(d)

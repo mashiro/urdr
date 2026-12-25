@@ -38,6 +38,11 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"claims":        checkEmissionClaims,
 		"claims-abort":  checkEmissionClaimConflict,
 		"claims-delete": checkEmissionClaimDeleted,
+		"rows":          checkRows,
+		"rows-pages":    checkRowPages,
+		"rows-order":    checkRowOrder,
+		"rows-rebuild":  checkRowRebuild,
+		"rows-race":     checkRowRace,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := open(t)

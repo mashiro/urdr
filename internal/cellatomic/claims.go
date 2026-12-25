@@ -64,7 +64,7 @@ func (k Key) Compare(o Key) int {
 
 // ClaimLimit reports a command exceeding the claim budget.
 func ClaimLimit() error {
-	return connect.NewError(connect.CodeResourceExhausted, "at most 256 unique operations per command. A stream can own any number of values.")
+	return connect.NewError(connect.CodeResourceExhausted, "at most 256 unique operations per command, list entries included. A stream can own any number of values.")
 }
 
 // CheckLookup validates the same key components accepted by CommitAtomic.

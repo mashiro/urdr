@@ -261,6 +261,13 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+Lists-gone exact
+Lists-late exact
+Lists-leak exact
+Lists-normal 22700 exact whole once
+Lists-offset whole
+Lists-stale exact
+Lists-unsorted whole
 LoadAudit-cart independent
 LoadAudit-checkpoint caught
 LoadAudit-count matched

@@ -146,6 +146,18 @@ var schemaDDL = []string{
 	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,
 	`DROP INDEX IF EXISTS urdr_unique_stream`,
+	// The rows of lists. One without data is an index that the row is not in.
+	`CREATE TABLE IF NOT EXISTS urdr_rows (
+		stream_type TEXT NOT NULL,
+		stream_id   TEXT COLLATE "C" NOT NULL,
+		list        TEXT NOT NULL,
+		idx         TEXT NOT NULL,
+		value       TEXT COLLATE "C",
+		sort        TEXT COLLATE "C",
+		data        BYTEA,
+		PRIMARY KEY (stream_type, stream_id, list, idx)
+	)`,
+	`CREATE INDEX IF NOT EXISTS urdr_rows_page ON urdr_rows (list, idx, value, sort, stream_id)`,
 }
 
 // Migrate creates urdr's PostgreSQL tables, persists/verifies shard_count,

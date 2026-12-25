@@ -75,7 +75,7 @@ func Validate(req *v.CommitAtomicRequest) error {
 	if !ValidName(first.GetCommand()) || !ValidName(first.GetCommandId()) || len(first.GetPayload()) > 64<<10 {
 		return invalid()
 	}
-	if len(first.GetRejection()) > 0 && len(req.GetUniques()) > 0 {
+	if len(first.GetRejection()) > 0 && len(req.GetUniques())+len(req.GetRows()) > 0 {
 		return invalid()
 	}
 	if err := CheckEvents(ds...); err != nil {
@@ -123,6 +123,27 @@ func Validate(req *v.CommitAtomicRequest) error {
 		}
 		if int(u.GetStreamIndex()) >= len(ds) || len(ds[u.GetStreamIndex()].GetEvents()) == 0 {
 			return invalid()
+		}
+	}
+	type target struct {
+		stream uint32
+		list   string
+	}
+	seen, copies := map[target]bool{}, 0
+	for _, r := range req.GetRows() {
+		t := target{r.GetStreamIndex(), r.GetList()}
+		if int(t.stream) >= len(ds) || len(ds[t.stream].GetEvents()) == 0 || seen[t] {
+			return invalid()
+		}
+		seen[t] = true
+		if err := CheckRow(r); err != nil {
+			return err
+		}
+		if operations += len(r.GetIndexes()); operations > MaxClaims {
+			return ClaimLimit()
+		}
+		if copies += RowCopies(r); copies > MaxRowCopies {
+			return RowLimit()
 		}
 	}
 	return nil

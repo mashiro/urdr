@@ -962,11 +962,15 @@ service CellAtomicService {
   rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
   // SweepUnique removes at most one page of invalidated claims.
   rpc SweepUnique(SweepUniqueRequest) returns (SweepUniqueResponse);
+  // ListRows returns a page of a list in the order of their sort values and stream
+  // IDs. It has every command that returned before the call.
+  rpc ListRows(ListRowsRequest) returns (ListRowsResponse);
 }
 
 message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;
   repeated UniqueChange uniques = 2;
+  repeated RowChange rows = 3;
 }
 message UniqueChange {
   uint32 stream_index = 1;
@@ -1001,6 +1005,37 @@ message LookupUniqueRequest {
 message LookupUniqueResponse {
   string stream_type = 1;
   string stream_id = 2;
+}
+
+message ListRowsRequest {
+  string list = 1;
+  // The version of the list's rule. FailedPrecondition for another one, whose
+  // rows can look different.
+  string version = 2;
+  // The index and the value to find.
+  string index = 3;
+  string value = 4;
+  // The last row of the page before, unset for the first page.
+  RowPlace after = 5;
+  // From the last row to the first.
+  bool descending = 6;
+  // At most 1000. Zero means 100.
+  int32 limit = 7;
+}
+message RowPlace {
+  string sort = 1;
+  string stream_id = 2;
+}
+message ListRowsResponse {
+  repeated ListedRow rows = 1;
+  // Whether there are rows after the last one. A page can end early because of
+  // its size.
+  bool more = 2;
+}
+message ListedRow {
+  string stream_id = 1;
+  string sort = 2;
+  bytes data = 3;
 }
 
 message SweepUniqueRequest {

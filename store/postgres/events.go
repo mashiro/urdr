@@ -38,6 +38,8 @@ type appendRequest struct {
 	proofKey, proof []byte
 	Writes          []streamAppend
 	Uniques         []store.UniqueOp
+	// Rows is the request whose rows go to the lists.
+	Rows *v.CommitAtomicRequest
 	// Snapshots are stored with the events, each unless a newer version is
 	// already stored for its StateVersion, or not at all.
 	Snapshots    []store.SnapshotWrite
@@ -608,6 +610,7 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 				batch.Queue("INSERT INTO urdr_decision_proofs (key, proof) SELECT $1,$2 WHERE "+appendGate, a.proofKey, a.proof)
 			}
 			queueUniques(batch, a.Uniques)
+			queueRows(batch, a.Rows)
 			for _, w := range a.Snapshots {
 				batch.Queue(appendSnapshotSQL, s.shard(w.Stream), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
 			}
@@ -762,6 +765,7 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 			shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_streams WHERE stream_type = $1 AND stream_id = $2`,
 			stream.Type, stream.ID)
+		batch.Queue(`DELETE FROM urdr_rows WHERE stream_type = $1 AND stream_id = $2`, stream.Type, stream.ID)
 		// An empty namespace invalidates every generation of this permanent deletion.
 		batch.Queue(`INSERT INTO urdr_unique_generation
             SELECT $1::text,$2::text,'',1,true

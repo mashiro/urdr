@@ -182,6 +182,11 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 				return nil, err
 			}
 		}
+		if len(r.GetRows()) != 0 {
+			if err := g.stageRows(tx, contract.Stored(r)); err != nil {
+				return nil, err
+			}
+		}
 		if counts[0]+counts[1] > 0 {
 			future = tx.GetVersionstamp()
 		}

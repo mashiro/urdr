@@ -6,6 +6,8 @@ import (
 	"maps"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -89,6 +91,7 @@ func (e emissions) DropClaims(ctx context.Context, namespace string) (bool, erro
 	for _, groups := range e.c.groups {
 		delete(groups, namespace)
 	}
+	e.c.dropRows(func(k rowKey) bool { return k.list == namespace })
 	return false, nil
 }
 
@@ -278,7 +281,11 @@ func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	if tx.c.deleted[cellatomic.Ref(r.GetDecisions()[0])] {
 		return nil
 	}
-	return tx.c.applyClaims(r)
+	if err := tx.c.applyClaims(r); err != nil {
+		return err
+	}
+	tx.c.applyRows(proto.CloneOf(r))
+	return nil
 }
 
 func (tx *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error) {

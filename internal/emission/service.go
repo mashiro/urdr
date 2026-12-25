@@ -66,7 +66,7 @@ type Tx interface {
 	// Owner returns the group of a processing ID, or nothing. SetOwner changes it.
 	Owner(processingID string) (string, error)
 	SetOwner(processingID, name string) error
-	// Claim records the claims of one stream in the namespaces as they are. It
+	// Claim records the claims and rows of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
 	Lanes
@@ -85,7 +85,7 @@ type Store interface {
 	// Sweep erases what the Cell has of an Erased stream. It can go on where an
 	// earlier call stopped.
 	Sweep(ctx context.Context, ref store.StreamRef) error
-	// DropClaims removes a page of the claims in a stored namespace.
+	// DropClaims removes a page of the claims or rows in a stored namespace.
 	DropClaims(ctx context.Context, namespace string) (more bool, err error)
 	// Identity returns the source and its epoch.
 	Identity() (source, epoch string)
@@ -601,8 +601,22 @@ func (s *Service) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) 
 			return nil, invalid("a claim needs a stream and values")
 		}
 	}
+	copies := 0
+	for _, c := range r.GetRows() {
+		if !cellatomic.ValidStream(c.GetStreamType(), c.GetStreamId()) {
+			return nil, invalid("a row needs a stream")
+		}
+		if err := cellatomic.CheckRow(c.GetRow()); err != nil {
+			return nil, err
+		}
+		total += len(c.GetRow().GetIndexes())
+		copies += cellatomic.RowCopies(c.GetRow())
+	}
 	if total > cellatomic.MaxClaims {
 		return nil, cellatomic.ClaimLimit()
+	}
+	if copies > cellatomic.MaxRowCopies {
+		return nil, cellatomic.RowLimit()
 	}
 	if len(r.GetNextCursor()) > 4096 || !r.GetDone() && (r.GetNextCursor() == "" || r.GetNextCursor() == r.GetCursor()) {
 		return nil, invalid("a page of claims needs a new cursor")
@@ -627,6 +641,21 @@ func (s *Service) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) 
 				return connect.Errorf(connect.CodeAlreadyExists, "the stream %s-%s claims a value in the namespace %q that another stream has: change the data or the rule, and abort this operation",
 					c.GetStreamType(), c.GetStreamId(), c.GetNamespace())
 			} else if err != nil {
+				return err
+			}
+		}
+		for _, c := range r.GetRows() {
+			list := c.GetRow().GetList()
+			if !slices.Contains(op.GetNamespaces(), list) || !slices.Contains(op.GetClaimingTypes(), c.GetStreamType()) {
+				return invalid("the operation %q does not rebuild the list %q for the stream type %q", op.GetId(), list, c.GetStreamType())
+			}
+			row := proto.CloneOf(c.GetRow())
+			row.SetList(cellatomic.StoredNamespace(list, op.GetNumber()))
+			row.SetStreamIndex(0)
+			if err := tx.Claim(v.CommitAtomicRequest_builder{
+				Decisions: []*v.CommitDecisionRequest{v.CommitDecisionRequest_builder{StreamType: c.GetStreamType(), StreamId: c.GetStreamId()}.Build()},
+				Rows:      []*v.RowChange{row},
+			}.Build()); err != nil {
 				return err
 			}
 		}
