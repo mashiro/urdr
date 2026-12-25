@@ -2,6 +2,7 @@
 // serves the generated AddItem command with the public client, a
 // subscriber that stores one SQL receipt per event, and the driver that
 // sends commands at a set rate and audits what was delivered.
+// Its k6 role runs the shared cart target for local comparisons.
 package main
 
 import (
@@ -34,6 +35,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	sdk "github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/tests/load/target"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
 
@@ -289,10 +291,18 @@ func serve(ctx context.Context, addr string, a *urdr.App, h http.Handler) error 
 
 func run(ctx context.Context, args []string) (err error) {
 	if len(args) == 0 {
-		return errors.New("expected app, subscribe, schema or drive")
+		return errors.New("expected app, subscribe, schema, drive or k6")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	cluster := flags.String("cluster", "/tmp/fdb.cluster", "cluster file")
+	if args[0] == "k6" {
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		return target.Run(ctx, func(context.Context) (urdr.Cell, error) {
+			return open(*cluster, 0)
+		})
+	}
 	listen := flags.String("listen", "", "HTTP address")
 	var d driver
 	flags.IntVar(&d.claimants, "claimants", 0, "carts per unique value in a separate trial")

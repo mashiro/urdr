@@ -2172,7 +2172,7 @@ An event of a failed batch can so reach the handler twice. Batch boundaries can
 change, so use individual positions as receipts.
 
 A handler can combine concurrent calls into a destination transaction
-when their effects are independent. The [load application](../tests/load/server.go)
+when their effects are independent. The [load application](../tests/load/target/server.go)
 combines queued SKU increments across shards. It deduplicates positions
 within the transaction and against earlier receipts. Each caller waits for
 commit. Keep separate queues for unrelated destinations. Acknowledgement follows the handler's commit.

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,6 +18,16 @@ import (
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
+
+func TestK6UsesTheRequestedCluster(t *testing.T) {
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	file := filepath.Join(t.TempDir(), "missing.cluster")
+	err := run(t.Context(), []string{"k6", "-cluster", file})
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != file || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("k6 with missing cluster file returned %v, want an open error for %s", err, file)
+	}
+}
 
 func TestReceiptsByEvent(t *testing.T) {
 	ctx := t.Context()

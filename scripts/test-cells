@@ -4,18 +4,7 @@
 set -euo pipefail
 
 start_fdb() {
-    . ./tools/fleet/fdb-release.sh
-    local server server_sha
-    case "$(go env GOARCH)" in
-        amd64) server=x86_64 server_sha=$fdb_server_amd64 ;;
-        arm64) server=aarch64 server_sha=$fdb_server_arm64 ;;
-        *) echo "Unsupported architecture" >&2; exit 1 ;;
-    esac
-    local url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
-    . ./scripts/fdb-download.sh
-    fdb_download "$url/fdbserver.$server" "$server_sha" /tmp/fdbserver
-    chmod +x /tmp/fdbserver
-
+    scripts/install-fdb-server
     local ports=(4500 4501)
     # Only the native storage and cross-cluster cases need a second log.
     if [[ $# == 1 && ( $1 == . || $1 == ./tests || $1 == ./tools/fleet/fdbload ) ]]; then

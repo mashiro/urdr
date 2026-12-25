@@ -133,7 +133,7 @@ urdr.ObserveBatch(totals, carts, index.apply)
 `GetSkuTotals` accepts a command token in `after` to wait for delivery.
 The example restores its index on startup. A separate Action logs a
 notification for each addition. A retry can repeat the log with the same key.
-For a shared durable index, see the [load application](tests/load/server.go).
+For a shared durable index, see the [load application](tests/load/target/server.go).
 It commits receipts and increments together in a separate database. The
 [orders example](examples/orders/orders.go) keeps an order list in a second
 database and proves that it is up to date before reading it.
@@ -188,7 +188,8 @@ mise run test:proofs    # verify the Quint models without a database
 mise run test           # runs tests against disposable PostgreSQL and Redis
 mise run test:cells     # run tests/ on all three Cells plus native FoundationDB tests
 mise run bench          # benchmarks on PostgreSQL
-mise run load           # cart state and item count
+mise run load           # cart state and item count on PostgreSQL
+mise run load foundationdb  # same workload on FoundationDB
 mise run load -e MODE=aggregate  # read SKU counts as projected
 mise run load -e MODE=await      # wait for the write before reading SKU counts
 mise run build:fleet    # build the developer-only AWS Spot test CLI
@@ -257,10 +258,23 @@ For separate k6, application and database hosts, see the
 See [Quint models](proofs/README.md) for the protocol checks and design proofs, and
 [FoundationDB history](docs/FDB_HISTORY.md) for the original trials and replay instructions.
 
-`mise run load` runs [a dedicated k6 target](tests/load) on two fresh
-PostgreSQL databases on one server. The application commits SKU totals and
-delivery receipts together in the second database. It has its own [Proto service](testdata/proto/urdrtest/load/v1/load.proto)
-and reports telemetry as `urdr-load` when enabled.
+`mise run load` runs [the cart target](tests/load/target) on a fresh Cell.
+Choose `postgres` (the default) or `foundationdb` before the k6 flags.
+Both use the same [Proto service](testdata/proto/urdrtest/load/v1/load.proto)
+and the same handlers. The application commits SKU totals and delivery
+receipts together in a separate PostgreSQL database. It reports telemetry as
+`urdr-load` when enabled.
+
+```sh
+mise run load postgres     -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=15s
+mise run load foundationdb -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=15s
+```
+
+The FoundationDB target needs the native client, headers and `fdbcli` on
+the host. The task starts a disposable single-process server in Docker
+with 1 GiB of memory and SSD storage. It binds to loopback on port 14671
+(override with `URDR_LOAD_FDB_PORT`). The task removes the server and the
+databases it created on exit. Use these runs for local comparisons only.
 
 Set `REPORT_WRITERS` to limit concurrent report writers. Omit it or set
 it to zero to use one writer per four logical processors, rounded up
