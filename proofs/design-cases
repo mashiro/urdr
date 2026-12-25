@@ -21,6 +21,7 @@ Remote 85 3 10
 Reservation 519 5 5
 Retry 85 3 8
 Rollback 462 3 6
+TimerQueue 576 2 5
 Timers 332 9 6
 Tokens 337 1 9
 Unique 1121 0 4

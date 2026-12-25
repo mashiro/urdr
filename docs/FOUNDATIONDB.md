@@ -151,7 +151,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 44. A timer, its due index,
+Cell state uses the shard prefix of layout 45. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
@@ -274,6 +274,13 @@ Each gateway watches one wake counter per shard without due timers. Changes
 to the due index advance the counter in the same transaction.
 A watch error, a changed counter or the earliest deadline triggers another
 read. A shard's timer poller holds a three-second lease while work is ready.
+Processes share a lease only if they can run the same commands under the same
+target rules. Each such set of commands has a lease record on every shard, which
+stays when no process uses it any more. Two releases with different commands
+therefore scan a busy shard side by side during a deployment. A process that
+refuses a command of its own set, because it would choose another stream for the
+request, reads the shard without the lease until no such command is due. Reading
+on behind commands that a process cannot run does not renew the lease either.
 Standbys recheck the lease on expiry. Conditional claims still protect each
 timer if a worker stalls or clocks disagree. More gateways add watches and
 wakeups, even though an idle poll with a live watch needs no transaction.
@@ -361,7 +368,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 44, a durable source ID and 1–256 shards to the
+Open atomically binds layout 45, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

@@ -32,7 +32,7 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := queueKey{0, sweepQueue}
+	key := queueKey{shard: 0, prefix: sweepQueue}
 	slot, ok := g.polls.Load(key)
 	if !ok {
 		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})

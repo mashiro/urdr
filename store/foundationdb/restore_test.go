@@ -627,7 +627,7 @@ func TestRestoreWakesPolls(t *testing.T) {
 			if err := poll(ctx, g); err != nil {
 				t.Fatal(err)
 			}
-			slot, ok := g.polls.Load(queueKey{0, queue})
+			slot, ok := g.polls.Load(queueKey{prefix: queue})
 			if !ok || slot.(*queuePoll).watch == nil {
 				t.Fatal("the poll does not sleep")
 			}

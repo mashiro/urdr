@@ -326,13 +326,24 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	if c.unnamedRules && c.commandID != nil && decision.HasResend(msg.Descriptor()) {
 		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so its command must name how it chooses its streams (WithTargetRules)", c.name))
 	}
-	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
+	decode := func(s store.Scheduled) (C, error) {
+		m := msg.New().Interface().(C)
+		return m, proto.Unmarshal(s.Data, m)
+	}
+	accepts := func(s store.Scheduled) bool {
+		m, err := decode(s)
+		if err == nil {
+			_, err = c.sameTargets(s, m)
+		}
+		return err == nil
+	}
+	run := func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
 		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
 			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
 		defer span.End()
-		m := msg.New().Interface().(C)
-		if err := proto.Unmarshal(s.Data, m); err != nil {
+		m, err := decode(s)
+		if err != nil {
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
@@ -346,8 +357,8 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 		}
 		return ctx, err
-	})
-	if !ok {
+	}
+	if !c.app.engine.Register(c.name, engine.Command{Rules: c.rules, Accepts: accepts, Run: run}) {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
 	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}

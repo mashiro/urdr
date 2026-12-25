@@ -22,10 +22,8 @@ import (
 	"github.com/mashiro/urdr/cluster"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -511,7 +509,7 @@ func skipped(err error) error {
 func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	f := newFixture(t)
+	f := newFixtureFor(testCellStore(t, 1, 0))
 	bind := func(f *fixture, stream func(*testv1.NoopRequest) string) *urdr.Command[Account, *testv1.NoopRequest] {
 		later := urdr.NewCommand(f.accounts, stream, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 			return urdr.Events(testv1.Deposited_builder{Amount: 7}.AccountEvent()), nil
@@ -535,12 +533,14 @@ func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
 	nextCtx, stop := context.WithCancel(ctx)
 	ended := make(chan struct{})
 	go func() { defer close(ended); next.app.Run(nextCtx) }()
-	eventually(t, "the changed function refuses the command", func() bool {
-		waiting, err := cellstate.Schedules(ctx, f.cell, store.ScheduleFilter{})
-		return err == nil && slices.ContainsFunc(waiting, func(s store.Scheduled) bool { return s.Attempts > 0 })
-	})
+	fireNext(t, next, "after")
 	stop()
 	<-ended
+	for _, sc := range schedules(t, f.cell) {
+		if sc.Timer.ID == "request" && (sc.Firing || sc.Attempts != 0) {
+			t.Errorf("%+v: the changed function took the command", sc)
+		}
+	}
 	for _, id := range []string{"moved-request", "request"} {
 		if got := f.balance(t, id); got != 0 {
 			t.Errorf("the changed function moved %d to %s", got, id)

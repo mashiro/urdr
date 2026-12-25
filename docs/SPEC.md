@@ -742,7 +742,12 @@ release wait in the same way before activation.
   order of their versions. A cancellation counts also when it is stored before
   the event that schedules. The same event with other content is refused.
   When a timer is due, the Cell commits its firing in the transaction that
-  checks the timer. A cancellation before that stops the command. A later one
+  checks the timer. Only a process that can run the command asks for it: one that
+  has the command registered under the target rules of the schedule and chooses
+  the same streams for the request. Other processes leave it alone and read on
+  behind it. What one poll of a shard reads is limited, so neither such commands
+  nor a shard that fails keep the timers of other shards from firing.
+  A cancellation before the firing stops the command. A later one
   neither stops the firing nor harms the timer that replaced it. A firing is
   tried under one command ID until it has a recorded decision or can never run,
   and its outcome does not expire. It runs only on the streams and under the

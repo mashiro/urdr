@@ -350,8 +350,15 @@ func (s *timerState) next(n *v.TimerName) error {
 	return nil
 }
 
+// dueEntry is the value of the due index. It tells a process whether it can run
+// the command without reading the request.
+type dueEntry struct {
+	Due            int64
+	Command, Rules string
+}
+
 func putDue(key string, t Timer) change {
-	return Put(dueKey(t.Epoch, key, t.Schedule.Next), t.Schedule.Due.UnixMicro(), Any)
+	return Put(dueKey(t.Epoch, key, t.Schedule.Next), dueEntry{t.Schedule.Due.UnixMicro(), t.Schedule.Timer.Command, t.Schedule.TargetRules}, Any)
 }
 
 // fingerprint identifies the parts.
@@ -1008,66 +1015,165 @@ func CountSchedules(entries []*v.StateEntry) (int, error) {
 	return n, nil
 }
 
-// FireDue takes each ready command under a lease and runs it with fire, which
-// reports whether the command was decided. The first claim commits the firing.
-func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(int), fire func(store.Scheduled) bool) error {
-	entries, err := scan(ctx, c, j, DueQueue(c.Epoch()), "", 100, poller)
+// TimerWorker is a process that runs due commands.
+type TimerWorker struct {
+	// Poller names the process and Group the ones that can run the same
+	// commands. See ScanStateRequest.
+	Poller, Group string
+	// Runs reports whether the process has a command under the target rules. It
+	// decides from the due index.
+	Runs func(command, rules string) bool
+	// Accepts reports whether the process can run the command. It has the last
+	// word before the firing is committed.
+	Accepts func(store.Scheduled) bool
+	// Run reports whether the command was decided.
+	Run func(store.Scheduled) bool
+}
+
+// One round of a worker on a shard reads at most dueScans pages of the due index
+// with duePage entries each, so that the next shard has its turn however many
+// commands are due.
+const (
+	duePage  = 100
+	dueScans = 10
+)
+
+// DueSweep is where a worker is on its way through the due index of one shard.
+// Its zero value starts at the first entry.
+type DueSweep struct {
+	// after is the key of the last entry read, or empty at the start.
+	after string
+	// until is when the sweep started. What becomes due later is for the next
+	// one, so that every sweep comes to its end.
+	until time.Time
+	// refused reports a command that Accepts refused in this sweep. Another
+	// worker of the group may be able to run it, so the next sweep is shared: it
+	// does not take the lease of the shard.
+	refused, shared bool
+}
+
+// due reads on to the entries that Runs allows, until it found about a page of
+// them. ready counts all due entries that it read.
+func (w TimerWorker) due(ctx context.Context, c Storage, j int, s *DueSweep) (found []string, ready int, err error) {
+	if s.after == "" {
+		s.until, s.shared, s.refused = time.Now(), s.refused, false
+	}
+	poller := w.Poller
+	if s.shared {
+		poller = ""
+	}
+	var end string
+	for range dueScans {
+		entries, err := scan(ctx, c, j, DueQueue(c.Epoch()), s.after, duePage, poller, w.Group)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(entries) > 0 && end == "" {
+			end = dueKey(c.Epoch(), "~", s.until)
+		}
+		for _, e := range entries {
+			if e.GetKey() > end {
+				s.after = ""
+				return found, ready, nil
+			}
+			if e.GetKey() <= s.after {
+				return nil, 0, connect.NewError(connect.CodeDataLoss, "invalid state page")
+			}
+			s.after = e.GetKey()
+			ready++
+			var entry dueEntry
+			if err := Decode(e, &entry); err != nil {
+				return nil, 0, err
+			}
+			if w.Runs(entry.Command, entry.Rules) {
+				found = append(found, s.after)
+			}
+		}
+		if len(entries) < duePage {
+			s.after = ""
+			return found, ready, nil
+		}
+		if len(found) >= duePage {
+			return found, ready, nil
+		}
+	}
+	return found, ready, nil
+}
+
+// FireDue takes the next due commands that the worker can run under a lease and
+// runs them. The first claim commits the firing, which a cancellation cannot
+// undo, so a command that the worker cannot run stays as it is. The next call
+// goes on behind such commands, and behind one that fails to be read or changed.
+func FireDue(ctx context.Context, c Storage, j int, w TimerWorker, s *DueSweep, observe func(int)) error {
+	found, ready, err := w.due(ctx, c, j, s)
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
-		observe(0)
-		return nil
-	}
-	end := dueKey(c.Epoch(), "~", time.Now())
-	ready := 0
-	for ready < len(entries) && entries[ready].GetKey() <= end {
-		ready++
-	}
 	observe(ready)
-	for _, e := range entries[:ready] {
-		_, key, ok := parseDue(c.Epoch(), e.GetKey())
-		if !ok {
-			return connect.NewError(connect.CodeDataLoss, "invalid due index")
-		}
-		var timer Timer
-		n, err := Get(ctx, c, j, key, &timer)
+	left := ready > len(found)
+	for _, due := range found {
+		refused, err := w.fire(ctx, c, j, due)
 		if err != nil {
+			s.after = due
 			return err
 		}
-		if timer.Schedule == nil || dueKey(timer.Epoch, key, timer.Schedule.Next) != e.GetKey() {
-			continue
+		if refused {
+			s.refused, left = true, true
 		}
-		sc := *timer.Schedule
-		sc.Firing = true
-		change := func(r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
-			r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
-			return c.ChangeTimer(ctx, r.Build())
-		}
-		f := v.TimerFiring_builder{OperationId: sc.Key}
-		if strings.HasPrefix(key, timerFirings) {
-			f.Version = uint64(n)
-		}
-		res, err := change(v.ChangeTimerRequest_builder{Claim: f.Build()})
-		if connect.CodeOf(err) == connect.CodeAborted {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		f.Version = res.GetFiringVersion()
-		if !fire(sc) {
-			f.RetryAt = timestamppb.New(time.Now().Add(min(time.Second<<min(sc.Attempts, 12), time.Hour)))
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// Another worker took the firing after the lease of this one expired.
-		if _, err := change(v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {
-			return err
-		}
+	}
+	if !left {
+		s.after = "" // Nothing is in the way of the first page, which has the lease.
 	}
 	return nil
+}
+
+// fire runs the command of a due entry, unless it changed since the scan or the
+// worker refuses it.
+func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (refused bool, err error) {
+	_, key, ok := parseDue(c.Epoch(), due)
+	if !ok {
+		return false, connect.NewError(connect.CodeDataLoss, "invalid due index")
+	}
+	var timer Timer
+	n, err := Get(ctx, c, j, key, &timer)
+	if err != nil {
+		return false, err
+	}
+	if timer.Schedule == nil || dueKey(timer.Epoch, key, timer.Schedule.Next) != due {
+		return false, nil
+	}
+	if !w.Accepts(*timer.Schedule) {
+		return true, nil
+	}
+	sc := *timer.Schedule
+	sc.Firing = true
+	change := func(r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
+		r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
+		return c.ChangeTimer(ctx, r.Build())
+	}
+	f := v.TimerFiring_builder{OperationId: sc.Key}
+	if strings.HasPrefix(key, timerFirings) {
+		f.Version = uint64(n)
+	}
+	res, err := change(v.ChangeTimerRequest_builder{Claim: f.Build()})
+	if connect.CodeOf(err) == connect.CodeAborted {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	f.Version = res.GetFiringVersion()
+	if !w.Run(sc) {
+		f.RetryAt = timestamppb.New(time.Now().Add(min(time.Second<<min(sc.Attempts, 12), time.Hour)))
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	// Another worker took the firing after the lease of this one expired.
+	if _, err := change(v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {
+		return false, err
+	}
+	return false, nil
 }
 
 // Overdue counts commands past the original due time, including commands
@@ -1076,11 +1182,11 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 func Overdue(ctx context.Context, c Storage, j int, now time.Time) (int, error) {
 	count := 0
 	err := Walk(ctx, c, j, DueQueue(c.Epoch()), func(e *v.StateEntry) error {
-		var micros int64
-		if err := Decode(e, &micros); err != nil {
+		var entry dueEntry
+		if err := Decode(e, &entry); err != nil {
 			return err
 		}
-		if micros <= now.UnixMicro() {
+		if entry.Due <= now.UnixMicro() {
 			count++
 		}
 		return nil

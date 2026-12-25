@@ -909,6 +909,14 @@ rest and then acknowledges.
   leaves an independent request waiting to fire, so that reusing the name later
   does not lose the committed firing. The outcome of a firing does not expire
   before the period in which it can be resent has ended.
+- Check that the process can run the command, by its type, its target rules and
+  the streams it chooses for the request, before committing the right to fire.
+  The due index holds the type and the rules, so that a scheduler passes over the
+  others without reading their requests. One round reads a limited number of
+  entries of a shard, and the next one goes on there up to the time at which the
+  first began. Workers share a poll lease only if they can run the same commands,
+  and one that refuses a command gives the lease up. Otherwise an old release
+  could keep the shard from the new one.
 - A firing uses an immutable operation ID made from the `eventID` at the time of
   the reservation and the timer name, together with the target, the request and
   the first target epoch. A direct reservation stores an ID that is never

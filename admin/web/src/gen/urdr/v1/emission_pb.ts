@@ -2125,7 +2125,7 @@ export const CellEmissionService: GenService<{
   /**
    * ReadyErasure records that the application has a way to erase the stream in
    * a View. With rebuild it closes the events of the Actions that need the
-   * public generation. It is Unavailable while another operation closes events.
+   * public generation, if the View has one. It is Unavailable while another operation closes events.
    *
    * @generated from rpc urdr.v1.CellEmissionService.ReadyErasure
    */
@@ -2136,7 +2136,8 @@ export const CellEmissionService: GenService<{
   },
   /**
    * DecideErasure makes the erasure irrevocable. FailedPrecondition while a
-   * participant is not ready or a subscriber is not done with the stream.
+   * participant is not ready or a subscriber is not done with the stream. From
+   * then on only the reads of one stream still have its events.
    *
    * @generated from rpc urdr.v1.CellEmissionService.DecideErasure
    */

@@ -47,12 +47,17 @@ func (c timerCaller) cancel(ctx context.Context, name, epoch, id string) (*v.Tim
 	return res.GetBooking(), err
 }
 
+// timerWorker can run every command.
+func timerWorker(poller string, run func(store.Scheduled) bool) cellstate.TimerWorker {
+	return cellstate.TimerWorker{Poller: poller, Runs: func(string, string) bool { return true }, Accepts: func(store.Scheduled) bool { return true }, Run: run}
+}
+
 // fire runs every command that is due now and returns their operations.
 func (c timerCaller) fire(t *testing.T, done bool) []string {
 	t.Helper()
 	var fired []string
 	for j := range c.Shards() {
-		err := cellstate.FireDue(t.Context(), c, j, "", func(int) {}, func(sc store.Scheduled) bool { fired = append(fired, sc.Key); return done })
+		err := cellstate.FireDue(t.Context(), c, j, timerWorker("", func(sc store.Scheduled) bool { fired = append(fired, sc.Key); return done }), new(cellstate.DueSweep), func(int) {})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,12 +271,12 @@ func checkTimerRaces(t *testing.T, cell urdr.Cell) {
 	runs := map[string]int{}
 	work := func() (err error) {
 		for j := range c.Shards() {
-			if err = cellstate.FireDue(ctx, c, j, "", func(int) {}, func(sc store.Scheduled) bool {
+			if err = cellstate.FireDue(ctx, c, j, timerWorker("", func(sc store.Scheduled) bool {
 				mu.Lock()
 				defer mu.Unlock()
 				runs[sc.Key]++
 				return true
-			}); err != nil {
+			}), new(cellstate.DueSweep), func(int) {}); err != nil {
 				return err
 			}
 		}

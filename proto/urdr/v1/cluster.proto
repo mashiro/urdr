@@ -916,6 +916,9 @@ message ScanStateRequest {
   // page while the queue is idle or another worker is polling the shard.
   // Leave unset for a current snapshot, including administrative reads.
   string poller = 5;
+  // Names the workers that can do the same work. A worker receives an empty
+  // page only on behalf of another one of its group.
+  string poller_group = 6;
 }
 message ScanStateResponse {
   repeated StateEntry entries = 1;

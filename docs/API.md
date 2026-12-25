@@ -2065,6 +2065,8 @@ urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPaid, "keep-paid",
 - **Firing.** When the command is due, the Cell commits that it fires and
   detaches it from the name. A cancellation that commits before this stops the
   command. A later one does not, and neither does a new schedule of the timer.
+  Only a process that has the command and chooses its streams in the same way
+  commits the firing. Until one runs, the command waits and can still be canceled.
   The command is tried until it is accepted, its rejection is recorded or its
   stream was deleted. Every attempt has the same command ID, so it takes effect
   once. The Cell keeps the outcome of a fired command without a time limit.

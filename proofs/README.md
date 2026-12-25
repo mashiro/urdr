@@ -232,13 +232,18 @@ each original module and runs its fixed tests with `quint test`.
 | Can a late write undo a skip? | [Reservation](design/Reservation.qnt) races two grants. [ViewSkip](design/ViewSkip.qnt) and [ActionSkip](design/ActionSkip.qnt) assume a surviving record of suppression across restore. |
 | Can a delayed request take effect? | [Exposure](induction/Exposure.qnt) tracks earlier deliveries. [Deadline](induction/Deadline.qnt) requires the receiver to enforce the cutoff. [Remote](design/Remote.qnt) fixes the destination across retries. [Effects](design/Effects.qnt) assumes the receiver retains its decision. |
 | Can an old timer fire? | [TimerOrder](induction/TimerOrder.qnt) orders declarations for one name. [Timers](design/Timers.qnt) models two owners and assumes old attempts are fenced after restore. [protocol/Timers](protocol/Timers.qnt) follows the attempts of one firing. [TimerLedger](protocol/TimerLedger.qnt) restores twice and assumes that the ledger keeps what it confirmed. |
+| Does a due timer wait for a process that cannot run it? | [TimerQueue](design/TimerQueue.qnt) runs the schedulers of two releases on one shard, behind a shard that can fail for good or get such commands all the time. It adds none on the shard itself. `TestADueCommandWaitsForAReleaseThatCanRunIt`, `TestAFailedShardLeavesTheTimersOfOthersAlone` and `TestForeignCommandsLeaveOtherTimersAlone` run the real ones. |
 | Can a View change while an Action depends on it? | [Dependency](design/Dependency.qnt) races two administrators. [Cutover](design/Cutover.qnt) covers two generations on one shard. A consistent cut across many shards needs separate testing. |
 | Is it safe to reopen? | [Erase](design/Erase.qnt) drains one participating database. [Rebuild](design/Rebuild.qnt) assumes independent evidence for a new View. [AuditRecovery](design/AuditRecovery.qnt) checks two pages and two lanes. Backup completeness and application data validation are outside the models. |
 
-Only [OneSlot](design/OneSlot.qnt) checks eventual acknowledgement. It
+Two models check that something eventually happens.
+[OneSlot](design/OneSlot.qnt) checks eventual acknowledgement. It
 assumes both databases recover and stay available, the dependency is
-valid, and the View and Action each keep getting turns. Each `initStuck…`
-must produce a cycle that violates this property.
+valid, and the View and Action each keep getting turns.
+[TimerQueue](design/TimerQueue.qnt) checks that a due command eventually runs if
+a release that can run it does. It assumes that every running scheduler keeps
+getting turns. Each `initStuck…` must produce a cycle that violates the property
+of its model.
 
 Quint 0.35 cannot translate multiple initializers sharing an action to
 TLC (QNT409). For each finite design check, [check.mjs](check.mjs) keeps
