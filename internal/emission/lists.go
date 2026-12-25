@@ -242,6 +242,15 @@ func adoptUse(c *v.EmissionContract, known, declared *v.ListVersion) {
 	}
 }
 
+// NewRule tells whether the contract does not say yet that commands decide on a
+// declared list.
+func NewRule(active, declared *v.EmissionContract) bool {
+	return slices.ContainsFunc(declared.GetLists(), func(l *v.ListVersion) bool {
+		known := findList(active.GetLists(), l)
+		return l.GetDecides() && known != nil && !known.GetDecides()
+	})
+}
+
 // NewUse tells whether the contract does not say yet how declared uses its lists.
 func NewUse(active, declared *v.EmissionContract) bool {
 	next := proto.CloneOf(active)

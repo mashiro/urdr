@@ -46,8 +46,9 @@ type listRows struct {
 	formers []*listRows
 	// decides is set when commands decide on the list.
 	decides bool
-	// running is set once the Cell has had the list for this process. Commands and
-	// pages then go on with it, whatever other releases do.
+	// running is set once the Cell has had the list for this process, and knows
+	// if commands decide on it. Commands and pages then go on with it, whatever
+	// other releases do.
 	running atomic.Bool
 	// failed limits what is logged about the rows for another release.
 	failed sync.Once
@@ -583,7 +584,7 @@ func (a *App) admit(contract *v.EmissionContract) error {
 		if err := l.unmade(contract); err != nil {
 			problems = append(problems, err)
 		} else if own := l.version(); slices.ContainsFunc(contract.GetLists(), func(o *v.ListVersion) bool {
-			return o.GetStreamType() == l.typ && o.GetList() == l.name && o.GetVersion() == own
+			return o.GetStreamType() == l.typ && o.GetList() == l.name && o.GetVersion() == own && (o.GetDecides() || !l.decides)
 		}) {
 			l.running.Store(true)
 		}

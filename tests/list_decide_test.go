@@ -1004,12 +1004,10 @@ func TestRetiringTheListOfARunningRelease(t *testing.T) {
 		go func() { defer close(done); one.app.Run(run) }()
 		defer func() { stop(); <-done }()
 		var err, page error
-		began := time.Now()
 		for range 90 {
 			_, err = one.open.Execute(ctx, openWith("b", "", "ada"))
 			_, page = index.Page(ctx, "ada", "", 10)
 			if err == nil && page == nil {
-				t.Log("back after", time.Since(began))
 				return
 			}
 			time.Sleep(500 * time.Millisecond)
@@ -1046,10 +1044,8 @@ func TestARefusedReleaseGoesOnLater(t *testing.T) {
 		if err := ops.RetireLists(ctx, newLimiter(open(nil).cell, withoutFormer).app); err != nil {
 			t.Fatal(err)
 		}
-		at := time.Now()
 		for range 20 {
 			if _, err = two.open.Execute(ctx, openWith("b", "", "ada")); err == nil {
-				t.Log("works after", time.Since(at))
 				return
 			}
 			time.Sleep(300 * time.Millisecond)
@@ -1087,6 +1083,59 @@ func TestTwoReleasesStartTogether(t *testing.T) {
 		}
 		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, firstRelease).app); err != nil {
 			t.Error("another process of the first:", err)
+		}
+	})
+}
+
+// Both versions are there without a rule. Then both releases get one at the same moment.
+func TestTwoReleasesGetARuleTogether(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		for _, l := range []listOf{firstRelease, withoutFormer} {
+			app := urdr.New(open(nil).cell)
+			l(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"))
+			if err := ops.PrepareLists(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		one := newLimiter(open(nil).cell, firstRelease)
+		m := &during{do: func() {
+			if err := ops.PrepareLists(ctx, one.app); err != nil {
+				t.Error("first:", err)
+			}
+		}}
+		two := newLimiter(open(func(c urdr.Cell) urdr.Cell { m.Cell = c; return m }).cell, withoutFormer)
+		if err := ops.PrepareLists(ctx, two.app); err == nil {
+			t.Error("both releases have started")
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, firstRelease).app); err != nil {
+			t.Error("another process of the first:", err)
+		}
+	})
+}
+
+// A refused release does not record its rule, also when its version is there.
+func TestARefusedReleaseRecordsNoRule(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		app := urdr.New(open(nil).cell)
+		withoutFormer(urdr.NewStream[Account, *testv1.AccountEvent](app, "account")) // The version is there without a rule.
+		if err := ops.PrepareLists(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, firstRelease).app); err != nil {
+			t.Fatal(err)
+		}
+		two := newLimiter(open(nil).cell, withoutFormer)
+		if err := ops.PrepareLists(ctx, two.app); err == nil {
+			t.Error("not refused")
+		}
+		// Its rows are there, so the Cell checks a decision as always.
+		if _, err := two.open.Execute(ctx, openWith("b", "b", "ada")); err != nil {
+			t.Error(err)
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, firstRelease).app); err != nil {
+			t.Error("the refused release has left something:", err)
 		}
 	})
 }

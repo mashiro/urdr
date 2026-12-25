@@ -141,7 +141,7 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 	}
 	epoch, state, contract := a.cell.Epoch(), current.GetState(), current.GetContract()
 	refused := emission.Refusals(contract, declared)
-	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 {
+	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 || emission.NewRule(contract, declared) {
 		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared, RunningLists: a.runningLists()}.Build())
 		switch {
 		case err == nil:
