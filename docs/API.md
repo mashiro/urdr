@@ -1843,6 +1843,11 @@ result, making an attempt or reporting a confirmed outcome. An unavailable
 ledger stops processing at that point. A Step function that writes to
 another system still needs its own idempotency key.
 
+An Action that already runs gets a ledger with `WithReplace`, after its tracked
+sends have an outcome. Take a new backup then. An older one does not name the
+ledger, and `RestoreWork` refuses it. See
+[the conditions](OPERATIONS.md#begin-to-record-the-work-of-a-running-action).
+
 During isolation, `bank.ConfirmWork(ctx, ledger, source, key)` can retrieve
 a lost reply from the original destination. `recovery.ReviewWork` lists the
 entries whose event or Action the backup does not have, and

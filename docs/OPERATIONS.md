@@ -1860,6 +1860,38 @@ that the Cell still has, and only by its last attempt there. Attempts after
 the backup are not in that entry. Compare it with independent records first.
 ### Restore Action work from a ledger
 
+#### Begin to record the work of a running Action
+
+A new Action has its ledger from the start. An Action that already runs without
+one gets it in a release that calls `RecordWork` and hands the Action over with
+`WithReplace`. The change waits while a tracked send has no outcome, because
+the ledger never saw its attempts. Let the former release finish the event, or
+reconcile the send.
+
+The change does not copy earlier work. If an event comes again, the ledger gets
+the Step or decision that the Cell holds. A decision then has the number of its
+attempt, without the attempts that nobody recorded.
+
+Take a new backup after the change is complete, and keep it as the oldest one
+that you can restore together with the ledger. A backup is usable with a ledger
+if the contract of an Action in it names the ledger. `Report.Work` lists those
+ledgers after `Isolate` and `Inspect`. The same holds for the first Action that
+uses a new ledger.
+
+An older backup does not know that the ledger exists. RestoreWork refuses such a
+ledger with FailedPrecondition and imports nothing, since nothing in the Cell
+shows that it belongs there. **Resume does not ask for it either.** Compare
+`Report.Work` with your own list of ledgers before you approve a restore. If one
+is missing, restore a backup from after the change. Without one, keep the Cell
+closed and reconcile the work since the backup with its destinations.
+
+An older backup can still list the ledger because another Action used it
+already. Then the entries of the changed Action are `unregistered`, see below.
+If a send was open in that backup, RestoreWork refuses its entry as a conflict.
+Restore a backup from after the change.
+
+#### Import the ledger
+
 Fence all writers to the ledger before inspecting the isolated Cell. Check
 that the evidence covers the whole rollback interval, including Actions
 registered after the backup. A backup cannot tell you that a registration
@@ -1871,7 +1903,7 @@ attempt has no result, use the original remote command and authorization
 scope to call `ConfirmWork(ctx, ledger, source, key)`. The key is the full
 `ActionWork.Key` from `VisitWork`. The call checks every attempt in order
 and looks up the request. It never executes it. An unknown answer, a gap
-or conflicting evidence blocks recovery.
+before an open attempt or conflicting evidence blocks recovery.
 
 Then list what the ledger has and the backup has no place for:
 
@@ -1914,9 +1946,9 @@ A replacement or split may put the processing ID in a different group in the
 backup. For a settled decision or Step, recovery checks the original contract
 in the ledger and the owner in the backup. Both must bind the same
 processing ID and stream type to that ledger. The next owner can be the first
-to copy the last attempt and the decision, if the ledger was unavailable
+to copy the decision, if the ledger was unavailable
 before the handover. The send still belongs to the owner and contract of its
-first attempt. An attempt still pending in the backup must match them.
+first recorded attempt. An attempt still pending in the backup must match them.
 
 Keep requests, Step results, decisions and verdicts private. Include the ledger
 in your retention and erasure plan. A deleted event cannot become runnable by

@@ -13,7 +13,11 @@ import (
 )
 
 // RecordWork preserves the choices and tracked sends of this Action outside
-// the backup. Register the same ledger on every owner before startup.
+// the backup. Register the same ledger on every owner before startup. An Action
+// that has started without a ledger gets one with WithReplace, which waits until
+// its tracked sends have an outcome. Its earlier work is not copied, except a
+// decision or Step that a later delivery reads again. Take a new backup after
+// the change: an older one does not name the ledger.
 func (a *Action) RecordWork(ctx context.Context, ledger recovery.WorkLedger) error {
 	r := a.r
 	r.app.register("recording work for " + r.name)
@@ -32,20 +36,13 @@ func (a *Action) RecordWork(ctx context.Context, ledger recovery.WorkLedger) err
 	return nil
 }
 
+// saveWork copies what the Cell holds now. A decision stands without the start
+// of its attempt, which the ledger can have missed.
 func (r *Reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, record *v.EffectRecord) error {
 	if r == nil || r.workLedger == nil {
 		return nil
 	}
 	w := recovery.ActionWork{Group: proto.CloneOf(r.contract), Ledger: r.contract.GetWorkLedger(), Source: r.app.cell.PositionInfo().GetSource(), Subscriber: r.name, Contract: cellstate.ContractID(r.contract), Key: key, Step: step, Effect: record}
-	if record.HasDecision() {
-		// The reply to starting the attempt may have been lost before it was copied.
-		w.Effect = proto.CloneOf(record)
-		w.Effect.ClearDecision()
-		if err := r.workLedger.RecordWork(ctx, w); err != nil {
-			return err
-		}
-		w.Effect = record
-	}
 	return r.workLedger.RecordWork(ctx, w)
 }
 

@@ -63,7 +63,7 @@ func workLedger(ctx context.Context, s Storage, ledger WorkLedger) (*Report, str
 		return nil, "", err
 	}
 	if _, ok := report.Work[id]; !ok {
-		return nil, "", connect.NewError(connect.CodeFailedPrecondition, "the Action ledger does not match the backup")
+		return nil, "", connect.NewError(connect.CodeFailedPrecondition, "no contract in the backup names this Action ledger: restore a backup from after the Action began to use it")
 	}
 	return report, id, nil
 }
@@ -182,10 +182,12 @@ func (w ActionWork) records() bool {
 	return w.Group.GetWorkLedger() == w.Ledger && slices.ContainsFunc(w.Group.GetHandlers(), func(h *v.GroupHandler) bool { return h.GetProcessingId() == id })
 }
 
-// visitWork checks the history of each key. A decision is evidence of the last
-// attempt only if every start is present. A handover cannot move an open
-// attempt, but the next owner can be the first to copy the last attempt and
-// its decision. The send keeps the owner and contract that began it.
+// visitWork checks the history of each key. An open send needs every start,
+// because the last one is only known then. A decision stands by itself if the
+// Action had no ledger before it, and can follow a last start that was not
+// copied. A handover cannot move an open attempt, but the next owner can be the
+// first to copy the decision. The send keeps the first owner and contract that
+// the ledger has.
 func visitWork(ctx context.Context, ledger WorkLedger, id, source, key string, visit func(workEntry) error) error {
 	seen := map[string]bool{}
 	var last workEntry
@@ -235,11 +237,9 @@ func visitWork(ctx context.Context, ledger WorkLedger, id, source, key string, v
 			return nil
 		}
 		if w.Effect != nil {
-			want := last.Effect.GetAttempt()
-			if !w.Effect.HasDecision() {
-				want++
-			}
-			if w.Effect.GetAttempt() != want {
+			n, before := w.Effect.GetAttempt(), last.Effect.GetAttempt()
+			follows := n == before+1 || w.Effect.HasDecision() && (n == before || before == 0)
+			if !follows {
 				return invalidWork()
 			}
 			last.Effect = w.Effect

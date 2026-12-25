@@ -423,6 +423,11 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
+WorkAdoption-invent honest
+WorkAdoption-loose strict
+WorkAdoption-normal 39 settled honest readable strict
+WorkAdoption-open settled
+WorkAdoption-strict readable
 WorkEvidence-attempt recorded
 WorkEvidence-choice before
 WorkEvidence-conflict consistent

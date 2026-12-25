@@ -614,8 +614,12 @@ release wait in the same way before activation.
   ledger to a digest of the evidence. Resume requires a complete import for
   each ledger in the surviving contracts. Operators must establish that
   the ledger covers the rollback interval and that writers have stopped.
-  A send keeps the owner and contract of its first attempt, also if the owner
-  after a handover copies its decision. An entry whose event the restore
+  An Action can begin to use a ledger only while none of its tracked sends is
+  open. The ledger never gets an attempt from before that. A decision that is
+  read again stands without them. RestoreWork refuses a ledger that no contract
+  in the backup names, so operators need a backup from after the change.
+  A send keeps the owner and contract of its first recorded attempt, also if
+  the owner after a handover copies its decision. An entry whose event the restore
   removed, or whose Action the backup does not have, stops the import until an
   operator records a verdict in the ledger. The storage confirms that gap in
   the transaction that uses the verdict. While the backup has the event, an open
