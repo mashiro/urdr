@@ -35,8 +35,9 @@ module ListDecisions {
   var read: Read
   // Whether every recorded rejection had its reason when it was recorded.
   var right: bool
-  // Whether a release has stored events that does not make rows of version 1.
-  var dropped: bool
+  // The versions whose rows a release has not made for an event that it stored,
+  // since the last time that all of them were made.
+  var lacking: Set[int]
 
   pure def makes(release: int): Set[int] = if (release == 1) Set(1) else if (release == 2) Set(1, 2) else Set(2)
 
@@ -48,7 +49,7 @@ module ListDecisions {
     rows' = versions.mapBy(_ => streams.mapBy(_ => none)),
     marks' = versions.mapBy(_ => Set()),
     missing' = Map(1 -> Set(), 2 -> streams),
-    kept' = versions, read' = idle, right' = true, dropped' = false,
+    kept' = versions, read' = idle, right' = true, lacking' = Set(),
   }
 
   // keep stores an event with the rows of the release, and marks the others.
@@ -57,9 +58,9 @@ module ListDecisions {
     rows' = versions.mapBy(v => if (kept.contains(v) and makes(release).contains(v)) rows.get(v).set(s, place) else rows.get(v)),
     marks' = versions.mapBy(v =>
       if (not(kept.contains(v)) or fault == "silent") marks.get(v)
-      else if (makes(release).contains(v)) marks.get(v)
+      else if (makes(release).contains(v) and (fault != "marked" or v == 1)) marks.get(v)
       else marks.get(v).union(Set(s))),
-    dropped' = (dropped or release == 3),
+    lacking' = lacking.union(kept.exclude(makes(release))),
     missing' = missing, kept' = kept,
   }
 
@@ -71,7 +72,7 @@ module ListDecisions {
     ready(v) or fault == "unready",
     marks.get(v) == Set() or fault == "unmarked",
     read' = { version: v, course: course(rows.get(v), asked.course), student: student(rows.get(v), asked.student) },
-    now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, right' = right, dropped' = dropped,
+    now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, right' = right, lacking' = lacking,
   }
 
   pure def same(was: Set[int], is: Set[int]): bool =
@@ -93,7 +94,7 @@ module ListDecisions {
       keep(release, 1, asked), right' = right,
     } else all {
       right' = (right and (course(now, asked.course) != Set() or student(now, asked.student) != Set())),
-      now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, dropped' = dropped,
+      now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, lacking' = lacking,
     },
     read' = idle,
   }
@@ -101,7 +102,7 @@ module ListDecisions {
   action again = all {
     read != idle, not(current) or now.get(1) != none,
     read' = idle,
-    now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, right' = right, dropped' = dropped,
+    now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, right' = right, lacking' = lacking,
   }
 
   // Another command decides at one moment, while this one is under way.
@@ -122,19 +123,20 @@ module ListDecisions {
     rows' = rows.set(v, rows.get(v).set(s, now.get(s))),
     marks' = marks.set(v, marks.get(v).exclude(Set(s))),
     missing' = missing.set(v, missing.get(v).exclude(Set(s))),
-    now' = now, kept' = kept, read' = read, right' = right, dropped' = dropped,
+    lacking' = if (marks.get(v).exclude(Set(s)) == Set()) lacking.exclude(Set(v)) else lacking,
+    now' = now, kept' = kept, read' = read, right' = right,
   }
 
   // The version goes, whoever still uses it, and its release registers it again.
   action retire(v: int): bool = all {
     kept.contains(v), kept' = kept.exclude(Set(v)),
     rows' = rows.set(v, streams.mapBy(_ => none)), marks' = marks.set(v, Set()), missing' = missing.set(v, streams),
-    now' = now, read' = read, right' = right, dropped' = if (v == 1) false else dropped,
+    now' = now, read' = read, right' = right, lacking' = lacking.exclude(Set(v)),
   }
 
   action register(v: int): bool = all {
     not(kept.contains(v)), kept' = kept.union(Set(v)),
-    now' = now, rows' = rows, marks' = marks, missing' = missing, read' = read, right' = right, dropped' = if (v == 1) false else dropped,
+    now' = now, rows' = rows, marks' = marks, missing' = missing, read' = read, right' = right, lacking' = lacking,
   }
 
   action step = any {
@@ -147,14 +149,16 @@ module ListDecisions {
         { nondet v = versions.oneOf() { nondet place = places.oneOf() other(release, v, s, place) } },
       } },
     } },
-    all { now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, read' = read, right' = right, dropped' = dropped },
+    all { now' = now, rows' = rows, marks' = marks, missing' = missing, kept' = kept, read' = read, right' = right, lacking' = lacking },
   }
 
   // No course and no student has more than one place.
   val held = Set(1, 2).forall(c => course(now, c).size() <= 1 and student(now, c).size() <= 1)
   val reasoned = right
-  // While the releases that run make the rows of version 1, none of them is
-  // outdated: commands on other values do not hold up a decision on it.
-  val undisturbed = dropped or marks.get(1) == Set()
+  // Only a release that does not make the rows of a version leaves some of them
+  // outdated. Commands on other values therefore do not hold up a decision on a
+  // version that all running releases make: the first one while the former
+  // release runs, and the second one once the release after it does.
+  val undisturbed = versions.forall(v => lacking.contains(v) or marks.get(v) == Set())
   val safety = held and reasoned and undisturbed
 }

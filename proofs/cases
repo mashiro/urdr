@@ -262,7 +262,8 @@ LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
 ListDecisions-half held
-ListDecisions-normal 249408 held reasoned undisturbed
+ListDecisions-marked undisturbed
+ListDecisions-normal 219492 held reasoned undisturbed
 ListDecisions-phantom held
 ListDecisions-rejection reasoned
 ListDecisions-silent held
