@@ -19,7 +19,10 @@ func TestRowsAreLimitedByTheirCopies(t *testing.T) {
 		for l := range lists {
 			row := v.RowChange_builder{List: fmt.Sprint("list", l), Data: make([]byte, size)}.Build()
 			for i := range MaxIndexes {
-				name := fmt.Sprint("index", i)
+				name := "" // The whole list comes first.
+				if i > 0 {
+					name = fmt.Sprint("index", i)
+				}
 				row.SetIndexes(append(row.GetIndexes(), name))
 				row.SetKeys(append(row.GetKeys(), v.RowKey_builder{Index: name}.Build()))
 			}
@@ -32,5 +35,26 @@ func TestRowsAreLimitedByTheirCopies(t *testing.T) {
 	}
 	if err := Validate(request(5, MaxRow)); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Errorf("5 MiB of copies: %v, want resource_exhausted", err)
+	}
+}
+
+// The whole list has every row that an index has.
+func TestARowNeedsTheWholeList(t *testing.T) {
+	key := func(index string) *v.RowKey { return v.RowKey_builder{Index: index}.Build() }
+	for name, tc := range map[string]struct {
+		indexes []string
+		keys    []*v.RowKey
+		valid   bool
+	}{
+		"a row":            {[]string{"", "email"}, []*v.RowKey{key(""), key("email")}, true},
+		"no row":           {[]string{"", "email"}, nil, true},
+		"another first":    {[]string{"email", ""}, []*v.RowKey{key(""), key("email")}, false},
+		"no whole list":    {[]string{"email"}, []*v.RowKey{key("email")}, false},
+		"only in an index": {[]string{"", "email"}, []*v.RowKey{key("email")}, false},
+	} {
+		err := CheckRow(v.RowChange_builder{List: "orders", Indexes: tc.indexes, Keys: tc.keys}.Build())
+		if (err == nil) != tc.valid {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
