@@ -61,7 +61,7 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		brief = false
 		raw := tx.Get(g.streamKey("outcome", cellatomic.Home(f, refs[0]), f.GetCommandId())).MustGet()
-		if f.GetEffect() {
+		if f.HasEffect() {
 			out, err := g.effect(tx, raw, refs, f.GetCommand(), f.GetPayload())
 			if err == nil && out == nil {
 				err = cellatomic.CheckEpoch(f, g.log.Epoch())
@@ -145,7 +145,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	var counts [2]uint16
 	for i, d := range ds {
 		if err := g.validateDecision(d); err != nil {
-			return nil, err
+			return nil, g.refuse(ctx, err)
 		}
 		refs[i] = streamRef(d)
 		counts[i] = uint16(len(d.GetEvents()))
@@ -168,13 +168,13 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		if f.GetEffect() {
+		if f.HasEffect() {
 			if prior, err := g.effect(tx, old.MustGet(), refs, f.GetCommand(), f.GetPayload()); err != nil || prior != nil {
 				return prior, err
 			}
 		}
 		var prior *v.CommitAtomicResponse
-		if !f.GetEffect() {
+		if !f.HasEffect() {
 			if prior, err = g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload(), f.GetPrepared()); err != nil {
 				return nil, err
 			}
@@ -252,7 +252,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			return nil, err
 		}
 		var raw []byte
-		if f.GetEffect() {
+		if f.HasEffect() {
 			raw, err = g.encodeEffect(f, counts, versions, expiry, expires, refs)
 		} else {
 			raw, err = g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])

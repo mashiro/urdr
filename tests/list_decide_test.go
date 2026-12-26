@@ -1332,7 +1332,7 @@ func (c *intruder) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (
 			c.send(n)
 		})
 		var waits <-chan time.Time
-		if !c.apart {
+		if !c.apart && n > 1 { // Nothing waits for a command that has not lost yet.
 			waits = time.After(30 * time.Millisecond)
 		}
 		select {

@@ -1,6 +1,7 @@
 package urdrtest
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -343,6 +344,13 @@ func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage)
 	change, err := d.isolatedWork().RepairWork(page)
 	if err != nil || change == nil {
 		return err
+	}
+	if change.Sent != nil {
+		c := d.bind()
+		if decided, err := c.decidedFor(change.Sent); err != nil || decided != nil {
+			return cmp.Or(err, cellstate.WorkConflict())
+		}
+		c.begin(change.Sent)
 	}
 	j := int32(change.Shard)
 	if change.Resolve {

@@ -19,7 +19,7 @@ import (
 // outcomeRequest is a commit or a lookup.
 type outcomeRequest interface {
 	cellatomic.PreparedWindow
-	GetEffect() bool
+	HasEffect() bool
 	GetCommand() string
 	GetCommandId() string
 	GetPayload() []byte
@@ -52,7 +52,9 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 		return nil, missing
 	}
 	now := c.now()
-	expired := !prior.expires.IsZero() && !now.Before(prior.expires)
+	// The outcome of an effect stays here forever. The other Cells remove it only
+	// when nobody asks for it any more.
+	expired := !r.HasEffect() && !prior.expires.IsZero() && !now.Before(prior.expires)
 	if expired && !now.Before(prior.expires.Add(cellatomic.ClockSkew)) {
 		delete(c.outs, key)
 		return nil, missing
@@ -61,8 +63,11 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 	if expired && (!same || !r.GetPrepared()) {
 		return nil, missing
 	}
-	if !same && !r.GetEffect() {
+	if !same && !r.HasEffect() {
 		return nil, cellatomic.ReusedID()
+	}
+	if r.HasEffect() && len(prior.refs) == 0 {
+		return nil, cellatomic.EffectSent()
 	}
 	// The command says nothing about a stream that is gone.
 	if c.anyDeleted(prior.refs) {
@@ -78,6 +83,21 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 		out.SetAdopted(cellatomic.Adopted(prior.command, prior.refs, out.GetVersions()))
 	}
 	return out, nil
+}
+
+// decidedFor returns the command that was decided for an effect for which a send is
+// to begin (cellstate.Begins), or nil.
+func (c *Cluster) decidedFor(r *v.CommitDecisionRequest) (*v.CommitAtomicResponse, error) {
+	out, err := c.atomicOutcome(r, []store.StreamRef{{}}, nil)
+	if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
+		err = cellatomic.SendLost()
+	}
+	return out, err
+}
+
+// begin records that a send begins, for which decidedFor found nothing.
+func (c *Cluster) begin(r *v.CommitDecisionRequest) {
+	c.outs[keyOf(r, store.StreamRef{})] = savedOutcome{command: r.GetCommand()}
 }
 
 // LookupAtomic recovers a prior decision on an ordered stream pair.
@@ -126,6 +146,11 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	refs := make([]store.StreamRef, len(ds))
 	for i, d := range ds {
 		refs[i] = cellatomic.Ref(d)
+	}
+	if f.HasEffect() {
+		if _, _, err := c.place(f.GetEffect().GetPosition()); err != nil {
+			return nil, c.refuse(ctx, err)
+		}
 	}
 	if err := c.lock(); err != nil {
 		return nil, err

@@ -114,7 +114,9 @@ func (a ActionContext) beginSend(id, effect, destination string) (done func(erro
 // command's identity and deadline.
 //
 // The first recorded request is the one of the effect. A release that sends
-// another one, or to another destination, gets the decision about the first. A
+// another one, or to another destination, gets the decision about the first. The
+// same holds if a release has sent a command of this App under the name
+// (Command.Send): Decision.Operation tells what was decided. A
 // handler that leaves the send out has urdr finish it, as long as the App has the
 // RemoteCommand.
 func (c *RemoteCommand[C, R]) Send(ctx context.Context, a ActionContext, name string, req C) (*v.Decision, error) {
@@ -131,6 +133,12 @@ func (g *deliveryGrant) record(ctx context.Context, send *v.EffectSend, after ui
 	result, err := g.cell.RecordEffect(ctx, v.RecordEffectRequest_builder{Subscriber: g.subscriber, GrantId: g.id(), SourceEpoch: g.epoch, Send: send, After: after, Decision: d}.Build())
 	if err != nil {
 		return nil, undecided(err)
+	}
+	if result.HasDecided() {
+		if after != 0 || d != nil || result.HasRecord() || result.GetStarted() || len(result.GetDecided().GetAdopted().GetStreams()) == 0 {
+			return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
+		}
+		return result, nil
 	}
 	r := result.GetRecord()
 	if !proto.Equal(r.GetSend(), send) || r.GetAttempt() == 0 ||
@@ -187,8 +195,9 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name or command")
 	}
-	send := v.EffectSend_builder{Position: a.position, ProcessingId: a.processingID, Name: name, Destination: c.name, Procedure: c.client.procedure}.Build()
-	id := a.effectKey(name, item)
+	stored := a.names.effect(name)
+	send := v.EffectSend_builder{Position: a.position, ProcessingId: a.processingID, Name: stored, Destination: c.name, Procedure: c.client.procedure}.Build()
+	id := a.effectKey(stored, item)
 	if item != nil {
 		send.SetItem([]byte(*item))
 	}
@@ -211,7 +220,7 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		saved := existing.GetSend()
 		elsewhere := remoteKey(saved) != remoteKey(send)
 		if elsewhere || !c.asked(saved, plain) {
-			slog.WarnContext(ctx, "urdr: a send goes on with the request that an earlier run began for the effect", "action", g.subscriber, "effect", name, "destination", saved.GetDestination(), "command", saved.GetResend().GetOperation(), "position", a.position)
+			slog.WarnContext(ctx, "urdr: a send goes on with the request that an earlier run began for the effect", "action", g.subscriber, "effect", a.names.both(stored), "destination", saved.GetDestination(), "command", saved.GetResend().GetOperation(), "position", a.position)
 		}
 		d, err := g.finish(ctx, saved)
 		if err != nil && elsewhere {
@@ -220,10 +229,54 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		return d, err
 	}
 	if err := c.prepare(ctx, send, plain); err != nil {
+		// The destination may be down, and this release need not ask it at all.
+		if d := g.decidedBefore(ctx, id, send); d != nil {
+			return d, nil
+		}
 		return nil, err
 	}
-	a.c.starts(name)
-	return g.finish(ctx, send)
+	d, err := g.finish(ctx, send)
+	if err == nil && decision.Matches(d, send.GetResend()) {
+		a.c.starts(name)
+	}
+	return d, err
+}
+
+// decidedBefore returns the decision about a command that was sent for the effect,
+// or nil if there is none or it is not known.
+func (g *deliveryGrant) decidedBefore(ctx context.Context, id string, send *v.EffectSend) *v.Decision {
+	// The Cell wants names, but finds the outcome by the effect.
+	out, err := g.cell.LookupDecision(ctx, v.LookupDecisionRequest_builder{StreamType: "effect", StreamId: id, Command: send.GetDestination(), CommandId: cellatomic.EffectPrefix + id,
+		Payload: []byte("any"), Effect: v.EffectSource_builder{Position: send.GetPosition(), ProcessingId: send.GetProcessingId()}.Build()}.Build())
+	if err != nil || !out.GetOutcome().HasAdopted() {
+		return nil
+	}
+	d, err := g.adopt(ctx, send, cellatomic.Single(out.GetOutcome()))
+	if err != nil {
+		return nil
+	}
+	return d
+}
+
+// adopt returns the decision about a command of the App that was sent for the
+// effect, by an earlier run or by another release. The send must not happen.
+func (g *deliveryGrant) adopt(ctx context.Context, send *v.EffectSend, out *v.CommitAtomicResponse) (*v.Decision, error) {
+	id, err := g.owner.app.identity(ctx)
+	if err != nil {
+		return nil, undecided(err)
+	}
+	a := out.GetAdopted()
+	outcome, versions := v.Decision_OUTCOME_ACCEPTED, make([]uint64, len(a.GetStreams()))
+	if len(out.GetRejection()) > 0 {
+		outcome = v.Decision_OUTCOME_REJECTED
+	}
+	for i, s := range a.GetStreams() {
+		versions[i] = s.GetVersion()
+	}
+	first := a.GetStreams()[0]
+	slog.WarnContext(ctx, "urdr: a send to another application got the outcome of a command that was sent for the effect before", "action", g.subscriber, "effect", g.owner.app.effectName(send), "decided", a.GetCommand(), "position", send.GetPosition())
+	return v.Decision_builder{Source: id.GetSource(), Epoch: out.GetEpoch(), StreamType: first.GetStreamType(), StreamId: first.GetStreamId(),
+		CommandId: cellatomic.EffectPrefix + cellstate.EffectKey(send)[len(cellstate.EffectPrefix):], Operation: a.GetCommand(), Outcome: outcome, Versions: versions}.Build(), nil
 }
 
 // prepare completes the send with the request. An old event may be sent for the
@@ -296,13 +349,16 @@ func (g *deliveryGrant) finish(ctx context.Context, send *v.EffectSend) (*v.Deci
 	if err != nil {
 		return nil, err
 	}
+	if out.HasDecided() {
+		return g.adopt(ctx, send, out.GetDecided())
+	}
 	if rec := out.GetRecord(); rec.HasDecision() {
 		return rec.GetDecision(), nil
 	}
 	remote := g.owner.app.remotes[remoteKey(send)]
 	if remote == nil {
-		slog.WarnContext(ctx, "urdr: an event waits because this release does not have the destination of a send that an earlier one began; keep its RemoteCommand in the App", "action", g.subscriber, "effect", send.GetName(), "destination", send.GetDestination(), "procedure", send.GetProcedure(), "position", send.GetPosition())
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "an earlier release began the effect %q at the destination %q (%s), which this one does not have: keep its RemoteCommand in the App", send.GetName(), send.GetDestination(), send.GetProcedure())
+		slog.WarnContext(ctx, "urdr: an event waits because this release does not have the destination of a send that an earlier one began; keep its RemoteCommand in the App", "action", g.subscriber, "effect", g.owner.app.effectName(send), "destination", send.GetDestination(), "procedure", send.GetProcedure(), "position", send.GetPosition())
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "an earlier release began the effect %q at the destination %q (%s), which this one does not have: keep its RemoteCommand in the App", g.owner.app.effectName(send), send.GetDestination(), send.GetProcedure())
 	}
 	return remote.deliver(ctx, g, send, out.GetRecord().GetAttempt(), out.GetStarted())
 }
@@ -338,7 +394,7 @@ func (c *RemoteCommand[C, R]) deliver(ctx context.Context, g *deliveryGrant, sen
 		}
 	}
 	if d == nil {
-		d, err = c.execute(ctx, send.GetName(), request)
+		d, err = c.execute(ctx, g.owner.app.effectName(send), request)
 		if err != nil {
 			return nil, err
 		}
@@ -375,13 +431,13 @@ func (r *reactor) finishSends(ctx context.Context, position string, shard int, s
 			return connect.NewError(connect.CodeDataLoss, "missing record of an open send")
 		}
 		send := record.GetSend()
-		about := []any{"action", r.name, "effect", send.GetName(), "destination", send.GetDestination(), "command", send.GetResend().GetOperation(), "position", position}
+		about := []any{"action", r.name, "effect", r.app.effectName(send), "destination", send.GetDestination(), "command", send.GetResend().GetOperation(), "position", position}
 		if len(started) > 0 {
-			slog.WarnContext(ctx, "urdr: a handler sent new effects and left out one that an earlier run began; if it was renamed, it happens twice", append(about, "new_effects", started)...)
+			slog.WarnContext(ctx, "urdr: a handler sent new effects and left out one that an earlier run began; if it was renamed without WithStoredEffect, it happens twice", append(about, "new_effects", started)...)
 		}
 		d, err := g.finish(ctx, send)
 		if err != nil {
-			return otherDestination{fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", send.GetName(), err)}
+			return otherDestination{fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", r.app.effectName(send), err)}
 		}
 		if d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
 			slog.WarnContext(ctx, "urdr: a destination rejected a send that no handler makes any more", about...)
@@ -402,7 +458,7 @@ func (c *RemoteCommand[C, R]) testSend(ctx context.Context, a ActionContext, nam
 	}
 	plain := proto.CloneOf(req)
 	decision.ClearResend(plain)
-	id := a.effectKey(name, item)
+	id := a.effectKey(a.names.effect(name), item)
 	done, err := a.beginSend(id, name, c.name)
 	if err != nil {
 		return nil, err
@@ -445,6 +501,9 @@ func (c *RemoteCommand[C, R]) execute(ctx context.Context, name string, request 
 func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, a ActionContext, name string, req C) error {
 	d, err := c.Send(ctx, a, name, req)
 	if err == nil && d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
+		if want := string(req.ProtoReflect().Descriptor().FullName()); d.GetOperation() != want {
+			return Skip(fmt.Errorf("urdr: %s effect %s did not send %s, because %s was rejected for it before (use a new effect name to have it decided)", c.name, name, want, d.GetOperation()))
+		}
 		return Skip(fmt.Errorf("urdr: %s effect %s was rejected", c.name, name))
 	}
 	return err

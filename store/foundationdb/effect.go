@@ -32,6 +32,11 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		if err != nil {
 			return nil, err
 		}
+		if begins := cellstate.Begins(entries[0], r); begins != nil {
+			if decided, err := g.begin(tx, begins); err != nil || decided != nil {
+				return v.RecordEffectResponse_builder{Decided: decided}.Build(), err
+			}
+		}
 		out, next, err := cellstate.RecordEffect(entries[0], r)
 		if err != nil || next == nil {
 			return out, err

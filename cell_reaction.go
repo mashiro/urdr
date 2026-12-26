@@ -346,7 +346,9 @@ func (r *reactor) skipCell(ctx context.Context, pos string) error {
 
 func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
-	work := cellstate.TimerWorker{Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) bool {
+	retries := new(cellstate.Retries)
+	defer retries.Wait()
+	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) bool {
 		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 	}}
 	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())

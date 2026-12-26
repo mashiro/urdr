@@ -46,6 +46,16 @@ func ActionKey(r *v.RecordEffectRequest) string {
 	return ActionStepRoot(s.GetProcessingId()) + s.GetPosition() + "/" + key
 }
 
+// Begins returns what the Cell records for a send of which it has no record in
+// current yet, or nil. If a command was decided for the effect, the Cell answers
+// with that instead (RecordEffectResponse.decided).
+func Begins(current *v.StateEntry, r *v.RecordEffectRequest) *v.CommitDecisionRequest {
+	if r.HasStep() || r.HasDecision() || r.GetAfter() != 0 || current.GetVersion() != 0 {
+		return nil
+	}
+	return cellatomic.SentEffect(r.GetSend())
+}
+
 func checkStep(r *v.RecordEffectRequest) error {
 	s := r.GetStep()
 	if r.HasSend() || r.GetAfter() != 0 || r.HasDecision() || !cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||

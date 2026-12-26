@@ -1047,6 +1047,9 @@ type TimerWorker struct {
 	Targets func(store.Scheduled) ([]store.StreamRef, error)
 	// Run reports whether the command was decided.
 	Run func(store.Scheduled) bool
+	// Retries repeats what the Cell was unavailable for. Without it, the leases
+	// run out.
+	Retries *Retries
 }
 
 // One round of a worker on a shard reads at most dueScans pages of the due index
@@ -1175,11 +1178,9 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	}
 	sc := *timer.Schedule
 	sc.Firing = true
-	change := func(r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
-		settle, settled := Settling(ctx)
-		defer settled()
+	change := func(ctx context.Context, r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
 		r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
-		return c.ChangeTimer(settle, r.Build())
+		return c.ChangeTimer(ctx, r.Build())
 	}
 	f := v.TimerFiring_builder{OperationId: sc.Key}
 	for _, ref := range targets {
@@ -1188,7 +1189,9 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	if strings.HasPrefix(key, timerFirings) {
 		f.Version = uint64(n)
 	}
-	res, err := change(v.ChangeTimerRequest_builder{Claim: f.Build()})
+	settle, settled := Settling(ctx)
+	defer settled()
+	res, err := change(settle, v.ChangeTimerRequest_builder{Claim: f.Build()})
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return false, nil
 	}
@@ -1206,11 +1209,22 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 		}
 		f.RetryAt = timestamppb.New(time.Now().Add(pause))
 	}
-	// Another worker took the firing after the lease of this one expired.
-	if _, err := change(v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {
-		return false, err
+	// The command can have ended long after the process was told to stop.
+	settle, settled = Settling(ctx)
+	defer settled()
+	// Aborted: another worker took the firing after the lease of this one expired.
+	end := func(ctx context.Context) error {
+		_, err := change(ctx, v.ChangeTimerRequest_builder{Settle: f.Build()})
+		return err
 	}
-	return false, nil
+	err = end(settle)
+	if connect.CodeOf(err) == connect.CodeUnavailable && w.Retries != nil {
+		w.Retries.Go(ctx, FiringLease, end)
+	}
+	if connect.CodeOf(err) == connect.CodeAborted {
+		return false, nil
+	}
+	return false, err
 }
 
 // Overdue counts commands past the original due time, including commands

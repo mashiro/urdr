@@ -863,10 +863,10 @@ func TestInspectFindsDamage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := g.CommitDecision(ctx, sentDecision("e", "effect", 0, 1)); err != nil {
+	if _, err := g.CommitDecision(ctx, sentDecision(g, "e", "effect", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	pair := []*v.CommitDecisionRequest{sentDecision("f", "effects", 0, 1), sentDecision("g", "effects", 0, 1)}
+	pair := []*v.CommitDecisionRequest{sentDecision(g, "f", "effects", 0, 1), sentDecision(g, "g", "effects", 0, 1)}
 	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: pair}.Build()); err != nil {
 		t.Fatal(err)
 	}
@@ -941,7 +941,7 @@ func TestInspectFindsDamage(t *testing.T) {
 			tx.Set(g.streamKey("outcome", ref, "one"), append(make([]byte, 12), raw...))
 		},
 		"outcomes of an effect beyond the stream": func(tx fdb.Transaction) {
-			raw, err := g.encodeEffect(sentDecision("e", "effect", 0, 0), [2]uint16{}, []uint64{9}, 0, time.Now(), []store.StreamRef{{Type: "cart", ID: "e"}})
+			raw, err := g.encodeEffect(sentDecision(g, "e", "effect", 0, 0), [2]uint16{}, []uint64{9}, 0, time.Now(), []store.StreamRef{{Type: "cart", ID: "e"}})
 			if err != nil {
 				panic(err)
 			}

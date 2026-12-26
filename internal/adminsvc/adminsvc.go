@@ -284,6 +284,10 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	if limit == 0 {
 		limit = defaultSchedules
 	}
+	names, err := s.names(ctx)
+	if err != nil {
+		return nil, err
+	}
 	f := store.ScheduleFilter{Command: req.GetCommand(), Limit: limit}
 	switch {
 	case req.GetReactor() != "" && req.GetProcessingId() != "":
@@ -328,7 +332,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 		case store.TimerOfReactor:
 			c.Reactor = sc.Timer.Owner
 		case store.TimerOfAction:
-			c.ProcessingId = sc.Timer.Owner
+			c.ProcessingId, c.HandlerName = sc.Timer.Owner, names.handler(sc.Timer.Owner)
 		case store.TimerDirect:
 		}
 		out[i] = c.Build()
@@ -422,6 +426,10 @@ func (s *Service) ReviewScheduledCommands(ctx context.Context, req *urdrv1.Revie
 	if err != nil {
 		return nil, err
 	}
+	names, err := s.names(ctx)
+	if err != nil {
+		return nil, err
+	}
 	findings = slices.DeleteFunc(findings, func(f recovery.TimerFinding) bool { return f.Operation <= req.GetAfterKey() })
 	findings = findings[:min(len(findings), int(cmp.Or(req.GetLimit(), defaultSchedules)))]
 	out := make([]*urdrv1.ScheduledCommandEvidence, len(findings))
@@ -433,7 +441,7 @@ func (s *Service) ReviewScheduledCommands(ctx context.Context, req *urdrv1.Revie
 		case store.TimerOfReactor:
 			e.Reactor = f.Owner
 		case store.TimerOfAction:
-			e.ProcessingId = f.Owner
+			e.ProcessingId, e.HandlerName = f.Owner, names.handler(f.Owner)
 		case store.TimerDirect:
 		}
 		out[i] = e.Build()
@@ -739,5 +747,17 @@ func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) 
 
 // ListPendingSends implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListPendingSends(ctx context.Context, req *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
-	return cellstate.PendingSends(ctx, s.cell, req)
+	names, err := s.names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cellstate.PendingSends(ctx, s.cell, req)
+	if err != nil {
+		return nil, err
+	}
+	for _, send := range out.GetSends() {
+		send.SetHandlerName(names.handler(send.GetProcessingId()))
+		send.SetEffectName(names.effect(send.GetProcessingId(), send.GetName()))
+	}
+	return out, nil
 }

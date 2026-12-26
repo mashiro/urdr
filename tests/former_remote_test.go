@@ -30,6 +30,7 @@ import (
 type remoteRelease struct {
 	*fixture
 	bank, vault *depositRemote
+	transfer    *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest]
 }
 
 type remoteHandler func(ctx context.Context, r *remoteRelease, a urdr.ActionContext) error
@@ -81,7 +82,7 @@ func (s *remoteSends) release(t *testing.T, handle remoteHandler, bank urdrv1con
 
 func (s *remoteSends) releaseOn(t *testing.T, f *fixture, handle remoteHandler, bank urdrv1connect.CommandServiceClient) (*remoteRelease, *urdr.Action) {
 	t.Helper()
-	r := &remoteRelease{fixture: f, vault: remoteTo(f.app, "vault", s.toVault)}
+	r := &remoteRelease{fixture: f, vault: remoteTo(f.app, "vault", s.toVault), transfer: newTransfer(f)}
 	if bank != nil {
 		r.bank = remoteTo(f.app, "bank", bank)
 	}

@@ -16,10 +16,10 @@ import (
 // A Cell may take a stream without decisions for one without outcomes. That says
 // nothing about an effect, whose outcome can be of another stream.
 func Home(r interface {
-	GetEffect() bool
+	HasEffect() bool
 	GetCommandId() string
 }, stream store.StreamRef) store.StreamRef {
-	if r.GetEffect() {
+	if r.HasEffect() {
 		return store.StreamRef{ID: r.GetCommandId()}
 	}
 	return stream
@@ -33,10 +33,13 @@ const EffectPrefix = "reaction/"
 // and one that is not marked as such. An App of an earlier urdr sends that to a
 // Cell server. Decided under its stream, it would not be found again.
 func checkEffect(r *v.CommitDecisionRequest) error {
-	if !r.GetEffect() && strings.HasPrefix(r.GetCommandId(), EffectPrefix) {
+	if !r.HasEffect() && strings.HasPrefix(r.GetCommandId(), EffectPrefix) {
 		return connect.NewError(connect.CodeFailedPrecondition, "the send does not say that it is an effect: update urdr in the application")
 	}
-	if r.GetEffect() && (r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring()) {
+	if !r.HasEffect() {
+		return nil
+	}
+	if r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring() || r.GetEffect().GetPosition() == "" || !ValidName(r.GetEffect().GetProcessingId()) {
 		return invalid()
 	}
 	return nil
@@ -50,4 +53,23 @@ func Adopted(command string, refs []store.StreamRef, versions []uint64) *v.Adopt
 		streams[i] = v.AdoptedOutcome_Stream_builder{StreamType: ref.Type, StreamId: ref.ID, Version: versions[i]}.Build()
 	}
 	return v.AdoptedOutcome_builder{Command: command, Streams: streams}.Build()
+}
+
+// SentEffect is the request that a Cell records in place of a command when an
+// effect begins as a request to another application. It has no stream and no
+// outcome. From then on no command is decided for the effect (EffectSent), and it
+// stays for as long as an outcome would.
+func SentEffect(s *v.EffectSend) *v.CommitDecisionRequest {
+	return v.CommitDecisionRequest_builder{Command: s.GetResend().GetOperation(), CommandId: EffectPrefix + s.GetResend().GetCommandId(),
+		Effect: v.EffectSource_builder{Position: s.GetPosition(), ProcessingId: s.GetProcessingId()}.Build()}.Build()
+}
+
+// EffectSent refuses a command for an effect that has a SentEffect.
+func EffectSent() error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the effect began as a request to another application"), EffectSentReason)
+}
+
+// SendLost is of an effect with a SentEffect but without the record of the send.
+func SendLost() error {
+	return connect.NewError(connect.CodeDataLoss, "the record of a send is missing")
 }

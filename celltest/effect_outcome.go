@@ -12,6 +12,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 // sentCommand is a command that an Action sends to one stream or two.
@@ -21,7 +22,27 @@ type sentCommand struct {
 	rejection        string
 }
 
-func (s sentCommand) commit(t *testing.T, c urdr.Cell, id string) (*v.CommitAtomicResponse, error) {
+// sendingCell is a Cell with the event that the commands are sent for.
+type sendingCell struct {
+	urdr.Cell
+	source *v.EffectSource
+}
+
+func newSendingCell(t *testing.T, c urdr.Cell, stream string) sendingCell {
+	t.Helper()
+	d := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, Command: "add", CommandId: stream,
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build()
+	if _, err := c.CommitDecision(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	h, err := c.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: stream}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sendingCell{c, v.EffectSource_builder{Position: h.GetRecords()[0].GetPosition(), ProcessingId: "sender"}.Build()}
+}
+
+func (s sentCommand) commit(t *testing.T, c sendingCell, id string) (*v.CommitAtomicResponse, error) {
 	t.Helper()
 	var ds []*v.CommitDecisionRequest
 	for _, stream := range s.streams {
@@ -30,7 +51,7 @@ func (s sentCommand) commit(t *testing.T, c urdr.Cell, id string) (*v.CommitAtom
 			t.Fatal(err)
 		}
 		d := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, ExpectedVersion: head.GetThroughVersion(),
-			Command: s.command, CommandId: id, Payload: []byte(s.payload), Effect: true, Rejection: []byte(s.rejection)}.Build()
+			Command: s.command, CommandId: id, Payload: []byte(s.payload), Effect: c.source, Rejection: []byte(s.rejection)}.Build()
 		if s.rejection == "" {
 			d.SetEvents([]*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()})
 		}
@@ -43,7 +64,7 @@ func (s sentCommand) commit(t *testing.T, c urdr.Cell, id string) (*v.CommitAtom
 	return c.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: ds}.Build())
 }
 
-func (s sentCommand) lookup(t *testing.T, c urdr.Cell, id string, effect bool) (*v.CommitAtomicResponse, error) {
+func (s sentCommand) lookup(t *testing.T, c urdr.Cell, id string, effect *v.EffectSource) (*v.CommitAtomicResponse, error) {
 	t.Helper()
 	r := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: s.streams[0], Command: s.command, CommandId: id, Payload: []byte(s.payload), Effect: effect}.Build()
 	if len(s.streams) == 1 {
@@ -56,7 +77,8 @@ func (s sentCommand) lookup(t *testing.T, c urdr.Cell, id string, effect bool) (
 
 // checkEffectOutcomes repeats an effect with every kind of change that another
 // release can make to the command. The first one that was decided stays.
-func checkEffectOutcomes(t *testing.T, c urdr.Cell) {
+func checkEffectOutcomes(t *testing.T, cell urdr.Cell) {
+	c := newSendingCell(t, cell, "effect-source")
 	n := 0
 	for _, written := range []bool{false, true} {
 		for _, first := range []sentCommand{
@@ -119,10 +141,10 @@ func checkEffectOutcomes(t *testing.T, c urdr.Cell) {
 					}
 					got, err := next.commit(t, c, id)
 					same("the repetition", got, err)
-					got, err = next.lookup(t, c, id, true)
+					got, err = next.lookup(t, c, id, c.source)
 					same("the lookup", got, err)
 					// An ID of a caller is another one.
-					if got, err := first.lookup(t, c, id, false); got != nil || err != nil {
+					if got, err := first.lookup(t, c, id, nil); got != nil || err != nil {
 						t.Errorf("the lookup without an effect = %v, %v", got, err)
 					}
 					gone := first.streams[len(first.streams)-1]
@@ -135,7 +157,7 @@ func checkEffectOutcomes(t *testing.T, c urdr.Cell) {
 					if got, err := next.commit(t, c, id); got != nil || !cellatomic.IsDeleted(err) {
 						t.Errorf("the repetition after a deletion = %v, %v", got, err)
 					}
-					if got, err := next.lookup(t, c, id, true); got != nil || !cellatomic.IsDeleted(err) {
+					if got, err := next.lookup(t, c, id, c.source); got != nil || !cellatomic.IsDeleted(err) {
 						t.Errorf("the lookup after a deletion = %v, %v", got, err)
 					}
 				})
@@ -146,7 +168,8 @@ func checkEffectOutcomes(t *testing.T, c urdr.Cell) {
 
 // checkEffectOutcomeRaces has releases send for one effect at the same time, to
 // a stream each. One of them is decided.
-func checkEffectOutcomeRaces(t *testing.T, c urdr.Cell) {
+func checkEffectOutcomeRaces(t *testing.T, cell urdr.Cell) {
+	c := newSendingCell(t, cell, "effect-race-source")
 	const releases = 8
 	for n := range 20 {
 		id := fmt.Sprint("reaction/race-", n)
@@ -175,6 +198,25 @@ func checkEffectOutcomeRaces(t *testing.T, c urdr.Cell) {
 		}
 		if fresh != 1 {
 			t.Errorf("%d commands were decided for one effect", fresh)
+		}
+	}
+}
+
+// checkEffectOfNoEvent sends for positions that the Cell never issued.
+func checkEffectOfNoEvent(t *testing.T, c urdr.Cell) {
+	good := newSendingCell(t, c, "effect-no-event").source.GetPosition()
+	at, err := store.ParsePosition(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, short := at, at
+	other.Source, short.Key = "another", at.Key[:1]
+	for _, position := range []string{"", "nowhere", other.String(), short.String()} {
+		s := sendingCell{c, v.EffectSource_builder{Position: position, ProcessingId: "sender"}.Build()}
+		for _, streams := range [][]string{{"no-event"}, {"no-event", "no-event-other"}} {
+			if out, err := (sentCommand{"add", "one", streams, ""}).commit(t, s, "reaction/no-event"); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Errorf("a send for the position %q = %v, %v, want InvalidArgument", position, out, err)
+			}
 		}
 	}
 }

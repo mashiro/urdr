@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -209,5 +210,63 @@ func TestSendAcceptedNamesAnAdoptedRejection(t *testing.T) {
 	}
 	if got := r.balance(t, "1"); got != 1 {
 		t.Errorf("the balance is %d, want 1 from the send under a new name", got)
+	}
+}
+
+// TestASendIsNotRepeatedAfterTheRetention has an event that waits for longer than
+// the Cell keeps the outcomes of commands. The send that was decided for it
+// counts until the event is done.
+func TestASendIsNotRepeatedAfterTheRetention(t *testing.T) {
+	t.Parallel()
+	const retention = 10 * time.Second // The shortest that every Cell has.
+	for name, send := range map[string][2]sender{
+		"the same request": {sendDeposit("same", 1), sendDeposit("same", 1)},
+		"another request":  {sendDeposit("first", 1), sendDeposit("second", 1)},
+		"a pair":           {sendTransfer("8", "to", 1), sendTransfer("8", "to", 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			pool, c, reopen, _ := openDatabase(t, 2, retention, 0)
+			first := make(chan sentResult, 1)
+			former := newSendingRelease(newFixtureFor(pool, func() urdr.Cell { return c }), func(ctx context.Context, r *sendingRelease, a urdr.ActionContext) error {
+				res, err := send[0](ctx, r, a)
+				if err != nil {
+					t.Error(err)
+				}
+				first <- res
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			former.migrate(t)
+			if _, err := former.deposit.Execute(ctx, depositReq("8", 5)); err != nil {
+				t.Fatal(err)
+			}
+			opened, err := former.open.Execute(ctx, openReq(name, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := run(t, former.app)
+			decided := <-first
+			stop()
+
+			// FoundationDB keeps the time in whole seconds.
+			time.Sleep(retention + 1100*time.Millisecond)
+			again, err := reopen(retention)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := newSendingRelease(newFixtureFor(pool, func() urdr.Cell { return again }), func(ctx context.Context, r *sendingRelease, a urdr.ActionContext) error {
+				res, err := send[1](ctx, r, a)
+				if err != nil || res.id != decided.id || res.version != decided.version {
+					t.Errorf("the send after the retention = %+v, %v, want the outcome %+v", res, err, decided)
+				}
+				return nil
+			})
+			urdrtest.Run(t, after.app)
+			if err := after.bonus.Await(ctx, opened.Token); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

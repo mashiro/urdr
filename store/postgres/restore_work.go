@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -84,6 +85,11 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			_, err := tx.Exec(ctx, `INSERT INTO urdr_cell_state(shard,key,version,value) VALUES ($1,$2,$3,$4)
  ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, e.GetKey(), e.GetVersion(), e.GetValue())
 			return err
+		}
+		if change.Sent != nil {
+			if decided, err := b.begin(ctx, tx, r.db, change.Sent); err != nil || decided != nil {
+				return cmp.Or(err, cellstate.WorkConflict())
+			}
 		}
 		if change.Record != nil {
 			if err := put(j, change.Record); err != nil {

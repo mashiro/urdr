@@ -1159,7 +1159,11 @@ one. Do not use a loop index that may change on retry.
   outcome of the first command or request, sets `result.Adopted` and does not run
   the new one. `result.Decision` names the command that was decided. A handler
   that only needs the effect to be done can ignore this. A second send of one
-  effect in one run fails with `FailedPrecondition`.
+  effect in one run fails with `FailedPrecondition`. So does a command of an App
+  on another Cell, whose database does not have the event: send it with a
+  [`RemoteCommand`](#independent-databases-and-durable-remote-commands). If both
+  Apps run in one process, pass its constructor the `urdr.NewCommandService(...)`
+  of the other App instead of a client. That needs no network.
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
@@ -1476,6 +1480,39 @@ once an operation gives it to this release. The former release stops taking
 work then, and takes it up again if an operation gives the group back.
 `Migrate` fails before the handover, so run it afterwards. A tracked View
 changes by a new [generation](#tracked-views) instead.
+
+#### Renaming a handler or an effect
+
+The Cell finds the work of a handler by its processing ID, and an effect or a step
+by its name. To give them other names in the code, tell urdr the stored ones:
+
+```go
+urdr.On(orderMail, orders, (*orderv1.OrderEvent).GetPlaced, "order-confirmation", confirm,
+	urdr.WithStoredName("mail"),
+	urdr.WithStoredEffect("confirmation", "mail-sent"))
+```
+
+In `confirm`, `a.Effect("confirmation")`, a send or a step with that name is then
+what `mail-sent` was in the former release. The registration does not change, so
+this needs no operation. Releases with the old and the new names can run together,
+and you can go back. Timers go on too, and `WithTimersOf` takes the new name of
+their handler. The Action keeps its own name.
+
+- The stored name is the **first** one that the handler or the effect ever had. It
+  stays the same at a second rename: only the name in the code changes.
+- Keep `WithStoredName` for good. Without it the handler is another one, and the
+  start is refused as for any changed registration.
+- Keep `WithStoredEffect` too. Without it the effect is a new one. An event that an
+  earlier release began then does it again, and a system that you gave
+  `a.Effect(name)` sees a new key.
+- No other handler, and no other effect or step of the handler, can use a stored
+  name. Registration panics, and so does a call with the stored name of a renamed
+  effect. An effect and a step with the same name are renamed together.
+- Logs, `urdr pending-sends`, `urdr scheduled` and the console show both names. The
+  operations of package `ops` take the stored one.
+
+This is only for a change of the name. To have a rejected command decided again,
+give the send a new effect name without `WithStoredEffect`.
 
 ## 9. Telemetry, Status, and Administration
 
@@ -2474,13 +2511,24 @@ the other events of an Action with `urdr.WithDestination`.
 
 This is about `Send` and `SendItem` of a `RemoteCommand`. A
 [fixed send](#sends-without-a-record) that finds another request under its name
-fails. Do not change between a `RemoteCommand` and a `Command` of the App under
-one effect name while events are under way. Each of them sends once.
+fails.
+
+A `Command` of the App has the same effects. If you change a send between a
+`Command` and a `RemoteCommand` under one effect name, in either direction, the
+first one to begin has the effect:
+
+- If the command was decided, the `RemoteCommand` sends nothing and returns the
+  decision about the command.
+- If the request has begun, the command does not run. `Command.Send` finishes the
+  request, and returns its decision with `result.Adopted`. The token is empty,
+  because the events are of another application, and a rejection does not have
+  the reason. Keep the `RemoteCommand` in the App for this, as above.
 
 An effect with another name is another effect. A send that an earlier release has
-begun under the former name is finished too, so a renamed effect can happen twice
-for the events that are under way. Keep the names of effects. urdr logs a warning
-with both names when it finishes a send and the handler has begun new ones.
+begun under the former name is finished too, so the effect can happen twice for
+the events that are under way. urdr logs a warning with both names when it
+finishes a send and the handler has begun new ones. To change only the name in the
+code, [keep the stored name](#renaming-a-handler-or-an-effect).
 
 In `urdrtest.React`, pass a fake command service to the remote constructor.
 Remote calls are not intercepted by `urdrtest.Sent`.
@@ -2681,9 +2729,10 @@ returns a scoped opaque position. Use `Envelope.Position` in history and `Action
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
 `ephemeral_outcome`. Its lifetime is the shorter of one hour and the configured
-retention. Once an outcome expires, a subsequent
-retry or redelivery with the same command ID executes the command again, so
-size explicit retention above the longest retry and redelivery window. A commit
+retention. Once an outcome expires, a retry with the same command ID executes
+the command again, so size explicit retention above the longest time that
+callers retry. This does not concern `Send`: the Cell keeps its outcome until
+the Action is done with the event, however long the event waits. A commit
 of a prepared request carries `decide_before`. The Cell refuses to decide it from
 then on, with the reason `RESEND_UNDECIDED` for one minute and
 `RESEND_EXPIRED` after that. `RESEND_EXPIRED` promises that no attempt commits
@@ -2889,8 +2938,9 @@ Both stores accept `WithOutcomeRetention` to set command outcome retention, and
 App options carry no storage policy.
 Both databases and the in-memory Cell raise positive values below 10s to
 10s and retain generated outcomes for at most an hour.
-Choose a duration longer than the retry and redelivery window. After
-expiry the same command ID can execute again.
+Choose a duration longer than callers retry. After expiry the same command ID
+can execute again. The outcome of a `Send` also stays until the Action is done
+with the event, so a parked event or a paused Action never repeats a command.
 
 Both databases support single-stream commands
 (`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,
