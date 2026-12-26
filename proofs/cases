@@ -530,6 +530,15 @@ Tokens-partly complete
 Tokens-side covered
 Tokens-start covered
 Tokens-uncounted covered
+UnknownEvents-blind informed
+UnknownEvents-kept clean
+UnknownEvents-normal 6014 informed clean calm
+UnknownEvents-registered calm
+UnknownEvents-reused informed
+UnknownEvents-rows informed
+UnknownEvents-shared informed
+UnknownEvents-unopened informed
+UnknownEvents-unversioned informed
 Views-back obeyed
 Views-claim settled
 Views-early truthful
