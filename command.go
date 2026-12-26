@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -114,7 +115,9 @@ type Result[S any] struct {
 	// after a change of the handler. The effect happens once, so this is the
 	// outcome of that request, and the one of this call has not run. Decision
 	// names its command. The other fields are of its streams. State is empty if
-	// they are of other types than the ones of this command.
+	// they are of other types than the ones of this command. If the request went to
+	// another application (RemoteCommand), Token is empty too, and of two streams
+	// only the first is in IDs. Its rejection does not have the reason.
 	Adopted bool
 }
 
@@ -604,12 +607,13 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	}
 	id, rc := a.effectKey(effect, item), a.c
 	key := cellatomic.EffectPrefix + id
-	if !rc.once(key) {
+	// A RemoteCommand has the same effects.
+	if !rc.once(id) {
 		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends a second command, %s, for one event: name each effect, or use SendItem", effect, c.name)
 	}
 	defer func() {
 		if err != nil {
-			rc.forget(key)
+			rc.forget(id)
 		}
 	}()
 	ctx = withOrigin(rc.work.in(ctx), rc.origin)
@@ -625,6 +629,9 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 			res, err = c.run(ctx, cmd, attempt{refs: refs, key: key, effect: a.effectSource()}, true)
 		} else {
 			res, err = c.sentBefore(ctx, cmd, key, a.effectSource(), err)
+		}
+		if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
+			res, err = finishSent[S](ctx, a, id, effect, item, c.name)
 		}
 	} else {
 		refs := c.streams(cmd)
@@ -650,6 +657,53 @@ func (c *Command[S, C]) sameCell(ctx context.Context, a ActionContext) error {
 		return connect.Errorf(connect.CodeFailedPrecondition, "the command %s belongs to an App on another Cell than the Action: send it with a RemoteCommand", c.name)
 	}
 	return nil
+}
+
+// finishSent is for an effect that another release began as a request to another
+// application, which can be decided at any time. It finishes that send, and returns
+// the decision about it as an adopted one.
+func finishSent[S any](ctx context.Context, a ActionContext, id, effect string, item *string, command string) (res Result[S], err error) {
+	if a.sends == nil {
+		return res, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
+	}
+	if err := a.sends.begin(id); err != nil {
+		return res, err
+	}
+	defer func() {
+		_, decided := decision.Of(err)
+		if decided {
+			a.sends.finish(id, nil)
+		} else {
+			a.sends.finish(id, err)
+		}
+	}()
+	g := a.sends.grant
+	send := v.EffectSend_builder{Position: a.position, ProcessingId: a.processingID, Name: effect}.Build()
+	if item != nil {
+		send.SetItem([]byte(*item))
+	}
+	record, err := readEffect(ctx, g.cell, send)
+	if err != nil {
+		return res, err
+	}
+	if record == nil {
+		return res, cellatomic.SendLost()
+	}
+	saved := record.GetSend()
+	slog.WarnContext(ctx, "urdr: a send goes on with the request to another application that an earlier run began for the effect", "action", g.subscriber, "effect", effect, "command", command, "destination", saved.GetDestination(), "began", saved.GetResend().GetOperation(), "position", a.position)
+	d, err := g.finish(ctx, saved)
+	if err != nil {
+		return res, otherDestination{err}
+	}
+	res = Result[S]{Type: d.GetStreamType(), ID: d.GetStreamId(), IDs: []string{d.GetStreamId()}, Versions: d.GetVersions(), Decision: d, Adopted: true}
+	if len(res.Versions) > 0 {
+		res.Version = res.Versions[0]
+	}
+	if d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
+		// The destination alone knows the reason.
+		return res, decision.Recorded(connect.Errorf(connect.CodeFailedPrecondition, "the destination %q rejected %s", saved.GetDestination(), d.GetOperation()), d)
+	}
+	return res, nil
 }
 
 // effectSource tells the Cell for how long an outcome can be asked for.

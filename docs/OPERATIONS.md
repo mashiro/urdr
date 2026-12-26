@@ -190,6 +190,10 @@ the events that it has not passed stay. To have them removed, run a release that
 still has the Action, without the handler if it should send nothing, until
 `ops.ReadStatus` shows that the Action has caught up and has no parked streams.
 
+The Cell treats the note that a send to another application has begun for an
+effect in the same way. That note keeps a release that sends a command of the App
+instead from sending twice.
+
 ### A Cell of another application
 
 An App keeps to the source that it read first. When the Cell behind its
@@ -531,7 +535,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 48. On
+checks. Use a fresh FoundationDB domain and source for layout 49. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1319,8 +1323,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 42 requires a
-new database. FoundationDB layout 48 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 43 requires a
+new database. FoundationDB layout 49 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1432,7 +1436,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 42 and refuses a database of any other schema
+This version needs schema 43 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -2044,6 +2048,13 @@ events from before the restore. Keep those deliveries on hold until the
 external work has been accounted for. `ops.ReconcileSend` resolves only an entry
 that the Cell still has, and only by its last attempt there. Attempts after
 the backup are not in that entry. Compare it with independent records first.
+
+The Cell cannot refuse a release that sends a command of the App under the same
+effect name instead. Without a ledger, nothing in the restored Cell shows that a
+request had been sent. Do not start such a release until these deliveries are
+reconciled. Restoring the work from a complete ledger puts the note of the send
+back, and the command then does not run.
+
 ### Restore Action work from a ledger
 
 #### Begin to record the work of a running Action

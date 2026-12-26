@@ -36,7 +36,9 @@ type savedOutcome struct {
 	// decided is set for an effect only, whose key names no stream. It has the
 	// streams of the command, and command is always set.
 	decided []store.StreamRef
-	// source is the event of an effect, and processingID the handler of it.
+	// source is the event of an effect, and processingID the handler of it. Without
+	// decided, the effect began as a request to another application
+	// (cellatomic.SentEffect), and command is that of the request.
 	source       eventPlace
 	processingID string
 	// response has no token. It is a CommitDecisionResponse, or a
@@ -47,6 +49,8 @@ type savedOutcome struct {
 	// tokenExpires is the end of the token's query period, in microseconds.
 	tokenExpires time.Time
 }
+
+func (o *savedOutcome) effect() bool { return o.processingID != "" }
 
 // eventPlace is where an event is in the log.
 type eventPlace struct {
@@ -87,12 +91,38 @@ func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, ver
 	}
 	hash := sha256.Sum256(r.GetPayload())
 	response := v.CommitAtomicResponse_builder{Versions: versions, Rejection: r.GetRejection()}.Build()
-	var second store.StreamRef
-	if len(refs) == 2 {
-		second = refs[1]
-	}
+	var streams [2]store.StreamRef
+	copy(streams[:], refs)
 	return g.packOutcome(r.GetCommand(), hash[:], counts, response, expires, tokenExpires,
-		tuple.Tuple{refs[0].Type, refs[0].ID, second.Type, second.ID, shard, stamp.Bytes(), r.GetEffect().GetProcessingId()})
+		tuple.Tuple{streams[0].Type, streams[0].ID, streams[1].Type, streams[1].ID, shard, stamp.Bytes(), r.GetEffect().GetProcessingId()})
+}
+
+// begin records that a send begins (cellstate.Begins). If a command was decided for
+// the effect, it returns that one, and the send must not happen.
+func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest) (*v.CommitAtomicResponse, error) {
+	home := cellatomic.Home(r, store.StreamRef{})
+	key := g.streamKey("outcome", home, r.GetCommandId())
+	if raw := tx.Get(key).MustGet(); raw != nil {
+		out, err := g.effect(tx, raw, nil, "", nil)
+		if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
+			err = cellatomic.SendLost()
+		}
+		return out, err
+	}
+	end, err := cellatomic.OutcomeExpiry(r, g.clockNow(), g.outcomeRetention)
+	if err != nil {
+		return nil, err
+	}
+	expires := unixCeil(end)
+	value, err := g.encodeEffect(r, [2]uint16{}, nil, expires, g.tokenExpiry(), nil)
+	if err != nil {
+		return nil, err
+	}
+	tx.Set(key, append(make([]byte, 12), value...))
+	if expires > 0 {
+		tx.Set(g.outcomeExpiryKey(g.shard(home), expires, home, r.GetCommandId()), nil)
+	}
+	return nil, nil
 }
 
 func parseOutcome(raw []byte) (*savedOutcome, error) {
@@ -119,8 +149,10 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 		return nil, gap()
 	}
 	if len(f) == 15 {
-		if err := o.parseDecided(f[8:12]); err != nil {
-			return nil, err
+		if sent := first+second == 0 && !slices.ContainsFunc(f[8:12], func(name tuple.TupleElement) bool { return name != "" }); !sent {
+			if err := o.parseDecided(f[8:12]); err != nil {
+				return nil, err
+			}
 		}
 		shard, placed := f[12].(int64)
 		stamp, stamped := f[13].([]byte)
@@ -176,8 +208,8 @@ type outcomePart struct {
 func (o *savedOutcome) parts(ref store.StreamRef) ([]outcomePart, error) {
 	versions := make([]uint64, 1, 2)
 	refs := []store.StreamRef{ref}
-	if o.command == "" || o.decided != nil {
-		if refs = append(refs, o.second); o.decided != nil {
+	if o.command == "" || o.effect() {
+		if refs = append(refs, o.second); o.effect() {
 			refs = o.decided
 		}
 		out := new(v.CommitAtomicResponse)
@@ -318,8 +350,11 @@ func (g *gateway) effect(tx fdb.ReadTransaction, raw []byte, refs []store.Stream
 	if err != nil {
 		return nil, err
 	}
-	if o.decided == nil {
+	if !o.effect() {
 		return nil, gap()
+	}
+	if o.decided == nil {
+		return nil, cellatomic.EffectSent()
 	}
 	heads := make([]fdb.FutureByteSlice, len(o.decided))
 	for i, ref := range o.decided {

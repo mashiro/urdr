@@ -54,3 +54,22 @@ func Adopted(command string, refs []store.StreamRef, versions []uint64) *v.Adopt
 	}
 	return v.AdoptedOutcome_builder{Command: command, Streams: streams}.Build()
 }
+
+// SentEffect is the request that a Cell records in place of a command when an
+// effect begins as a request to another application. It has no stream and no
+// outcome. From then on no command is decided for the effect (EffectSent), and it
+// stays for as long as an outcome would.
+func SentEffect(s *v.EffectSend) *v.CommitDecisionRequest {
+	return v.CommitDecisionRequest_builder{Command: s.GetResend().GetOperation(), CommandId: EffectPrefix + s.GetResend().GetCommandId(),
+		Effect: v.EffectSource_builder{Position: s.GetPosition(), ProcessingId: s.GetProcessingId()}.Build()}.Build()
+}
+
+// EffectSent refuses a command for an effect that has a SentEffect.
+func EffectSent() error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the effect began as a request to another application"), EffectSentReason)
+}
+
+// SendLost is of an effect with a SentEffect but without the record of the send.
+func SendLost() error {
+	return connect.NewError(connect.CodeDataLoss, "the record of a send is missing")
+}

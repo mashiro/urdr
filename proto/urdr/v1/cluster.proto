@@ -875,6 +875,9 @@ message RecordEffectResponse {
   EffectRecord record = 1;
   // Only the caller that advanced the attempt may send it.
   bool started = 2;
+  // Set instead of a record if a command of the App was decided for the effect.
+  // Nothing may be sent then. It always has adopted.
+  CommitAtomicResponse decided = 4;
 }
 
 // FixedSend is a send that got a decision. Without one there is nothing to

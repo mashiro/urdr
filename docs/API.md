@@ -1161,7 +1161,9 @@ one. Do not use a loop index that may change on retry.
   that only needs the effect to be done can ignore this. A second send of one
   effect in one run fails with `FailedPrecondition`. So does a command of an App
   on another Cell, whose database does not have the event: send it with a
-  [`RemoteCommand`](#independent-databases-and-durable-remote-commands).
+  [`RemoteCommand`](#independent-databases-and-durable-remote-commands). If both
+  Apps run in one process, pass its constructor the `urdr.NewCommandService(...)`
+  of the other App instead of a client. That needs no network.
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
@@ -2476,8 +2478,18 @@ the other events of an Action with `urdr.WithDestination`.
 
 This is about `Send` and `SendItem` of a `RemoteCommand`. A
 [fixed send](#sends-without-a-record) that finds another request under its name
-fails. Do not change between a `RemoteCommand` and a `Command` of the App under
-one effect name while events are under way. Each of them sends once.
+fails.
+
+A `Command` of the App has the same effects. If you change a send between a
+`Command` and a `RemoteCommand` under one effect name, in either direction, the
+first one to begin has the effect:
+
+- If the command was decided, the `RemoteCommand` sends nothing and returns the
+  decision about the command.
+- If the request has begun, the command does not run. `Command.Send` finishes the
+  request, and returns its decision with `result.Adopted`. The token is empty,
+  because the events are of another application, and a rejection does not have
+  the reason. Keep the `RemoteCommand` in the App for this, as above.
 
 An effect with another name is another effect. A send that an earlier release has
 begun under the former name is finished too, so a renamed effect can happen twice

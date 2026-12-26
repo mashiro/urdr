@@ -1,6 +1,7 @@
 package foundationdb
 
 import (
+	"cmp"
 	"context"
 
 	"connectrpc.com/connect/v2"
@@ -114,6 +115,11 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			tx.Set(key, encodeLane(l))
 			if err := put(j, cellstate.SendMarker(w.Effect.GetSend()), nil); err != nil {
 				return nil, err
+			}
+		}
+		if change.Sent != nil {
+			if decided, err := g.begin(tx, change.Sent); err != nil || decided != nil {
+				return nil, cmp.Or(err, cellstate.WorkConflict())
 			}
 		}
 		if change.Record != nil {

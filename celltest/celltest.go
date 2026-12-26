@@ -46,6 +46,8 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("effect-of-no-event", func(t *testing.T) { checkEffectOfNoEvent(t, open(t)) })
 	t.Run("effect-without-mark", func(t *testing.T) { checkEffectWithoutMark(t, open(t)) })
 	t.Run("effect-outcome-races", func(t *testing.T) { checkEffectOutcomeRaces(t, open(t)) })
+	t.Run("effect-kinds", func(t *testing.T) { checkEffectKinds(t, open(t)) })
+	t.Run("effect-kind-races", func(t *testing.T) { checkEffectKindRaces(t, open(t)) })
 	t.Run("fixed-delivered", func(t *testing.T) { checkFixedDelivered(t, open(t)) })
 	t.Run("fixed-erasure", func(t *testing.T) { checkFixedErasure(t, open(t)) })
 	t.Run("fixed-sends", func(t *testing.T) { checkFixedSends(t, open(t)) })

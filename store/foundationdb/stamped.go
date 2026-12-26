@@ -1160,7 +1160,7 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					if err != nil || !o.expired(now) {
 						continue
 					}
-					if o.decided != nil {
+					if o.effect() {
 						effects, waiting = append(effects, o), append(waiting, e)
 						continue
 					}

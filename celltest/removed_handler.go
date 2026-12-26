@@ -5,6 +5,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 // ExpiringCell is a Cell that removes expired outcomes when a test asks for it.
@@ -48,35 +49,50 @@ func RunRemovedHandler(t *testing.T, open func(*testing.T) ExpiringCell) {
 			e.wantOutcome("after the event", false)
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			c := open(t)
-			if err := c.Migrate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			e := &removedHandler{handoverCell: &handoverCell{emissionCell: &emissionCell{Cell: c.Cell, t: t}}, expire: c.Expire}
-			e.read()
-			e.extend(declare(orders()))
-			e.must(e.start("orders", two))
-			e.place("a", 0, paid)
-			d := e.pull("orders", two)
-			at := d.GetGrant().GetRecords()[0].GetPosition()
-			e.sent = v.EffectSource_builder{Position: at, ProcessingId: "ship"}.Build()
-			_, err := e.CommitDecision(t.Context(), v.CommitDecisionRequest_builder{StreamType: "parcel", StreamId: "a", Command: "send", CommandId: "reaction/a",
-				Rejection: []byte("no"), Effect: e.sent}.Build())
-			e.must(err)
-			e.must(e.ack("orders", d, v.ParkedEvent_builder{Position: at, Error: "no"}.Build()))
-			e.giveUp("orders", replace("orders", one))
-			check(e)
-		})
+		for _, request := range []bool{false, true} {
+			kind := map[bool]string{false: "command", true: "request"}[request]
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				c := open(t)
+				if err := c.Migrate(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				e := &removedHandler{handoverCell: &handoverCell{emissionCell: &emissionCell{Cell: c.Cell, t: t}}, expire: c.Expire}
+				e.read()
+				e.extend(declare(orders()))
+				e.must(e.start("orders", two))
+				e.place("a", 0, paid)
+				d := e.pull("orders", two)
+				at := d.GetGrant().GetRecords()[0].GetPosition()
+				r := effectRequestOf("orders", d.GetGrant().GetGrantId(), at, e.epoch, "ship")
+				e.sent, e.request = cellatomic.SentEffect(r.GetSend()), request
+				if request {
+					_, err := e.RecordEffect(t.Context(), r)
+					e.must(err)
+					r.SetAfter(1)
+					r.SetDecision(decided(r.GetSend()))
+					_, err = e.RecordEffect(t.Context(), r)
+					e.must(err)
+				} else {
+					_, err := e.CommitDecision(t.Context(), v.CommitDecisionRequest_builder{StreamType: "parcel", StreamId: "a", Command: "send", CommandId: e.sent.GetCommandId(),
+						Rejection: []byte("no"), Effect: e.sent.GetEffect()}.Build())
+					e.must(err)
+				}
+				e.must(e.ack("orders", d, v.ParkedEvent_builder{Position: at, Error: "no"}.Build()))
+				e.giveUp("orders", replace("orders", one))
+				check(e)
+			})
+		}
 	}
 }
 
-// removedHandler has an Action whose handler sent a command, and waits to retry
-// the event.
+// removedHandler has an Action whose handler sent a command or a request to another
+// application, and waits to retry the event.
 type removedHandler struct {
 	*handoverCell
-	sent   *v.EffectSource
-	expire func()
+	sent *v.CommitDecisionRequest
+	// request tells that the effect was a request to another application.
+	request bool
+	expire  func()
 }
 
 // giveUp has a release with other handlers take over, which ends the handler of a
@@ -97,7 +113,13 @@ func (e *removedHandler) wantOutcome(when string, want bool) {
 		e.expire()
 		e.expire()
 	}
-	out, err := e.LookupDecision(e.t.Context(), v.LookupDecisionRequest_builder{StreamType: "parcel", StreamId: "a", Command: "send", CommandId: "reaction/a", Effect: e.sent}.Build())
+	out, err := e.LookupDecision(e.t.Context(), v.LookupDecisionRequest_builder{StreamType: "parcel", StreamId: "a", Command: "send", CommandId: e.sent.GetCommandId(), Effect: e.sent.GetEffect()}.Build())
+	if e.request && want {
+		if !cellatomic.HasReason(err, cellatomic.EffectSentReason) {
+			e.t.Fatalf("a command for the sent effect %s = %v, %v", when, out, err)
+		}
+		return
+	}
 	if err != nil || out.HasOutcome() != want {
 		e.t.Fatalf("the outcome of the send %s = %v, %v, want one = %v", when, out, err, want)
 	}
@@ -107,7 +129,7 @@ func (e *removedHandler) wantOutcome(when string, want bool) {
 func (e *removedHandler) wantHandledAgain(g *v.GroupContract) {
 	e.t.Helper()
 	d := e.next("orders", g)
-	for d.GetGrant().GetRecords()[0].GetPosition() != e.sent.GetPosition() {
+	for d.GetGrant().GetRecords()[0].GetPosition() != e.sent.GetEffect().GetPosition() {
 		e.must(e.ack("orders", d)) // An event of another stream.
 		d = e.next("orders", g)
 	}
