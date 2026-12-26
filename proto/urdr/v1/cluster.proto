@@ -476,6 +476,10 @@ message PullDeliveryResponse {
   bool superseded = 5;
   // How many streams this grant may park.
   uint32 park_room = 6;
+  // Zero-based indexes in grant.records of the events with a tracked send that
+  // has no recorded decision (EffectRecord). The Cell does not let an Ack pass
+  // them before every one has.
+  repeated uint32 undecided = 7;
 }
 
 message StartSubscriberRequest {

@@ -2,6 +2,9 @@ package cellstate
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -63,7 +66,7 @@ func TestPendingSendCursor(t *testing.T) {
 			p.epoch = "one"
 		}
 	}
-	for _, cursor := range []string{"one/0/bad", "one/3/" + uuid.Nil.String(), "one/-1/" + uuid.Nil.String()} {
+	for _, cursor := range []string{"one/0/bad", "one/0/" + uuid.Nil.String(), "one/0//" + uuid.Nil.String(), "one/3/a/" + uuid.Nil.String(), "one/-1/a/" + uuid.Nil.String()} {
 		req.SetCursor(cursor)
 		if _, err := PendingSends(ctx, p, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Fatal(err)
@@ -78,5 +81,56 @@ func TestPendingSendCursor(t *testing.T) {
 	p.rows[0][0].SetVersion(4)
 	if _, err := PendingSends(ctx, p, req); connect.CodeOf(err) != connect.CodeDataLoss {
 		t.Fatal(err)
+	}
+}
+
+// scannedRows are the rows of one shard. It counts those that it returned.
+type scannedRows struct {
+	Storage
+	rows []*v.StateEntry
+	read int
+}
+
+func (s *scannedRows) ScanState(_ context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	var entries []*v.StateEntry
+	for _, e := range s.rows {
+		if strings.HasPrefix(e.GetKey(), r.GetPrefix()) && e.GetKey() > r.GetAfter() && uint32(len(entries)) < r.GetLimit() {
+			entries = append(entries, e)
+		}
+	}
+	s.read += len(entries)
+	return v.ScanStateResponse_builder{Entries: entries}.Build(), nil
+}
+
+// A shard can have many open sends while a destination is away. An event reads
+// only its own.
+func TestUndecidedSendsReadsOneEvent(t *testing.T) {
+	c := new(scannedRows)
+	want := map[string]bool{}
+	const own = scanSize + 1
+	for i := range 3 * scanSize {
+		position, name := "epoch/0/12", "payments"
+		switch {
+		case i >= own+1:
+			position = fmt.Sprintf("epoch/0/12%d", i)
+		case i == own:
+			name = "other"
+		}
+		send := v.EffectSend_builder{Position: position, Resend: v.Resend_builder{CommandId: uuid.NewSHA1(uuid.Nil, fmt.Append(nil, i)).String()}.Build()}.Build()
+		_, entry := Outstanding(name, v.EffectRecord_builder{Send: send, Attempt: 1}.Build())
+		c.rows = append(c.rows, entry)
+		if i < own {
+			want[EffectPrefix+send.GetResend().GetCommandId()] = true
+		}
+	}
+	slices.SortFunc(c.rows, func(a, b *v.StateEntry) int { return strings.Compare(a.GetKey(), b.GetKey()) })
+	keys, err := UndecidedSends(t.Context(), c, 0, "payments", "epoch/0/12")
+	if err != nil || len(keys) != own || c.read != own+1 {
+		t.Fatalf("%d sends, %v, after %d rows; want %d after %d", len(keys), err, c.read, own, own+1)
+	}
+	for _, key := range keys {
+		if !want[key] {
+			t.Errorf("%s is no send of the event", key)
+		}
 	}
 }

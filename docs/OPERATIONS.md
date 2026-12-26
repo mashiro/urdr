@@ -510,7 +510,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 45. On
+checks. Use a fresh FoundationDB domain and source for layout 47. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1299,7 +1299,7 @@ Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
 retention does not remove these records. PostgreSQL schema 39 requires a
-new database. FoundationDB layout 45 requires a new domain and source.
+new database. FoundationDB layout 47 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1930,16 +1930,23 @@ collection. Deleting a stream does not erase them. Restrict access to
 worker state and backups. Avoid this path for data that must disappear
 with a stream.
 
-After a lost reply, restart with the same processing ID, authorization
-scope and request. The worker asks for the recorded decision before
+After a lost reply, restart with the same processing ID and authorization
+scope. The worker asks for the recorded decision before
 sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
-or missing result alone does not justify compensation. Do not skip, erase
-or change the destination while an attempt is unresolved. A handler that
-omits a previous call on redelivery cannot reconcile it. Its Ack cannot
-pass the affected event, even on a retry of a parked stream. Recover the
-original handler and reconcile the send. Ignoring this subscriber during
-deletion cannot override an outstanding send.
+or missing result alone does not justify compensation. Do not skip or erase
+an event while an attempt is unresolved. No Ack passes it, even on a retry of a
+parked stream. Ignoring this subscriber during deletion cannot override an
+outstanding send.
+
+A release that sends something else, or nothing, finishes the recorded send
+[with its own request](API.md#change-or-remove-a-remote-send). It waits if it
+does not have the `RemoteCommand` of that destination. The error of the parked
+stream and a warning then name the destination. Deploy a release that has the
+constructor. Run `ops.CheckRemotes` before you leave one out. With a Cell behind
+HTTP, upgrade its servers before the applications. An older server does not tell
+a worker about the open sends that no handler makes now, and refuses to pass
+their events.
 
 Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
 with `--cursor` and the value printed after the page. Each row identifies

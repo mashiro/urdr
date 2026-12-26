@@ -423,10 +423,12 @@ func TestReactFailsForASendWithoutADecision(t *testing.T) {
 		"no decision in it": {response: &testv1.DepositResponse{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			action, accounts := actionOn("payments")
+			app := urdr.New(urdrtest.NewCluster())
+			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+			action, remote := urdr.NewAction(app, "payments"), trackedDeposit(app, bank)
 			var got error
 			urdr.On(action, accounts, (*testv1.AccountEvent).GetOpened, "pay", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
-				_, got = trackedDeposit(bank).Send(ctx, a, "credit", depositReq("target", 1))
+				_, got = remote.Send(ctx, a, "credit", depositReq("target", 1))
 				return nil
 			})
 			res := urdrtest.React(t, action, accounts, accountEvent("1", opened))

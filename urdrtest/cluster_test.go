@@ -192,6 +192,7 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	var remoteMu sync.Mutex
 	var remoteCmdIDs []string
 	remoteNotify := task.NewTaskServiceCreateTaskRemote(
+		sourceApp,
 		urdrtest.Destination(func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
 			remoteMu.Lock()
 			remoteCmdIDs = append(remoteCmdIDs, req.GetCommandId())

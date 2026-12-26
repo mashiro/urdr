@@ -17,8 +17,13 @@ func CheckReconcile(r *v.ReconcileEffectRequest) error {
 	return checkSend(r.GetSend(), r.GetDecision())
 }
 
-// SendMarker is the key under which the Cell indexes the unresolved send.
-func SendMarker(s *v.EffectSend) string { return OutstandingPrefix + s.GetResend().GetCommandId() }
+// SendMarker is the key under which the Cell indexes the unresolved send. The
+// sends of one event are next to each other.
+func SendMarker(s *v.EffectSend) string {
+	return sendMarkers(s.GetPosition()) + s.GetResend().GetCommandId()
+}
+
+func sendMarkers(position string) string { return OutstandingPrefix + Component(position) + "/" }
 
 // StoppedLane is what a Cell read, in one transaction, about the lane of a
 // subscriber that gets no more work until somebody lets it go on.

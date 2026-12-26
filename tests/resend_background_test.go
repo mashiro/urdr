@@ -104,7 +104,7 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 
 	var stage atomic.Int32
 	commands := &deployedCommands{CommandServiceClient: urdr.NewCommandService(first.rpcs...)}
-	remote := testv1.NewAccountServiceTransferRemote(calling(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
+	remote := testv1.NewAccountServiceTransferRemote(source.app, calling(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
 		if stage.Load() == 1 {
 			return second.transfer(ctx, r)
 		}

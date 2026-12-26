@@ -58,6 +58,7 @@ type FixedSends struct {
 
 	ctx    context.Context
 	action ActionContext
+	app    *App
 	cell   Cell
 	to     []*v.FixedDestination
 	// lookup asks for decisions and sends nothing.
@@ -132,7 +133,7 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 		if a.sends == nil || a.sends.grant == nil {
 			return connect.NewError(connect.CodeFailedPrecondition, "a fixed send needs its Action's delivery context")
 		}
-		sent := newFixedSends(ctx, a, a.sends.grant.cell, to)
+		sent := newFixedSends(ctx, a, action.r.app, a.sends.grant.cell, to)
 		sent.probe = action.r.destination.probing()
 		problem := sent.run(func() error { return plan.Send(sent, e) })
 		complete := problem == nil || errors.As(problem, new(skipError))
@@ -156,7 +157,7 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 	}
 	r.fixed[processingID] = func(ctx context.Context, rec store.Record) (*FixedSends, error) {
 		a := ActionContext{ID: rec.Stream.ID, Type: rec.Stream.Type, Version: rec.Version, RecordedAt: rec.RecordedAt, position: rec.Position, processingID: processingID}
-		sent := newFixedSends(ctx, a, r.app.cell, to)
+		sent := newFixedSends(ctx, a, r.app, r.app.cell, to)
 		sent.lookup = true
 		event, err := stream.decode(rec)
 		if err != nil {
@@ -178,8 +179,8 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 // that the decisions in the result may not be all.
 type fixedLookup func(ctx context.Context, rec store.Record) (*FixedSends, error)
 
-func newFixedSends(ctx context.Context, a ActionContext, cell Cell, to []*v.FixedDestination) *FixedSends {
-	return &FixedSends{ID: a.ID, Type: a.Type, Version: a.Version, RecordedAt: a.RecordedAt, ctx: ctx, action: a, cell: cell, to: to}
+func newFixedSends(ctx context.Context, a ActionContext, app *App, cell Cell, to []*v.FixedDestination) *FixedSends {
+	return &FixedSends{ID: a.ID, Type: a.Type, Version: a.Version, RecordedAt: a.RecordedAt, ctx: ctx, action: a, app: app, cell: cell, to: to}
 }
 
 // run ends the plan with its first send that has no decision, also when the
@@ -234,6 +235,9 @@ func (c *RemoteCommand[C, R]) sendFixed(s *FixedSends, name string, item *string
 	defer func() { s.err = err }()
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name or command")
+	}
+	if err := c.of(s.app); err != nil {
+		return nil, err
 	}
 	if c.contract == nil || !slices.ContainsFunc(s.to, func(d *v.FixedDestination) bool { return proto.Equal(d, c.fixedDestination()) }) {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "SendPlan.To does not name the destination %q", c.name)

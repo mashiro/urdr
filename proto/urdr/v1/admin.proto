@@ -787,4 +787,6 @@ message PendingSend {
   string destination = 6;
   uint64 attempt = 7;
   google.protobuf.Timestamp attempted_at = 8;
+  // The RPC of the destination that the request is for.
+  string procedure = 9;
 }

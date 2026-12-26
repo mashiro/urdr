@@ -42,6 +42,7 @@ type App interface {
 	PrepareLists(ctx context.Context) error
 	CheckLists(ctx context.Context) error
 	RetireLists(ctx context.Context) error
+	CheckRemotes(ctx context.Context) error
 }
 
 // EmissionRequest is what an emission change does besides following the release.

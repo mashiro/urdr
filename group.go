@@ -103,7 +103,8 @@ func (a ActionContext) Position() string { return a.position }
 
 // Effect returns a stable idempotency key for the destination. The same
 // event and processing ID produce the same key across retries. The caller
-// must keep the destination and request fixed and arrange deduplication.
+// must keep the destination and request fixed and arrange deduplication, unless
+// it passes the name to a Send, which does both.
 // It panics on an invalid name, so make name a constant. Use ItemEffect for a
 // value of the event.
 func (a ActionContext) Effect(name string) string { return a.effect(name, "", 0) }

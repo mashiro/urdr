@@ -460,14 +460,15 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	}
 	commands.prepared.Store(0)
 	var sent atomic.Pointer[testv1.DepositRequest]
-	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	bank := calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		sent.Store(r)
 		res, err := sending[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, nil, commands)(ctx, r)
 		if err == nil {
 			err = errNoResponse
 		}
 		return res, err
-	}, commands), urdr.WithRemoteContract(contract))
+	}, commands)
+	remote := testv1.NewAccountServiceDepositRemote(source.app, bank, urdr.WithRemoteContract(contract))
 	delivered := make(chan struct{})
 	reacting.OnEvery(urdr.NewAction(source.app, "sender"), source.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if err := remote.SendAccepted(ctx, re.A, "copy", depositReq("x", 1)); err == nil {
@@ -482,9 +483,10 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	cell.restore("restored")
 
 	next := newFixtureFor(source.db, source.another)
+	again := testv1.NewAccountServiceDepositRemote(next.app, bank, urdr.WithRemoteContract(contract))
 	refused := make(chan error, 1)
 	reacting.OnEvery(urdr.NewAction(next.app, "sender"), next.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-		_, err := remote.Send(ctx, re.A, "copy", depositReq("x", 1))
+		_, err := again.Send(ctx, re.A, "copy", depositReq("x", 1))
 		select {
 		case refused <- err:
 		default:

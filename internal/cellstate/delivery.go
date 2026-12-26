@@ -12,9 +12,17 @@ import (
 )
 
 // Delivery tells a worker about the failure entry of the shard or of the parked
-// stream it is granted. A skip holds in every generation.
-func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry) (*v.PullDeliveryResponse, error) {
+// stream it is granted, and about the sends of its events that have no decision
+// yet. A skip holds in every generation.
+func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, pending PendingEffects) (*v.PullDeliveryResponse, error) {
 	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation}
+	if len(pending) > 0 {
+		for i, rec := range grant.GetRecords() {
+			if _, ok := pending[rec.GetPosition()]; ok {
+				d.Undecided = append(d.Undecided, uint32(i))
+			}
+		}
+	}
 	if failure.GetVersion() != 0 {
 		var f Failure
 		if err := Decode(failure, &f); err != nil {

@@ -270,10 +270,11 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var id string
 		var epoch uint64
 		var failed bool
+		var pending cellstate.PendingEffects
 		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,delivered_seq=greatest(delivered_seq,$3),shard_turn=false,catch_up=NULL,
  park_limit=$4,full_since=`+fullSince("$4::int8", "parked")+`
- WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed`, name, j, lane.stop, r.GetMaxParked()).Scan(&id, &epoch, &failed)
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,pending_effects`, name, j, lane.stop, r.GetMaxParked()).Scan(&id, &epoch, &failed, &pending)
 		if err != nil {
 			return err
 		}
@@ -284,7 +285,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 				return err
 			}
 		}
-		d, err = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)])
+		d, err = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], pending)
 		if err != nil {
 			return err
 		}
