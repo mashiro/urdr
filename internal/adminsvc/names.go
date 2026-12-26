@@ -41,13 +41,3 @@ func (n names) effect(handler, stored string) string {
 	}
 	return ""
 }
-
-// stored returns the processing ID of a handler by either of its names.
-func (n names) stored(handler string) string {
-	for id, h := range n {
-		if h.GetName() == handler {
-			return id
-		}
-	}
-	return handler
-}

@@ -668,7 +668,7 @@ message ListScheduledCommandsRequest {
   // Only the commands the reactor's timers scheduled; any without it.
   string reactor = 5;
   // Only the commands of the timers that this processing ID of an Action
-  // owns; any without it. The new name of a renamed handler works too.
+  // owns; any without it. It is the stored one of a renamed handler.
   string processing_id = 6;
 }
 

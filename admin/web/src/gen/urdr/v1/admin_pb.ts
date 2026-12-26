@@ -1978,7 +1978,7 @@ export type ListScheduledCommandsRequest = Message<"urdr.v1.ListScheduledCommand
 
   /**
    * Only the commands of the timers that this processing ID of an Action
-   * owns; any without it. The new name of a renamed handler works too.
+   * owns; any without it. It is the stored one of a renamed handler.
    *
    * @generated from field: string processing_id = 6;
    */

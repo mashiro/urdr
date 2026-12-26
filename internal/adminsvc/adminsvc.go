@@ -295,7 +295,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	case req.GetReactor() != "":
 		f.Owner = store.TimerOwner{Kind: store.TimerOfReactor, Name: req.GetReactor()}
 	case req.GetProcessingId() != "":
-		f.Owner = store.TimerOwner{Kind: store.TimerOfAction, Name: names.stored(req.GetProcessingId())}
+		f.Owner = store.TimerOwner{Kind: store.TimerOfAction, Name: req.GetProcessingId()}
 	}
 	if req.GetAfterKey() != "" {
 		if !req.HasAfterNextAt() {

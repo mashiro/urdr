@@ -198,7 +198,7 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 			if got = slices.Compact(got); len(got) != 3 {
 				t.Errorf("the handlers did %q, want one charge, one receipt and the same keys", got)
 			}
-			for _, by := range []string{"", "pay", c.next.prefix + "pay"} {
+			for _, by := range []string{"", "pay"} {
 				if n := scheduledOf(t, next.app, by); len(n) != 1 || n[0].GetProcessingId() != "pay" || n[0].GetHandlerName() != c.next.shown("pay") {
 					t.Errorf("the scheduled commands of %q = %v, want one of the handler", by, n)
 				}

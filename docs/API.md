@@ -2825,10 +2825,10 @@ the [native client](FOUNDATIONDB.md) and change `cmd/server/main.go`.
 ```diff
 -// Command server serves TaskService on PostgreSQL. Its settings are environment
 +// Command server serves TaskService on FoundationDB. Its settings are environment
-
+@@
 -    "github.com/mashiro/urdr/store/postgres"
 +    "github.com/mashiro/urdr/store/foundationdb"
-
+@@
 -        Open:      postgres.Open,
 +        Open:      foundationdb.Open,
 ```

@@ -186,14 +186,19 @@ func WithTimersOf(processingID string) ActionOption {
 // No other handler may have either name. Operations of package ops take the
 // stored name.
 func WithStoredName(processingID string) ActionOption {
-	return func(o *actionOptions) { o.storedName, o.renamed = processingID, true }
+	return func(o *actionOptions) {
+		if o.renamed {
+			panic(fmt.Sprintf("urdr: two stored names for a handler, %q and %q: keep the first that it ever had", o.storedName, processingID))
+		}
+		o.storedName, o.renamed = processingID, true
+	}
 }
 
 // WithStoredEffect renames an effect or a step of the handler. name is the one in
 // the code, and stored the first that it ever had, also after a second rename. An
 // event that an earlier release began goes on, and nothing happens twice. Keep
-// the option for as long as an event of a release without it can run again, and
-// for good if a system outside deduplicates by ActionContext.Effect.
+// the option for good: this release stores that name too, so without the option an
+// event that it began would do the effect again.
 //
 // The handler may not use stored for another effect or step: the option or the
 // call panics. An effect and a step with the same name are renamed together. To
@@ -249,6 +254,7 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 	if o.timersOf != "" {
 		timersOf = owner
 	}
+	r.app.register("adding a handler to " + r.name)
 	r.app.takeNames(names)
 	r.addGroupHandler(stream.typ, cases, processingID, timersOf)
 	handlers := r.contract.GetHandlers()

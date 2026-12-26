@@ -5273,7 +5273,7 @@ type ListScheduledCommandsRequest_builder struct {
 	// Only the commands the reactor's timers scheduled; any without it.
 	Reactor string
 	// Only the commands of the timers that this processing ID of an Action
-	// owns; any without it. The new name of a renamed handler works too.
+	// owns; any without it. It is the stored one of a renamed handler.
 	ProcessingId string
 }
 

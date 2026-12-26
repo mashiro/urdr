@@ -30,6 +30,7 @@ func TestStoredNamesAreNotShared(t *testing.T) {
 		"the names are swapped":          {[]handler{with("a", stored("b")), with("b", stored("a"))}, "both use"},
 		"the same name twice":            {[]handler{with("a"), with("a")}, "duplicate processing ID a"},
 		"stored under its own name":      {[]handler{with("a", stored("a"))}, "WithStoredName"},
+		"a handler with two old names":   {[]handler{with("a", stored("old"), stored("older"))}, "two stored names"},
 		"stored under no name":           {[]handler{with("a", stored(""))}, "WithStoredName"},
 		"effects":                        {[]handler{with("a", effect("x", "old-x"), effect("y", "old-y"))}, ""},
 		"effects of two handlers":        {[]handler{with("a", effect("x", "old")), with("b", effect("y", "old"))}, ""},
