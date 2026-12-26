@@ -86,7 +86,15 @@ func newLimiter(cell urdr.Cell, list listOf) *limiter {
 type meddler struct {
 	urdr.Cell
 	before   func()
+	reading  func() // It runs before every read of rows.
 	outdated *atomic.Int64
+}
+
+func (m *meddler) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRowsResponse, error) {
+	if m.reading != nil {
+		m.reading()
+	}
+	return m.Cell.ListRows(ctx, r)
 }
 
 func (m *meddler) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
@@ -461,6 +469,26 @@ func TestDecidingWhileAListChanges(t *testing.T) {
 		together("next", two, three)
 		// Nobody has to agree on when it is, and the first release can come back.
 		together("back", one, two)
+
+		// It has left rows of the first version outdated, which the release between
+		// them makes as well. The other rows are outdated again whenever the first
+		// release stores an event.
+		if _, err := three.open.Execute(ctx, openWith("left", "", "left")); err != nil {
+			t.Fatal(err)
+		}
+		m := &meddler{}
+		beside := newLimiter(open(func(c urdr.Cell) urdr.Cell { m.Cell = c; return m }).cell, second)
+		if err := ops.PrepareLists(ctx, beside.app); err != nil {
+			t.Fatal(err)
+		}
+		m.reading = func() {
+			if _, err := one.deposit.Execute(ctx, depositReq("back0", 1)); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := beside.open.Execute(ctx, openWith("beside", "", "beside")); err != nil {
+			t.Error("beside a busy former release:", err)
+		}
 		if err := ops.RetireLists(ctx, three.app); err != nil {
 			t.Fatal(err)
 		}

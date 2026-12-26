@@ -209,84 +209,101 @@ func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []sto
 // that this release makes the rows of and that has none outdated. While a former
 // release runs, that is the former version, of which both releases make the rows.
 // Commands of the former release would go on leaving rows of this one outdated.
+// When all versions have outdated rows, it makes the ones of this release, and
+// then those of the former versions as well: which version the other running
+// releases make is not known here. It does not store rows for a release with
+// another state, because they could not be compared any more.
 func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value string, descending bool) ([]*v.ListedRow, error) {
 	view, err := l.app.emissionNow(ctx)
 	if err != nil {
 		return nil, err
 	}
-	own := l.version()
-	request := func(version string) *v.ListRowsRequest {
-		return v.ListRowsRequest_builder{List: l.name, Version: version, Index: index, Value: value, Descending: descending, Limit: cellatomic.MaxRowPage}.Build()
+	request := func(as *v.ListVersion) *v.ListRowsRequest {
+		return v.ListRowsRequest_builder{List: l.name, Version: l.versionIn(as), Index: index, Value: value, Descending: descending, Limit: cellatomic.MaxRowPage}.Build()
 	}
-	read := func(version string) (*v.ListRowsResponse, error) {
-		return underContract(ctx, l.app, nil, func() (*v.ListRowsResponse, error) { return l.app.cell.ListRows(ctx, request(version)) })
+	type outdated struct {
+		as  *v.ListVersion
+		out *v.ListRowsResponse
 	}
-	accept := func(version string, out *v.ListRowsResponse) ([]*v.ListedRow, error) {
-		if out.GetMore() {
-			return nil, connect.Errorf(connect.CodeResourceExhausted, "the list %q has too many rows under one value to decide on: at most %d with %d bytes", l.name, cellatomic.MaxRowPage, cellatomic.MaxRowBytes)
-		}
-		return out.GetRows(), reads.add(v.RowsRead_builder{List: l.name, Version: version, Index: index, Value: value, Digest: cellatomic.RowsDigest(out.GetRows())}.Build())
-	}
-	for again := false; ; again = true {
-		versions := []string{own}
-		for i, o := range l.otherVersions(view.contract, true) {
-			versions = slices.Insert(versions, i, o.GetVersion())
-		}
+	for repairs := 0; ; {
+		var stale []outdated
 		var missing error
-		for _, version := range versions {
-			if reads.avoids(l.name, version) || !l.finds(version, index) {
-				continue
-			}
-			out, err := read(version)
-			if emission.IsRefused(err) || connect.CodeOf(err) == connect.CodeUnavailable {
-				if version == own {
+		for _, as := range l.toDecideOn(view.contract, reads, index) {
+			out, err := underContract(ctx, l.app, nil, func() (*v.ListRowsResponse, error) { return l.app.cell.ListRows(ctx, request(as)) })
+			switch {
+			case emission.IsRefused(err) || connect.CodeOf(err) == connect.CodeUnavailable:
+				if as == nil {
 					missing = err
 				}
-				continue
-			}
-			if err != nil {
+			case err != nil:
 				return nil, err
-			}
-			if len(out.GetOutdated()) == 0 {
-				return accept(version, out)
+			case len(out.GetOutdated()) > 0:
+				stale = append(stale, outdated{as, out})
+			case out.GetMore():
+				return nil, connect.Errorf(connect.CodeResourceExhausted, "the list %q has too many rows under one value to decide on: at most %d with %d bytes", l.name, cellatomic.MaxRowPage, cellatomic.MaxRowBytes)
+			default:
+				return out.GetRows(), reads.add(v.RowsRead_builder{List: l.name, Version: l.versionIn(as), Index: index, Value: value, Digest: cellatomic.RowsDigest(out.GetRows())}.Build())
 			}
 		}
-		// Another release can have come since the last read, with a version that
-		// both make.
-		before := view.version
-		if !again {
+		if repairs == 0 {
+			// Another release can have come since the last read, with a version that
+			// both make.
+			before := view.version
 			if view, err = l.app.readEmission(ctx, view); err != nil {
 				return nil, err
 			}
+			if view.version != before {
+				continue
+			}
 		}
-		if view.version != before {
-			continue
-		}
-		if missing != nil {
+		if len(stale) == 0 {
 			return nil, missing
 		}
-		break
+		if repairs == l.app.engine.MaxAttempts {
+			return nil, connect.Errorf(connect.CodeUnavailable, "commands of another release leave rows of the list %q outdated: see how to change a list that commands decide on", l.name)
+		}
+		if repairs > 0 && !remoteRetry(ctx, repairs) {
+			return nil, context.Cause(ctx)
+		}
+		repairs++
+		var failed error // That of this release says the most.
+		repaired := false
+		ownFirst := repairs == 1 && slices.ContainsFunc(stale, func(s outdated) bool { return s.as == nil })
+		for _, s := range stale {
+			if s.as != nil && (ownFirst || emission.Claims(l.declared(), s.as)) {
+				continue
+			}
+			rows, err := l.rowsOf(ctx, s.out.GetOutdated(), s.as)
+			var wrong error
+			if err == nil {
+				_, wrong, err = l.eachOutdated(ctx, request(s.as), s.as, s.out, rows)
+			}
+			err = cmp.Or(err, wrong)
+			repaired = repaired || err == nil
+			if err != nil && (failed == nil || s.as == nil) {
+				failed = err
+			}
+		}
+		if !repaired && failed != nil {
+			return nil, failed
+		}
 	}
-	// Every version has outdated rows. Make the ones of this release. Commands of
-	// a release without the list can leave the next ones outdated meanwhile.
-	for range l.app.engine.MaxAttempts {
-		out, err := read(own)
-		if err != nil {
-			return nil, err
+}
+
+// toDecideOn returns the versions of the list to look for rows in, with nil for
+// the one of this release. Those that were outdated when the command was to
+// commit come last.
+func (l *listRows) toDecideOn(contract *v.EmissionContract, reads *rowReads, index string) []*v.ListVersion {
+	versions := append(l.otherVersions(contract, true), nil)
+	versions = slices.DeleteFunc(versions, func(as *v.ListVersion) bool { return as != nil && !l.finds(as.GetVersion(), index) })
+	avoided := func(as *v.ListVersion) int {
+		if reads.avoids(l.name, l.versionIn(as)) {
+			return 1
 		}
-		if len(out.GetOutdated()) == 0 {
-			return accept(own, out)
-		}
-		rows, err := l.rowsOf(ctx, out.GetOutdated(), nil)
-		if err != nil {
-			return nil, err
-		}
-		_, wrong, err := l.eachOutdated(ctx, request(own), out, rows)
-		if err = cmp.Or(err, wrong); err != nil {
-			return nil, err
-		}
+		return 0
 	}
-	return nil, connect.Errorf(connect.CodeUnavailable, "commands of another release leave rows of the list %q outdated: see how to change a list that commands decide on", l.name)
+	slices.SortStableFunc(versions, func(a, b *v.ListVersion) int { return cmp.Compare(avoided(a), avoided(b)) })
+	return versions
 }
 
 // declared is the list as this release makes it.
