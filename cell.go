@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -206,9 +205,8 @@ func (c *httpCell) CommitDecision(ctx context.Context, req *v.CommitDecisionRequ
 // command ID.
 func (c *httpCell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
 	if ds := req.GetDecisions(); len(ds) > 0 && ds[0].GetPrepared() {
-		ds = slices.Clone(ds)
-		ds[0] = sentPrepared(ds[0])
-		req = v.CommitAtomicRequest_builder{Decisions: ds, Uniques: req.GetUniques()}.Build()
+		req = proto.CloneOf(req)
+		hideCommandID(req.GetDecisions()[0])
 	}
 	return c.CellAtomic.CommitAtomic(ctx, req)
 }
@@ -218,9 +216,13 @@ func sentPrepared(req *v.CommitDecisionRequest) *v.CommitDecisionRequest {
 		return req
 	}
 	req = proto.CloneOf(req)
+	hideCommandID(req)
+	return req
+}
+
+func hideCommandID(req *v.CommitDecisionRequest) {
 	req.SetPreparedCommandId(req.GetCommandId())
 	req.SetCommandId("")
-	return req
 }
 
 func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Progress, error) {
