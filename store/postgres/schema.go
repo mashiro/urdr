@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "41"
+const schemaVersion = "42"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -142,6 +142,10 @@ var schemaDDL = []string{
 	// When the outcome may be forgotten. Null for never.
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_expires_at ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL`,
+	// The event and the handler of an effect, null for other commands, and whether
+	// the purge has seen that the event is done.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS event_shard INT2, ADD COLUMN IF NOT EXISTS event_seq INT8, ADD COLUMN IF NOT EXISTS processing_id TEXT,
+	 ADD COLUMN IF NOT EXISTS event_done BOOLEAN NOT NULL DEFAULT false`,
 	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
 	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,

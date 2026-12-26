@@ -160,7 +160,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		admission := g.admit(tx, ref)
 		h := tx.Get(head)
 		var o fdb.FutureByteSlice
-		if r.GetEffect() {
+		if r.HasEffect() {
 			// It can have an outcome of another stream, whatever the head says.
 			o = tx.Get(key)
 		}
@@ -765,7 +765,16 @@ func (g *gateway) readLast(tx fdb.ReadTransaction, j int, s tuple.Versionstamp) 
 // reachedLane reads the subscriber's lane on a shard and whether its
 // checkpoint is at or after s.
 func (g *gateway) reachedLane(tx fdb.ReadTransaction, j int, name string, s tuple.Versionstamp) (lane, bool, error) {
+	return g.reachLane(tx, j, name)(s)
+}
+
+// reachLane is reachedLane for several lanes or events. It starts the reads.
+func (g *gateway) reachLane(tx fdb.ReadTransaction, j int, name string) func(tuple.Versionstamp) (lane, bool, error) {
 	raw, counter := tx.Get(g.key(j, "lane", name)), tx.Get(g.key(j, "counter"))
+	return func(s tuple.Versionstamp) (lane, bool, error) { return g.laneAt(j, raw, counter, s) }
+}
+
+func (g *gateway) laneAt(j int, raw, counter fdb.FutureByteSlice, s tuple.Versionstamp) (lane, bool, error) {
 	l, e := readLane(raw.MustGet())
 	n, err := g.total(counter.MustGet())
 	if err != nil || e != nil {
@@ -884,17 +893,12 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 			return nil, err
 		}
 		if passed && l.Parked > 0 && rec.HasEvent() {
-			row, err := g.readState(tx, j, []string{cellstate.ParkedKey(name, streamRef(rec))})
+			raw := tx.Get(g.key(j, "state", cellstate.ParkedKey(name, streamRef(rec)))).MustGet()
+			unread, err := g.unread(tx, j, name, rec, raw)
 			if err != nil {
 				return nil, err
 			}
-			if row[0].GetVersion() != 0 {
-				parks, err := cellstate.ReadParks(row)
-				if err != nil {
-					return nil, err
-				}
-				passed = !parks.Unread(rec)
-			}
+			passed = !unread
 		}
 		return v.PassedEventResponse_builder{Passed: passed}.Build(), nil
 	})
@@ -935,7 +939,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, err
 		}
 		counts := [2]uint16{uint16(n)}
-		if r.GetEffect() {
+		if r.HasEffect() {
 			raw, err = g.encodeEffect(r, counts, []uint64{out.GetVersion()}, expiresAt, expires, []store.StreamRef{ref})
 		} else {
 			raw, err = g.encodeOutcome(r.GetCommand(), hash[:], counts, out, expiresAt, expires)
@@ -1067,11 +1071,18 @@ func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, 
 	return g.key(j, "outcome_exp", expiresAt, ref.Type, ref.ID, commandID)
 }
 
+// eventDone is in the index entry of an effect whose event was found done.
+var eventDone = []byte{1}
+
 // PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
 // 256 index entries across log shards starting from a random shard. If
 // limit > 0, at most limit index entries are processed. An outcome goes only
 // when it has expired by every clock within cellatomic.ClockSkew, because a
-// process with a slower one may still decide a request that relies on it.
+// process with a slower one may still decide a request that relies on it. That
+// of an effect goes only the second time that its handler is found to be done with
+// the event, or gone, after cellatomic.EffectGrace. A handler does not go back to
+// an event that it has passed, so a snapshot tells, and the workers never conflict
+// with this.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
@@ -1109,9 +1120,12 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					return &zero, nil
 				}
 				type entry struct {
-					idxKey fdb.Key
-					outKey fdb.Key
-					fut    fdb.FutureByteSlice
+					idxKey    fdb.Key
+					outKey    fdb.Key
+					fut       fdb.FutureByteSlice
+					ref       store.StreamRef
+					commandID string
+					seen      bool // An earlier purge found the event done.
 				}
 				entries := make([]entry, 0, len(rows))
 				for _, kv := range rows {
@@ -1127,16 +1141,39 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 						tx.Clear(kv.Key)
 						continue
 					}
-					outKey := g.streamKey("outcome", store.StreamRef{Type: typ, ID: id}, cmdID)
+					ref := store.StreamRef{Type: typ, ID: id}
+					outKey := g.streamKey("outcome", ref, cmdID)
 					entries = append(entries, entry{
-						idxKey: kv.Key,
-						outKey: outKey,
-						fut:    tx.Get(outKey),
+						idxKey:    kv.Key,
+						outKey:    outKey,
+						fut:       tx.Get(outKey),
+						ref:       ref,
+						commandID: cmdID,
+						seen:      bytes.Equal(kv.Value, eventDone),
 					})
 				}
+				var effects []*savedOutcome
+				var waiting []entry
 				for _, e := range entries {
 					tx.Clear(e.idxKey)
-					if outcomeExpired(e.fut.MustGet(), now) {
+					o, err := parseOutcome(e.fut.MustGet())
+					if err != nil || !o.expired(now) {
+						continue
+					}
+					if o.decided != nil {
+						effects, waiting = append(effects, o), append(waiting, e)
+						continue
+					}
+					tx.Clear(e.outKey)
+				}
+				for i, done := range g.effectsDone(tx.Snapshot(), effects) {
+					e := waiting[i]
+					switch {
+					case !done:
+						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
+					case !e.seen:
+						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectGrace(g.outcomeRetention)).Unix(), e.ref, e.commandID), eventDone)
+					default:
 						tx.Clear(e.outKey)
 					}
 				}

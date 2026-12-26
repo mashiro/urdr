@@ -212,7 +212,7 @@ func (c *httpCell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest)
 	return c.CellAtomic.CommitAtomic(ctx, req)
 }
 
-func guardedCommit(req *v.CommitDecisionRequest) bool { return req.GetPrepared() || req.GetEffect() }
+func guardedCommit(req *v.CommitDecisionRequest) bool { return req.GetPrepared() || req.HasEffect() }
 
 func sentGuarded(req *v.CommitDecisionRequest) *v.CommitDecisionRequest {
 	if !guardedCommit(req) {

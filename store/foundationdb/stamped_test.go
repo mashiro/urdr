@@ -82,7 +82,11 @@ func TestPacketWidth(t *testing.T) {
 // Two commands of one effect do not see each other in one transaction.
 func TestPacketWidthOfEffects(t *testing.T) {
 	sent := func(stream, id string, effect bool) *job {
-		return &job{r: v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, CommandId: id, Effect: effect}.Build()}
+		j := &job{r: v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, CommandId: id}.Build()}
+		if effect {
+			j.r.SetEffect(&v.EffectSource{})
+		}
+		return j
 	}
 	for _, c := range []struct {
 		first, second *job

@@ -329,13 +329,20 @@ func (t *emissionTx) Owner(id string) (owner string, err error) {
 	return owner, err
 }
 
+// notFormerSQL is for a subscriber that has the processing ID again.
+const notFormerSQL = `DELETE FROM urdr_former_processors WHERE processing_id=$1 AND subscriber=$2`
+
 func (t *emissionTx) SetOwner(id, name string) error {
 	if name == "" {
-		_, err := t.tx.Exec(t.ctx, `DELETE FROM urdr_processors WHERE processing_id=$1`, id)
+		_, err := t.tx.Exec(t.ctx, `WITH gone AS (DELETE FROM urdr_processors WHERE processing_id=$1 RETURNING processing_id,subscriber)
+ INSERT INTO urdr_former_processors(processing_id,subscriber) SELECT processing_id,subscriber FROM gone ON CONFLICT DO NOTHING`, id)
 		return err
 	}
-	_, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES($1,$2)
- ON CONFLICT(processing_id) DO UPDATE SET subscriber=excluded.subscriber`, id, name)
+	if _, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES($1,$2)
+ ON CONFLICT(processing_id) DO UPDATE SET subscriber=excluded.subscriber`, id, name); err != nil {
+		return err
+	}
+	_, err := t.tx.Exec(t.ctx, notFormerSQL, id, name)
 	return err
 }
 

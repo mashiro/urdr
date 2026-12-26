@@ -1159,7 +1159,9 @@ one. Do not use a loop index that may change on retry.
   outcome of the first command or request, sets `result.Adopted` and does not run
   the new one. `result.Decision` names the command that was decided. A handler
   that only needs the effect to be done can ignore this. A second send of one
-  effect in one run fails with `FailedPrecondition`.
+  effect in one run fails with `FailedPrecondition`. So does a command of an App
+  on another Cell, whose database does not have the event: send it with a
+  [`RemoteCommand`](#independent-databases-and-durable-remote-commands).
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
@@ -2681,9 +2683,10 @@ returns a scoped opaque position. Use `Envelope.Position` in history and `Action
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
 `ephemeral_outcome`. Its lifetime is the shorter of one hour and the configured
-retention. Once an outcome expires, a subsequent
-retry or redelivery with the same command ID executes the command again, so
-size explicit retention above the longest retry and redelivery window. A commit
+retention. Once an outcome expires, a retry with the same command ID executes
+the command again, so size explicit retention above the longest time that
+callers retry. This does not concern `Send`: the Cell keeps its outcome until
+the Action is done with the event, however long the event waits. A commit
 of a prepared request carries `decide_before`. The Cell refuses to decide it from
 then on, with the reason `RESEND_UNDECIDED` for one minute and
 `RESEND_EXPIRED` after that. `RESEND_EXPIRED` promises that no attempt commits
@@ -2889,8 +2892,9 @@ Both stores accept `WithOutcomeRetention` to set command outcome retention, and
 App options carry no storage policy.
 Both databases and the in-memory Cell raise positive values below 10s to
 10s and retain generated outcomes for at most an hour.
-Choose a duration longer than the retry and redelivery window. After
-expiry the same command ID can execute again.
+Choose a duration longer than callers retry. After expiry the same command ID
+can execute again. The outcome of a `Send` also stays until the Action is done
+with the event, so a parked event or a paused Action never repeats a command.
 
 Both databases support single-stream commands
 (`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,

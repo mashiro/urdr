@@ -442,14 +442,14 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		}
 		var out *v.CommitDecisionResponse
 		var err error
-		if r.GetEffect() {
+		if r.HasEffect() {
 			var decided *v.CommitAtomicResponse
 			decided, err = g.effect(tx, data, []store.StreamRef{ref}, r.GetCommand(), r.GetPayload())
 			out = cellatomic.One(decided)
 		} else {
 			out, err = g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 		}
-		if err == nil && out != nil && !r.GetEffect() && gone(head.MustGet()) {
+		if err == nil && out != nil && !r.HasEffect() && gone(head.MustGet()) {
 			return nil, cellatomic.Erased(r, out.GetEpoch(), []uint64{out.GetVersion()}, len(out.GetRejection()) > 0)
 		}
 		if err == nil && out == nil {
@@ -540,6 +540,11 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	if err := cellatomic.CheckCommit(r, g.source, g.log.Epoch()); err != nil {
 		return err
 	}
+	if r.HasEffect() {
+		if _, _, err := g.place(r.GetEffect().GetPosition()); err != nil {
+			return err
+		}
+	}
 	if n > 0 {
 		if _, err := store.ParsePosition(r.GetCausedBy()); err != nil {
 			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
@@ -570,7 +575,7 @@ func (g *gateway) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest
 // commitOne stores a decision and its rows in a transaction of its own.
 func (g *gateway) commitOne(ctx context.Context, r *v.CommitDecisionRequest, rows []*v.RowChange) (*v.CommitDecisionResponse, error) {
 	if err := g.validateDecision(r); err != nil {
-		return nil, err
+		return nil, g.refuse(ctx, err)
 	}
 	return g.commitStamped(ctx, r, rows)
 }
@@ -590,7 +595,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{47, source, shards}
+	config := tuple.Tuple{48, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

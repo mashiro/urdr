@@ -3,6 +3,7 @@ package urdrtest_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -201,6 +202,15 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 		}),
 	)
 
+	mirror := urdr.NewRemoteCommand[*task.CreateTaskRequest, *task.CreateTaskResponse](sourceApp, "mirror", "/tasks.v1.TaskService/CreateTask",
+		urdrtest.Destination(func(ctx context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
+			res, err := tgtCreate.Execute(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return task.CreateTaskResponse_builder{TaskId: res.ID}.Build(), nil
+		}), (*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId)
+
 	var effectKeys []string
 	var effectMu sync.Mutex
 	saga := urdr.NewAction(sourceApp, "mirror-saga")
@@ -215,16 +225,17 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 		effectKeys = append(effectKeys, k1)
 		effectMu.Unlock()
 
-		_, rejected, err := tgtCreate.Send(ctx, d, "mirror", task.CreateTaskRequest_builder{
+		// The Cell of the command does not know the event.
+		if _, _, err := tgtCreate.Send(ctx, d, "other-cell", task.CreateTaskRequest_builder{TaskId: d.ID}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "RemoteCommand") {
+			t.Errorf("a command of another Cell = %v, want FailedPrecondition", err)
+		}
+		decided, err := mirror.Send(ctx, d, "mirror", task.CreateTaskRequest_builder{
 			TaskId: d.ID, Title: "mirror:" + ev.GetTitle(),
 		}.Build())
 		if err != nil {
 			return err
 		}
-		if rejected != nil {
-			if rejected.Code() != connect.CodeAlreadyExists {
-				return rejected
-			}
+		if decided.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
 			// Explicit compensation back on sourceCell when targetCell rejects.
 			_, compRej, compErr := srcRename.Send(ctx, d, "compensate", task.RenameTaskRequest_builder{
 				TaskId: d.ID, Title: "compensated",

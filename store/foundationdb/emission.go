@@ -517,13 +517,23 @@ func (g *gateway) processor(tx fdb.ReadTransaction, id string) string {
 }
 
 func (t *emissionTx) SetOwner(id, name string) error {
-	key := t.g.key(0, "processor", id)
-	if name == "" {
-		t.tx.Clear(key)
+	if name != "" {
+		t.g.own(t.tx, id, name)
 		return nil
 	}
-	t.tx.Set(key, []byte(name))
+	if owner := t.g.processor(t.tx, id); owner != "" {
+		t.tx.Set(t.g.key(0, "former", id, owner), nil)
+		t.tx.Clear(t.g.key(0, "processor", id))
+	}
 	return nil
+}
+
+// own gives a processing ID to a subscriber. The key "former" names one that had
+// it until a release left its handler out. That release may go, and the handler
+// come back to the events that wait.
+func (g *gateway) own(tx fdb.Transaction, id, name string) {
+	tx.Set(g.key(0, "processor", id), []byte(name))
+	tx.Clear(g.key(0, "former", id, name))
 }
 
 func (t *emissionTx) Starts(name string) ([]string, error) {

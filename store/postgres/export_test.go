@@ -81,6 +81,11 @@ func OwnerGroup(ctx context.Context, c urdr.Cell, name string) (g *v.GroupContra
 
 const PurgeOutcomesSQL = purgeOutcomesSQL
 
+// PurgeEffects removes expired outcomes of effects and returns how many it looked at.
+func PurgeEffects(ctx context.Context, c urdr.Cell) (int, error) {
+	return c.(*cell).db.purgeEffects(ctx)
+}
+
 // NewClockedCell opens a cell on pool whose process reads the time with now.
 func NewClockedCell(ctx context.Context, pool *pgxpool.Pool, now func() time.Time) (urdr.Cell, error) {
 	db := newStore(pool, newOptions(nil))

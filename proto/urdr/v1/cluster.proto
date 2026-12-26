@@ -143,7 +143,7 @@ message LookupDecisionRequest {
   // Only a prepared lookup may ask. Execution never uses this proof.
   bool reconcile_erased = 20;
   // As in CommitDecisionRequest.
-  bool effect = 21;
+  EffectSource effect = 21;
 }
 
 // ErasedDecision accompanies STREAM_DELETED on a matching reconciliation.
@@ -209,8 +209,10 @@ message CommitDecisionRequest {
   // Set for a command that an Action sends. command_id is the ID that urdr made
   // for its effect. The Cell decides one command under it, whatever the streams,
   // the command and the payload are, and answers every other one with the outcome
-  // of the first (AdoptedOutcome).
-  bool effect = 23;
+  // of the first (AdoptedOutcome). It keeps the outcome until the Action has
+  // passed the event, however long that takes, and then for the retention, or an
+  // hour if that is longer.
+  EffectSource effect = 23;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -225,6 +227,12 @@ message CommitDecisionResponse {
   // The epoch in which the outcome was first committed.
   string epoch = 16;
   AdoptedOutcome adopted = 17;
+}
+
+// EffectSource names the event and the handler that an effect belongs to.
+message EffectSource {
+  string position = 1;
+  string processing_id = 2;
 }
 
 // AdoptedOutcome is set in the answer to a request with effect if another one

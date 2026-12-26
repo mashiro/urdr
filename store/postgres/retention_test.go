@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -289,5 +292,144 @@ func TestAnOutcomeThatStaysLongEnoughIsNotWrittenAgain(t *testing.T) {
 				t.Error("a repetition wrote the outcome again")
 			}
 		})
+	}
+}
+
+// The outcome of an effect stays until its handler is done with the event,
+// however long that takes.
+func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := func(id string) *v.GroupContract {
+		return v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
+			v.GroupHandler_builder{ProcessingId: id, StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()
+	}
+	contract := handler("receipt")
+	for name, g := range map[string]*v.GroupContract{"mail": contract, "other": handler("copy")} {
+		_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: g}.Build())
+		must(err)
+	}
+	events := map[string]*v.EffectSource{}
+	source := func(name, handler string) {
+		t.Helper()
+		out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: name, Command: "add", CommandId: name,
+			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
+		must(err)
+		events[name] = v.EffectSource_builder{Position: tokens.End(t, out.GetToken()), ProcessingId: handler}.Build()
+	}
+	settle := func(want int, park bool) {
+		t.Helper()
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail", ContractId: cellstate.ContractID(contract), MaxParked: 1}.Build())
+		must(err)
+		if n := len(d.GetGrant().GetRecords()); n != want {
+			t.Fatalf("got %d events, want %d", n, want)
+		}
+		ack := v.AckRequest_builder{Subscriber: "mail", GrantId: d.GetGrant().GetGrantId()}.Build()
+		if park {
+			ack.SetPark([]*v.ParkedEvent{v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[0].GetPosition(), Error: "no"}.Build()})
+		}
+		_, err = c.Ack(ctx, ack)
+		must(err)
+	}
+	source("done", "receipt")
+	source("of a handler that no Action had", "former")
+	settle(2, false)
+	source("parked", "receipt")
+	settle(1, true)
+	source("not delivered", "receipt")
+	for name, at := range events {
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "sent", StreamId: name, Command: "send", CommandId: name,
+			Rejection: []byte("no"), Effect: at}.Build())
+		must(err)
+	}
+	purge := func(looked int, left ...string) {
+		t.Helper()
+		if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != looked {
+			t.Errorf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
+		}
+		for name, at := range events {
+			r := v.LookupDecisionRequest_builder{StreamType: "sent", StreamId: name, Command: "send", CommandId: name, Effect: at}.Build()
+			out, err := c.LookupDecision(ctx, r)
+			if err != nil || out.HasOutcome() != slices.Contains(left, name) {
+				t.Errorf("the outcome of the event that is %s = %v, %v, want it only for %v", name, out, err, left)
+			}
+		}
+	}
+	expire := func() {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE urdr_commands SET expires_at = now() - interval '61 seconds' WHERE processing_id IS NOT NULL`)
+		must(err)
+	}
+	move := func(owner string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE urdr_processors SET subscriber = $1 WHERE processing_id = 'receipt'`, owner)
+		must(err)
+	}
+	// A process without a grant can still have an attempt, so what is done stays
+	// for the retention once more.
+	expire()
+	purge(4, "done", "of a handler that no Action had", "parked", "not delivered")
+	purge(0, "done", "of a handler that no Action had", "parked", "not delivered")
+	expire()
+	purge(4, "parked", "not delivered")
+	settle(1, false)
+	expire()
+	purge(2, "parked", "not delivered")
+	// The Action that gets the handler has not passed the event.
+	move("other")
+	expire()
+	purge(2, "parked", "not delivered")
+	move("mail")
+	expire()
+	purge(2, "parked", "not delivered")
+	expire()
+	purge(2, "parked")
+	for _, paused := range []bool{true, false} { // Resuming retries it.
+		_, err = c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "mail", Paused: paused}.Build())
+		must(err)
+	}
+	settle(1, false)
+	expire()
+	purge(1, "parked")
+	expire()
+	purge(1)
+}
+
+// A Cell with many expired outcomes of commands still looks at those of effects.
+func TestTheOutcomesOfCommandsDoNotHoldUpThoseOfEffects(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO urdr_commands (key, expires_at, event_shard, event_seq, processing_id)
+ SELECT 'c.k' || n, now() - interval '1 hour', NULL, NULL, NULL FROM generate_series(1, 5000) n
+ UNION ALL SELECT 'c.effect', now() - interval '1 hour', 0, 1, 'mail'`); err != nil {
+		t.Fatal(err)
+	}
+	// The first command of a process has it remove what is expired.
+	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "a", Rejection: []byte("no")}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	var commands int
+	var looked bool
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE key LIKE 'c.k%'), bool_or(event_done) FROM urdr_commands`).Scan(&commands, &looked); err != nil {
+		t.Fatal(err)
+	}
+	if commands != 5000-4096 || !looked {
+		t.Errorf("one cleanup left %d outcomes of commands and looked at the effect = %v, want %d and true", commands, looked, 5000-4096)
 	}
 }

@@ -16,10 +16,10 @@ import (
 // A Cell may take a stream without decisions for one without outcomes. That says
 // nothing about an effect, whose outcome can be of another stream.
 func Home(r interface {
-	GetEffect() bool
+	HasEffect() bool
 	GetCommandId() string
 }, stream store.StreamRef) store.StreamRef {
-	if r.GetEffect() {
+	if r.HasEffect() {
 		return store.StreamRef{ID: r.GetCommandId()}
 	}
 	return stream
@@ -33,10 +33,13 @@ const EffectPrefix = "reaction/"
 // and one that is not marked as such. An App of an earlier urdr sends that to a
 // Cell server. Decided under its stream, it would not be found again.
 func checkEffect(r *v.CommitDecisionRequest) error {
-	if !r.GetEffect() && strings.HasPrefix(r.GetCommandId(), EffectPrefix) {
+	if !r.HasEffect() && strings.HasPrefix(r.GetCommandId(), EffectPrefix) {
 		return connect.NewError(connect.CodeFailedPrecondition, "the send does not say that it is an effect: update urdr in the application")
 	}
-	if r.GetEffect() && (r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring()) {
+	if !r.HasEffect() {
+		return nil
+	}
+	if r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring() || r.GetEffect().GetPosition() == "" || !ValidName(r.GetEffect().GetProcessingId()) {
 		return invalid()
 	}
 	return nil
