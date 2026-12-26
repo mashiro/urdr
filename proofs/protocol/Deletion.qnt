@@ -8,6 +8,10 @@
 // its lane, but the deletion writes none. So a retry conflicts with the removal
 // of its entry as well. A grant of new events that was read before the deletion
 // can still commit after it, as an outstanding grant can hold deleted events.
+//
+// A command that only reads the stream writes nothing that the deletion reads.
+// The deletion changes a mark that such a command compares when it commits: the
+// head of the stream, or a row that the command locks after its reads.
 module Deletion {
   pure val fault = "normal"
 
@@ -27,9 +31,14 @@ module Deletion {
   var lanes: int -> Lane
   var pulls: int -> Pull
   var read: Read
+  // How often a deletion has changed the mark, and what a command saw that has
+  // read the stream and not committed yet. It is -1 without such a command.
+  var mark: int
+  var seen: int
   // History for the invariants. No step reads it to decide anything.
   var allRead: bool
   var retriedGone: bool
+  var outlived: bool
 
   action init = all {
     last' = 0,
@@ -39,6 +48,9 @@ module Deletion {
     read' = noRead,
     allRead' = true,
     retriedGone' = false,
+    mark' = 0,
+    seen' = -1,
+    outlived' = false,
   }
 
   // Every write to a lane ends a pull that has read it.
@@ -50,6 +62,9 @@ module Deletion {
     read' = read,
     allRead' = allRead,
     retriedGone' = retriedGone,
+    mark' = mark,
+    seen' = seen,
+    outlived' = outlived,
   }
 
   action start(n: int): bool = all {
@@ -62,6 +77,42 @@ module Deletion {
     not(gone),
     last < 2,
     last' = last + 1,
+    gone' = gone,
+    lanes' = lanes,
+    pulls' = pulls,
+    read' = read,
+    allRead' = allRead,
+    retriedGone' = retriedGone,
+    mark' = mark,
+    seen' = seen,
+    outlived' = outlived,
+  }
+
+  // A command on another stream reads this one, or a refusal of this one does.
+  action look = all {
+    seen == -1,
+    not(gone),
+    last > 0,
+    mark' = mark,
+    seen' = mark,
+    outlived' = outlived,
+    last' = last,
+    gone' = gone,
+    lanes' = lanes,
+    pulls' = pulls,
+    read' = read,
+    allRead' = allRead,
+    retriedGone' = retriedGone,
+  }
+
+  // The commit takes place at once with the comparison. Otherwise the command
+  // starts over and is refused.
+  action decide = all {
+    seen != -1,
+    mark' = mark,
+    seen' = -1,
+    outlived' = (outlived or gone and (seen == mark or fault == "look")),
+    last' = last,
     gone' = gone,
     lanes' = lanes,
     pulls' = pulls,
@@ -84,6 +135,9 @@ module Deletion {
       read' = read,
       allRead' = allRead,
       retriedGone' = retriedGone,
+      mark' = mark,
+      seen' = seen,
+      outlived' = outlived,
     }
   }
 
@@ -111,6 +165,9 @@ module Deletion {
       read' = read,
       allRead' = allRead,
       retriedGone' = (retriedGone or gone),
+      mark' = mark,
+      seen' = seen,
+      outlived' = outlived,
     }
   }
 
@@ -183,6 +240,9 @@ module Deletion {
     pulls' = pulls,
     allRead' = allRead,
     retriedGone' = retriedGone,
+    mark' = mark,
+    seen' = seen,
+    outlived' = outlived,
   }
 
   // It removes the entry of the stream without looking whether there is one,
@@ -204,6 +264,9 @@ module Deletion {
     last' = last,
     pulls' = pulls,
     retriedGone' = retriedGone,
+    mark' = if (fault == "mark") mark else mark + 1,
+    seen' = seen,
+    outlived' = outlived,
   }
 
   // A conflict or a lost process ends the attempt. Another one checks again.
@@ -216,10 +279,15 @@ module Deletion {
     pulls' = pulls,
     allRead' = allRead,
     retriedGone' = retriedGone,
+    mark' = mark,
+    seen' = seen,
+    outlived' = outlived,
   }
 
   action step = any {
     write,
+    look,
+    decide,
     check,
     erase,
     abort,
@@ -227,7 +295,8 @@ module Deletion {
       any { start(n), pull(n), grant(n), grantRetry(n), ack(n), ackRetry(n), expire(n), back(n),
         parkOther(n), unparkOther(n) } },
     all { last' = last, gone' = gone, lanes' = lanes, pulls' = pulls, read' = read, allRead' = allRead,
-      retriedGone' = retriedGone },
+      retriedGone' = retriedGone, mark' = mark,
+      seen' = seen, outlived' = outlived },
   }
 
   // The deletion loses no event that subscriber 0 had not read.
@@ -238,5 +307,7 @@ module Deletion {
   val counted = names.forall(n => rows(lanes.get(n).parked, lanes.get(n).other) <= lanes.get(n).count)
   // No worker gets a retry of a deleted stream.
   val fresh = not(retriedGone)
-  val safety = kept and clean and counted and fresh
+  // No decision that read the stream is stored after its deletion.
+  val whole = not(outlived)
+  val safety = kept and clean and counted and fresh and whole
 }

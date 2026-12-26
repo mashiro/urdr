@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "49"
+const schemaVersion = "50"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -34,6 +34,12 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_emission (
 		shard   INT2 PRIMARY KEY,
 		version INT8 NOT NULL
+	)`,
+	// The rows by which a deletion conflicts with commands that only read
+	// (checkDeletions, markDeletion).
+	`CREATE TABLE IF NOT EXISTS urdr_deletions (
+		shard   INT2 PRIMARY KEY,
+		changes INT8 NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_emission_records (
 		key   TEXT COLLATE "C" PRIMARY KEY,
@@ -344,5 +350,6 @@ func (s *database) startStatements() []string {
 			ON CONFLICT (shard) DO NOTHING`,
 		`INSERT INTO urdr_emission (shard, version) SELECT shard, ` + strconv.Itoa(emission.FirstVersion) + `
 			FROM urdr_shards WHERE ` + mine + ` ON CONFLICT (shard) DO NOTHING`,
+		`INSERT INTO urdr_deletions (shard, changes) SELECT shard, 0 FROM urdr_shards WHERE ` + mine + ` ON CONFLICT (shard) DO NOTHING`,
 	}
 }

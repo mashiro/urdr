@@ -409,6 +409,7 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 		{"deletions", "deleted streams that still have events", `SELECT count(*) FROM urdr_deleted d
  WHERE d.state='deleted' AND (EXISTS(SELECT FROM urdr_events e WHERE e.shard=d.shard AND e.stream_type=d.stream_type AND e.stream_id=d.stream_id)
  OR EXISTS(SELECT FROM urdr_streams s WHERE s.stream_type=d.stream_type AND s.stream_id=d.stream_id))`, nil},
+		{"deletions", "shards without a control record for deletions", `SELECT $1::int-count(*) FROM urdr_deletions WHERE shard>=0 AND shard<$1`, []any{r.db.shards}},
 		{"outcomes", "command outcomes that name events or versions that the log does not have", `SELECT count(DISTINCT c.key) FROM urdr_commands c
  CROSS JOIN LATERAL (VALUES (c.stream_type,c.stream_id,c.version,c.events,c.last_seq),(c.second_type,c.second_id,c.second_ver,c.second_events,c.second_seq)) w(type,id,version,events,seq)
  LEFT JOIN urdr_deleted d ON d.stream_type=w.type AND d.stream_id=w.id AND d.state<>'closed'

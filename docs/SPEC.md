@@ -251,7 +251,9 @@ it commits. Ordinary calls retain their lookup order.
   A deleted position still counts toward progress and cumulative activity.
   Replay and new grants skip its contents. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
-  serialize automatically. Another process that keeps the stream's events
+  serialize automatically. A command that only reads a stream, or its row in
+  a list, is decided before the deletion or not at all. The same holds for the
+  closing and the decision of an [erasure](API.md#erasing-a-stream). Another process that keeps the stream's events
   in memory answers `StateAt` at a version from them until it runs a
   command on the stream or drops them.
 - **Personal data** is the application's to design (field encryption,

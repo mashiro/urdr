@@ -478,7 +478,7 @@ func (s *database) streamMark(ctx context.Context, tx pgx.Tx, ref store.StreamRe
 
 // SetMark also updates the stream row without a change. An append that has its
 // snapshot from before this transaction then starts over, and so does one that
-// makes the row.
+// makes the row. One that only reads the stream finds markDeletion.
 func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	shard := t.c.db.shard(ref)
 	if m == emission.Open {
@@ -486,6 +486,9 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 		return err
 	}
 	if _, err := t.tx.Exec(t.ctx, "UPDATE urdr_streams SET version=version WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID); err != nil {
+		return err
+	}
+	if err := t.c.db.markDeletion(t.ctx, t.tx, ref); err != nil {
 		return err
 	}
 	state := streamClosed

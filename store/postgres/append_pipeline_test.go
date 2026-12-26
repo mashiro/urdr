@@ -540,7 +540,8 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 // A command's batch is the two settings of its transaction and a statement
 // each for its id, its stream and its events: the outcome recorded under a
 // taken id is read by the statement that claims it, and a refused command
-// fails in the statement that checks its stream.
+// fails in the statement that checks its stream. One without events also checks
+// for deletions.
 func TestACommandsBatchHasAStatementForItsIDItsStreamAndItsEvents(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -551,7 +552,7 @@ func TestACommandsBatchHasAStatementForItsIDItsStreamAndItsEvents(t *testing.T) 
 		want int64
 	}{
 		{"with an id", keyedAppend("1", 0, "k1", "added"), 5},
-		{"with an id and no events", keyedAppend("1", 1, "k2"), 5},
+		{"with an id and no events", keyedAppend("1", 1, "k2"), 6},
 	} {
 		calls.calls.Store(0)
 		calls.statements.Store(0)

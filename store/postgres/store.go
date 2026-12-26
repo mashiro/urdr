@@ -83,6 +83,10 @@ type database struct {
 	// being sent to (inTurn).
 	shardTurns []chan struct{}
 
+	// deletionTurn holds a value while this process deletes a stream
+	// (deleteStream).
+	deletionTurn chan struct{}
+
 	// now is the process's clock, or another one in a test.
 	now func() time.Time
 }
@@ -110,6 +114,7 @@ func newStore(pool *pgxpool.Pool, o options) *database {
 		retention:     o.outcomeRetention,
 		tokenLifetime: o.tokenLifetime,
 		shardTurns:    make([]chan struct{}, o.shards),
+		deletionTurn:  make(chan struct{}, 1),
 	}
 	for i := range s.shardTurns {
 		s.shardTurns[i] = make(chan struct{}, 1)
@@ -319,15 +324,19 @@ func (s *database) tryLockedTx(ctx context.Context, lock string, fn func(tx pgx.
 		// LOCK takes no snapshot. It must come before every statement that does,
 		// also before the fence, or a change that commits during the wait fails
 		// this attempt.
-		_, err := tx.Exec(ctx, lock+"; SELECT "+s.fenceSQL())
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
-			return fmt.Errorf("%w: %w", errTablesInUse, err)
-		}
-		if err != nil {
-			return fenced(err)
+		if _, err := tx.Exec(ctx, lock+"; SELECT "+s.fenceSQL()); err != nil {
+			return fenced(waitedTooLong(err))
 		}
 		return fn(tx)
 	})
+}
+
+// waitedTooLong turns the end of a wait by lock_timeout into errTablesInUse.
+func waitedTooLong(err error) error {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %w", errTablesInUse, err)
+	}
+	return err
 }
 
 // once sends a statement without preparing it, as the first argument of a
