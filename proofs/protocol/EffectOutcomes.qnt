@@ -11,14 +11,18 @@
 // an outcome was stored since. A deleted stream takes no command, and its
 // outcomes stay as the proof that the command was decided.
 //
-// Assume that an event is handled until a process gets an answer for its send,
-// and that the Cell keeps the outcome for as long. The Go tests cover these.
+// The outcome has a time after which the Cell may forget it. The event can take
+// longer than that, because its stream waits for a retry or the Action is paused.
+// So the Cell removes the outcome only after the Action has passed the event. It
+// asks for the Action that has the handler now, since a handler can move to
+// another Action, and the former one passes the event without it.
 module EffectOutcomes {
   pure val fault = "normal"
 
   type Worker = { step: str, sees: str }
   type State = { by: str, workers: str -> Worker, runs: int, written: Set[str], gone: Set[str],
-    silent: bool, refused: bool, answered: bool, adopted: bool }
+    silent: bool, refused: bool, answered: bool, adopted: bool,
+    old: bool, moved: bool, passed: bool, unused: bool, purged: bool }
   var s: State
 
   pure val releases = Set("old", "new")
@@ -28,7 +32,8 @@ module EffectOutcomes {
   action init = {
     nondet written = Set("a", "b").powerset().oneOf()
     s' = { by: "none", workers: releases.mapBy(_ => { step: "idle", sees: "none" }), runs: 0,
-      written: written, gone: Set(), silent: false, refused: false, answered: false, adopted: false }
+      written: written, gone: Set(), silent: false, refused: false, answered: false, adopted: false,
+      old: false, moved: false, passed: false, unused: false, purged: false }
   }
 
   def goes(r: str, step: str, sees: str): str -> Worker = s.workers.set(r, { step: step, sees: sees })
@@ -38,11 +43,12 @@ module EffectOutcomes {
   // is no outcome either, which holds only for outcomes of the stream.
   def found(r: str): str =
     if (fault == "target" and s.by != r) "none"
+    else if (fault == "expiry" and s.old) "none"
     else if (fault == "absent" and not(s.written.contains(target(r)))) "none"
     else s.by
 
   action read(r: str): bool = all {
-    s.workers.get(r).step == "idle", not(s.answered),
+    s.workers.get(r).step == "idle", not(s.answered), not(s.passed),
     s' = { ...s, workers: goes(r, "decide", found(r)) }
   }
 
@@ -52,7 +58,7 @@ module EffectOutcomes {
     val w = s.workers.get(r)
     val deleted = if (w.sees == "none") s.gone.contains(target(r)) else s.gone.contains(target(w.sees))
     all {
-      w.step == "decide",
+      w.step == "decide", not(s.passed),
       if (w.sees == "none" and deleted)
         // Its stream takes no command. The event stays, for another release or
         // for an operator.
@@ -74,7 +80,22 @@ module EffectOutcomes {
   }
 
   // The answer does not reach the event: the process stops before it is done.
-  action stop(r: str): bool = s' = { ...s, answered: false, workers: goes(r, "idle", "none") }
+  action stop(r: str): bool = all { not(s.passed), s' = { ...s, answered: false, workers: goes(r, "idle", "none") } }
+
+  action pass = all { s.answered, s' = { ...s, passed: true } }
+
+  // The time of the outcome is over, by every clock. The handler can move once.
+  action age = all { s.by != "none", s' = { ...s, old: true } }
+  action move = s' = { ...s, moved: true }
+
+  // Nothing makes the Action handle an event again that it has passed. So what a
+  // purge reads about the event still holds when it removes the outcome.
+  action look = all {
+    s.old, s.by != "none",
+    s.passed or fault == "early" or (fault == "sender" and s.moved),
+    s' = { ...s, unused: true }
+  }
+  action purge = all { s.unused, s' = { ...s, by: "none", unused: false, purged: true } }
 
   action delete(stream: str): bool = all {
     s.written.contains(stream), not(s.gone.contains(stream)),
@@ -86,6 +107,7 @@ module EffectOutcomes {
       any { read(r), decide(r), stop(r) } },
     { nondet stream = Set("a", "b").oneOf()
       delete(stream) },
+    pass, age, move, look, purge,
     s' = s
   }
 
@@ -97,5 +119,7 @@ module EffectOutcomes {
   val told = not(s.silent)
   // The fault shows that a release does take over the outcome of the other one.
   val taken = fault == "taken" implies not(s.adopted)
-  val safety = once and open and told and taken
+  // The fault shows that an outcome does go in the end.
+  val purged = fault == "purged" implies not(s.purged)
+  val safety = once and open and told and taken and purged
 }
