@@ -109,6 +109,13 @@ EffectAttempts-pass decided
 EffectAttempts-replace sealed
 EffectAttempts-resend silent
 EffectAttempts-stale current
+EffectKinds-blind once
+EffectKinds-command command
+EffectKinds-drop settled
+EffectKinds-normal 226 once settled command request
+EffectKinds-race once
+EffectKinds-request request
+EffectKinds-separate once
 EffectOutcomes-absent once
 EffectOutcomes-content open
 EffectOutcomes-early once
