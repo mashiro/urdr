@@ -71,7 +71,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			shards[i] = j
 			h, k := g.streamKeyAt(j, "head", ref), g.streamKey("outcome", cellatomic.Home(x.r, ref), x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
-			if x.r.GetEffect() {
+			if x.r.HasEffect() {
 				// It can have an outcome of another stream, whatever the head says.
 				reads[i].o = tx.Get(k)
 			}

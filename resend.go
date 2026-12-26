@@ -132,7 +132,7 @@ type attempt struct {
 	firing bool
 	// effect is set for a command that an Action sends. key is then the ID of the
 	// effect, whose outcome can be of another command.
-	effect bool
+	effect *v.EffectSource
 	// uncertain is set when a commit of this run may have gone through.
 	uncertain bool
 }

@@ -771,7 +771,9 @@ release wait in the same way before activation.
   runs under it, and its recorded outcome answers every later attempt. The Cell
   keeps that outcome under the ID alone. So a release that sends another request
   or another command for the effect, also to another stream, gets the first
-  outcome, and the effect happens once.
+  outcome, and the effect happens once. The outcome stays until the Action has
+  passed the event and then for the retention, so a stream that is parked or an
+  Action that is paused for longer repeats nothing.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.

@@ -24,8 +24,9 @@ connections to return to its pool. Closing a FoundationDB Cell cancels
 queue watches. The binding keeps one handle per cluster file for the
 process. Canceling startup cannot interrupt a synchronous bind or undo it.
 Set `WithOutcomeRetention` in the store options of either database
-(`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
-redelivery. Each outcome keeps the time that applied when it was recorded, so a
+(`postgres` or `foundationdb`). Keep outcomes for longer than callers repeat a
+command. An outcome of `Send` stays until its Action is done with the event,
+also when that takes longer. Each outcome keeps the time that applied when it was recorded, so a
 shorter retention does not forget earlier ones sooner. See
 [Changing the outcome retention](#changing-the-outcome-retention).
 A failed audit blocks delivery even when command writes continue.
@@ -167,7 +168,27 @@ forget an outcome.
 
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
-longer than callers repeat such commands.
+longer than callers repeat such commands. This includes a handler that calls
+`Execute` with a command ID of its own. A `Send` needs it only if you
+[clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
+it start at the beginning.
+
+### Outcomes of Actions that wait
+
+The Cell removes an expired outcome of a `Send` only after the Action has passed
+the event. While a stream is parked or an Action is paused, its outcomes stay and
+the Cell looks again every hour. Once it finds an event done, it keeps the outcome
+for the retention once more, and for an hour at least, because a worker that has
+lost its grant can still have an attempt. So the storage for outcomes grows with
+the events that wait, and not only with the retention.
+
+This also holds for a handler that a release has removed, because you can go back
+to the former release and the handler gets its waiting events again. When only the
+handler is gone, its Action passes these events at their next retry, and the
+outcomes go after that. When no release runs the Action any more, the outcomes of
+the events that it has not passed stay. To have them removed, run a release that
+still has the Action, without the handler if it should send nothing, until
+`ops.ReadStatus` shows that the Action has caught up and has no parked streams.
 
 ### A Cell of another application
 
@@ -510,7 +531,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 47. On
+checks. Use a fresh FoundationDB domain and source for layout 48. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1298,8 +1319,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 39 requires a
-new database. FoundationDB layout 47 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 42 requires a
+new database. FoundationDB layout 48 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1411,7 +1432,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 39 and refuses a database of any other schema
+This version needs schema 42 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1902,6 +1923,7 @@ operational APIs and telemetry. Inspect the destination as well as the source.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
 supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
+The destination cannot see how far the Action of another application is.
 A destination that forgets outcomes decides a request only until the deadline
 that its contract gave when the request was prepared. A retry after that fails
 with `RESEND_UNDECIDED` for one minute and with `RESEND_EXPIRED` after it,
@@ -2415,7 +2437,8 @@ through. To recover:
 A cleared lane has lost its position, and the next start chooses a new one
 for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
-hold its receipts. With `FromNow`, the shard goes on after its newest event
+hold its receipts. The Cell may have removed outcomes of `Send` for events that were
+done longer ago than the retention, and those commands run again. With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
 clear the lane. With `FromRelay`, the shard goes on where that relay is
 at the time, with the streams it has parked. The pause and handler version

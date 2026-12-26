@@ -767,6 +767,9 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 			if owner != name {
 				return cellstate.AlreadyOwned(id, name, owner)
 			}
+			if _, err := tx.Exec(ctx, notFormerSQL, id, name); err != nil {
+				return err
+			}
 		}
 		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, r, started < c.db.shards); err != nil {
 			return err

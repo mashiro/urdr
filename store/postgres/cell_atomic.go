@@ -108,6 +108,13 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
 	out.Expires = storedTime(expires)
 	out.TokenExpires = commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)
+	if f.HasEffect() {
+		event, err := c.eventKey(f.GetEffect().GetPosition())
+		if err != nil {
+			return nil, c.refuse(ctx, err)
+		}
+		out.Source = &effectSource{Event: event, ProcessingID: f.GetEffect().GetProcessingId()}
+	}
 	if f.GetPrepared() && f.HasDecideBefore() {
 		out.DecideBefore = f.GetDecideBefore().AsTime()
 	}
@@ -174,7 +181,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	} else if err != nil {
 		return nil, storageError(err)
 	}
-	resp, err := c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], f.GetEffect(), replayed, nil)
+	resp, err := c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], f.HasEffect(), replayed, nil)
 	if err == nil && replayed {
 		err = c.hold(ctx, out, f)
 	}
@@ -247,8 +254,8 @@ func (c *cell) refusedCommit(ctx context.Context, f *v.CommitDecisionRequest, re
 func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []store.StreamRef) (*v.CommitAtomicResponse, error) {
 	hash := sha256.Sum256(r.GetPayload())
 	recall := func(o outcome) (*v.CommitAtomicResponse, error) {
-		out, err := c.atomicResponse(ctx, o, refs, r.GetCommand(), hash[:], r.GetEffect(), true, r)
-		if !o.Expires.IsZero() && !c.db.now().Before(o.Expires) && (cellatomic.IDReused(err) || !r.GetPrepared()) {
+		out, err := c.atomicResponse(ctx, o, refs, r.GetCommand(), hash[:], r.HasEffect(), true, r)
+		if !r.HasEffect() && !o.Expires.IsZero() && !c.db.now().Before(o.Expires) && (cellatomic.IDReused(err) || !r.GetPrepared()) {
 			// The command ID is free again. Only the request that has the
 			// outcome still gets it.
 			return nil, nil

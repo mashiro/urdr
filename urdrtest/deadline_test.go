@@ -21,3 +21,10 @@ func TestErasedProof(t *testing.T) {
 	c := urdrtest.NewCluster()
 	celltest.CheckErasedProof(t, c, c.ForgetOutcomes)
 }
+
+func TestARemovedHandlerFindsWhatItSent(t *testing.T) {
+	t.Parallel()
+	celltest.RunRemovedHandler(t, func(*testing.T) celltest.ExpiringCell {
+		return celltest.ExpiringCell{Cell: urdrtest.NewCluster()}
+	})
+}

@@ -211,6 +211,17 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 			t.Errorf("%s of a command that was not prepared = %v, %v", id, found, err)
 		}
 	})
+	// The event of an effect can wait for longer than the retention.
+	sender := newSendingCell(t, c, "kept-source")
+	sent := map[string]sentCommand{
+		"reaction/kept-one": {"add", "one", []string{"kept-a"}, ""},
+		"reaction/kept-two": {"add", "one", []string{"kept-b", "kept-c"}, ""},
+	}
+	for id, s := range sent {
+		if _, err := s.commit(t, sender, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Time is what expires an outcome, so this has to wait for it.
 	time.Sleep(time.Until(before) - 500*time.Millisecond)
 	for id, w := range commands {
@@ -234,6 +245,15 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 		}
 		if got := w.written(t, id); got != 1 {
 			t.Errorf("%s wrote %d events, want 1", id, got)
+		}
+	}
+	for id, s := range sent {
+		if out, err := s.lookup(t, c, id, sender.source); err != nil || !out.GetReplayed() {
+			t.Errorf("the lookup of %s after the retention = %v, %v", id, out, err)
+		}
+		s.payload = "two"
+		if out, err := s.commit(t, sender, id); err != nil || !out.HasAdopted() {
+			t.Errorf("%s with another payload after the retention = %v, %v", id, out, err)
 		}
 	}
 	eachFound(func(w windowedCommand, _, id string) {

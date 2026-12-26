@@ -411,7 +411,7 @@ func (s oldCellServer) DescribeCell(context.Context, *v.DescribeCellRequest) (*v
 
 func (s oldCellServer) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	req = proto.CloneOf(req)
-	req.SetEffect(false)
+	req.ClearEffect()
 	req.SetGuardedCommandId("")
 	return s.Cell.CommitDecision(ctx, req)
 }
@@ -457,7 +457,7 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 		t.Error("old server accepted prefix")
 	}
 	// It would decide the effect again on another stream.
-	if out, err := client.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "sent", Command: "add", CommandId: "reaction/one", Effect: true, Rejection: []byte("no")}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if out, err := client.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "sent", Command: "add", CommandId: "reaction/one", Effect: v.EffectSource_builder{Position: first, ProcessingId: "sender"}.Build(), Rejection: []byte("no")}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Errorf("the old server decided an effect: %v, %v", out, err)
 	}
 	failed := v.ParkedEvent_builder{Position: first, Error: "broken"}.Build()

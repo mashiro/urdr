@@ -111,9 +111,16 @@ EffectAttempts-resend silent
 EffectAttempts-stale current
 EffectOutcomes-absent once
 EffectOutcomes-content open
+EffectOutcomes-early once
+EffectOutcomes-expiry once
 EffectOutcomes-forget once
-EffectOutcomes-normal 228 once open told taken
+EffectOutcomes-hasty once
+EffectOutcomes-heir once
+EffectOutcomes-normal 6384 once open told taken purged
+EffectOutcomes-purged purged
 EffectOutcomes-race once
+EffectOutcomes-removed once
+EffectOutcomes-sender once
 EffectOutcomes-silent told
 EffectOutcomes-taken taken
 EffectOutcomes-target once

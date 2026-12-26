@@ -72,6 +72,15 @@ type outcome struct {
 	TokenExpires time.Time
 	Expires      time.Time
 	DecideBefore time.Time
+	// Source is set for an effect. The purge asks whether the handler has passed
+	// the event.
+	Source *effectSource
+}
+
+// effectSource is the event of an effect and the handler that sent it.
+type effectSource struct {
+	Event        eventKey
+	ProcessingID string
 }
 
 // streamVersion is where a command left one stream.
@@ -501,15 +510,15 @@ const (
 const otherSeq = `COALESCE(NULLIF(current_setting('urdr.seq', true), ''), '0')::int8`
 
 // replaceOutcome completes the row that outcomeClaimSQL reserved.
-const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, token_expires = EXCLUDED.token_expires, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at`
+const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, token_expires = EXCLUDED.token_expires, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at, event_shard = EXCLUDED.event_shard, event_seq = EXCLUDED.event_seq, processing_id = EXCLUDED.processing_id`
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome and
-// the last sequence of each stream. $31 is whether s is of the second stream.
+// the last sequence of each stream. $34 is whether s is of the second stream.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, last_seq, second_seq, recorded_at)
- SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::timestamptz,
-  CASE WHEN $31::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $31 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
+  version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, last_seq, second_seq, recorded_at)
+ SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::timestamptz, $31::int2, $32::int8, $33::text,
+  CASE WHEN $34::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $34 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
 ` + replaceOutcome + `
 )`
 
@@ -861,7 +870,8 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 // because the command may have waited for the row past that time.
 // A prepared request also keeps its own result while it is present. The
 // key identifies the first stream and the command ID. Compare the rest of
-// the request while holding the row, even for speculative execution.
+// the request while holding the row, even for speculative execution. Nor does it
+// replace the outcome of an effect, whose event can still wait (purgeEffects).
 //
 // It reads the clock again when the row is in the index, and fails after $2.
 // Whoever finds no such row from then on, and none that is being written, knows
@@ -869,7 +879,7 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 const outcomeClaimSQL = `INSERT INTO urdr_commands (key) SELECT $1
  WHERE $2::timestamptz IS NULL OR $2 > clock_timestamp()
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
- WHERE urdr_commands.expires_at <= clock_timestamp()
+ WHERE urdr_commands.expires_at <= clock_timestamp() AND urdr_commands.processing_id IS NULL
   AND ($2::timestamptz IS NULL OR urdr_commands.expires_at < $2)
   AND (NOT $3::bool OR (urdr_commands.command, urdr_commands.request_hash, urdr_commands.second_type, urdr_commands.second_id)
     IS DISTINCT FROM ($4::text, $5::bytea, $6::text, $7::text))
@@ -926,12 +936,18 @@ func timeOrNull(t time.Time) *time.Time {
 
 // outcomeArgs returns o's columns without its sequences and time: key, the two
 // streams, their versions and numbers of events, command, epoch, rejection,
-// request hash and expiry.
+// request hash, the two ends and the source of an effect.
 func outcomeArgs(o outcome) []any {
 	var s [2]streamVersion
 	copy(s[:], o.Streams)
+	var shard *int16
+	var seq *int64
+	var handler *string
+	if e := o.Source; e != nil {
+		shard, seq, handler = &e.Event.shard, new(int64(e.Event.seq)), &e.ProcessingID
+	}
 	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
-		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires, timeOrNull(o.Expires)}
+		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires, timeOrNull(o.Expires), shard, seq, handler}
 }
 
 // queueOutcome queues the record of the outcome o of a command without
@@ -940,8 +956,8 @@ func outcomeArgs(o outcome) []any {
 func queueOutcome(batch *pgx.Batch, o outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, recorded_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, now() WHERE `+appendGate+replaceOutcome,
+			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, recorded_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, now() WHERE `+appendGate+replaceOutcome,
 		outcomeArgs(o)...,
 	)
 }
