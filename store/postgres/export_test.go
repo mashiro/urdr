@@ -79,7 +79,10 @@ func OwnerGroup(ctx context.Context, c urdr.Cell, name string) (g *v.GroupContra
 	return g, err
 }
 
-const PurgeOutcomesSQL = purgeOutcomesSQL
+// PurgeOutcomes removes expired outcomes, except those of effects, and returns how many.
+func PurgeOutcomes(ctx context.Context, c urdr.Cell) (int, error) {
+	return c.(*cell).db.purgeOutcomes(ctx)
+}
 
 // PurgeEffects removes expired outcomes of effects and returns how many it looked at.
 func PurgeEffects(ctx context.Context, c urdr.Cell) (int, error) {

@@ -16,7 +16,7 @@ import (
 )
 
 // restartLane retries everything at once, for a new generation.
-const restartLane = `blocked_until=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
+const restartLane = `blocked_until=NULL,blocked_later=false,later_at=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
 
 // fullSince is cellstate.Lane.Filled.
 func fullSince(limit, parked string) string {

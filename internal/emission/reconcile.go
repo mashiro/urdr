@@ -227,7 +227,11 @@ func (s *Service) forgetWork(ctx context.Context, ref store.StreamRef) error {
 					return err
 				}
 				if slices.Contains(positions, position) {
-					gone = append(gone, cellstate.Delete(e.GetKey(), cellstate.Any))
+					send, err := cellstate.ForgetSend(e)
+					if err != nil {
+						return err
+					}
+					gone = append(gone, send...)
 				}
 			}
 			if len(gone) > 0 {

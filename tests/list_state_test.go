@@ -583,19 +583,27 @@ func (c swapped) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest)
 }
 
 func TestEachReleaseHasAnEventOfItsOwn(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		first := func(a *accountStream) *urdr.Index[*accountRow, string] {
-			return byEmail(urdr.NewList(a, "empty", Account.Empty, otherVersion))
-		}
-		if err := ops.PrepareLists(ctx, newLimiter(open(func(c urdr.Cell) urdr.Cell { return swapped{c} }).cell, first).app); err != nil {
-			t.Fatal(err)
-		}
-		err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, emptyAccounts).app)
-		if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "lacks an event") {
-			t.Error(err)
-		}
-	})
+	// Without snapshots the state has no version. With them both have the same.
+	for name, every := range map[string]uint64{"events": 0, "snapshots": 2} {
+		t.Run(name, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				ctx := awaitCtx(t)
+				release := func(opts ...urdr.ListOption[*accountRow]) listOf {
+					return func(a *accountStream) *urdr.Index[*accountRow, string] {
+						a.SnapshotEvery(every, "1")
+						return byEmail(urdr.NewList(a, "empty", Account.Empty, opts...))
+					}
+				}
+				if err := ops.PrepareLists(ctx, newLimiter(open(func(c urdr.Cell) urdr.Cell { return swapped{c} }).cell, release(otherVersion)).app); err != nil {
+					t.Fatal(err)
+				}
+				err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, release()).app)
+				if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "lacks an event") || strings.Contains(err.Error(), "WithSameRowsAsState") {
+					t.Error(err)
+				}
+			})
+		})
+	}
 }
 
 // A page has all commands also while many rows differ, which stay outdated.

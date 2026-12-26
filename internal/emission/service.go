@@ -262,7 +262,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			next, err := extended(tx, state, active, declared, r.GetRunningLists())
+			next, err := extended(tx, state, active, declared, r.GetRunningLists(), r.GetStored())
 			if err != nil {
 				return err
 			}
@@ -284,7 +284,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			next, err := extended(tx, state, active, declared, r.GetRunningLists())
+			next, err := extended(tx, state, active, declared, r.GetRunningLists(), r.GetStored())
 			if err != nil {
 				return err
 			}
@@ -308,7 +308,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 	}
 }
 
-func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContract, running []string) (*v.EmissionContract, error) {
+func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContract, running []string, stored []*v.StoredCases) (*v.EmissionContract, error) {
 	declared, err := owned(tx, active, declared)
 	if err != nil {
 		return nil, err
@@ -324,6 +324,10 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 	}
 	// Lists have nothing to do with an operation.
 	if err := addLists(next, declared, running, has); err != nil {
+		return nil, err
+	}
+	// Neither have the events that commands may store already.
+	if err := use(state, next, declared, stored); err != nil {
 		return nil, err
 	}
 	switch {
@@ -740,6 +744,13 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			}
 			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
 				return err
+			}
+			for _, t := range contract.GetTypes() {
+				for _, c := range t.GetCases() {
+					if k := caseOf(find(active, t.GetStreamType()), c.GetNumber()); k != nil {
+						c.SetUnused(k.GetUnused())
+					}
+				}
 			}
 			contract.SetLists(active.GetLists())
 			contract.SetListNumber(active.GetListNumber())

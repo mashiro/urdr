@@ -519,7 +519,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		if tail = l.reach(tail); l.paused || l.frozen || l.ack > tail {
 			continue
 		}
-		fresh, retry := l.Ready(l.ack < tail, now)
+		fresh, retry := l.Ready(l.ack < tail, now, req.GetBehind())
 		if !fresh && !retry {
 			continue
 		}
@@ -538,7 +538,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			return nil, err
 		}
 		if retry {
-			d, err := c.pullParked(lk, l, parks, epoch, now, fresh && l.shardTurn, gid)
+			d, err := c.pullParked(lk, l, parks, epoch, now, req.GetBehind(), fresh && l.shardTurn, gid)
 			if d != nil || err != nil {
 				return d, err
 			}

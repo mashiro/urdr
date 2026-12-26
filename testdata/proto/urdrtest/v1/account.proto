@@ -179,6 +179,15 @@ message AccountEvent {
   }
 }
 
+// The union of a former release, which does not know withdrawals.
+message FormerAccountEvent {
+  oneof event {
+    Opened opened = 1;
+    Deposited deposited = 2;
+    MoneyIn money_in = 4;
+  }
+}
+
 message Opened {
   string email = 1;
 }

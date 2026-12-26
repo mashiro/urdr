@@ -27,7 +27,7 @@ func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.Range
 // has read the entries and calls it.
 func (l *lane) recount(p cellstate.Parks, now time.Time) {
 	if l.Parked = p.Len(); l.Parked == 0 {
-		l.RetryAt = time.Time{}
+		l.RetryAt, l.LaterAt = time.Time{}, time.Time{}
 	}
 	l.Lane = l.Filled(now)
 }
@@ -200,7 +200,7 @@ func (g *gateway) passFailure(tx fdb.Transaction, name string, j int, l *lane) e
 	if err != nil {
 		return err
 	}
-	l.Failed, l.BlockedUntil = written.Failed, written.BlockedUntil
+	l.Failed, l.BlockedUntil, l.BlockedLater = written.Failed, written.BlockedUntil, written.BlockedLater
 	return nil
 }
 

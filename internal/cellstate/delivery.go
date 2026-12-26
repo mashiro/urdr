@@ -53,9 +53,19 @@ type Failure struct {
 	Since, UpdatedAt time.Time
 	// Failures counts them in a row on this event.
 	Failures int `json:",omitempty"`
-	// Waits counts the checks of an event that waits for a View. Its handler
-	// has not run since, so Failures is zero then.
-	Waits   int       `json:",omitempty"`
+	// Unread is how many of them there were up to the last one of a step that
+	// the release could not read (ParkedEvent.unread_step). The ones after it
+	// are of the event, and Counted is when they began. It is later by the time that
+	// the event has waited since, and zero if it is Since.
+	Unread  int       `json:",omitempty"`
+	Counted time.Time `json:",omitzero"`
+	// Waits counts the checks of an event that waits for a View or for another
+	// process. It has not failed since, and Since is when it began to wait. It keeps
+	// the failures before that, which began at FailedSince.
+	Waits       int       `json:",omitempty"`
+	FailedSince time.Time `json:",omitzero"`
+	// Later tells that it waits for a process of a later release.
+	Later   bool      `json:",omitempty"`
 	RetryAt time.Time `json:",omitzero"`
 	// Stopped ends the retries until a new generation.
 	Stopped bool `json:",omitempty"`
@@ -80,6 +90,13 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 	if f.Position != "" && !f.skips(f.Position) {
 		m.Position, m.Error, m.Failures, m.Waiting = f.Position, f.Error, uint32(f.Failures), f.Waits > 0
 		m.SinceMicros, m.UpdatedMicros = f.Since.UnixMicro(), f.UpdatedAt.UnixMicro()
+		switch {
+		case f.Waits > 0: // Only the next failure tells how long it waited.
+		case !f.Counted.IsZero():
+			m.CountedMicros = f.Counted.UnixMicro()
+		case f.Unread == 0:
+			m.CountedMicros = m.SinceMicros
+		}
 	}
 	retry := f.RetryAt
 	if f.Generation < generation && !f.UpdatedAt.IsZero() {

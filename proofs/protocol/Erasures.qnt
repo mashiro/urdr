@@ -8,6 +8,10 @@
 // then replace it. A retired generation gets no more events, but its tables keep
 // what it has. So does the retired generation "w1" of another View, which does not
 // apply the stream. Others read the log without a grant.
+//
+// Two more commands write nothing to the stream. One reads it, which only an
+// open stream allows, and the other reads its row in a list, which is there until
+// the decision. They commit later than they read.
 module Erasures {
   // The checker replaces this line to inject a fault.
   pure val fault = "normal"
@@ -34,17 +38,23 @@ module Erasures {
     wiped: bool,
     // A worker that lost its grant still has these events.
     late: str -> Set[int],
+    // How often the operation has changed the mark that such a command compares
+    // when it commits, and what each of the two saw, or -1.
+    mark: int,
+    seen: str -> int,
     // What the invariants remember.
     ends: Set[str],
     lost: bool,
-    shown: bool
+    shown: bool,
+    outlived: bool
   }
   var s: State
 
   action init = s' = {
     stage: "none", written: 0, read: generations.mapBy(_ => 0), started: Set("v1"), participants: Set(), retired: Set(), quit: false,
     rows: generations.mapBy(_ => Set()), evidence: generations.mapBy(_ => events.mapBy(_ => "none")), wiped: false,
-    late: generations.mapBy(_ => Set()), ends: Set(), lost: false, shown: false
+    late: generations.mapBy(_ => Set()), ends: Set(), lost: false, shown: false,
+    mark: 0, seen: Set("stream", "row").mapBy(_ => -1), outlived: false
   }
 
   val closed = s.stage == "preparing" or s.stage == "aborting"
@@ -57,6 +67,30 @@ module Erasures {
     not(closed),
     not(decided) or fault == "open",
     s' = { ...s, written: s.written + 1 }
+  }
+
+  action look = {
+    nondet what = oneOf(Set("stream", "row"))
+    all {
+      s.seen.get(what) == -1,
+      s.written > 0,
+      not(decided),
+      not(closed) or what == "row",
+      s' = { ...s, seen: s.seen.set(what, s.mark) }
+    }
+  }
+
+  // The commit takes place at once with the comparison. Otherwise the command
+  // starts over.
+  action store = {
+    nondet what = oneOf(Set("stream", "row"))
+    val seen = s.seen.get(what)
+    all {
+      seen != -1,
+      val stores = seen == s.mark or fault == "unseen"
+      s' = { ...s, seen: s.seen.set(what, -1),
+        outlived: s.outlived or stores and (decided or closed and what == "stream") }
+    }
   }
 
   // A generation that starts from the first event would get those of the stream.
@@ -115,7 +149,8 @@ module Erasures {
 
   action begin = all {
     s.stage == "none" or s.stage == "aborted" and fault == "again",
-    s' = { ...s, stage: "preparing", participants: s.started }
+    s' = { ...s, stage: "preparing", participants: s.started,
+      mark: if (fault == "closing") s.mark else s.mark + 1 }
   }
 
   // The readers that are behind. One that is retired never catches up. The erasure
@@ -127,7 +162,7 @@ module Erasures {
   action decide = all {
     s.stage == "preparing",
     waits == Set() or fault == "undrained",
-    s' = { ...s, stage: "decided", ends: s.ends.union(Set("decided")),
+    s' = { ...s, stage: "decided", mark: if (fault == "deciding") s.mark else s.mark + 1, ends: s.ends.union(Set("decided")),
            lost: s.lost or behind != Set() }
   }
 
@@ -165,7 +200,7 @@ module Erasures {
   }
 
   action step = any {
-    command, start, retire, replay, work, lateWork, begin, decide, wipe, sweep, quit, abort, release, s' = s
+    command, look, store, start, retire, replay, work, lateWork, begin, decide, wipe, sweep, quit, abort, release, s' = s
   }
 
   // No table has a row of the stream once the operation has ended, and none
@@ -182,5 +217,8 @@ module Erasures {
   val able = s.stage == "preparing" implies waits.intersect(s.retired.union(Set("w1"))) == Set()
   // Nobody gets an event of the stream after the decision.
   val hidden = not(s.shown)
-  val safety = erased and drained and once and able and hidden
+  // No decision is stored that has read the stream before it closed, or its row
+  // before the decision to erase it.
+  val whole = not(s.outlived)
+  val safety = erased and drained and once and able and hidden and whole
 }

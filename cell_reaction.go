@@ -22,7 +22,7 @@ import (
 func (r *reactor) applyCell(ctx context.Context, rec store.Record, undecidedSend bool) (*cause, error) {
 	c, err := r.react(ctx, rec, nil)
 	if err != nil {
-		return nil, err
+		return c, err
 	}
 	if undecidedSend {
 		if err := r.finishSends(ctx, rec.Position, rec.Shard, c.started); err != nil {
@@ -197,7 +197,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			slog.WarnContext(ctx, "urdr: a batch failed; handling its events one at a time", "reactor", b.r.name, "events", len(records), "err", err)
 		}
 		if alone && start < len(records) {
-			if blocked, err := b.failed(ctx, records[start], err); blocked || err != nil {
+			if blocked, err := b.failed(ctx, records[start], err, false); blocked || err != nil {
 				return start, err
 			}
 			start++
@@ -259,7 +259,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			if work.Err() != nil {
 				return i, nil
 			}
-			if blocked, err := b.failed(ctx, rec, err); blocked || err != nil {
+			if blocked, err := b.failed(ctx, rec, err, c != nil && c.unreadStep); blocked || err != nil {
 				return i, err
 			}
 			continue
@@ -279,15 +279,25 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 }
 
 // failed parks the stream of a failed event, gives up on the event, or reports
-// that the shard has to wait for it.
-func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (blocked bool, err error) {
+// that the shard has to wait for it. unreadStep tells that the release failed and
+// not the event, so nobody gives up on it.
+func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, unreadStep bool) (blocked bool, err error) {
 	pos := rec.Position
 	if errors.As(cause, new(skipError)) {
 		slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", b.r.name, "position", pos, "err", cause)
 		b.skips++
 		return false, nil
 	}
-	if d := b.r.giveUpAfter; d > 0 && b.failure.GetPosition() == pos && time.Since(time.UnixMicro(b.failure.GetSinceMicros())) >= d {
+	if isEventUnknown(cause) {
+		// The event did not fail. A process of the release that knows the other event
+		// can take it, so nobody counts this or gives up.
+		here := !isRemote(cause) // Otherwise a server of another application is behind.
+		if here {
+			b.r.behindUntil.Store(time.Now().Add(behindFor).UnixNano())
+		}
+		return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), Waiting: true, LaterRelease: here}.Build()), nil
+	}
+	if d := b.r.giveUpAfter; d > 0 && !unreadStep && b.failure.GetPosition() == pos && b.failure.GetCountedMicros() != 0 && time.Since(time.UnixMicro(b.failure.GetCountedMicros())) >= d {
 		gone, err := b.giveUp(ctx, rec)
 		if err != nil {
 			return false, err
@@ -305,7 +315,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})
-	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()), nil
+	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), UnreadStep: unreadStep}.Build()), nil
 }
 
 // parkEvent parks the stream of an event, or reports that the shard has to wait
@@ -348,7 +358,7 @@ func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
 	retries := new(cellstate.Retries)
 	defer retries.Wait()
-	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) bool {
+	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) cellstate.Ran {
 		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 	}}
 	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())

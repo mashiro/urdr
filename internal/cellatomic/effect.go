@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
@@ -62,6 +63,25 @@ func Adopted(command string, refs []store.StreamRef, versions []uint64) *v.Adopt
 func SentEffect(s *v.EffectSend) *v.CommitDecisionRequest {
 	return v.CommitDecisionRequest_builder{Command: s.GetResend().GetOperation(), CommandId: EffectPrefix + s.GetResend().GetCommandId(),
 		Effect: v.EffectSource_builder{Position: s.GetPosition(), ProcessingId: s.GetProcessingId()}.Build()}.Build()
+}
+
+// SameSend reports whether both are the same send. The record of a decided one is
+// without the request (cellstate.DecideSend), and the digest in its Resend stands for it.
+func SameSend(a, b *v.EffectSend) bool {
+	if len(a.GetRequest()) == 0 || len(b.GetRequest()) == 0 {
+		a, b = WithoutRequest(a), WithoutRequest(b)
+	}
+	return proto.Equal(a, b)
+}
+
+// WithoutRequest is what a decided send is kept as.
+func WithoutRequest(s *v.EffectSend) *v.EffectSend {
+	if len(s.GetRequest()) == 0 {
+		return s
+	}
+	s = proto.CloneOf(s)
+	s.SetRequest(nil)
+	return s
 }
 
 // EffectSent refuses a command for an effect that has a SentEffect.

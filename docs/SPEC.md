@@ -251,7 +251,9 @@ it commits. Ordinary calls retain their lookup order.
   A deleted position still counts toward progress and cumulative activity.
   Replay and new grants skip its contents. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
-  serialize automatically. Another process that keeps the stream's events
+  serialize automatically. A command that only reads a stream, or its row in
+  a list, is decided before the deletion or not at all. The same holds for the
+  closing and the decision of an [erasure](API.md#erasing-a-stream). Another process that keeps the stream's events
   in memory answers `StateAt` at a version from them until it runs a
   command on the stream or drops them.
 - **Personal data** is the application's to design (field encryption,
@@ -305,6 +307,41 @@ the [procedure](OPERATIONS.md#restoring-an-earlier-state) requires.
 A stream type that no App has declared is not in the contract. The Cell stores
 its events as before.
 
+**Unknown events.** A release decides only on a state with every event that matters.
+While releases run beside each other, a stream can have an event that one of them does
+not know. That release refuses the commands that depend on the stream with
+`Unavailable` and the reason `EVENT_UNKNOWN`, and records nothing. The refusal holds
+for:
+
+- the streams of the command, also both of `NewCommand2`;
+- the state that the authorization, `Load` or the handler of a command reads, or the
+  handler of a View or an Action;
+- the rows that a command decides on. They do not tell of such an event, so the
+  contract does. It keeps a new case as unused until a command is about to store the
+  first one. That command changes the contract before it commits, if the contract lets
+  it store the event at all, and every decision names the contract that it is sent
+  under. When the contract has changed since the decision, the release looks at its
+  rows again. So none that commits later was made on rows without the event.
+
+An application can say that an event does not matter (`Ignorable`), which the contract
+keeps for good. A snapshot of a release without the event says that it leaves the event
+out. Only a release that does not know the event either uses it. A release can say that
+it only reads one (`ReadsOnly`). When it runs everywhere before the one that stores
+the event, no command is refused. The check before a deployment (`ops.CheckEmission`) requires that such a release has come first.
+It does not see which processes run.
+
+An upcaster does not get an event that the release does not know, so it cannot hide one.
+
+A prepared request that is refused can be sent again to any process: its command ID
+keeps it from being decided twice. The generated client does so for up to ten seconds,
+and the server closes the connection that it answered on. A command without an ID is
+refused for this reason only if no commit of it may have gone through. Otherwise its
+outcome is unknown, and the error says so. A handler of an Action that meets such a
+refusal leaves its event to a worker of a later release. The Cell offers the next
+retry to one first. A worker that is behind gets the event only when nobody has taken
+it for 30 seconds, because the reason can have gone. It counts as no failure and is never given up. A scheduled command is
+tried again two seconds after each refusal, which is no attempt.
+
 **Changing.** An App that starts adds what cannot contradict a stored event: a
 new stream type, a new event case, and the processing required for them. While
 the owner of that processing has not started or has a damaged lane, the App
@@ -334,8 +371,8 @@ Every other change is an operation with an ID that the caller chooses:
    reports the failure of the owner while it waits.
 
 The release that begins an operation has to know every stream type with claims
-in a namespace that it rebuilds, and every case that the contract has for that
-type. The Cell refuses the operation otherwise, before it closes an event. A
+in a namespace that it rebuilds, and every case of that type that may have been
+stored. The Cell refuses the operation otherwise, before it closes an event. A
 stored event that the release cannot read during the rebuild ends the
 operation without a change.
 
@@ -447,6 +484,7 @@ release wait in the same way before activation.
   cases, the upcaster and the version of the state in snapshots. A release
   stores a row of another version only if it is the one that the release of that
   version makes. For a release that knows fewer events it leaves these events out.
+  Once a stream has one that matters, no release decides on such a version.
   If the state has another version, the application says that the rows are the same
   (`WithSameRowsAsState`). For a list with such commands, adding or removing
   snapshots counts as saying so. The new release then compares each stream with the
@@ -671,7 +709,9 @@ release wait in the same way before activation.
   A second transaction records the decision under the current grant and
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. The first
+  rejection. A confirmed decision survives a worker restart. The transaction that
+  records it removes the request from the record. The rest of the record stays as
+  long as the outcome of a command of the Action. The first
   recorded request is the one of the effect for `Send` and `SendItem`. A release
   whose handler sends another one, or to another destination, goes on with the
   first. The App knows its destinations before it runs. An event whose recorded
@@ -732,7 +772,10 @@ release wait in the same way before activation.
   is the same. The state comes from the stream, not from a read model.
 - **Action steps**. The key combines the event position, processing ID,
   step name and optional item. A live grant authorizes the first write.
-  Retries reuse that result and must ask for the same protobuf type.
+  Retries reuse that result and must ask for the same protobuf type. Asking for
+  another one fails and runs nothing. The event then waits for a release that asks
+  for the recorded type. These failures end no retries and do not count for giving
+  up on the event, whatever the handler returns.
   A worker cannot compute a missing result for an event from a past epoch.
   The owner can collect the result once it has passed the event.
   Concurrent attempts can run an effect twice, and the first recorded result

@@ -88,14 +88,41 @@ func (f Failure) due(generation uint64) (time.Time, bool) {
 	return f.RetryAt, !f.Stopped
 }
 
-// Due returns the stream to retry now, the longest due first. The order of the
-// streams decides between equal times, so that every Cell takes the same one.
-func (p Parks) Due(generation uint64, now time.Time) (store.StreamRef, bool) {
+// laterGrace is how long an event that waits for a later release is kept for the
+// workers that are not behind once it is due. Then all get it again, because the
+// reason can have gone: the stream was deleted, or the unknown event does not matter
+// any more. A worker of a later release asks much sooner.
+const laterGrace = 30 * time.Second
+
+// LaterGrace is laterGrace for a worker that is behind, and zero for any other.
+func LaterGrace(behind bool) time.Duration {
+	if behind {
+		return laterGrace
+	}
+	return 0
+}
+
+// waitsForLater reports whether the event waits for a process of a later release.
+// After a skip nothing waits for one.
+func (f Failure) waitsForLater() bool { return f.Later && !f.skips(f.Position) }
+
+// later is waitsForLater in a generation. A new one offers every event to all once.
+func (f Failure) later(generation uint64) bool {
+	return f.waitsForLater() && f.Generation == generation
+}
+
+// Due returns the stream that a worker retries now, the longest due first. The
+// order of the streams decides between equal times, so that every Cell takes the
+// same one.
+func (p Parks) Due(generation uint64, now time.Time, behind bool) (store.StreamRef, bool) {
 	var first store.StreamRef
 	var at time.Time
 	found := false
 	for ref, f := range p.streams {
 		t, ok := f.due(generation)
+		if f.later(generation) {
+			t = t.Add(LaterGrace(behind))
+		}
 		if ok && !now.Before(t) && (!found || cmp.Or(t.Compare(at), cmp.Compare(ref.Type, first.Type), cmp.Compare(ref.ID, first.ID)) < 0) {
 			first, at, found = ref, t, true
 		}
@@ -104,18 +131,22 @@ func (p Parks) Due(generation uint64, now time.Time) (store.StreamRef, bool) {
 }
 
 // NextRetry returns the time before which no stream is due, or zero when none
-// will be. A lane keeps it so that an idle worker reads no parked stream.
-func (p Parks) NextRetry(generation uint64, now time.Time) time.Time {
-	var at time.Time
+// will be. later is that of the streams which wait for a later release, and at that
+// of the others. A lane keeps them so that an idle worker reads no parked stream.
+func (p Parks) NextRetry(generation uint64, now time.Time) (at, later time.Time) {
 	for _, f := range p.streams {
 		if t, ok := f.due(generation); ok {
 			if t.IsZero() {
 				t = now
 			}
-			at = Earlier(at, t)
+			if f.later(generation) {
+				later = Earlier(later, t)
+			} else {
+				at = Earlier(at, t)
+			}
 		}
 	}
-	return at
+	return at, later
 }
 
 // Copy gives another subscriber the unread events of these streams and the skips
@@ -409,22 +440,45 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	}
 	same := old.Position == f.Position && old.Generation == f.Generation
 	if p.GetWaiting() {
-		// The handler did not run, so this is no failure. The checks go on at
-		// a bounded interval, also when nobody tells about the View.
-		f.Waits = 1
-		if same && old.Waits > 0 {
-			f.Since, f.Waits = old.Since, old.Waits+1
+		// This is no failure. The checks go on at a bounded interval, also when
+		// nobody tells about the View or the other process.
+		f.Waits, f.Later = 1, p.GetLaterRelease()
+		if same {
+			// The handler can have failed on what it does now, and does so again when it
+			// goes on.
+			f.Failures, f.Unread, f.Counted, f.FailedSince = old.Failures, old.Unread, old.Counted, old.Since
+			if old.Waits > 0 {
+				f.Since, f.Waits, f.FailedSince = old.Since, old.Waits+1, old.FailedSince
+			}
+			if f.Failures == 0 {
+				f.FailedSince = time.Time{}
+			}
 		}
 		f.RetryAt = s.Now.Add(waitBackoff(f.Waits)).Truncate(time.Microsecond)
 		return f, nil
 	}
 	f.Failures = 1
 	if same && old.Failures > 0 {
-		f.Since, f.Failures = old.Since, old.Failures+1
+		f.Since, f.Failures, f.Unread, f.Counted = old.Since, old.Failures+1, old.Unread, old.Counted
+		if old.Waits > 0 {
+			// The time that it waited does not count for giving up.
+			f.Since = old.FailedSince
+			if f.Counted.IsZero() && f.Unread == 0 {
+				f.Counted = f.Since
+			}
+			if !f.Counted.IsZero() {
+				f.Counted = f.Counted.Add(s.Now.Sub(old.Since))
+			}
+		}
+	}
+	if p.GetUnreadStep() {
+		f.Unread, f.Counted = f.Failures, time.Time{}
+	} else if f.Unread > 0 && f.Counted.IsZero() {
+		f.Counted = s.Now
 	}
 	// PostgreSQL keeps the time of the lane in microseconds.
 	f.RetryAt = s.Now.Add(Backoff(f.Failures, time.Duration(s.Request.GetMaxBackoffMillis())*time.Millisecond)).Truncate(time.Microsecond)
-	f.Stopped = s.Request.HasMaxRetries() && f.Failures > int(s.Request.GetMaxRetries())
+	f.Stopped = s.Request.HasMaxRetries() && f.Failures-f.Unread > int(s.Request.GetMaxRetries())
 	return f, nil
 }
 

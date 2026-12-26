@@ -534,6 +534,7 @@ const appendOutcomeSQL = `, cmd AS (
 // same streams or shards wait for each other in one order.
 func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, error) {
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
+	reads := len(a.Reads) > 0 // Whether it depends on a stream that it does not write.
 	shards := make([]int16, len(a.Writes))
 	checks := make([]int, len(a.Writes))
 	var writes []int
@@ -541,6 +542,8 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 		shards[i], checks[i] = s.shard(w.Stream), i
 		if len(w.Events) > 0 {
 			writes = append(writes, i)
+		} else {
+			reads = true
 		}
 	}
 	slices.SortFunc(checks, func(i, j int) int {
@@ -598,6 +601,9 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 			}
 			for _, r := range a.Reads {
 				batch.Queue(checkReadSQL, r.GetList(), r.GetIndex(), r.GetValue(), cellatomic.MaxRowPage+1, r.GetDigest(), keyed)
+			}
+			if reads {
+				batch.Queue(checkDeletions, shards[0], keyed)
 			}
 			for n, i := range writes {
 				w := a.Writes[i]
@@ -663,6 +669,12 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 			for range a.Reads {
 				more--
 				if err := readReadCheck(br); err != nil {
+					return err
+				}
+			}
+			if reads {
+				more--
+				if err := readDeletionCheck(br); err != nil {
 					return err
 				}
 			}
@@ -775,8 +787,18 @@ const lockOutWriters = `LOCK TABLE urdr_grants, urdr_cell_state, urdr_streams IN
 // with events on the same index page, so a shard that is never idle could fail
 // each attempt.
 //
+// Two deletions at once cannot both commit, because each changes the rows of
+// markDeletion. Those of one process take turns instead of failing each other
+// and then locking everybody out.
+//
 // check decides in the same transaction whether the stream may go.
 func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *cell, check func(pgx.Tx) error) error {
+	select {
+	case s.deletionTurn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.deletionTurn }()
 	shard := s.shard(stream)
 	return s.runTxLocking(ctx, lockOutWriters, func(tx pgx.Tx) error {
 		if err := check(tx); err != nil {
@@ -786,6 +808,9 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 			return err
 		}
 		var batch pgx.Batch
+		// A command that writes to the stream has the row before the snapshot. In
+		// another order the two could deadlock.
+		batch.Queue(`SELECT FROM urdr_streams WHERE stream_type = $1 AND stream_id = $2 FOR UPDATE`, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_events WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
 			shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_snapshots WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
@@ -810,7 +835,10 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 				return err
 			}
 		}
-		return br.Close()
+		if err := br.Close(); err != nil {
+			return err
+		}
+		return s.markDeletion(ctx, tx)
 	})
 }
 
@@ -952,8 +980,10 @@ func outcomeArgs(o outcome) []any {
 }
 
 // insertOutcomeSQL begins a statement with the columns of outcomeArgs and the time.
-const insertOutcomeSQL = `INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, recorded_at)`
+const insertOutcomeSQL = `INSERT INTO urdr_commands (` + commandColumns + `, recorded_at)`
+
+const commandColumns = `key, stream_type, stream_id, second_type, second_id,
+ version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id`
 
 // queueOutcome queues the record of the outcome o of a command without
 // events at the transaction's time. It records nothing for a refused

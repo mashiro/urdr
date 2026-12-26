@@ -92,17 +92,24 @@ const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
 // the log gets any more. A partial index keeps this apart from the streams erased before.
 const erasingEvent = `EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=e.shard AND d.stream_type=e.stream_type AND d.stream_id=e.stream_id AND d.state='erasing')`
 
+// These are cellstate.Lane.Ready. $2 is how long a worker leaves what waits for a later
+// release to others (cellstate.LaterGrace).
+const (
+	dueAt     = `least(g.retry_at,g.later_at+$2::interval)`
+	unblocked = `coalesce(g.blocked_until+CASE WHEN g.blocked_later THEN $2::interval ELSE interval '0' END<=clock_timestamp(),true)`
+)
+
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription. A
 // lane with a limit reaches no further, and gets nothing if it is beyond it.
 const claimLane = `
 WITH candidate AS (
  SELECT g.shard, g.checkpoint, g.unstarted, least(r.seq,g.checkpoint+256) AS stop, r.seq AS head, g.epoch, g.failed, g.parked,
- coalesce(g.parked>0 AND g.retry_at<=clock_timestamp(),false) AS retry,
- g.checkpoint<r.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) AS fresh, g.shard_turn
+ coalesce(g.parked>0 AND ` + dueAt + `<=clock_timestamp(),false) AS retry,
+ g.checkpoint<r.seq AND ` + unblocked + ` AS fresh, g.shard_turn
  FROM urdr_grants g JOIN urdr_shards s USING(shard) CROSS JOIN LATERAL (SELECT least(s.seq,g.limit_seq) AS seq) r
  WHERE g.name=$1 AND NOT g.paused AND NOT g.frozen AND coalesce(g.checkpoint<=g.limit_seq,true)
- AND (g.checkpoint<r.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) OR g.parked>0 AND g.retry_at<=clock_timestamp())
+ AND (g.checkpoint<r.seq AND ` + unblocked + ` OR g.parked>0 AND ` + dueAt + `<=clock_timestamp())
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
@@ -202,7 +209,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			d.SetSuperseded(true)
 			return nil
 		}
-		rows, err := tx.Query(ctx, claimLane, name)
+		rows, err := tx.Query(ctx, claimLane, name, cellstate.LaterGrace(r.GetBehind()))
 		if err != nil {
 			return err
 		}
@@ -240,13 +247,14 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 				return err
 			}
 			if lane.retry {
-				ref, due := parks.Due(lane.epoch, lane.now)
+				ref, due := parks.Due(lane.epoch, lane.now, r.GetBehind())
 				if due {
 					d, err = c.pullParked(ctx, tx, r, lane, parks, ref)
 					return err
 				}
 				again = true
-				_, err := tx.Exec(ctx, `UPDATE urdr_grants SET retry_at=$3 WHERE name=$1 AND shard=$2`, name, j, instant(parks.NextRetry(lane.epoch, lane.now)))
+				at, later := parks.NextRetry(lane.epoch, lane.now)
+				_, err := tx.Exec(ctx, `UPDATE urdr_grants SET retry_at=$3,later_at=$4 WHERE name=$1 AND shard=$2`, name, j, instant(at), instant(later))
 				return err
 			}
 			records = slices.DeleteFunc(records, parks.Holds)

@@ -9,6 +9,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/store"
 )
@@ -61,19 +63,22 @@ func (e *Engine) Commands() string {
 
 // RunScheduled invokes a command that Targets allows under its durable timer ID.
 // An error that is not final (decision.Final) leaves the timer pending.
-func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) bool {
+func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) cellstate.Ran {
 	commandCtx, err := e.commands[sc.Timer.Command].Run(ctx, sc)
 	switch {
 	case err == nil:
-		return true
+		return cellstate.RanDone
 	case decision.Rejected(err):
 		slog.WarnContext(commandCtx, "urdr: a scheduled command was rejected", "command", sc.Timer.Command, "err", err)
-		return true
+		return cellstate.RanDone
 	case decision.Final(err):
 		slog.WarnContext(commandCtx, "urdr: a scheduled command can never run", "command", sc.Timer.Command, "err", err)
-		return true
+		return cellstate.RanDone
+	case cellatomic.HasReason(err, cellatomic.EventUnknownReason):
+		slog.InfoContext(commandCtx, "urdr: a scheduled command waits for a process of a later release", "command", sc.Timer.Command, "err", err)
+		return cellstate.RanElsewhere
 	default:
 		slog.WarnContext(commandCtx, "urdr: a scheduled command failed and is tried again", "command", sc.Timer.Command, "attempts", sc.Attempts+1, "err", err)
-		return false
+		return cellstate.RanFailed
 	}
 }

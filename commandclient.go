@@ -23,7 +23,9 @@ import (
 // It never sends a prepared request to the command's own RPC, which an older
 // server has too and would run without looking at what was prepared. A server
 // without the CommandService answers Unimplemented and decides nothing. Every
-// call then looks for another server for up to three seconds.
+// call then looks for another server for up to three seconds. It does so for up to
+// ten when a server does not know an event that a later release has stored
+// (ReasonEventUnknown). A client in the server's own process does not.
 //
 // A request is prepared for the server's contract: the database, its epoch, how
 // the server chooses streams and how long it remembers outcomes. By default
@@ -69,7 +71,7 @@ func (c *CommandClient[C, R]) Contract(ctx context.Context, request C) (*v.Comma
 	if err != nil {
 		return nil, err
 	}
-	answer, err := served(ctx, func() (*v.PrepareCommandResponse, error) {
+	answer, err := served(ctx, c.local(), func() (*v.PrepareCommandResponse, error) {
 		return c.commands.PrepareCommand(ctx, v.PrepareCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
 	})
 	if err != nil {
@@ -155,22 +157,37 @@ func contractFrom(fixed *v.CommandContract, now time.Time) *v.CommandContract {
 	return contract
 }
 
-// A client looks for a server that serves the command for up to servedWithin, at
-// first after servedPause.
+// A client looks for a server that serves the command for up to servedWithin, and
+// for one that knows every event of its streams for up to knownWithin. The first
+// pause is servedPause. At the start of a deployment one server of many knows the
+// event, and nothing tells the client which.
 const (
 	servedWithin   = 3 * time.Second
+	knownWithin    = 10 * time.Second
 	servedPause    = 5 * time.Millisecond
 	servedMaxPause = 50 * time.Millisecond
 )
 
 // served repeats a call until it reaches a server that serves the command with
-// the CommandService. During a deployment, others run beside it. They decide
-// nothing.
-func served[T any](ctx context.Context, call func() (T, error)) (T, error) {
-	start, pause := time.Now(), servedPause
+// the CommandService and can decide it. During a deployment, others run beside it.
+// They decide nothing. Such a server closes the connection (leave), so that the
+// next call can come to another one. A local call always comes to this process.
+func served[T any](ctx context.Context, local bool, call func() (T, error)) (T, error) {
+	if local {
+		return call()
+	}
+	start, pause, within := time.Now(), servedPause, time.Duration(0)
 	for {
 		out, err := call()
-		if !isUnserved(err) || time.Since(start)+pause > servedWithin {
+		switch {
+		case isElsewhere(err):
+			within = knownWithin
+		case isUnserved(err):
+			within = max(within, servedWithin)
+		default:
+			return out, err
+		}
+		if time.Since(start)+pause > within {
 			return out, err
 		}
 		select {
@@ -182,9 +199,19 @@ func served[T any](ctx context.Context, call func() (T, error)) (T, error) {
 	}
 }
 
+// local tells whether this process decides the commands of the client.
+func (c *CommandClient[C, R]) local() bool {
+	s, ok := c.commands.(*CommandService)
+	return ok && s.rpcs[c.procedure].local
+}
+
 func isUnserved(err error) bool {
 	return connect.CodeOf(err) == connect.CodeUnimplemented && !decision.Rejected(err)
 }
+
+// isElsewhere reports whether a process of a later release can decide the command
+// that this one did not.
+func isElsewhere(err error) bool { return isEventUnknown(err) && !decision.Rejected(err) }
 
 // unserved explains that a server has no CommandService.
 func (c *CommandClient[C, R]) unserved(err error) error {
@@ -217,7 +244,7 @@ func (c *CommandClient[C, R]) Execute(ctx context.Context, request C) (R, error)
 // send executes a prepared request.
 func (c *CommandClient[C, R]) send(ctx context.Context, request C) (R, error) {
 	var zero R
-	response, err := served(ctx, func() (R, error) {
+	response, err := served(ctx, c.local(), func() (R, error) {
 		response, err := executePrepared[C, R](ctx, c.commands, c.procedure, request)
 		if err != nil {
 			err = answered(request, err)
@@ -249,7 +276,7 @@ func (c *CommandClient[C, R]) Lookup(ctx context.Context, request C) (*v.Decisio
 	if err != nil {
 		return nil, err
 	}
-	answer, err := served(ctx, func() (*v.LookupCommandResponse, error) {
+	answer, err := served(ctx, c.local(), func() (*v.LookupCommandResponse, error) {
 		return c.commands.LookupCommand(ctx, v.LookupCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
 	})
 	if err != nil {

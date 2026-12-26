@@ -13,6 +13,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
@@ -173,7 +174,7 @@ func (e *reactionEffects) Step(processingID, name string, item *string, typ stri
 	e.mu.Unlock()
 	if ok {
 		if recorded.typ != typ {
-			return nil, connect.Errorf(connect.CodeFailedPrecondition, "the step %q was recorded with a result of type %q, not %q", name, recorded.typ, typ)
+			return nil, cellstate.StepTypeError(name, recorded.typ, typ)
 		}
 		return recorded.data, nil
 	}

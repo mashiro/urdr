@@ -578,6 +578,7 @@ error, ask in this order:
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
 | `ReasonCommandIDReused` | The command ID belongs to another request on the stream | Fix the caller. It does not prove that this request never ran: an earlier outcome may have been forgotten since |
 | `ReasonStreamDeleted` | The stream was deleted | `Lookup` still finds an earlier decision |
+| `ReasonEventUnknown` | A later release has stored an event that this one does not know, and the decision depends on it. This process cannot decide it | Send the same request, with its command ID, to a process of the later release. The generated client looks for one for up to ten seconds. See [Adding an event](#adding-an-event) |
 
 3. After any other error the outcome is unknown. Send the same prepared
    request again, or look it up.
@@ -1151,7 +1152,8 @@ one. Do not use a loop index that may change on retry.
   different ones. The function can still run twice when the process stops
   before that write, so give external writes a key too. Keep sends, timers and
   other steps outside of the function. The recorded step must fit in 64 KiB. It
-  is removed once the event was passed.
+  is removed once the event was passed. The type of the result is stored with it.
+  See [Changing a step](#changing-a-step) before you change it.
 - **Commands.** `cmd.Send(ctx, a, effect, req)` returns
   `(result, rejected, err)`. The command ID derives from the event, the
   processing ID and the effect. An effect happens once for an event, also if you
@@ -1190,6 +1192,9 @@ one. Do not use a loop index that may change on retry.
   `WithMaxRetries(n)` leaves a parked stream to an operator after `n`
   failed retries. An event at which the shard itself waits is always
   retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
+- Both count from the start again after a failure in which the release could not
+  read a [step](#changing-a-step). `WithGiveUpAfter` also starts after a wait for a
+  View.
 - An event is work that has to be done, unless its handler has
   `urdr.WithOptionalProcessing()`. Such a handler can return `urdr.Skip(err)`
   for an event that can never succeed. The Action logs `err` and goes on as
@@ -1296,7 +1301,8 @@ events were handled.
   argument is the version of the function, a name of up to 255 bytes. Change
   it with the function. Kept state and snapshots of another version are not
   used. If the stream type has events, the new version needs a
-  [change of the emission contract](#emission-contract).
+  [change of the emission contract](#emission-contract). The function does not get an
+  event that this release does not know, because it could take it for another one.
 - Say which cases an upcaster changes. A change of
   [required processing](#emission-contract) then closes only the cases that
   can turn into a required one, and not the whole stream type. Without an
@@ -1326,6 +1332,59 @@ events were handled.
   first. A new version of the upcaster has its own
   snapshots.
 
+### Adding an event
+
+While two releases run, the new one can store an event that the former one does not
+know. A state without that event is not the state of the stream, so the former
+release does not decide on it:
+
+- A command on a stream with the event fails with `Unavailable` and
+  `urdr.ReasonEventUnknown`, and nothing is decided or recorded. So does one that
+  decides on a [list](#deciding-on-a-list) of the stream type once any stream has
+  the event, or one whose `Load` or handler reads the state of such a stream.
+- The generated client sends the request again until a process of the new release
+  decides it, for up to ten seconds. The server closes the connection with its answer,
+  so that a balancer that chooses a server for each connection can choose another
+  one. `Execute` in the same process and a client of another kind get the error. Send
+  the same request again then. One with a command ID may have been decided by an
+  earlier attempt, and gets that outcome. Without an ID nothing was decided: if a commit
+  of the command may have gone through, `Execute` fails with `Unknown` and no reason
+  instead.
+- An event of an Action or a scheduled command that meets this waits for a process of
+  the new release. That is no failed attempt, and it is never given up for it.
+- A query answers with the events that the release knows, and so does `State` outside
+  a command. A release does not use a snapshot of one that knows other events of the
+  stream.
+
+To have no refusals at all, let every process know the event before one stores it.
+Take two releases:
+
+```go
+// First. Remove this line in the second release.
+urdr.ReadsOnly(orders, (*orderv1.OrderEvent).GetRefunded)
+```
+
+`ReadsOnly` says that the release knows the event and stores none. A command that
+decides it anyway fails with `Internal` and stores nothing. `ops.CheckEmission`
+returns an error for a release that stores an event which no release before it has
+read, so a deployment that calls it first stops there.
+
+If no decision depends on the event, one release is enough:
+
+```go
+urdr.Ignorable(orders, (*orderv1.OrderEvent).GetNoted)
+```
+
+A release without the event then decides beside it, and its states and rows lack the
+event. The Cell keeps the declaration for good. It is also the way to remove an event
+from the proto: declare it ignorable in one release and drop it in the next. The
+release that drops it makes new snapshots, as after a change of `stateVersion`. An
+event that decisions depend on has to stay as long as a stream has it. So does one
+that has claimed a [unique value](#unique-cross-stream-uniqueness), because a
+new version of a claim rule in its namespace or of the upcaster reads all events
+again.
+`ops.CheckEmission` returns an error for a release that lacks one.
+
 ### Emission contract
 
 A Cell keeps an [emission contract](SPEC.md#emission-contract): the event
@@ -1350,7 +1409,9 @@ Without the operation the new release runs, and logs a warning. Its commands
 that store events of that stream type fail with `Unavailable`. Its
 groups leave events with another upcaster version to the former release.
 `ops.CheckEmission(ctx, app)` adds what needs no operation and returns the rest as
-an error, so that a deployment can stop before it starts the new processes.
+an error, so that a deployment can stop before it starts the new processes. It also
+returns an error, and adds nothing, when the releases would not know each other's
+[events](#adding-an-event).
 
 Run the operation from the new release, for example in a job:
 
@@ -1384,7 +1445,7 @@ return change.Complete(ctx)
 - Each stage is in the [history](OPERATIONS.md#what-operators-did). Name who
   runs it with `urdr.WithActor(ctx, actor)`.
 - To change a claim rule, the App registers every stream type that claims in
-  the namespace and knows all of their event cases. `ops.BeginEmissionChange`
+  the namespace and knows all of their event cases that may have been stored. `ops.BeginEmissionChange`
   fails otherwise and closes nothing.
 
 See [changing the emission
@@ -1506,6 +1567,82 @@ their handler. The Action keeps its own name.
 
 This is only for a change of the name. To have a rejected command decided again,
 give the send a new effect name without `WithStoredEffect`.
+
+#### Changing a step
+
+A release can find a step that another one has recorded, before or after it: they
+run together during an update, and you can go back. So the message that
+`urdr.StepResult` records is a stored format, like an event. Keep its type **for
+good**, however much the handler changes. A message that you rename or move to
+another package has another type.
+
+- **The handler needs another message.** Go on recording the former one. Convert to
+  it in the function, and from it afterwards:
+
+  ```go
+  receipt, err := urdr.StepResult(ctx, a, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
+  	charge, err := payments.Charge(ctx, a.Effect("charge"), placed.GetTotal())
+  	return receiptOf(charge), err
+  })
+  if err != nil {
+  	return err
+  }
+  charge := chargeOf(receipt)
+  ```
+
+- **The handler needs one more field.** Add it to the same message, under the rules
+  for any protobuf message. A step of a former release has it empty. Decide what
+  that means: use a default, or ask the other system again with the same key.
+- **The handler needs the result no more.** Keep `urdr.StepResult` and ignore what
+  it returns. Do not change it to `urdr.Step`.
+- **The handler needs a result of an `urdr.Step`.** Keep the `Step`, which has left
+  no result. Get it with a `StepResult` of another name, from the other system with
+  the same idempotency key:
+
+  ```go
+  if err := urdr.Step(ctx, a, "charge", charge); err != nil {
+  	return err
+  }
+  receipt, err := urdr.StepResult(ctx, a, "receipt", func(ctx context.Context) (*paymentv1.Receipt, error) {
+  	return payments.Receipt(ctx, a.Effect("charge"))
+  })
+  ```
+
+If a release does change the type, `StepResult` fails for the events with a step of
+the other one. The error names the step and both types. Nothing runs again, and the
+event is not lost: it waits, whatever the handler returns and also with
+`WithGiveUpAfter` or `WithMaxRetries`. Only an operator can skip it. Go back, or
+deploy a release that keeps the recorded type, and the event goes on.
+
+The wrong release may have recorded steps in its own type. The release that
+replaces it must then read both. When `StepResult` fails with
+`FailedPrecondition`, call it again with the same name and the wrong type. Its
+function only returns the first error. It runs when no step is recorded, so the
+error was the one of the other system:
+
+```go
+receipt, err := urdr.StepResult(ctx, a, "charge", charge)
+if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+	var wrong *paymentv1.Charge
+	wrong, err = urdr.StepResult(ctx, a, "charge", func(context.Context) (*paymentv1.Charge, error) { return nil, err })
+	receipt = receiptOf(wrong)
+}
+if err != nil {
+	return err
+}
+```
+
+The type of a step is not part of the registration, so no start can refuse the
+change. Find it in the tests of the application. For each step that a former release
+records, run the handler on that record:
+
+```go
+got := urdrtest.React(t, fulfilment, orders, placed,
+	urdrtest.RecordedResult("charge", paymentv1.Receipt_builder{Id: "receipt-1"}.Build()))
+if got.Err != nil {
+	t.Fatal(got.Err) // Another type than the recorded one.
+}
+```
 
 ## 9. Telemetry, Status, and Administration
 

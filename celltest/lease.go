@@ -1,6 +1,7 @@
 package celltest
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -83,4 +84,40 @@ func CheckExpiredGrants(t *testing.T, c urdr.Cell, forward func(time.Duration)) 
 	})
 	p.acked(p.granted(1, "a1 a2"), v.AckRequest_builder{})
 	p.progress(0, 0)
+}
+
+// CheckOverdueForLater leaves an event that waits for a later release to nobody but
+// a worker that is behind. It gets the event after a while. forward moves the clock by
+// which the Cell retries events.
+func CheckOverdueForLater(t *testing.T, c urdr.Cell, forward func(time.Duration)) {
+	t.Helper()
+	p := newParker(t, c, "overdue", 1)
+	a := p.streams[0]
+	for i, ack := range []func(*v.ParkedEvent) v.AckRequest_builder{
+		func(e *v.ParkedEvent) v.AckRequest_builder { return v.AckRequest_builder{Park: []*v.ParkedEvent{e}} },
+		func(e *v.ParkedEvent) v.AckRequest_builder { return v.AckRequest_builder{Blocked: e} },
+	} {
+		p.add(a, 1)
+		want := fmt.Sprint("a", i+1)
+		later := p.fails(a, i+1)
+		later.SetWaiting(true)
+		later.SetLaterRelease(true)
+		p.acked(p.granted(1, want), ack(later))
+		behind := func(want string) *v.PullDeliveryResponse {
+			t.Helper()
+			d, err := p.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 1, Behind: true}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.events(d); got != want {
+				t.Fatalf("case %d: a worker that is behind got %q, want %q", i, got, want)
+			}
+			return d
+		}
+		forward(10 * time.Second)
+		behind("")
+		forward(25 * time.Second)
+		p.acked(behind(want), v.AckRequest_builder{})
+		p.progress(0, 0)
+	}
 }

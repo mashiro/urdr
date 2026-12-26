@@ -147,6 +147,11 @@ func Normalize(declared *v.EmissionContract) (*v.EmissionContract, error) {
 		c = new(v.EmissionContract)
 	}
 	normalize(c)
+	for _, t := range c.GetTypes() {
+		for _, k := range t.GetCases() {
+			k.SetUnused(false) // Only the Cell knows that.
+		}
+	}
 	if len(c.GetTypes()) > maxTypes || len(c.GetRequired()) > maxTypes {
 		return nil, invalid("a contract holds at most %d stream types and %d required handlers", maxTypes, maxTypes)
 	}

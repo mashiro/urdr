@@ -120,7 +120,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		if page == nil {
 			req := v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build()
 			if version == 0 && useSnapshot {
-				req.SetSnapshotStateVersion(s.snapshotStateVersion())
+				req.SetSnapshotStateVersion(s.snapshotName())
 			}
 			page, err = s.app.cell.ReadHistory(ctx, req)
 			// A deletion in another App invalidates an immutable prefix.
@@ -144,14 +144,16 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
 			snap := page.GetSnapshot()
-			if !useSnapshot || snap.GetStateVersion() != s.snapshotStateVersion() || snap.GetVersion() <= version || snap.GetVersion() > through {
+			if !useSnapshot || snap.GetStateVersion() != s.snapshotName() || snap.GetVersion() <= version || snap.GetVersion() > through {
 				useSnapshot = false
 				skipPrefetch = true
 				continue
 			}
 			decoded, cases, derr := s.unpack(snap.GetData())
 			if derr != nil {
-				slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
+				if !errors.Is(derr, errOtherEvents) {
+					slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
+				}
 				useSnapshot = false
 				skipPrefetch = true
 				continue
@@ -189,7 +191,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 					kept = cachedState{}
 				}
 			}
-			seen = seen.with(s.caseOf(event))
+			seen = seen.with(s.caseOf(event, record.GetEvent().GetData()))
 			state = state.Apply(event)
 			version++
 		}
@@ -217,13 +219,18 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 const lineAttempts = 4
 
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
-	defer func() { err = undecided(err) }()
+	ephemeral := run.key == ""
+	defer func() {
+		if ephemeral && run.uncertain {
+			err = maybeDecided(err)
+		}
+		err = undecided(err)
+	}()
 	var zero Result[S]
 	if err := c.app.refuseFormer(ctx); err != nil {
 		return zero, err
 	}
 	refs, hash := run.refs, run.hash
-	ephemeral := run.key == ""
 	if ephemeral {
 		run.key = "generated/" + NewID()
 	}
@@ -390,8 +397,14 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			}
 			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
 		} else if err = c.required(refs, versions); err == nil {
+			// What a rejection by version says does not depend on the events.
+			err = c.knows(ctx, refs, seen)
+		}
+		if err == nil {
 			former = c.formerRows(refs, versions, state)
-			events, next, err = c.decide(ctx, state, cmd, input)
+			if events, next, err = c.decide(ctx, state, cmd, input); err == nil {
+				err = c.storable(events)
+			}
 		}
 		var snaps []store.SnapshotWrite
 		if err != nil {
@@ -450,6 +463,9 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				}
 				view = latest
 			}
+			if err := reads.known(ctx); err != nil {
+				return nil, err
+			}
 			if pair != nil {
 				return c.app.cell.CommitAtomic(ctx, pair)
 			}
@@ -464,10 +480,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			switch {
 			case cellatomic.HasReason(err, cellatomic.EpochEndedReason):
 				return c.recovered(ctx, run, observation)
-			case emission.IsRefused(err):
+			case emission.IsRefused(err) || cellatomic.HasReason(err, cellatomic.EventUnknownReason):
 				return zero, err
 			case connect.CodeOf(err) == connect.CodeUnavailable:
-				run.uncertain = true
+				if !emission.IsClosed(err) { // The Cell has refused this one.
+					run.uncertain = true
+				}
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
 				if reads.refused(err) {
@@ -504,7 +522,7 @@ func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expect
 		prefix = c.app.cache.prefixVersion(run.refs[0])
 		req.SetHistoryAfterVersion(prefix)
 		if prefix == 0 {
-			req.SetSnapshotStateVersion(c.kept[0].snapshotStateVersion())
+			req.SetSnapshotStateVersion(c.kept[0].snapshotName())
 		}
 	}
 	found, err := c.app.cell.LookupDecision(ctx, req)
@@ -1175,7 +1193,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	settle, settled := cellstate.Settling(ctx)
 	defer settled()
 	request := rand.Text()
-	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
+	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Behind: time.Now().UnixNano() < r.behindUntil.Load(), Emission: permit}.Build())
 	if emission.IsChanged(err) {
 		_, err = r.app.readEmission(ctx, view)
 		return err

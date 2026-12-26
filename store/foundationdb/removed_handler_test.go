@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+
 	"github.com/mashiro/urdr/celltest"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
@@ -29,6 +31,17 @@ func TestARemovedHandlerFindsWhatItSent(t *testing.T) {
 			t.Helper()
 			clk.Add(cellatomic.EffectRecheck + cellatomic.ClockSkew + time.Second)
 			if _, err := ahead.PurgeExpiredOutcomes(t.Context(), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, Lose: func(name string) {
+			t.Helper()
+			if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+				tx.Clear(g.key(0, "started", name))
+				for j := range g.shards {
+					tx.Clear(g.key(j, "lane", name))
+				}
+				return nil, nil
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}}

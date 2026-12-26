@@ -175,20 +175,13 @@ func knowsCases(a, b *v.ListVersion) bool {
 	return !slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) })
 }
 
-// mixed tells whether two releases use the snapshots of each other while one of
-// them does not know all events. Nobody can then tell which events the state of
-// that one has.
-func mixed(a, b *v.ListVersion) bool {
-	return a.GetSnapshots() != "" && a.GetSnapshots() == b.GetSnapshots() && (!knowsCases(a, b) || !knowsCases(b, a))
-}
-
 // Makes tells whether commands of the release of a can store exactly the rows of
 // b. Everything else would stay wrong when the release of a has gone, or give
 // that of b another state than its own. The release of a leaves out the events
 // that the one of b does not know, which it cannot say of an upcaster.
 func Makes(a, b *v.ListVersion) bool {
 	return HasFunctions(a, b) && a.GetConversion() == b.GetConversion() && SameState(a, b) && knowsCases(a, b) &&
-		(knowsCases(b, a) || a.GetConversion() == "" && !mixed(a, b))
+		(knowsCases(b, a) || a.GetConversion() == "")
 }
 
 // Claims tells whether Makes holds only because the application says so, or because

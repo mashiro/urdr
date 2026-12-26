@@ -2702,8 +2702,8 @@ type Progress_builder struct {
 	// when the first of them has.
 	FullShards uint32
 	FullSince  *timestamppb.Timestamp
-	// The events that wait for a View and did not fail, and since when the first
-	// of them does.
+	// The events that wait for a View or a later release, and since when the first of
+	// them does.
 	Waiting      uint32
 	WaitingSince *timestamppb.Timestamp
 	// The tracked sends without a recorded decision, and when the first of them
@@ -3596,7 +3596,8 @@ type ParkedStream_builder struct {
 	// When it is retried next, unless the reactor is paused; unset when it waits
 	// for an operator.
 	RetryAt *timestamppb.Timestamp
-	// The event did not fail, but waits for a tracked View, which error names.
+	// The event did not fail, but waits for a tracked View or for a process of a later
+	// release, as error says.
 	Waiting bool
 }
 

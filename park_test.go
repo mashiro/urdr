@@ -40,6 +40,12 @@ func TestExpiredGrants(t *testing.T) {
 	})
 }
 
+func TestOverdueForALaterRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		celltest.CheckOverdueForLater(t, urdrtest.NewCluster(), time.Sleep)
+	})
+}
+
 // slowCell answers a wait after a delay, as a busy database does.
 type slowCell struct {
 	*urdrtest.Cluster

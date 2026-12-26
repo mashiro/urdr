@@ -68,6 +68,25 @@ func checkStep(r *v.RecordEffectRequest) error {
 	return nil
 }
 
+// stepTypeReason marks the error of StepTypeError, also across an RPC.
+const stepTypeReason = "STEP_RESULT_TYPE"
+
+// StepTypeError refuses a step that was recorded with another type of result. An
+// empty type is a step without one.
+func StepTypeError(name, recorded, asked string) error {
+	with := func(typ string) string {
+		if typ == "" {
+			return "without a result"
+		}
+		return fmt.Sprintf("with a result of type %q", typ)
+	}
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition,
+		"the step %q was recorded %s, and this release runs it %s: keep the recorded type and convert the result in the handler; the event waits for a release that does", name, with(recorded), with(asked)), stepTypeReason)
+}
+
+// IsStepType reports whether err is of StepTypeError.
+func IsStepType(err error) bool { return cellatomic.HasReason(err, stepTypeReason) }
+
 func recordStep(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, *v.StateEntry, error) {
 	s := r.GetStep()
 	out := new(v.RecordEffectResponse)
@@ -78,7 +97,7 @@ func recordStep(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffec
 			return nil, nil, connect.NewError(connect.CodeDataLoss, "invalid stored Action step")
 		}
 		if stored.GetResultType() != s.GetResultType() {
-			return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "the recorded Action step has a different result type")
+			return nil, nil, StepTypeError(s.GetName(), stored.GetResultType(), s.GetResultType())
 		}
 		out.SetStepValue(stored.GetValue())
 		return out, nil, nil
