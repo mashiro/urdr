@@ -873,3 +873,94 @@ func checkRelease(t *testing.T, c urdr.Cell) {
 		}
 	}
 }
+
+// checkParkLaterRelease fails events that wait for a process of a later release.
+// A worker that is behind leaves them to others, which get them at once.
+func checkParkLaterRelease(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	p := newParker(t, c, "later", 2)
+	a, b := p.streams[0], p.streams[1]
+	// behind pulls as such a worker once every retry has come due. A pull can find only
+	// events of streams that wait.
+	behind := func(want string) *v.PullDeliveryResponse {
+		t.Helper()
+		var d *v.PullDeliveryResponse
+		for range 20 {
+			time.Sleep(5 * time.Millisecond)
+			var err error
+			if d, err = p.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 2, Behind: true}.Build()); err != nil {
+				t.Fatal(err)
+			}
+			if want == "" || p.events(d) != "" {
+				break
+			}
+		}
+		if got := p.events(d); got != want {
+			t.Fatalf("a worker that is behind got %q, want %q", got, want)
+		}
+		return d
+	}
+	later := func(id string, version int) *v.ParkedEvent {
+		e := p.fails(id, version)
+		e.SetWaiting(true)
+		e.SetLaterRelease(true)
+		return e
+	}
+
+	p.add(a, 1)
+	p.acked(p.granted(2, "a1"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 1)}})
+	behind("")
+	// It gets a stream that waits for another reason.
+	p.add(b, 1)
+	p.acked(p.granted(2, "b1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(b, 1)}})
+	p.acked(behind("b1"), v.AckRequest_builder{})
+	p.acked(p.granted(2, "a1"), v.AckRequest_builder{})
+	p.progress(0, 0)
+
+	// The same without room to park.
+	p.add(a, 1)
+	p.acked(p.granted(2, "a2"), v.AckRequest_builder{Blocked: later(a, 2)})
+	behind("")
+	p.acked(p.granted(2, "a2"), v.AckRequest_builder{})
+	p.progress(0, 0)
+
+	// The next failure of an event can have another reason.
+	p.add(a, 1)
+	p.acked(p.granted(2, "a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	p.acked(p.granted(2, "a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}})
+	p.acked(behind("a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	behind("")
+	// The failure of the later release still counts. After another one it stops.
+	if got := p.listed(p.sub); len(got) != 1 || !got[0].GetWaiting() || got[0].GetFailures() != 1 || got[0].GetCountedMicros() != 0 {
+		t.Fatalf("the failure before is lost: %v", got)
+	}
+	p.acked(p.granted(2, "a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(1))})
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetWaiting() || got[0].GetFailures() != 2 || got[0].GetRetryMicros() != 0 {
+		t.Fatalf("the retries do not end: %v", got)
+	}
+	restart := func() {
+		p.pause(true)
+		p.pause(false)
+	}
+	restart()
+	p.acked(behind("a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	behind("")
+	// After a restart everybody tries it again.
+	restart()
+	p.acked(behind("a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	// Nothing waits for a later release after a skip.
+	p.add(a, 1)
+	if _, err := p.skip(t.Context(), p.at[a][2]); err != nil {
+		t.Fatal(err)
+	}
+	p.acked(behind("a3 a4"), v.AckRequest_builder{})
+	p.progress(0, 0)
+	p.add(a, 1)
+	p.acked(p.granted(2, "a5"), v.AckRequest_builder{Blocked: later(a, 5)})
+	behind("")
+	if _, err := p.skip(t.Context(), p.at[a][4]); err != nil {
+		t.Fatal(err)
+	}
+	p.acked(behind("a5"), v.AckRequest_builder{})
+	p.progress(0, 0)
+}

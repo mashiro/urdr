@@ -100,6 +100,7 @@ other error, `urdr.ReasonOf` says what to do:
 | `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
 | `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller. It does not prove that the refused request never ran, because an earlier outcome can have been forgotten and the id taken by another request since |
 | `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
+| `EVENT_UNKNOWN` | A later release has stored an event that this process does not know. Nothing was decided | Finish the deployment, or see [Adding an event case](#adding-an-event-case) |
 
 During a rolling deployment that changes the target rules, both versions
 refuse the prepared requests of the other. A new request is prepared by the
@@ -369,6 +370,10 @@ event, its error and the next retry.
   once, pause and resume the group.
   A stream that shows no next retry has used up `WithMaxRetries` and needs
   one of these.
+- If the error says that the release does not know an event, nothing failed. The
+  event waits for a process of the release that stores it, and that one takes it at the
+  next retry. If you went back to the older release, it waits until the later one runs
+  again.
 - If the error says that a step was recorded with another type of result, the
   release is wrong and not the event. Go back, or deploy one that
   [keeps the type](API.md#changing-a-step). The event waits for it, also with
@@ -539,7 +544,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 54. On
+checks. Use a fresh FoundationDB domain and source for layout 55. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -797,6 +802,30 @@ be deleted in the Cell alone. [Erase it](#erasing-a-stream-from-tracked-views).
 
 #### Adding an event case
 
+A process that does not know a stored event
+[refuses the commands that depend on it](API.md#adding-an-event). So release the case
+in two steps:
+
+1. Release the code that knows the case, with `urdr.ReadsOnly` for it. Wait until no
+   process of a release before it runs.
+2. Remove `ReadsOnly`, and release the commands that store it.
+
+Run `ops.CheckEmission` with the code of each release before you deploy it. It fails
+with `FailedPrecondition` if the first step is missing. It cannot see whether
+processes from before the first step still run. An event with `urdr.Ignorable` needs
+only one release.
+
+Only these two steps make sure that no command fails. If you store the case in one step
+anyway, clients of the generated code look for a process that knows it for at most ten
+seconds, and then fail as well. At the start of the deployment few processes know it. If
+one of 100 does and each attempt goes to any of them, about one command in eight that
+depends on the event finds none in 200 attempts. Other clients see
+`Unavailable` with `EVENT_UNKNOWN` and have to send the command again. Commands that
+decide on a list of the stream type can also be `Aborted` or `Unavailable` more often
+until the former release has stopped, because the two no longer share the rows. The
+same happens when you go back from the second release to one before the first.
+`ops.CheckEmission` with the code of the older release says so before you do.
+
 The first process of the new release adds the case to the
 [emission contract](API.md#emission-contract). Processes of the old release go
 on storing the other cases. If a View or Action of the new release requires
@@ -842,7 +871,7 @@ A process of an old release can meet a case that it does not know:
 
 So for the second kind deploy the readers before anybody writes the case:
 
-1. Release a version that knows the case but has no command that writes it. Keep
+1. Release a version that knows the case and has `urdr.ReadsOnly` for it. Keep
    the old View in it, and list all of its old cases with `WithCase`. That is the
    same contract as before, so the View keeps its progress and tables. Leave the
    upcaster's results for the old cases as they are. Add a generation of the View
@@ -950,14 +979,13 @@ does not take it is refused when it starts, as described below:
   Commands of the new release look for their value in the former rows. If they
   now look for something else than the former function of `By` returns, such as
   an address in lower case, give the index another name.
-- **A new event.** You change nothing. For the former release, the new one makes
-  the rows without that event, as the former one does, and both decide on them. If
-  the rule depends on the event, release the code that knows it first and the
-  command that stores it next. With snapshots, the state needs another version as
-  well, as in the next point. Without that the release is refused, because each
-  release could load snapshots of the other. For a stream that has the new event, a
-  command reads all events while the former version of the list is there. All other
-  streams cost nothing more.
+- **A new event.** Release the code that knows it first and the command that stores
+  it next, as in [Adding an event case](#adding-an-event-case). Until the event is
+  stored, the new release makes the rows of the former one as well, and both decide on
+  them. Once it is stored, a release that does not know it does not decide on the list
+  any more, unless the event is `urdr.Ignorable`. With snapshots, a command on a
+  stream that has the new event reads all its events while the former version of the
+  list is there. All other streams cost nothing more.
 - **Another state**, that is another version for `SnapshotEvery`. If the rows
   stay the same, say so:
 
@@ -1328,8 +1356,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 50 requires a
-new database. FoundationDB layout 54 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 51 requires a
+new database. FoundationDB layout 55 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1440,7 +1468,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 50 and refuses a database of any other schema
+This version needs schema 51 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

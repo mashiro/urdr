@@ -30,10 +30,10 @@ func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
 
 // pullParked grants the events of a parked stream that is due, or nothing when
 // it is the turn of the shard or no stream is due after all.
-func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, shard bool, id string) (*v.PullDeliveryResponse, error) {
-	ref, ok := parks.Due(epoch, now)
+func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, behind, shard bool, id string) (*v.PullDeliveryResponse, error) {
+	ref, ok := parks.Due(epoch, now, behind)
 	if !ok {
-		l.RetryAt = parks.NextRetry(epoch, now)
+		l.RetryAt, l.LaterAt = parks.NextRetry(epoch, now)
 		return nil, nil
 	}
 	if shard {

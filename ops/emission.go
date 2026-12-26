@@ -111,7 +111,10 @@ func AbortEmissionChange(ctx context.Context, app *urdr.App, operationID string)
 // contract of the Cell, or nil. The commands of a stream type that it names
 // fail with Unavailable, and its groups do not take the events of a stream type
 // that is upcast in another way. BeginEmissionChange makes the contract follow
-// this release. Run it before a rollout to stop one that needs an operation.
+// this release. It also names the events that this release stores and that no
+// release has read before it, and the stored ones that it does not know
+// (urdr.ReadsOnly, urdr.Ignorable). Run it before a rollout to stop one that needs an
+// operation or another release first.
 func CheckEmission(ctx context.Context, app *urdr.App) error {
 	return operator.Of[operator.App](app).CheckEmission(ctx)
 }

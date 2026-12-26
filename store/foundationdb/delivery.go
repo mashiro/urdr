@@ -171,8 +171,8 @@ func (l lane) validWidth(tail, width uint64) bool {
 	return a == nil || (a.Generation == l.Generation && a.After == l.Checkpoint && a.End >= a.After && (a.End == a.After) == (a.CatchUp != nil) && a.End <= tail && a.End-a.After <= width && a.Nonce != "")
 }
 
-func (l lane) available(tail uint64, now time.Time) bool {
-	fresh, retry := l.Ready(l.Checkpoint < tail, now)
+func (l lane) available(tail uint64, now time.Time, behind bool) bool {
+	fresh, retry := l.Ready(l.Checkpoint < tail, now, behind)
 	return !l.Paused && !l.Frozen && (fresh || retry) && (l.Active == nil || !now.Before(l.Active.Expires.Add(skew)))
 }
 
@@ -289,7 +289,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				damaged = gap()
 				continue
 			}
-			if !hint.available(tail, g.clockNow()) {
+			if !hint.available(tail, g.clockNow(), r.GetBehind()) {
 				continue
 			}
 			// Snapshot probes are hints only. Conflict-read the chosen lane.
@@ -323,7 +323,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			if l.placed() && (l.HandlerVersion != version || l.ContractID != r.GetContractId()) {
 				return supersededDelivery(), nil
 			}
-			if !l.available(tail, g.clockNow()) {
+			if !l.available(tail, g.clockNow(), r.GetBehind()) {
 				continue
 			}
 			if !l.placed() {
@@ -372,11 +372,11 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			}
 			l.request = request
 			now := g.clockNow()
-			fresh, retry := l.Ready(l.Checkpoint < end, now)
+			fresh, retry := l.Ready(l.Checkpoint < end, now, r.GetBehind())
 			if retry {
-				ref, due := parks.Due(l.Epoch, now)
+				ref, due := parks.Due(l.Epoch, now, r.GetBehind())
 				if !due {
-					l.RetryAt = parks.NextRetry(l.Epoch, now)
+					l.RetryAt, l.LaterAt = parks.NextRetry(l.Epoch, now)
 				}
 				if due && (!fresh || !l.ShardTurn) {
 					selected, tried = j, append(tried, j)

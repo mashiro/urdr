@@ -735,7 +735,9 @@ func (tx TimerTx) settle(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespon
 	t := state.firing.value
 	changes := []change{Delete(dueKey(t.Epoch, state.firing.key, t.Schedule.Next), Any)}
 	t.Schedule.Next = f.GetRetryAt().AsTime().Truncate(time.Microsecond)
-	t.Schedule.Attempts++
+	if !f.GetLaterRelease() {
+		t.Schedule.Attempts++
+	}
 	state.firing.value.Attempt = ""
 	changes = append(changes, state.firing.put(), putDue(state.firing.key, t))
 	return v.ChangeTimerResponse_builder{FiringVersion: state.firing.written()}.Build(), changes, nil
@@ -1046,6 +1048,27 @@ func CountSchedules(entries []*v.StateEntry) (int, error) {
 	return n, nil
 }
 
+// Ran is what became of a scheduled command that a worker ran.
+type Ran int
+
+const (
+	// RanDone: it was decided, or it can never run.
+	RanDone Ran = iota
+	// RanFailed: it is tried again, later each time.
+	RanFailed
+	// RanElsewhere: only a process of another release can run it. One can take it at
+	// the next try.
+	RanElsewhere
+)
+
+// pause is the time until the next try.
+func (r Ran) pause(attempts int) time.Duration {
+	if r == RanElsewhere {
+		return maxWait
+	}
+	return min(time.Second<<min(attempts, 12), time.Hour)
+}
+
 // TimerWorker is a process that runs due commands.
 type TimerWorker struct {
 	// Poller names the process and Group the ones that can run the same
@@ -1059,7 +1082,7 @@ type TimerWorker struct {
 	// committed.
 	Targets func(store.Scheduled) ([]store.StreamRef, error)
 	// Run reports whether the command was decided.
-	Run func(store.Scheduled) bool
+	Run func(store.Scheduled) Ran
 	// Retries repeats what the Cell was unavailable for. Without it, the leases
 	// run out.
 	Retries *Retries
@@ -1233,8 +1256,9 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 		return false, err
 	}
 	f.Version = res.GetFiringVersion()
-	if !w.Run(sc) {
-		pause := min(time.Second<<min(sc.Attempts, 12), time.Hour)
+	if ran := w.Run(sc); ran != RanDone {
+		pause := ran.pause(sc.Attempts)
+		f.LaterRelease = ran == RanElsewhere
 		if ctx.Err() != nil {
 			pause = 0 // The process stops, and another one can go on.
 		}

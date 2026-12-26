@@ -50,6 +50,9 @@ type reactor struct {
 	maxBackoff  time.Duration
 	start       StartPosition
 	version     uint64
+	// behindUntil is until when this process is behind other releases
+	// (behindFor), in nanoseconds.
+	behindUntil atomic.Int64
 	// superseded is what the last pull learned about version.
 	superseded    atomic.Bool
 	relay         *Relay

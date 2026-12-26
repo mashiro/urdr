@@ -1053,8 +1053,8 @@ export type Progress = Message<"urdr.v1.Progress"> & {
   fullSince?: Timestamp | undefined;
 
   /**
-   * The events that wait for a View and did not fail, and since when the first
-   * of them does.
+   * The events that wait for a View or a later release, and since when the first of
+   * them does.
    *
    * @generated from field: uint32 waiting = 94;
    */
@@ -1374,7 +1374,8 @@ export type ParkedStream = Message<"urdr.v1.ParkedStream"> & {
   retryAt?: Timestamp | undefined;
 
   /**
-   * The event did not fail, but waits for a tracked View, which error names.
+   * The event did not fail, but waits for a tracked View or for a process of a later
+   * release, as error says.
    *
    * @generated from field: bool waiting = 9;
    */

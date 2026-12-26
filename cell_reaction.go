@@ -288,6 +288,15 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, u
 		b.skips++
 		return false, nil
 	}
+	if isEventUnknown(cause) {
+		// The event did not fail. A process of the release that knows the other event
+		// can take it, so nobody counts this or gives up.
+		here := !isRemote(cause) // Otherwise a server of another application is behind.
+		if here {
+			b.r.behindUntil.Store(time.Now().Add(behindFor).UnixNano())
+		}
+		return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), Waiting: true, LaterRelease: here}.Build()), nil
+	}
 	if d := b.r.giveUpAfter; d > 0 && !unreadStep && b.failure.GetPosition() == pos && b.failure.GetCountedMicros() != 0 && time.Since(time.UnixMicro(b.failure.GetCountedMicros())) >= d {
 		gone, err := b.giveUp(ctx, rec)
 		if err != nil {
@@ -349,7 +358,7 @@ func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
 	retries := new(cellstate.Retries)
 	defer retries.Wait()
-	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) bool {
+	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) cellstate.Ran {
 		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 	}}
 	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())

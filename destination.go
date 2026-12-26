@@ -130,7 +130,7 @@ func (d *Destination) attempt(ctx context.Context, call func() error) (err error
 		return outage{errAtCapacity}
 	}
 	defer func() {
-		failed, unknown := false, ctx.Err() != nil || errors.As(err, new(otherDestination))
+		failed, unknown := false, ctx.Err() != nil || errors.As(err, new(otherDestination)) || isEventUnknown(err)
 		if err != nil && !unknown {
 			code := connect.CodeOf(err)
 			failed = code == connect.CodeUnavailable || code == connect.CodeResourceExhausted || code == connect.CodeDeadlineExceeded ||

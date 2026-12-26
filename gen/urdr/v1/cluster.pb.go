@@ -555,11 +555,12 @@ func (b0 StreamSnapshot_builder) Build() *StreamSnapshot {
 
 // FoldedState is the state of a stream as an App stores it.
 type FoldedState struct {
-	state            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_State []byte                 `protobuf:"bytes,1,opt,name=state,proto3"`
-	xxx_hidden_Cases []int32                `protobuf:"varint,2,rep,packed,name=cases,proto3"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_State   []byte                 `protobuf:"bytes,1,opt,name=state,proto3"`
+	xxx_hidden_Cases   []int32                `protobuf:"varint,2,rep,packed,name=cases,proto3"`
+	xxx_hidden_LeftOut []int32                `protobuf:"varint,3,rep,packed,name=left_out,json=leftOut,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *FoldedState) Reset() {
@@ -601,6 +602,13 @@ func (x *FoldedState) GetCases() []int32 {
 	return nil
 }
 
+func (x *FoldedState) GetLeftOut() []int32 {
+	if x != nil {
+		return x.xxx_hidden_LeftOut
+	}
+	return nil
+}
+
 func (x *FoldedState) SetState(v []byte) {
 	if v == nil {
 		v = []byte{}
@@ -612,6 +620,10 @@ func (x *FoldedState) SetCases(v []int32) {
 	x.xxx_hidden_Cases = v
 }
 
+func (x *FoldedState) SetLeftOut(v []int32) {
+	x.xxx_hidden_LeftOut = v
+}
+
 type FoldedState_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -620,6 +632,9 @@ type FoldedState_builder struct {
 	// The field numbers of the event cases that it comes from, in their order.
 	// 0 is an event that the App did not know.
 	Cases []int32
+	// The cases that the App did not know, and which the state therefore leaves out.
+	// Only an App that does not know them either uses the state.
+	LeftOut []int32
 }
 
 func (b0 FoldedState_builder) Build() *FoldedState {
@@ -628,6 +643,7 @@ func (b0 FoldedState_builder) Build() *FoldedState {
 	_, _ = b, x
 	x.xxx_hidden_State = b.State
 	x.xxx_hidden_Cases = b.Cases
+	x.xxx_hidden_LeftOut = b.LeftOut
 	return m0
 }
 
@@ -3147,13 +3163,14 @@ func (b0 AckRequest_builder) Build() *AckRequest {
 
 // ParkedEvent is an event whose handler failed or has to wait.
 type ParkedEvent struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Position   string                 `protobuf:"bytes,1,opt,name=position,proto3"`
-	xxx_hidden_Error      string                 `protobuf:"bytes,2,opt,name=error,proto3"`
-	xxx_hidden_Waiting    bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
-	xxx_hidden_UnreadStep bool                   `protobuf:"varint,71,opt,name=unread_step,json=unreadStep,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Position     string                 `protobuf:"bytes,1,opt,name=position,proto3"`
+	xxx_hidden_Error        string                 `protobuf:"bytes,2,opt,name=error,proto3"`
+	xxx_hidden_Waiting      bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
+	xxx_hidden_UnreadStep   bool                   `protobuf:"varint,71,opt,name=unread_step,json=unreadStep,proto3"`
+	xxx_hidden_LaterRelease bool                   `protobuf:"varint,72,opt,name=later_release,json=laterRelease,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ParkedEvent) Reset() {
@@ -3209,6 +3226,13 @@ func (x *ParkedEvent) GetUnreadStep() bool {
 	return false
 }
 
+func (x *ParkedEvent) GetLaterRelease() bool {
+	if x != nil {
+		return x.xxx_hidden_LaterRelease
+	}
+	return false
+}
+
 func (x *ParkedEvent) SetPosition(v string) {
 	x.xxx_hidden_Position = v
 }
@@ -3225,18 +3249,25 @@ func (x *ParkedEvent) SetUnreadStep(v bool) {
 	x.xxx_hidden_UnreadStep = v
 }
 
+func (x *ParkedEvent) SetLaterRelease(v bool) {
+	x.xxx_hidden_LaterRelease = v
+}
+
 type ParkedEvent_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Position string
 	Error    string
-	// The handler did not run, because a View has not applied the event yet.
-	// The error says for what it waits. It does not count as a failed attempt.
+	// The event waits for a View that has not applied it yet, or for a process that
+	// can handle it. The error says for what. It does not count as a failed attempt.
 	Waiting bool
 	// Another release recorded a step of the handler in a form that this one
 	// cannot read. The failure is not of the event, so it neither ends its retries
 	// (AckRequest.max_retries) nor counts for giving up on it.
 	UnreadStep bool
+	// With waiting: the event waits for a process of a later release, which knows an
+	// event that this one does not. Others get it before a worker that is behind.
+	LaterRelease bool
 }
 
 func (b0 ParkedEvent_builder) Build() *ParkedEvent {
@@ -3247,6 +3278,7 @@ func (b0 ParkedEvent_builder) Build() *ParkedEvent {
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_Waiting = b.Waiting
 	x.xxx_hidden_UnreadStep = b.UnreadStep
+	x.xxx_hidden_LaterRelease = b.LaterRelease
 	return m0
 }
 
@@ -4291,11 +4323,12 @@ type DeliveryFailure_builder struct {
 	// another handler version makes it due at once. Nothing is retried
 	// during a pause, whatever this says.
 	RetryMicros int64
-	// The event waits for a View, as ParkedEvent.waiting tells. ReadFailure
+	// The event waits, as ParkedEvent.waiting tells, since since_micros. Failures
+	// are the ones before that. ReadFailure
 	// leaves such an event out.
 	Waiting bool
-	// Since when the failures count for giving up on the event. Zero while the
-	// last one does not (ParkedEvent.unread_step) and while the event waits.
+	// Since when the failures count for giving up on the event, without the time
+	// that it waited. Zero while the last one does not (ParkedEvent.unread_step) and while the event waits.
 	CountedMicros int64
 }
 
@@ -4820,6 +4853,7 @@ type PullDeliveryRequest struct {
 	xxx_hidden_MaxParked      uint32                 `protobuf:"varint,3,opt,name=max_parked,json=maxParked,proto3"`
 	xxx_hidden_ContractId     string                 `protobuf:"bytes,4,opt,name=contract_id,json=contractId,proto3"`
 	xxx_hidden_RequestId      string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3"`
+	xxx_hidden_Behind         bool                   `protobuf:"varint,6,opt,name=behind,proto3"`
 	xxx_hidden_Emission       *EmissionPermit        `protobuf:"bytes,30,opt,name=emission,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
@@ -4885,6 +4919,13 @@ func (x *PullDeliveryRequest) GetRequestId() string {
 	return ""
 }
 
+func (x *PullDeliveryRequest) GetBehind() bool {
+	if x != nil {
+		return x.xxx_hidden_Behind
+	}
+	return false
+}
+
 func (x *PullDeliveryRequest) GetEmission() *EmissionPermit {
 	if x != nil {
 		return x.xxx_hidden_Emission
@@ -4910,6 +4951,10 @@ func (x *PullDeliveryRequest) SetContractId(v string) {
 
 func (x *PullDeliveryRequest) SetRequestId(v string) {
 	x.xxx_hidden_RequestId = v
+}
+
+func (x *PullDeliveryRequest) SetBehind(v bool) {
+	x.xxx_hidden_Behind = v
 }
 
 func (x *PullDeliveryRequest) SetEmission(v *EmissionPermit) {
@@ -4939,6 +4984,10 @@ type PullDeliveryRequest_builder struct {
 	// A random ID that the caller uses for this call alone. With it, the caller can
 	// release a grant that it never learned of.
 	RequestId string
+	// The worker has met an event that its release does not know. It gets what waits
+	// for a later release (ParkedEvent.later_release) only when nobody else has taken
+	// it for 30 seconds.
+	Behind bool
 	// Aborted when the contract has another version or the source another epoch.
 	Emission *EmissionPermit
 }
@@ -4952,6 +5001,7 @@ func (b0 PullDeliveryRequest_builder) Build() *PullDeliveryRequest {
 	x.xxx_hidden_MaxParked = b.MaxParked
 	x.xxx_hidden_ContractId = b.ContractId
 	x.xxx_hidden_RequestId = b.RequestId
+	x.xxx_hidden_Behind = b.Behind
 	x.xxx_hidden_Emission = b.Emission
 	return m0
 }
@@ -7686,14 +7736,15 @@ func (b0 TimerReservation_builder) Build() *TimerReservation {
 // TimerFiring commits the right to fire, or changes the request that waits
 // since then.
 type TimerFiring struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_OperationId string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3"`
-	xxx_hidden_Version     uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	xxx_hidden_RetryAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=retry_at,json=retryAt,proto3"`
-	xxx_hidden_Targets     *[]*StreamName         `protobuf:"bytes,4,rep,name=targets,proto3"`
-	xxx_hidden_AttemptId   string                 `protobuf:"bytes,5,opt,name=attempt_id,json=attemptId,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_OperationId  string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Version      uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_RetryAt      *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=retry_at,json=retryAt,proto3"`
+	xxx_hidden_Targets      *[]*StreamName         `protobuf:"bytes,4,rep,name=targets,proto3"`
+	xxx_hidden_AttemptId    string                 `protobuf:"bytes,5,opt,name=attempt_id,json=attemptId,proto3"`
+	xxx_hidden_LaterRelease bool                   `protobuf:"varint,6,opt,name=later_release,json=laterRelease,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *TimerFiring) Reset() {
@@ -7758,6 +7809,13 @@ func (x *TimerFiring) GetAttemptId() string {
 	return ""
 }
 
+func (x *TimerFiring) GetLaterRelease() bool {
+	if x != nil {
+		return x.xxx_hidden_LaterRelease
+	}
+	return false
+}
+
 func (x *TimerFiring) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
@@ -7776,6 +7834,10 @@ func (x *TimerFiring) SetTargets(v []*StreamName) {
 
 func (x *TimerFiring) SetAttemptId(v string) {
 	x.xxx_hidden_AttemptId = v
+}
+
+func (x *TimerFiring) SetLaterRelease(v bool) {
+	x.xxx_hidden_LaterRelease = v
 }
 
 func (x *TimerFiring) HasRetryAt() bool {
@@ -7804,6 +7866,9 @@ type TimerFiring_builder struct {
 	// For claim: a random ID of this attempt. A claim that is repeated with it
 	// within the lease gets the same attempt.
 	AttemptId string
+	// For settle with retry_at: the process was of a release that cannot decide the
+	// command. That does not count as an attempt.
+	LaterRelease bool
 }
 
 func (b0 TimerFiring_builder) Build() *TimerFiring {
@@ -7815,6 +7880,7 @@ func (b0 TimerFiring_builder) Build() *TimerFiring {
 	x.xxx_hidden_RetryAt = b.RetryAt
 	x.xxx_hidden_Targets = &b.Targets
 	x.xxx_hidden_AttemptId = b.AttemptId
+	x.xxx_hidden_LaterRelease = b.LaterRelease
 	return m0
 }
 
@@ -12073,10 +12139,11 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x0eStreamSnapshot\x12#\n" +
 	"\rstate_version\x18\x01 \x01(\tR\fstateVersion\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\fR\x04data\"9\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\"T\n" +
 	"\vFoldedState\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\fR\x05state\x12\x14\n" +
-	"\x05cases\x18\x02 \x03(\x05R\x05cases\"\xd6\x01\n" +
+	"\x05cases\x18\x02 \x03(\x05R\x05cases\x12\x19\n" +
+	"\bleft_out\x18\x03 \x03(\x05R\aleftOut\"\xd6\x01\n" +
 	"\x12ReadHistoryRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12#\n" +
 	"\rafter_version\x18\x02 \x01(\x04R\fafterVersion\x12'\n" +
@@ -12223,13 +12290,14 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vmax_retries\x18\a \x01(\rH\x00R\n" +
 	"maxRetries\x88\x01\x01\x12,\n" +
 	"\x12max_backoff_millis\x18\b \x01(\x03R\x10maxBackoffMillisB\x0e\n" +
-	"\f_max_retries\"z\n" +
+	"\f_max_retries\"\x9f\x01\n" +
 	"\vParkedEvent\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\tR\bposition\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x18\n" +
 	"\awaiting\x18F \x01(\bR\awaiting\x12\x1f\n" +
 	"\vunread_step\x18G \x01(\bR\n" +
-	"unreadStep\"\r\n" +
+	"unreadStep\x12#\n" +
+	"\rlater_release\x18H \x01(\bR\flaterRelease\"\r\n" +
 	"\vAckResponse\"E\n" +
 	"\rPassedRequest\x12\x1e\n" +
 	"\n" +
@@ -12322,7 +12390,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\fsource_epoch\x18\x1e \x01(\tR\vsourceEpochB\r\n" +
 	"\v_generation\"1\n" +
 	"\x13SkipFailureResponse\x12\x1a\n" +
-	"\bposition\x18\x01 \x01(\tR\bposition\"\xf2\x01\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\"\x8a\x02\n" +
 	"\x13PullDeliveryRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -12333,7 +12401,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vcontract_id\x18\x04 \x01(\tR\n" +
 	"contractId\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x05 \x01(\tR\trequestId\x123\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x12\x16\n" +
+	"\x06behind\x18\x06 \x01(\bR\x06behind\x123\n" +
 	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\x8c\x02\n" +
 	"\x14PullDeliveryResponse\x12+\n" +
 	"\x05grant\x18\x01 \x01(\v2\x15.urdr.v1.PullResponseR\x05grant\x12\x1e\n" +
@@ -12479,14 +12548,15 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generation\x125\n" +
-	"\bschedule\x18\x04 \x01(\v2\x19.urdr.v1.ScheduledRequestR\bschedule\"\xcf\x01\n" +
+	"\bschedule\x18\x04 \x01(\v2\x19.urdr.v1.ScheduledRequestR\bschedule\"\xf4\x01\n" +
 	"\vTimerFiring\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x125\n" +
 	"\bretry_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\x12-\n" +
 	"\atargets\x18\x04 \x03(\v2\x13.urdr.v1.StreamNameR\atargets\x12\x1d\n" +
 	"\n" +
-	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xa5\x02\n" +
+	"attempt_id\x18\x05 \x01(\tR\tattemptId\x12#\n" +
+	"\rlater_release\x18\x06 \x01(\bR\flaterRelease\"\xa5\x02\n" +
 	"\rTimerDecision\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.urdr.v1.TimerDecision.KindR\x04kind\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x14\n" +

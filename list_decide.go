@@ -209,11 +209,16 @@ func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []sto
 // that this release makes the rows of and that has none outdated. While a former
 // release runs, that is the former version, of which both releases make the rows.
 // Commands of the former release would go on leaving rows of this one outdated.
+// Once an event is stored that the former release does not know and that matters,
+// the rows of that one are no ground for a decision any more.
 // When all versions have outdated rows, it makes the ones of this release, and
 // then those of the former versions as well: which version the other running
 // releases make is not known here. It does not store rows for a release with
 // another state, because they could not be compared any more.
 func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value string, descending bool) ([]*v.ListedRow, error) {
+	if err := l.known(ctx); err != nil {
+		return nil, err
+	}
 	view, err := l.app.emissionNow(ctx)
 	if err != nil {
 		return nil, err
@@ -295,7 +300,9 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 // commit come last.
 func (l *listRows) toDecideOn(contract *v.EmissionContract, reads *rowReads, index string) []*v.ListVersion {
 	versions := append(l.otherVersions(contract, true), nil)
-	versions = slices.DeleteFunc(versions, func(as *v.ListVersion) bool { return as != nil && !l.finds(as.GetVersion(), index) })
+	versions = slices.DeleteFunc(versions, func(as *v.ListVersion) bool {
+		return as != nil && (!l.finds(as.GetVersion(), index) || len(emission.Unseen(contract, l.typ, as.GetCases())) > 0)
+	})
 	avoided := func(as *v.ListVersion) int {
 		if reads.avoids(l.name, l.versionIn(as)) {
 			return 1
@@ -390,13 +397,13 @@ func (l *listRows) unmade(contract *v.EmissionContract) error {
 	for _, o := range emission.Apart(contract, own) {
 		name, _, _ := strings.Cut(o.GetVersion(), "#")
 		functions := emission.HasFunctions(own, o) || emission.HasFunctions(o, own)
-		if functions && emission.SameState(own, o) && (own.GetSnapshots() == "" || own.GetSnapshots() != o.GetSnapshots()) {
+		if functions && emission.SameState(own, o) {
 			problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "commands decide on the list %q, and this release lacks an event of another one that has used the list in the last 24 hours: "+
 				"keep that event until the other release has stopped, or call ops.RetireLists of this release after that", l.name))
 			continue
 		}
 		if functions {
-			problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "commands decide on the list %q, and another release that has used it in the last 24 hours has another state (SnapshotEvery) or other events with the version %q of the state; this release has %q: "+
+			problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "commands decide on the list %q, and another release that has used it in the last 24 hours has another state (SnapshotEvery) with the version %q of the state; this release has %q: "+
 				"give the state another version than that one, and if the rows stay the same, pass urdr.WithSameRowsAsState with the former one to NewList; "+
 				"if they change, keep the former values in the state as well, so that the rows stay the same, and change the rows in the next release (urdr.WithFormerList); "+
 				"or call ops.RetireLists of this release once that one has stopped", l.name, o.GetSnapshots(), own.GetSnapshots()))

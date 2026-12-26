@@ -578,6 +578,7 @@ error, ask in this order:
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
 | `ReasonCommandIDReused` | The command ID belongs to another request on the stream | Fix the caller. It does not prove that this request never ran: an earlier outcome may have been forgotten since |
 | `ReasonStreamDeleted` | The stream was deleted | `Lookup` still finds an earlier decision |
+| `ReasonEventUnknown` | A later release has stored an event that this one does not know, and the decision depends on it. This process cannot decide it | Send the same request, with its command ID, to a process of the later release. The generated client looks for one for up to ten seconds. See [Adding an event](#adding-an-event) |
 
 3. After any other error the outcome is unknown. Send the same prepared
    request again, or look it up.
@@ -1300,7 +1301,8 @@ events were handled.
   argument is the version of the function, a name of up to 255 bytes. Change
   it with the function. Kept state and snapshots of another version are not
   used. If the stream type has events, the new version needs a
-  [change of the emission contract](#emission-contract).
+  [change of the emission contract](#emission-contract). The function does not get an
+  event that this release does not know, because it could take it for another one.
 - Say which cases an upcaster changes. A change of
   [required processing](#emission-contract) then closes only the cases that
   can turn into a required one, and not the whole stream type. Without an
@@ -1330,6 +1332,59 @@ events were handled.
   first. A new version of the upcaster has its own
   snapshots.
 
+### Adding an event
+
+While two releases run, the new one can store an event that the former one does not
+know. A state without that event is not the state of the stream, so the former
+release does not decide on it:
+
+- A command on a stream with the event fails with `Unavailable` and
+  `urdr.ReasonEventUnknown`, and nothing is decided or recorded. So does one that
+  decides on a [list](#deciding-on-a-list) of the stream type once any stream has
+  the event, or one whose `Load` or handler reads the state of such a stream.
+- The generated client sends the request again until a process of the new release
+  decides it, for up to ten seconds. The server closes the connection with its answer,
+  so that a balancer that chooses a server for each connection can choose another
+  one. `Execute` in the same process and a client of another kind get the error. Send
+  the same request again then. One with a command ID may have been decided by an
+  earlier attempt, and gets that outcome. Without an ID nothing was decided: if a commit
+  of the command may have gone through, `Execute` fails with `Unknown` and no reason
+  instead.
+- An event of an Action or a scheduled command that meets this waits for a process of
+  the new release. That is no failed attempt, and it is never given up for it.
+- A query answers with the events that the release knows, and so does `State` outside
+  a command. A release does not use a snapshot of one that knows other events of the
+  stream.
+
+To have no refusals at all, let every process know the event before one stores it.
+Take two releases:
+
+```go
+// First. Remove this line in the second release.
+urdr.ReadsOnly(orders, (*orderv1.OrderEvent).GetRefunded)
+```
+
+`ReadsOnly` says that the release knows the event and stores none. A command that
+decides it anyway fails with `Internal` and stores nothing. `ops.CheckEmission`
+returns an error for a release that stores an event which no release before it has
+read, so a deployment that calls it first stops there.
+
+If no decision depends on the event, one release is enough:
+
+```go
+urdr.Ignorable(orders, (*orderv1.OrderEvent).GetNoted)
+```
+
+A release without the event then decides beside it, and its states and rows lack the
+event. The Cell keeps the declaration for good. It is also the way to remove an event
+from the proto: declare it ignorable in one release and drop it in the next. The
+release that drops it makes new snapshots, as after a change of `stateVersion`. An
+event that decisions depend on has to stay as long as a stream has it. So does one
+that has claimed a [unique value](#unique-cross-stream-uniqueness), because a
+new version of a claim rule in its namespace or of the upcaster reads all events
+again.
+`ops.CheckEmission` returns an error for a release that lacks one.
+
 ### Emission contract
 
 A Cell keeps an [emission contract](SPEC.md#emission-contract): the event
@@ -1354,7 +1409,9 @@ Without the operation the new release runs, and logs a warning. Its commands
 that store events of that stream type fail with `Unavailable`. Its
 groups leave events with another upcaster version to the former release.
 `ops.CheckEmission(ctx, app)` adds what needs no operation and returns the rest as
-an error, so that a deployment can stop before it starts the new processes.
+an error, so that a deployment can stop before it starts the new processes. It also
+returns an error, and adds nothing, when the releases would not know each other's
+[events](#adding-an-event).
 
 Run the operation from the new release, for example in a job:
 
@@ -1388,7 +1445,7 @@ return change.Complete(ctx)
 - Each stage is in the [history](OPERATIONS.md#what-operators-did). Name who
   runs it with `urdr.WithActor(ctx, actor)`.
 - To change a claim rule, the App registers every stream type that claims in
-  the namespace and knows all of their event cases. `ops.BeginEmissionChange`
+  the namespace and knows all of their event cases that may have been stored. `ops.BeginEmissionChange`
   fails otherwise and closes nothing.
 
 See [changing the emission

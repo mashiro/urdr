@@ -39,7 +39,7 @@ func extension(active, declared *v.EmissionContract, has written) (*v.EmissionCo
 		}
 		same := a != nil && a.GetEventUnion() == t.GetEventUnion() && sameCases(a, t) == nil
 		if !old && (!same || Rules(a) != Rules(t)) && keepsWork(active, t) {
-			replaceType(next, t)
+			replaceType(next, marked(a, t))
 			continue
 		}
 		if !same {
@@ -54,10 +54,15 @@ func extension(active, declared *v.EmissionContract, has written) (*v.EmissionCo
 		}
 		n := find(next, t.GetStreamType())
 		for _, c := range t.GetCases() {
-			known := slices.ContainsFunc(a.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() })
+			if k := caseOf(n, c.GetNumber()); k != nil {
+				k.SetIgnorable(k.GetIgnorable() || c.GetIgnorable())
+				continue
+			}
 			waits := old && slices.ContainsFunc(reaches(t, c), func(name string) bool { return slices.Contains(waiting, name) })
-			if !known && !waits {
-				n.SetCases(append(n.GetCases(), proto.CloneOf(c)))
+			if !waits {
+				added := proto.CloneOf(c)
+				added.SetUnused(true)
+				n.SetCases(append(n.GetCases(), added))
 			}
 		}
 		if err := checkType(n); err != nil {
@@ -146,15 +151,23 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		}
 		// Stored events never lose their case, also when the code no longer
 		// has it. Without this release's word on it, such a case may become any.
-		n := proto.CloneOf(t)
+		n := marked(a, t)
+		for _, c := range n.GetCases() {
+			if caseOf(a, c.GetNumber()) != nil {
+				// The operation takes over at its end what commands do meanwhile.
+				c.SetUnused(false)
+			}
+		}
 		for _, c := range a.GetCases() {
 			if slices.ContainsFunc(n.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
 				continue
 			}
-			if converted {
+			if converted && !c.GetUnused() && !c.GetIgnorable() {
 				return nil, conflict("the stream type %q has stored events of the case %q, which this release does not know: keep the case in %s", typ, c.GetName(), t.GetEventUnion())
 			}
-			n.SetCases(append(n.GetCases(), proto.CloneOf(c)))
+			kept := proto.CloneOf(c)
+			kept.SetUnused(false)
+			n.SetCases(append(n.GetCases(), kept))
 		}
 		replaceType(p.contract, n)
 	}
@@ -197,7 +210,7 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 	}
 	p.regenerate(active, rebuild, number, whole)
 	for _, typ := range p.claiming {
-		if err := readable(find(p.contract, typ), find(declared, typ)); err != nil {
+		if err := readable(find(p.contract, typ), find(declared, typ), find(active, typ)); err != nil {
 			return nil, err
 		}
 	}
@@ -217,13 +230,14 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 }
 
 // readable tells whether the release that declares mine can find the claims in
-// the stored events of a stream type. It runs before anything closes.
-func readable(t, mine *v.EmissionType) error {
+// the stored events of a stream type. It runs before anything closes. active says
+// which cases nobody has stored. Commands store none while such a change runs.
+func readable(t, mine, active *v.EmissionType) error {
 	if mine == nil {
 		return conflict("this release does not register the stream type %q, which claims unique values in a namespace that the change rebuilds", t.GetStreamType())
 	}
 	for _, c := range t.GetCases() {
-		if !slices.ContainsFunc(mine.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
+		if !caseOf(active, c.GetNumber()).GetUnused() && !slices.ContainsFunc(mine.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
 			return conflict("this release does not know the case %q of the stream type %q, which may claim unique values that the change rebuilds: keep the case in %s", c.GetName(), t.GetStreamType(), t.GetEventUnion())
 		}
 	}

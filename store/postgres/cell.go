@@ -136,6 +136,8 @@ func (c *cell) initialize(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS blocked_until timestamptz,
  ADD COLUMN IF NOT EXISTS parked int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS retry_at timestamptz,
+ ADD COLUMN IF NOT EXISTS later_at timestamptz,
+ ADD COLUMN IF NOT EXISTS blocked_later boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS shard_turn boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS pending_effects jsonb NOT NULL DEFAULT '{}',
  ADD COLUMN IF NOT EXISTS catch_up jsonb,
@@ -160,7 +162,7 @@ func (c *cell) initialize(ctx context.Context) error {
  pending_effects jsonb NOT NULL DEFAULT '{}',
  contract_id text NOT NULL DEFAULT '',
  handler_version int8 NOT NULL DEFAULT 0,
- blocked_until timestamptz, parked int8 NOT NULL DEFAULT 0, retry_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb, limit_seq int8,
+ blocked_until timestamptz, blocked_later boolean NOT NULL DEFAULT false, parked int8 NOT NULL DEFAULT 0, retry_at timestamptz, later_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb, limit_seq int8,
  park_limit int8 NOT NULL DEFAULT 0, full_since timestamptz, operator_skips int8 NOT NULL DEFAULT 0,
  grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)
