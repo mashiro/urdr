@@ -957,7 +957,8 @@ the list too, and neither makes the rows of both: `urdr.Run` and
 `former` or `WithSameRowsAsState` out, too early or at all, or skip a release.
 Once no process of the other release runs, call `ops.RetireLists` with the code of
 the new one. It removes all versions that this code does not have.
-`ops.CheckEmission` reports it before you deploy. A refused release leaves nothing that keeps the former one from starting.
+`ops.CheckEmission` reports it before you deploy. A refused release leaves
+nothing that keeps the former one from starting.
 
 **When the rows are not the same.** The new release cannot know whether what
 `WithSameRowsAsState` says is right, so it compares. While it makes its rows of
