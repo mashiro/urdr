@@ -97,7 +97,7 @@ func (c *cell) initialize(ctx context.Context) error {
 	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.
 	var ready bool
 	if err := c.db.pool.QueryRow(ctx, `SELECT to_regclass('urdr_cell_state') IS NOT NULL
- AND to_regclass('urdr_processors') IS NOT NULL
+ AND to_regclass('urdr_processors') IS NOT NULL AND to_regclass('urdr_former_processors') IS NOT NULL
  AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up','pending_effects','frozen','limit_seq','delivered_seq','park_limit','full_since','operator_skips'] <@ ARRAY(
  SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass('urdr_grants') AND NOT attisdropped)`).Scan(&ready); err != nil || ready {
 		return err
@@ -113,6 +113,12 @@ func (c *cell) initialize(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_processors (
  processing_id text COLLATE "C" PRIMARY KEY, subscriber text COLLATE "C" NOT NULL)`); err != nil {
+			return err
+		}
+		// The subscribers that had a processing ID until a release left its handler
+		// out. That release may go, and its handler come back to the events that wait.
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_former_processors (
+ processing_id text COLLATE "C" NOT NULL, subscriber text COLLATE "C" NOT NULL, PRIMARY KEY(processing_id,subscriber))`); err != nil {
 			return err
 		}
 		// Creating grants and importing legacy progress commit together.
@@ -224,26 +230,29 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 		return
 	}
 	result, err := c.db.pool.Exec(ctx, purgeOutcomesSQL+" AND "+c.db.inEpoch())
-	if err != nil || result.RowsAffected() == 4096 {
-		c.nextPurge.Store(0)
-		return
-	}
-	if n, err := c.db.purgeEffects(ctx); err != nil || n == maxPurgedEffects {
+	more := err != nil || result.RowsAffected() == 4096
+	// However many others there are, the effects get their turn.
+	n, err := c.db.purgeEffects(ctx)
+	if more || err != nil || n == maxPurgedEffects {
 		c.nextPurge.Store(0)
 	}
 }
 
 const maxPurgedEffects = 512
 
-// expiredEffectsSQL tells how far the handler of each effect is. A handler that no
-// subscriber has is gone, and will not ask. The events are for the ones on a lane
-// with parked streams.
-const expiredEffectsSQL = `SELECT c.key,c.event_done,c.event_shard,coalesce(p.subscriber,''),
+// expiredEffectsSQL tells how far each subscriber is that has the handler of an
+// effect, or had it when a release left it out. Such a handler can come back. A
+// subscriber without a lane is no longer in the Cell, and will not ask. The events
+// are for the ones on a lane with parked streams.
+const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,event_shard,event_seq,processing_id FROM urdr_commands
+ WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NOT NULL LIMIT $1 FOR UPDATE SKIP LOCKED),
+ p AS (SELECT * FROM (SELECT processing_id,subscriber FROM urdr_processors UNION SELECT processing_id,subscriber FROM urdr_former_processors) p
+ WHERE EXISTS (SELECT FROM urdr_grants WHERE name=p.subscriber))
+ SELECT c.key,c.event_done,c.event_shard,coalesce(p.subscriber,''),
  p.subscriber IS NULL OR coalesce(g.checkpoint,0)>=c.event_seq,coalesce(e.stream_type,''),coalesce(e.stream_id,''),coalesce(e.version,0)
- FROM urdr_commands c LEFT JOIN urdr_processors p ON p.processing_id=c.processing_id
+ FROM c LEFT JOIN p ON p.processing_id=c.processing_id
  LEFT JOIN urdr_grants g ON g.name=p.subscriber AND g.shard=c.event_shard
- LEFT JOIN urdr_events e ON e.shard=c.event_shard AND e.seq=c.event_seq AND g.parked>0
- WHERE c.expires_at <= now() - interval '1 minute' AND c.processing_id IS NOT NULL LIMIT $1 FOR UPDATE OF c SKIP LOCKED`
+ LEFT JOIN urdr_events e ON e.shard=c.event_shard AND e.seq=c.event_seq AND g.parked>0`
 
 // purgeEffects removes expired outcomes of effects whose events are done, and
 // returns how many it looked at. An event can wait for longer than the
@@ -271,7 +280,7 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 			e := new(effect)
 			return e, row.Scan(&e.key, &e.seen, &e.shard, &e.subscriber, &e.passed, &e.event.StreamType, &e.event.StreamId, &e.event.Version)
 		})
-		if n = len(effects); err != nil || n == 0 {
+		if err != nil || len(effects) == 0 {
 			return err
 		}
 		var shards []int32
@@ -286,15 +295,22 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 		if err != nil {
 			return err
 		}
-		var done, seen, waiting []string
+		// An effect has one entry for each subscriber.
+		waits, before := map[string]bool{}, map[string]bool{}
 		for _, e := range effects {
+			waits[e.key] = waits[e.key] || !e.passed || parked[e.parked].Unread(e.event.Build())
+			before[e.key] = e.seen
+		}
+		n = len(waits)
+		var done, seen, waiting []string
+		for key, wait := range waits {
 			switch {
-			case !e.passed || parked[e.parked].Unread(e.event.Build()):
-				waiting = append(waiting, e.key)
-			case e.seen:
-				done = append(done, e.key)
+			case wait:
+				waiting = append(waiting, key)
+			case before[key]:
+				done = append(done, key)
 			default:
-				seen = append(seen, e.key)
+				seen = append(seen, key)
 			}
 		}
 		batch := new(pgx.Batch)

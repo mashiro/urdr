@@ -176,15 +176,19 @@ it start at the beginning.
 ### Outcomes of Actions that wait
 
 The Cell removes an expired outcome of a `Send` only after the Action has passed
-the event, or after no Action has the handler any more. While a stream is parked
-or an Action is paused, its outcomes stay and the Cell looks again every hour. Once
-it finds an event done, it keeps the outcome for the retention once more, and for an
-hour at least, because a worker that has lost its grant can still have an attempt.
-So the storage for outcomes grows with the events that wait, and not only with the
-retention.
+the event. While a stream is parked or an Action is paused, its outcomes stay and
+the Cell looks again every hour. Once it finds an event done, it keeps the outcome
+for the retention once more, and for an hour at least, because a worker that has
+lost its grant can still have an attempt. So the storage for outcomes grows with
+the events that wait, and not only with the retention.
 
-If you remove a handler while its Action has events that wait, and add it again
-after that time, the handler sends for these events again.
+This also holds for a handler that a release has removed, because you can go back
+to the former release and the handler gets its waiting events again. When only the
+handler is gone, its Action passes these events at their next retry, and the
+outcomes go after that. When no release runs the Action any more, the outcomes of
+the events that it has not passed stay. To have them removed, run a release that
+still has the Action, without the handler if it should send nothing, until
+`ops.ReadStatus` shows that the Action has caught up and has no parked streams.
 
 ### A Cell of another application
 

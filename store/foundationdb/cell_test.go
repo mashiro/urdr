@@ -1117,8 +1117,8 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	}
 }
 
-// The outcome of an effect whose handler is gone expires like others. It and its
-// index entry are on the shard of the effect.
+// The outcome of an effect of no subscriber in the Cell expires like others. It
+// and its index entry are on the shard of the effect.
 func TestPurgeOfEffects(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
@@ -1209,6 +1209,11 @@ func TestPurgeOfEffectsThatWait(t *testing.T) {
 	later := func() {
 		clk.Set(base.Add(past))
 		past += cellatomic.EffectRecheck
+	}
+	start := v.StartSubscriberRequest_builder{Subscriber: "other", Contract: v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{ProcessingId: "other-cart", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()}.Build()
+	if _, err := c.other.StartSubscriber(ctx, start); err != nil {
+		t.Fatal(err)
 	}
 	move := func(owner string) {
 		c.raw(func(tx fdb.Transaction) { tx.Set(c.key(0, "processor", "mail-cart"), []byte(owner)) })

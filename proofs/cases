@@ -115,9 +115,11 @@ EffectOutcomes-early once
 EffectOutcomes-expiry once
 EffectOutcomes-forget once
 EffectOutcomes-hasty once
-EffectOutcomes-normal 1304 once open told taken purged
+EffectOutcomes-heir once
+EffectOutcomes-normal 6384 once open told taken purged
 EffectOutcomes-purged purged
 EffectOutcomes-race once
+EffectOutcomes-removed once
 EffectOutcomes-sender once
 EffectOutcomes-silent told
 EffectOutcomes-taken taken

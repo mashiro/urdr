@@ -311,10 +311,15 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	contract := v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
-		v.GroupHandler_builder{ProcessingId: "receipt", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()
-	_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", Contract: contract}.Build())
-	must(err)
+	handler := func(id string) *v.GroupContract {
+		return v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
+			v.GroupHandler_builder{ProcessingId: id, StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()
+	}
+	contract := handler("receipt")
+	for name, g := range map[string]*v.GroupContract{"mail": contract, "other": handler("copy")} {
+		_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: g}.Build())
+		must(err)
+	}
 	events := map[string]*v.EffectSource{}
 	source := func(name, handler string) {
 		t.Helper()
@@ -338,7 +343,7 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 		must(err)
 	}
 	source("done", "receipt")
-	source("of a handler that is gone", "former")
+	source("of a handler that no Action had", "former")
 	settle(2, false)
 	source("parked", "receipt")
 	settle(1, true)
@@ -374,8 +379,8 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 	// A process without a grant can still have an attempt, so what is done stays
 	// for the retention once more.
 	expire()
-	purge(4, "done", "of a handler that is gone", "parked", "not delivered")
-	purge(0, "done", "of a handler that is gone", "parked", "not delivered")
+	purge(4, "done", "of a handler that no Action had", "parked", "not delivered")
+	purge(0, "done", "of a handler that no Action had", "parked", "not delivered")
 	expire()
 	purge(4, "parked", "not delivered")
 	settle(1, false)

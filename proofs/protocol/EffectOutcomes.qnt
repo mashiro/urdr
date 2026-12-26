@@ -17,6 +17,11 @@
 // that has the handler now, since a handler can move to another Action, and the
 // former one passes the event without it.
 //
+// A release can also remove the handler, and going back to the former release puts
+// it back. The Action handles the event again then, unless it has passed it in
+// between. While the handler is away, another Action can take it over from now on,
+// so without the event. So the Cell also asks the Action that had the handler last.
+//
 // A process that lost its grant can still commit after another one has passed the
 // event. So the outcome stays for the retention once more after the Cell saw that
 // the event is passed.
@@ -28,7 +33,7 @@ module EffectOutcomes {
   type Worker = { step: str, sees: str }
   type State = { by: str, workers: str -> Worker, runs: int, written: Set[str], gone: Set[str],
     silent: bool, refused: bool, answered: bool, adopted: bool,
-    old: bool, moved: bool, passed: bool, unused: bool, purged: bool }
+    old: bool, moved: bool, away: bool, heir: bool, passed: bool, unused: bool, purged: bool }
   var s: State
 
   pure val releases = Set("old", "new")
@@ -39,7 +44,7 @@ module EffectOutcomes {
     nondet written = Set("a", "b").powerset().oneOf()
     s' = { by: "none", workers: releases.mapBy(_ => { step: "idle", sees: "none" }), runs: 0,
       written: written, gone: Set(), silent: false, refused: false, answered: false, adopted: false,
-      old: false, moved: false, passed: false, unused: false, purged: false }
+      old: false, moved: false, away: false, heir: false, passed: false, unused: false, purged: false }
   }
 
   def goes(r: str, step: str, sees: str): str -> Worker = s.workers.set(r, { step: step, sees: sees })
@@ -54,7 +59,7 @@ module EffectOutcomes {
     else s.by
 
   action read(r: str): bool = all {
-    s.workers.get(r).step == "idle", not(s.answered), not(s.passed),
+    s.workers.get(r).step == "idle", not(s.answered), not(s.passed), not(s.away),
     s' = { ...s, workers: goes(r, "decide", found(r)) }
   }
 
@@ -89,17 +94,25 @@ module EffectOutcomes {
   // An attempt from before the event was passed ends in the same way.
   action stop(r: str): bool = s' = { ...s, answered: s.passed and s.answered, workers: goes(r, "idle", "none") }
 
-  action pass = all { s.answered, s' = { ...s, passed: true } }
+  // Without the handler, nothing keeps the Action at the event.
+  action pass = all { s.answered or s.away, s' = { ...s, passed: true } }
 
   // The time of the outcome is over, by every clock. The handler can move once.
   action age = all { s.by != "none", s' = { ...s, old: true } }
   action move = s' = { ...s, moved: true }
 
+  // A worker can go on with an attempt from before. Nobody but the Action that
+  // had the handler has the event, and the one that took over gives it back.
+  action remove = all { not(s.away), s' = { ...s, away: true } }
+  action take = all { s.away, s' = { ...s, heir: true } }
+  action restore = all { s.away, s' = { ...s, away: false, heir: false } }
+
   // Nothing makes the Action handle an event again that it has passed. So what a
   // purge reads about the event still holds when it removes the outcome.
   action look = all {
     s.old, s.by != "none",
-    s.passed or fault == "early" or (fault == "sender" and s.moved),
+    s.passed or fault == "early" or (fault == "sender" and s.moved)
+      or (fault == "removed" and s.away) or (fault == "heir" and s.heir),
     s' = { ...s, unused: true }
   }
   action purge = all {
@@ -117,7 +130,7 @@ module EffectOutcomes {
       any { read(r), decide(r), stop(r) } },
     { nondet stream = Set("a", "b").oneOf()
       delete(stream) },
-    pass, age, move, look, purge,
+    pass, age, move, remove, take, restore, look, purge,
     s' = s
   }
 

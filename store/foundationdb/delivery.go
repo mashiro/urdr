@@ -1348,7 +1348,7 @@ func (g *gateway) bindProcessors(tx fdb.Transaction, ids []string, name string) 
 	for i, id := range ids {
 		owner := reads[i].MustGet()
 		if owner == nil {
-			tx.Set(g.key(0, "processor", id), []byte(name))
+			g.own(tx, id, name)
 		} else if string(owner) != name {
 			return cellstate.AlreadyOwned(id, name, string(owner))
 		}
