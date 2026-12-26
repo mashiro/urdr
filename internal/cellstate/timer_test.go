@@ -282,10 +282,15 @@ func TestTheOwningStreamOrdersATimer(t *testing.T) {
 		_, err := c.react(cause("one", "a", 3), s)
 		c.wantCode(name+" of the same event", err, connect.CodeFailedPrecondition)
 	}
+	// Another release can choose other streams. The first ones stay.
 	moved := scheduled("new", at)
 	moved.GetTargets()[0].SetId("2")
-	_, err = c.react(cause("one", "a", 3), moved)
-	c.wantCode("another target of the same event", err, connect.CodeFailedPrecondition)
+	if _, err := c.react(cause("one", "a", 3), moved); err != nil {
+		t.Fatal(err)
+	}
+	if again := only(t, c.due()).GetOperationId(); again != first {
+		t.Fatal("another release made another operation")
+	}
 
 	// Neither a firing nor a cancellation forgets the last event.
 	f, err := c.claim(actionTimer, only(t, c.due()))
