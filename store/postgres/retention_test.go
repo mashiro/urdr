@@ -223,3 +223,71 @@ func TestAPreparedRequestKeepsOnlyTheOutcomeItHasRead(t *testing.T) {
 		})
 	}
 }
+
+// The database keeps times in microseconds, and a request can name one between
+// two of them. An outcome that already stays long enough must not be written
+// again for each repetition.
+func TestAnOutcomeThatStaysLongEnoughIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(ctx, pool, postgres.WithOutcomeRetention(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := timestamppb.New(time.Now().Add(time.Hour).Truncate(time.Microsecond).Add(500 * time.Nanosecond))
+	for name, prepared := range map[string]bool{"decided for the request": true, "found by the request": false} {
+		t.Run(name, func(t *testing.T) {
+			commit := func(prepared bool) *v.CommitDecisionResponse {
+				t.Helper()
+				r := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: name, Command: "add", CommandId: name, Prepared: prepared,
+					Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build()
+				if prepared {
+					r.SetDecideBefore(before)
+				}
+				out, err := c.CommitDecision(ctx, r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			lookup := func() {
+				t.Helper()
+				out, err := c.LookupDecision(ctx, v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: name, Command: "add", CommandId: name,
+					Prepared: true, DecideBefore: before}.Build())
+				if err != nil || !out.HasOutcome() {
+					t.Fatalf("lookup = %v, %v", out, err)
+				}
+			}
+			row := func() (written string, expires time.Time) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `SELECT xmin::text, expires_at FROM urdr_commands WHERE stream_id = $1`, name).Scan(&written, &expires); err != nil {
+					t.Fatal(err)
+				}
+				return written, expires
+			}
+			commit(prepared)
+			if !prepared {
+				lookup()
+			}
+			first, expires := row()
+			if expires.Before(before.AsTime()) {
+				t.Errorf("the outcome expires %v before the end of its request", before.AsTime().Sub(expires))
+			}
+			lookup()
+			if again, _ := row(); again != first {
+				t.Error("a lookup wrote the outcome again")
+			}
+			if !commit(true).GetReplayed() {
+				t.Error("the command was decided again")
+			}
+			if again, _ := row(); again != first {
+				t.Error("a repetition wrote the outcome again")
+			}
+		})
+	}
+}
