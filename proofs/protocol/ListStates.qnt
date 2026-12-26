@@ -66,8 +66,14 @@ module ListStates {
 
   // keep stores events with the row of version 1, or marks it. Only a repair takes
   // a mark away.
+  //
+  // While the contract has only version 1, a command leaves out a row that stays as
+  // it is. When version 2 comes before that command arrives, the Cell refuses it,
+  // and it is sent again with the rows for the new contract. With the fault "kept"
+  // it is sent as it was, and the Cell takes the row for one that nobody has made.
   action keep(release: int, s: int, value: int): bool = {
-    val makes = release == 1 or fault != "undeclared"
+    val omitted = fault == "kept" and release == 1 and rows.get(s) == rowOf(1, right, value)
+    val makes = not(omitted) and (release == 1 or fault != "undeclared")
     all {
       now' = now.set(s, value),
       rows' = if (makes) rows.set(s, rowOf(release, right, value)) else rows,

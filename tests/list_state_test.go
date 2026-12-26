@@ -716,3 +716,75 @@ func TestTheRowsOfTheNewStatePanic(t *testing.T) {
 		})
 	}
 }
+
+// storer counts the calls that store rows without events.
+type storer struct {
+	urdr.Cell
+	calls atomic.Int64
+}
+
+func (s *storer) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.StoreRowsResponse, error) {
+	s.calls.Add(1)
+	return s.Cell.StoreRows(ctx, r)
+}
+
+// A process of the former release has not seen the new one yet. Its first command
+// changes no row, and still says so for the rows that both releases decide on.
+// Otherwise the new release would have to make all its own rows first.
+func TestTheFirstCommandBesideANewRelease(t *testing.T) {
+	type T = *testv1.TransferRequest
+	money := func() []*testv1.AccountEvent {
+		return urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build())
+	}
+	for name, command := range map[string]func(l *limiter) func(ctx context.Context) error{
+		"one stream": func(l *limiter) func(ctx context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := l.deposit.Execute(ctx, depositReq("a", 1))
+				return err
+			}
+		},
+		"two streams": func(l *limiter) func(ctx context.Context) error {
+			both := urdr.NewCommand2(l.accounts, T.GetFromId, l.accounts, T.GetToId, func(urdr.Both[Account, Account], context.Context, T) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
+				return money(), money(), nil
+			})
+			return func(ctx context.Context) error {
+				_, err := both.Execute(ctx, testv1.TransferRequest_builder{FromId: "a", ToId: "b"}.Build())
+				return err
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				ctx := awaitCtx(t)
+				one := newLimiter(open(nil).cell, withState("1", Account.Empty))
+				run := command(one)
+				if err := ops.PrepareLists(ctx, one.app); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range []string{"a", "b"} {
+					if _, err := one.open.Execute(ctx, openWith(id, "", "ada")); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := one.deposit.Execute(ctx, depositReq(id, 1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				stored := new(storer)
+				two := newLimiter(open(func(c urdr.Cell) urdr.Cell { stored.Cell = c; return stored }).cell, withState("2", Account.Empty, "1"))
+				if err := ops.PrepareLists(ctx, two.app); err != nil {
+					t.Fatal(err)
+				}
+				if err := run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				stored.calls.Store(0)
+				if _, err := two.open.Execute(ctx, openWith("c", "", "ada")); err != nil {
+					t.Fatal(err)
+				}
+				if n := stored.calls.Load(); n != 0 {
+					t.Errorf("the new release stored rows %d times before it decided", n)
+				}
+			})
+		})
+	}
+}

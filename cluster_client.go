@@ -396,28 +396,44 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			req.SetRejection(data)
 		}
 		var pair *v1.CommitAtomicRequest
+		view := c.app.emitted.latest.Load()
 		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) || len(reads.all) > 0 {
 			if pair, err = c.atomicRequest(ctx, req, refs, versions, seen, events, former, next, reads.all); err != nil {
 				return zero, err
 			}
 		}
-		var out *v1.CommitAtomicResponse
-		if pair != nil {
-			out, err = underContract(ctx, c.app, pair.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
-				return c.app.cell.CommitAtomic(ctx, pair)
-			})
-		} else {
+		decisions := pair.GetDecisions()
+		if pair == nil {
+			decisions = []*v1.CommitDecisionRequest{req}
 			if len(events) > 0 {
 				snaps = c.setRemoteEvents(req, refs, versions, seen, events, next)
 			}
-			var one *v1.CommitDecisionResponse
-			if one, err = underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
-				return c.app.cell.CommitDecision(ctx, req)
-			}); err == nil {
-				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
-				out = cellatomic.Single(one)
-			}
 		}
+		out, err := underContract(ctx, c.app, decisions, func() (*v1.CommitAtomicResponse, error) {
+			if latest := c.app.emitted.latest.Load(); latest != view && len(events) > 0 {
+				// The rows depend on the lists that the contract has. The Cell would
+				// take one that is left out as unchanged for one that nobody has made.
+				rows, err := c.rowChanges(ctx, refs, versions, seen, events, former, next)
+				if err != nil {
+					return nil, err
+				}
+				if pair == nil && len(rows) > 0 {
+					pair = v1.CommitAtomicRequest_builder{Decisions: decisions}.Build()
+				}
+				if pair != nil {
+					pair.SetRows(rows)
+				}
+				view = latest
+			}
+			if pair != nil {
+				return c.app.cell.CommitAtomic(ctx, pair)
+			}
+			one, err := c.app.cell.CommitDecision(ctx, req)
+			if err == nil {
+				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
+			}
+			return cellatomic.Single(one), err
+		})
 		if err != nil {
 			last = err
 			switch {
