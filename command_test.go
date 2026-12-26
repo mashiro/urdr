@@ -8,6 +8,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/anypb"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 func TestRequestHashExcludesOnlyTheCommandID(t *testing.T) {
@@ -47,7 +49,7 @@ func TestAClientLooksForTheLaterReleaseAmongOlderOnes(t *testing.T) {
 			case d > 3*time.Second:
 				return "", connect.NewError(connect.CodeUnimplemented, "")
 			default:
-				return "", eventUnknown("account", 1, nil, "it has")
+				return "", cellatomic.WithReason(connect.NewError(connect.CodeUnavailable, ""), cellatomic.EventUnknownReason)
 			}
 		})
 		if got != "decided" || err != nil {

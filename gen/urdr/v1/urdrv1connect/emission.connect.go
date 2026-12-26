@@ -45,6 +45,12 @@ const (
 	// CellEmissionServiceRetireListsProcedure is the procedure name of the CellEmissionService's
 	// RetireLists RPC.
 	CellEmissionServiceRetireListsProcedure = "/urdr.v1.CellEmissionService/RetireLists"
+	// CellEmissionServiceRecordProcessProcedure is the procedure name of the CellEmissionService's
+	// RecordProcess RPC.
+	CellEmissionServiceRecordProcessProcedure = "/urdr.v1.CellEmissionService/RecordProcess"
+	// CellEmissionServiceListProcessesProcedure is the procedure name of the CellEmissionService's
+	// ListProcesses RPC.
+	CellEmissionServiceListProcessesProcedure = "/urdr.v1.CellEmissionService/ListProcesses"
 	// CellEmissionServiceFreezeGroupsProcedure is the procedure name of the CellEmissionService's
 	// FreezeGroups RPC.
 	CellEmissionServiceFreezeGroupsProcedure = "/urdr.v1.CellEmissionService/FreezeGroups"
@@ -161,6 +167,20 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("RetireLists"),
 			Procedure:  CellEmissionServiceRetireListsProcedure,
+		}
+	})
+	cellEmissionServiceRecordProcessSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("RecordProcess"),
+			Procedure:  CellEmissionServiceRecordProcessProcedure,
+		}
+	})
+	cellEmissionServiceListProcessesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ListProcesses"),
+			Procedure:  CellEmissionServiceListProcessesProcedure,
 		}
 	})
 	cellEmissionServiceFreezeGroupsSpec = sync.OnceValue(func() connect.Spec {
@@ -347,6 +367,12 @@ type CellEmissionServiceClient interface {
 	// the same stream types that nobody has used for some time. A release that
 	// still has one registers it again and makes its rows from the events.
 	RetireLists(context.Context, *v1.RetireListsRequest) (*v1.RetireListsResponse, error)
+	// RecordProcess says that a process is there and what its release knows. A process
+	// calls it before its first commit and then at least every 15 seconds. The Cell
+	// forgets one that has not done so for a minute, by the Cell's clock.
+	RecordProcess(context.Context, *v1.RecordProcessRequest) (*v1.RecordProcessResponse, error)
+	// ListProcesses returns the processes that are there.
+	ListProcesses(context.Context, *v1.ListProcessesRequest) (*v1.ListProcessesResponse, error)
 	// FreezeGroups stops new grants and renewals of the groups that the operation
 	// changes, and then ends their grants. FailedPrecondition while one of them
 	// has work to finish, an effect without a known outcome or a grant that has
@@ -452,6 +478,12 @@ type CellEmissionServiceHandler interface {
 	// the same stream types that nobody has used for some time. A release that
 	// still has one registers it again and makes its rows from the events.
 	RetireLists(context.Context, *v1.RetireListsRequest) (*v1.RetireListsResponse, error)
+	// RecordProcess says that a process is there and what its release knows. A process
+	// calls it before its first commit and then at least every 15 seconds. The Cell
+	// forgets one that has not done so for a minute, by the Cell's clock.
+	RecordProcess(context.Context, *v1.RecordProcessRequest) (*v1.RecordProcessResponse, error)
+	// ListProcesses returns the processes that are there.
+	ListProcesses(context.Context, *v1.ListProcessesRequest) (*v1.ListProcessesResponse, error)
 	// FreezeGroups stops new grants and renewals of the groups that the operation
 	// changes, and then ends their grants. FailedPrecondition while one of them
 	// has work to finish, an effect without a known outcome or a grant that has
@@ -535,6 +567,8 @@ func RegisterCellEmissionServiceHandler(server *connect.Server, svc CellEmission
 		connect.Method{Spec: cellEmissionServiceStoreRowsSpec(), Handler: adapter.storeRows},
 		connect.Method{Spec: cellEmissionServiceCheckRowsSpec(), Handler: adapter.checkRows},
 		connect.Method{Spec: cellEmissionServiceRetireListsSpec(), Handler: adapter.retireLists},
+		connect.Method{Spec: cellEmissionServiceRecordProcessSpec(), Handler: adapter.recordProcess},
+		connect.Method{Spec: cellEmissionServiceListProcessesSpec(), Handler: adapter.listProcesses},
 		connect.Method{Spec: cellEmissionServiceFreezeGroupsSpec(), Handler: adapter.freezeGroups},
 		connect.Method{Spec: cellEmissionServiceMoveGroupsSpec(), Handler: adapter.moveGroups},
 		connect.Method{Spec: cellEmissionServiceActivateEmissionSpec(), Handler: adapter.activateEmission},
@@ -589,6 +623,14 @@ func (UnimplementedCellEmissionServiceHandler) CheckRows(context.Context, *v1.Ch
 
 func (UnimplementedCellEmissionServiceHandler) RetireLists(context.Context, *v1.RetireListsRequest) (*v1.RetireListsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.RetireLists is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) RecordProcess(context.Context, *v1.RecordProcessRequest) (*v1.RecordProcessResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.RecordProcess is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ListProcesses(context.Context, *v1.ListProcessesRequest) (*v1.ListProcessesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ListProcesses is not implemented")
 }
 
 func (UnimplementedCellEmissionServiceHandler) FreezeGroups(context.Context, *v1.FreezeGroupsRequest) (*v1.FreezeGroupsResponse, error) {
@@ -734,6 +776,22 @@ func (c *cellEmissionServiceClient) CheckRows(ctx context.Context, req *v1.Check
 func (c *cellEmissionServiceClient) RetireLists(ctx context.Context, req *v1.RetireListsRequest) (*v1.RetireListsResponse, error) {
 	var res v1.RetireListsResponse
 	if err := c.client.CallUnary(ctx, cellEmissionServiceRetireListsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) RecordProcess(ctx context.Context, req *v1.RecordProcessRequest) (*v1.RecordProcessResponse, error) {
+	var res v1.RecordProcessResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceRecordProcessSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ListProcesses(ctx context.Context, req *v1.ListProcessesRequest) (*v1.ListProcessesResponse, error) {
+	var res v1.ListProcessesResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceListProcessesSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -995,6 +1053,30 @@ func (h cellEmissionServiceHandler) retireLists(ctx context.Context, _ connect.S
 		return err
 	}
 	res, err := h.svc.RetireLists(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) recordProcess(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RecordProcessRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RecordProcess(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) listProcesses(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListProcessesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListProcesses(ctx, &req)
 	if err != nil {
 		return err
 	}

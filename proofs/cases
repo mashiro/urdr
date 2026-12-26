@@ -320,6 +320,11 @@ Lists-normal 22700 exact whole once
 Lists-offset whole
 Lists-stale exact
 Lists-unsorted whole
+LivingReleases-cached found
+LivingReleases-normal 3856 found checked
+LivingReleases-revived found
+LivingReleases-unchecked checked
+LivingReleases-unrecorded found
 LoadAudit-cart independent
 LoadAudit-checkpoint caught
 LoadAudit-count matched

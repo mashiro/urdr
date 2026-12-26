@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -48,6 +49,11 @@ type Tx interface {
 	State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error)
 	// Change applies changes to the state of a shard, like ApplyState.
 	Change(shard int, changes ...*v.StateChange) error
+	// Forget removes an entry from the state of a shard if it is still the same one. The
+	// versions of an entry begin again after its end, so its value counts too.
+	Forget(shard int, entry *v.StateEntry) error
+	// Now is the time by the clock that ends the grants of the Cell.
+	Now() (time.Time, error)
 	// Known tells whether there is anything of a subscriber.
 	Known(name string) (bool, error)
 	// SetLanes gives every lane of a started group a contract, and stops or

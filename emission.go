@@ -147,7 +147,7 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 	epoch, state, contract := a.cell.Epoch(), current.GetState(), current.GetContract()
 	refused := emission.Refusals(contract, declared)
 	problem := ""
-	if err := a.eventProblems(contract); err != nil {
+	if err := a.eventProblems(contract, nil); err != nil {
 		problem = err.Error()
 		if old == nil || old.problem != problem {
 			slog.WarnContext(ctx, "urdr: this release and others do not know the same events; see ops.CheckEmission", "err", err)
@@ -200,7 +200,11 @@ func (a appOperator) CheckEmission(ctx context.Context) error {
 	if err != nil {
 		return undecided(err)
 	}
-	if err := a.eventProblems(current.GetContract()); err != nil {
+	living, err := a.listProcesses(ctx)
+	if err != nil {
+		return undecided(err)
+	}
+	if err := a.eventProblems(current.GetContract(), living); err != nil {
 		return err
 	}
 	view, err := a.readEmission(ctx, a.emitted.latest.Load())
@@ -298,6 +302,9 @@ func (a *App) stateIn(ctx context.Context) epochState {
 func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDecisionRequest, send func() (R, error)) (R, error) {
 	var none R
 	var view *emissionView
+	if len(decisions) > 0 {
+		a.present(ctx)
+	}
 	for changes := 0; ; changes++ {
 		var err error
 		if view, err = a.emissionNow(ctx); err != nil {

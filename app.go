@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -57,10 +58,11 @@ type App struct {
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
 	// eventProblem say what is wrong with the events of a stream type.
-	eventProblem []func(*v.EmissionContract) error
+	eventProblem []func(*v.EmissionContract, []*v.Process) error
 	// claims read what a stream holds under the rules of this release.
 	claims  map[string]func(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error)
 	emitted emissionKnown
+	process process
 
 	extensions     []Extension
 	tracerProvider trace.TracerProvider
@@ -134,6 +136,7 @@ func New(cell Cell, opts ...Option) *App {
 		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},
 		cache:        newStateCache(defaultStateCache),
 		emitted:      emissionKnown{turn: make(chan struct{}, 1)},
+		process:      process{id: NewID(), recording: make(chan struct{}, 1), turn: make(chan struct{}, 1)},
 	}
 	a.eventAppender = a.appendEvents
 	a.appAccess = func() operator.App { return appOperator{a} }
@@ -511,6 +514,9 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		return
 	}
 	defer done()
+	var present sync.WaitGroup
+	defer present.Wait()
+	present.Go(func() { a.stayPresent(ctx) })
 	var c runConfig
 	for _, opt := range opts {
 		opt(&c)

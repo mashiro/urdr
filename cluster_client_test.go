@@ -28,6 +28,14 @@ func (blockedPulls) ReadEmission(context.Context, *v1.ReadEmissionRequest) (*v1.
 	return &v1.ReadEmissionResponse{}, nil
 }
 
+func (blockedPulls) RecordProcess(context.Context, *v1.RecordProcessRequest) (*v1.RecordProcessResponse, error) {
+	return &v1.RecordProcessResponse{}, nil
+}
+
+func (blockedPulls) ListProcesses(context.Context, *v1.ListProcessesRequest) (*v1.ListProcessesResponse, error) {
+	return &v1.ListProcessesResponse{}, nil
+}
+
 func (blockedPulls) Shards() int { return 0 }
 func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return &v1.ApplyStateResponse{}, nil

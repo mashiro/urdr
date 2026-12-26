@@ -100,7 +100,8 @@ other error, `urdr.ReasonOf` says what to do:
 | `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
 | `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller. It does not prove that the refused request never ran, because an earlier outcome can have been forgotten and the id taken by another request since |
 | `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
-| `EVENT_UNKNOWN` | A later release has stored an event that this process does not know. Nothing was decided | Finish the deployment, or see [Adding an event case](#adding-an-event-case) |
+| `EVENT_UNKNOWN` | A later release has stored an event that this process does not know. This process cannot decide it | Finish the deployment, or see [Adding an event case](#adding-an-event-case) |
+| `EVENT_KNOWN_NOWHERE` | The same, and no running process knows the event | Deploy a release that has the event, and send the same request again |
 
 During a rolling deployment that changes the target rules, both versions
 refuse the prepared requests of the other. A new request is prepared by the
@@ -544,7 +545,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 55. On
+checks. Use a fresh FoundationDB domain and source for layout 56. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -811,13 +812,17 @@ in two steps:
 2. Remove `ReadsOnly`, and release the commands that store it.
 
 Run `ops.CheckEmission` with the code of each release before you deploy it. It fails
-with `FailedPrecondition` if the first step is missing. It cannot see whether
-processes from before the first step still run. An event with `urdr.Ignorable` needs
-only one release.
+with `FailedPrecondition` if the first step is missing or if a process from before it
+still runs. A process that crashed counts for another minute. One that uses neither
+`urdr.App.Run`, `Serve` nor `Handler` counts for a minute after each command. A
+process that serves requests by itself has to call `App.Close` last when it stops.
+Otherwise it counts for another minute, too. An event with `urdr.Ignorable` needs only
+one release.
 
 Only these two steps make sure that no command fails. If you store the case in one step
 anyway, clients of the generated code look for a process that knows it for at most ten
-seconds, and then fail as well. At the start of the deployment few processes know it. If
+seconds, and then fail as well. They fail at once if no such process runs, as after a
+return to the former release. At the start of the deployment few processes know it. If
 one of 100 does and each attempt goes to any of them, about one command in eight that
 depends on the event finds none in 200 attempts. Other clients see
 `Unavailable` with `EVENT_UNKNOWN` and have to send the command again. Commands that
@@ -1356,8 +1361,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 51 requires a
-new database. FoundationDB layout 55 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 52 requires a
+new database. FoundationDB layout 56 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1468,7 +1473,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 51 and refuses a database of any other schema
+This version needs schema 52 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

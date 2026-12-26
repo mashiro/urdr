@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -493,7 +494,14 @@ func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 		if !unused() {
 			t.Error("the contract does not say that nobody has stored the event")
 		}
+		// The first step is not over while a process of the former release runs.
 		stores := open(nil)
+		if err := ops.CheckEmission(ctx, stores.app); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "1 running processes") {
+			t.Errorf("the check says %v while a process does not know the event", err)
+		}
+		if err := former.app.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if err := ops.CheckEmission(ctx, stores.app); err != nil {
 			t.Fatal(err)
 		}
@@ -502,6 +510,18 @@ func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 		}
 		if _, err := stores.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
 			t.Fatal(err)
+		}
+		// The same after the event was stored, such as by the first process of a release.
+		again := newFormerRelease(open(nil).cell)
+		if _, err := again.deposit.Execute(ctx, depositReq("b", 1)); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, ops.CheckEmission(ctx, stores.app), connect.CodeFailedPrecondition)
+		if err := again.app.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.CheckEmission(ctx, stores.app); err != nil {
+			t.Error(err)
 		}
 		// Going back to it would refuse commands, as would a later release that has
 		// dropped the event.
@@ -622,6 +642,109 @@ func TestAClientFindsTheReleaseThatKnowsTheEvent(t *testing.T) {
 			t.Logf("the former release refused %d attempts of %d commands", refused.Load(), clients*3*accounts)
 		})
 	}
+}
+
+// When every process that knows the event has stopped, a client is told so at once, and
+// keeps its connection. Others go on as before.
+func TestAClientDoesNotLookForAReleaseThatDoesNotRun(t *testing.T) {
+	ctx := awaitCtx(t)
+	db, another := testStore(t)
+	former := newFormerRelease(another())
+	var refused atomic.Int64
+	openOld := urdr.NewCommand(former.accounts, (*testv1.OpenRequest).GetAccountId, func(oldAccount, context.Context, *testv1.OpenRequest) ([]*testv1.FormerAccountEvent, error) {
+		return oldDeposit(1), nil
+	}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
+	former.start(t)
+	now := &deployment{fixture: newFixtureFor(db, another)}
+	running, stop := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		now.app.Run(running)
+	}()
+	storeWithdrawal(t, now, "a", 1)
+
+	service := serveOpen(openOld, func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
+		res, err := testv1.RespondAccountServiceOpen(openOld)(ctx, r)
+		if err != nil {
+			refused.Add(1)
+		}
+		return res, err
+	})
+	srv := httptest.NewUnstartedServer(former.app.Handler(urdrtestv1connect.ServeAccountService(service), urdr.ServeCommands(service.rpcs...)))
+	var connections atomic.Int64
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	client := testv1.NewAccountServiceOpenClient(urdrv1connect.NewCommandServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))))
+
+	// searches checks that the client asks again and again while a process knows the event.
+	searches := func() {
+		t.Helper()
+		const enough = 3
+		refused.Store(0)
+		asking, stop := context.WithCancel(ctx)
+		defer stop()
+		answer := make(chan error, 1)
+		go func() {
+			_, err := client.Execute(asking, openReq("a", ""))
+			answer <- err
+		}()
+		for refused.Load() < enough {
+			select {
+			case err := <-answer:
+				t.Fatalf("the client gave up after %d attempts: %v", refused.Load(), err)
+			default:
+				runtime.Gosched()
+			}
+		}
+		stop()
+		if err := <-answer; err == nil {
+			t.Error("a release that does not know the event has decided the command")
+		}
+	}
+	searches()
+
+	stop()
+	<-stopped
+	refused.Store(0)
+	connections.Store(0)
+	const commands = 5
+	for i := range commands {
+		_, err := client.Execute(ctx, openReq("a", ""))
+		if connect.CodeOf(err) != connect.CodeUnavailable || urdr.ReasonOf(err) != urdr.ReasonEventKnownNowhere {
+			t.Errorf("the client is told %v", err)
+		}
+		if _, err := client.Execute(ctx, openReq(fmt.Sprint("b", i), "")); err != nil {
+			t.Error(err)
+		}
+	}
+	if n := refused.Load(); n != commands {
+		t.Errorf("the client has asked %d times for %d commands", n, commands)
+	}
+	if n := connections.Load(); n > 1 {
+		t.Errorf("the client has made %d connections", n)
+	}
+
+	// A process that only serves has had no command yet.
+	serves := &deployment{fixture: newFixtureFor(db, another)}
+	t.Cleanup(func() { _ = serves.app.Close() })
+	serves.app.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	for {
+		out, err := serves.cell.ListProcesses(ctx, &v.ListProcessesRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.GetProcesses()) == 2 {
+			break
+		}
+		runtime.Gosched()
+	}
+	searches()
 }
 
 // An Action of the former release cannot send a command on such a stream. The
