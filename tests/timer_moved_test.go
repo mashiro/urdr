@@ -238,14 +238,13 @@ func TestARepeatedScheduleKeepsItsAnswerAcrossReleases(t *testing.T) {
 	wantCode(t, err, connect.CodeFailedPrecondition)
 }
 
-// withoutAck stores what the handlers did, but not that they did it.
+// withoutAck keeps what the handlers did, but not that they did it.
 type withoutAck struct{ urdr.Cell }
 
-func (withoutAck) Ack(context.Context, *urdrv1.AckRequest) (*urdrv1.AckResponse, error) {
-	return nil, connect.NewError(connect.CodeUnavailable, "the process stops")
-}
-
-func (withoutAck) ApplyDelivery(context.Context, *urdrv1.ApplyDeliveryRequest) (*urdrv1.ApplyDeliveryResponse, error) {
+func (c withoutAck) Ack(ctx context.Context, r *urdrv1.AckRequest) (*urdrv1.AckResponse, error) {
+	if _, err := c.ReleaseGrant(ctx, urdrv1.ReleaseGrantRequest_builder{Subscriber: r.GetSubscriber(), GrantId: r.GetGrantId()}.Build()); err != nil {
+		return nil, err
+	}
 	return nil, connect.NewError(connect.CodeUnavailable, "the process stops")
 }
 
