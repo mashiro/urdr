@@ -24,7 +24,7 @@ func directTimer(id string) *v.TimerName {
 
 func scheduledRequest(request string, due time.Time) *v.ScheduledRequest {
 	return v.ScheduledRequest_builder{
-		Request: []byte(request), TargetRules: "1/cart", Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "scheduled"}.Build()},
+		Request: []byte(request), Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "scheduled"}.Build()},
 		InputDigest: []byte(request), Due: timestamppb.New(due),
 	}.Build()
 }
@@ -49,7 +49,7 @@ func (c timerCaller) cancel(ctx context.Context, name, epoch, id string) (*v.Tim
 
 // timerWorker can run every command.
 func timerWorker(poller string, run func(store.Scheduled) bool) cellstate.TimerWorker {
-	return cellstate.TimerWorker{Poller: poller, Runs: func(string, string) bool { return true }, Accepts: func(store.Scheduled) bool { return true }, Run: run}
+	return cellstate.TimerWorker{Poller: poller, Runs: func(string) bool { return true }, Accepts: func(store.Scheduled) bool { return true }, Run: run}
 }
 
 // fire runs every command that is due now and returns their operations.

@@ -657,7 +657,7 @@ func TestStalePollOfALeasedShard(t *testing.T) {
 	timer := cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "add", ID: "k"})
 	if _, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Reserve: v.TimerReservation_builder{
 		Epoch: c.Epoch(), ReservationId: "k", Schedule: v.ScheduledRequest_builder{
-			TargetRules: "add", Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "a"}.Build()}, Due: timestamppb.New(start.Add(-time.Minute)),
+			Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "a"}.Build()}, Due: timestamppb.New(start.Add(-time.Minute)),
 		}.Build(),
 	}.Build()}.Build()); err != nil {
 		t.Fatal(err)

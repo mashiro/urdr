@@ -305,12 +305,16 @@ another stream keeps for good, end the attempts with `urdr unschedule
 `urdr unschedule` without the flag cancels only a command whose firing is not
 committed.
 
-A schedule also keeps the target rules of the command. After a deployment that
-changes them or removes the command, only a process of the old release runs it.
-A process that cannot run a due command does not take it, also when it would
-choose another stream for the request under the same rules. The command keeps its
-attempts, stays cancelable unless it is already `firing`, and counts as overdue.
-Nothing is logged about it, so look in `urdr scheduled` for one past its time.
+A deployment can change which streams a command is for. Either release then runs
+what the other one scheduled, on the streams that it chooses itself, and the
+command takes effect once. Nothing has to wait for the end of the deployment or be
+scheduled again, also when the new release is taken back.
+
+After a deployment that removes a command, only a process of the old release runs
+what is scheduled of it. A process without the command does not take it. The
+command keeps its attempts, stays cancelable unless it is already `firing`, and
+counts as overdue. Nothing is logged about it, so look in `urdr scheduled` for one
+past its time. Keep the command registered until none is left.
 
 Such commands never stop other shards. On their own shard a scheduler has to read
 past the ones that were due earlier. It goes on where the last poll ended, up to
@@ -319,10 +323,7 @@ several polls. A poll follows 250 ms after the end of the one before. If new
 ones with an earlier due time keep arriving faster than that, the commands
 behind them on the shard wait until this ends.
 
-During a rollout the commands wait until the new release starts. After it, keep a
-process of the old release until its schedules are done, or remove them and
-schedule the commands again. First check whether a command that is `firing` was
-already decided.
+During a rollout, what only the new release has waits until it starts.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a

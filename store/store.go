@@ -91,11 +91,9 @@ type Scheduled struct {
 	Key   string
 	Timer TimerName
 	Data  []byte
-	// TargetRules says how the command chose its streams when it was
-	// scheduled, or which it chose. Only a command that chooses them in the
-	// same way runs it. Targets are the streams, and InputDigest is what the
-	// decision is recorded under.
-	TargetRules  string
+	// Targets are the streams that the command chose when it was scheduled. A
+	// release that chooses others moves the command to them. InputDigest is what
+	// the decision is recorded under.
 	Targets      []StreamRef
 	InputDigest  []byte `json:",omitempty"`
 	Due          time.Time

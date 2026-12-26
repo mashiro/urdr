@@ -502,50 +502,42 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	}
 }
 
-// TestAScheduleKeepsItsStreamsWithoutNamedRules schedules commands whose
-// function for the stream has no name. A deployment then changes it.
-func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
+// TestAScheduleMovesWithoutNamedRules schedules commands whose function for the
+// stream has no name, in a request and for an event. A deployment then changes
+// the function, and runs both on the streams that it chooses.
+func TestAScheduleMovesWithoutNamedRules(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	f := newFixtureFor(testCellStore(t, 1, 0))
+	ctx, due := t.Context(), time.Now().Add(2*time.Second)
 	bind := func(f *fixture, stream func(*testv1.NoopRequest) string) *urdr.Command[Account, *testv1.NoopRequest] {
 		later := urdr.NewCommand(f.accounts, stream, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 			return urdr.Events(testv1.Deposited_builder{Amount: 7}.AccountEvent()), nil
 		})
 		urdr.On(urdr.NewAction(f.app, "timer", urdr.WithMaxBackoff(20*time.Millisecond)), f.accounts, (*testv1.AccountEvent).GetOpened, "timer/opened",
 			func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
-				return later.Schedule(ctx, r, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "timer"}.Build())
+				return later.Schedule(ctx, r, "later", due, testv1.NoopRequest_builder{AccountId: "timer"}.Build())
 			})
 		return later
 	}
 	first := bind(f, (*testv1.NoopRequest).GetAccountId)
 	f.migrate(t)
-	if _, err := scheduleNew(ctx, first, "request", time.Now(), testv1.NoopRequest_builder{AccountId: "request"}.Build()); err != nil {
+	if _, err := scheduleNew(ctx, first, "request", due, testv1.NoopRequest_builder{AccountId: "request"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.open.Execute(ctx, openReq("a", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
+	stop := run(t, f.app)
+	eventually(t, "the event is handled", func() bool { return len(schedules(t, f.cell)) == 2 })
+	stop()
+	if left := schedules(t, f.cell); len(left) != 2 || left[0].Attempts+left[1].Attempts != 0 {
+		t.Fatalf("schedules = %+v, want two that are not due", left)
+	}
 	next := newFixtureFor(f.db, f.another)
 	bind(next, func(r *testv1.NoopRequest) string { return "moved-" + r.GetAccountId() })
-	nextCtx, stop := context.WithCancel(ctx)
-	ended := make(chan struct{})
-	go func() { defer close(ended); next.app.Run(nextCtx) }()
-	fireNext(t, next, "after")
-	stop()
-	<-ended
-	for _, sc := range schedules(t, f.cell) {
-		if sc.Timer.ID == "request" && (sc.Firing || sc.Attempts != 0) {
-			t.Errorf("%+v: the changed function took the command", sc)
-		}
-	}
-	for _, id := range []string{"moved-request", "request"} {
-		if got := f.balance(t, id); got != 0 {
-			t.Errorf("the changed function moved %d to %s", got, id)
-		}
-	}
-	urdrtest.Run(t, f.app)
-	eventually(t, "the function of the schedule runs it", func() bool { return f.balance(t, "request") == 7 })
+	run(t, next.app)
+	eventually(t, "the changed function runs both", func() bool { return len(schedules(t, f.cell)) == 0 })
+	balances(t, next, map[string]int64{"request": 0, "timer": 0, "moved-request": 7, "moved-timer": 7})
 }
 
 // TestAReactionSchedulesWithoutNamedRules runs one to its end. Its group must

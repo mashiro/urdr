@@ -344,7 +344,7 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	accepts := func(s store.Scheduled) bool {
 		m, err := decode(s)
 		if err == nil {
-			_, err = c.sameTargets(s, m)
+			_, err = c.targets(s, m)
 		}
 		return err == nil
 	}
@@ -358,18 +358,13 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		refs, err := c.sameTargets(s, m)
-		if err != nil {
-			fail(span, err)
-			return ctx, err
-		}
-		_, err = c.run(withOrigin(ctx, s.Origin), m, attempt{refs: refs, key: s.Key, firing: s.Firing}, true)
+		err = c.fire(withOrigin(ctx, s.Origin), m, s)
 		if err != nil && !decision.Final(err) {
 			fail(span, err)
 		}
 		return ctx, err
 	}
-	if !c.app.engine.Register(c.name, engine.Command{Rules: c.rules, Accepts: accepts, Run: run}) {
+	if !c.app.engine.Register(c.name, engine.Command{Accepts: accepts, Run: run}) {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
 	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}

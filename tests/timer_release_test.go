@@ -24,57 +24,45 @@ func limitedDeposit(f *fixture, rules string, account func(*testv1.LimitedDeposi
 		urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.LimitedDepositRequest](rules))
 }
 
-// While a release is rolled out, processes that cannot run a command find it due.
-// They neither commit its firing, so that it can still be canceled, nor keep
-// other commands or the processes of the other release from running.
+// While a release is rolled out, processes that do not have a command find it
+// due. They neither commit its firing, so that it can still be canceled, nor
+// keep other commands or the processes of the other release from running.
 func TestADueCommandWaitsForAReleaseThatCanRunIt(t *testing.T) {
 	t.Parallel()
-	for name, bind := range map[string]func(old *fixture){
-		"without the command":     func(*fixture) {},
-		"with other target rules": func(old *fixture) { limitedDeposit(old, "former", (*testv1.LimitedDepositRequest).GetAccountId) },
-		"with another stream under the same rules": func(old *fixture) {
-			limitedDeposit(old, "current", func(*testv1.LimitedDepositRequest) string { return "moved" })
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			db, another := testCellStore(t, 1, time.Hour)
-			next, old := newFixtureFor(db, another), newFixtureFor(db, another)
-			added := limitedDeposit(next, "current", (*testv1.LimitedDepositRequest).GetAccountId)
-			bind(old)
-			next.migrate(t)
-			// More than one page of the due queue, all before the other command.
-			const waiting = 101
-			due := time.Now().Add(-time.Minute)
-			var first urdr.Reservation
-			for i := range waiting {
-				r, err := scheduleNew(ctx, added, fmt.Sprint("added-", i), due, limitedReq("added", 1))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if i == 0 {
-					first = r
-				}
-			}
-			if _, err := scheduleNew(ctx, old.deposit, "kept", due.Add(time.Second), depositReq("kept", 1)); err != nil {
-				t.Fatal(err)
-			}
-
-			run(t, old.app)
-			eventually(t, "the old release runs its command", func() bool { return old.balance(t, "kept") == 1 })
-			for _, sc := range schedules(t, old.cell) {
-				if sc.Timer.Command != "urdrtest.v1.DepositRequest" && (sc.Firing || sc.Attempts != 0) {
-					t.Fatalf("%s is firing after %d attempts, but no process can run it", sc.Timer.ID, sc.Attempts)
-				}
-			}
-			status, err := added.Unschedule(ctx, first, limitedReq("added", 1))
-			wantStatus(t, "a cancellation", status, err, urdr.ReservationCanceled, 2, 2)
-
-			run(t, next.app)
-			eventually(t, "the new release runs the others beside the old one", func() bool { return next.balance(t, "added") == waiting-1 })
-		})
+	ctx := t.Context()
+	db, another := testCellStore(t, 1, time.Hour)
+	next, old := newFixtureFor(db, another), newFixtureFor(db, another)
+	added := limitedDeposit(next, "current", (*testv1.LimitedDepositRequest).GetAccountId)
+	next.migrate(t)
+	// More than one page of the due queue, all before the other command.
+	const waiting = 101
+	due := time.Now().Add(-time.Minute)
+	var first urdr.Reservation
+	for i := range waiting {
+		r, err := scheduleNew(ctx, added, fmt.Sprint("added-", i), due, limitedReq("added", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = r
+		}
 	}
+	if _, err := scheduleNew(ctx, old.deposit, "kept", due.Add(time.Second), depositReq("kept", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	run(t, old.app)
+	eventually(t, "the old release runs its command", func() bool { return old.balance(t, "kept") == 1 })
+	for _, sc := range schedules(t, old.cell) {
+		if sc.Timer.Command != "urdrtest.v1.DepositRequest" && (sc.Firing || sc.Attempts != 0) {
+			t.Fatalf("%s is firing after %d attempts, but no process can run it", sc.Timer.ID, sc.Attempts)
+		}
+	}
+	status, err := added.Unschedule(ctx, first, limitedReq("added", 1))
+	wantStatus(t, "a cancellation", status, err, urdr.ReservationCanceled, 2, 2)
+
+	run(t, next.app)
+	eventually(t, "the new release runs the others beside the old one", func() bool { return next.balance(t, "added") == waiting-1 })
 }
 
 // brokenShard fails to read the due commands of the first shard.

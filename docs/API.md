@@ -311,8 +311,7 @@ The token covers every event on both streams. See
   for a request that was already sent. Binding a command by hand panics
   without this option when the command has an ID and its request a
   `urdr.v1.Resend`. `Schedule` and `ScheduleAt` do not need it, because
-  they store the streams that the command has then. The command waits for a
-  process that chooses the same streams.
+  the release that runs the command chooses its streams.
 - `urdr.WithExpectedVersion(func(C) uint64)`: rejects with `Aborted` (not
   recorded) when the stream's current version differs from a non-zero
   expected version. For `Send`/scheduled commands, returns
@@ -654,8 +653,13 @@ a server with the old rules until its requests are settled, or make the change
 a new RPC. An App takes one command for each request message. To look the
 decision up in a process of the new version, bind a command with the old
 accessors and the old `WithTargetRules` name in a second App on the same Cell.
-Scheduled commands keep their streams in the same way: one waits until a
-process with the same rules runs it.
+
+A scheduled command does not wait for the old rules. The release that runs it
+chooses the streams, as for a new request, so its handler never gets the state of
+a stream that its own binding does not name. The binding can also take one stream
+instead of two, or streams of another type. If another release decided the command
+on its streams already, it does not run again. Otherwise the outcome on those
+streams records that the command moved, and no process decides it there any more.
 
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty
@@ -2168,7 +2172,7 @@ again. Take the time from the request or from stored data, not from the clock.
 | --- | --- |
 | `Aborted` | The name has another generation. Look at it again before you decide. |
 | `AlreadyExists` | Another reservation holds the name. Cancel that one first. |
-| `FailedPrecondition` | The reservation was made with another command, time or stream, or was canceled before it was scheduled. |
+| `FailedPrecondition` | The reservation was made with another command or time, or was canceled before it was scheduled. |
 | `FailedPrecondition` with `ReasonOutcomeUnknown` | The reservation is from before a restore, and the Cell has no record of it. It does not schedule it. |
 
 `Unschedule` succeeds also when it comes too late, so read `status.State`. After
@@ -3249,7 +3253,9 @@ The operation also waits for every scheduled command that targets the stream or
 that one of its events scheduled. While the stream is closed, `Schedule` for it
 returns `Unavailable`. An event of the stream itself can still schedule one, which
 the operation then waits for. A command that comes due meanwhile does not run on
-the closed stream. Cancel it, give up on a committed firing, or `Abort`. Once the
+the closed stream. The operation does not wait for a command that was scheduled for
+another stream and that a newer release would run on this one. It ends without
+running once the stream is erased. Cancel it, give up on a committed firing, or `Abort`. Once the
 stream is erased, `Schedule` returns `FailedPrecondition`, and a handler of an
 event of another stream goes on without scheduling anything on it.
 

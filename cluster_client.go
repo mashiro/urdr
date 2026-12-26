@@ -605,13 +605,8 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 	if err := run.adopts(out.GetEpoch()); err != nil {
 		return zero, err
 	}
-	d := c.decision(run, out)
-	if len(out.GetRejection()) > 0 {
-		rejection, err := engine.UnmarshalRejection(out.GetRejection())
-		if err != nil {
-			return zero, err
-		}
-		return zero, decision.Recorded(rejection, d)
+	if err := c.outcome(run, out); err != nil {
+		return zero, err
 	}
 	if observation.replayed {
 		// A lost response can be recovered while the new owner is still
@@ -636,7 +631,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 		}
 	}
 	res := result(refs, versions, observation.token, next)
-	res.Decision = d
+	res.Decision = c.decision(run, out)
 	return res, nil
 }
 

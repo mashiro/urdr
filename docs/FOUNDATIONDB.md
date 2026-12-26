@@ -274,12 +274,11 @@ Each gateway watches one wake counter per shard without due timers. Changes
 to the due index advance the counter in the same transaction.
 A watch error, a changed counter or the earliest deadline triggers another
 read. A shard's timer poller holds a three-second lease while work is ready.
-Processes share a lease only if they can run the same commands under the same
-target rules. Each such set of commands has a lease record on every shard, which
+Processes share a lease only if they can run the same commands. Each such set of commands has a lease record on every shard, which
 stays when no process uses it any more. Two releases with different commands
 therefore scan a busy shard side by side during a deployment. A process that
-refuses a command of its own set, because it would choose another stream for the
-request, reads the shard without the lease until no such command is due. Reading
+refuses a command of its own set, because the request names no stream for it,
+reads the shard without the lease until no such command is due. Reading
 on behind commands that a process cannot run does not renew the lease either.
 Standbys recheck the lease on expiry. Conditional claims still protect each
 timer if a worker stalls or clocks disagree. More gateways add watches and

@@ -29,7 +29,7 @@ func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *test
 			ctx := t.Context()
 			timer := cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "test", ID: "id"})
 			sc := v.TimerReservation_builder{Epoch: s.Epoch(), ReservationId: "id", Schedule: v.ScheduledRequest_builder{
-				TargetRules: "rules", Targets: []*v.StreamName{v.StreamName_builder{Type: "test", Id: "id"}.Build()}, Due: timestamppb.New(time.Now().Add(-time.Second)),
+				Targets: []*v.StreamName{v.StreamName_builder{Type: "test", Id: "id"}.Build()}, Due: timestamppb.New(time.Now().Add(-time.Second)),
 			}.Build()}.Build()
 			schedule := func() error {
 				_, err := s.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Reserve: sc}.Build())

@@ -15,9 +15,8 @@ import (
 
 // Command runs the scheduled commands of one message type.
 type Command struct {
-	// Rules are the target rules that this process has for the command.
-	Rules string
-	// Accepts reports whether the command would run as it was scheduled.
+	// Accepts reports whether the command can choose its streams for the
+	// request.
 	Accepts func(s store.Scheduled) bool
 	// Run returns the context it ran the command in (with its span), for what
 	// is logged about the outcome.
@@ -34,17 +33,16 @@ func (e *Engine) Register(name string, c Command) bool {
 	return true
 }
 
-// Runs reports whether this process has the command under the target rules that
-// it was scheduled with.
-func (e *Engine) Runs(name, rules string) bool {
-	c, ok := e.commands[name]
-	return ok && c.Rules == rules
+// Runs reports whether this process has the command.
+func (e *Engine) Runs(name string) bool {
+	_, ok := e.commands[name]
+	return ok
 }
 
 // Accepts reports whether this process can run the command. Runs only tells what
-// follows from its name and its target rules.
+// follows from its name.
 func (e *Engine) Accepts(sc store.Scheduled) bool {
-	return e.Runs(sc.Timer.Command, sc.TargetRules) && e.commands[sc.Timer.Command].Accepts(sc)
+	return e.Runs(sc.Timer.Command) && e.commands[sc.Timer.Command].Accepts(sc)
 }
 
 // Commands identifies what Runs accepts. Processes with the same value can run
@@ -52,7 +50,7 @@ func (e *Engine) Accepts(sc store.Scheduled) bool {
 func (e *Engine) Commands() string {
 	var all []byte
 	for _, name := range slices.Sorted(maps.Keys(e.commands)) {
-		all = fmt.Appendf(all, "%q %q\n", name, e.commands[name].Rules)
+		all = fmt.Appendf(all, "%q\n", name)
 	}
 	sum := sha256.Sum256(all)
 	return base64.RawURLEncoding.EncodeToString(sum[:])

@@ -196,7 +196,7 @@ var actionTimer = v.TimerName_builder{Kind: v.TimerName_KIND_ACTION, Owner: "unp
 
 func scheduled(request string, due time.Time) *v.ScheduledRequest {
 	return v.ScheduledRequest_builder{
-		Request: []byte(request), TargetRules: "1/order", Targets: []*v.StreamName{v.StreamName_builder{Type: "order", Id: "1"}.Build()},
+		Request: []byte(request), Targets: []*v.StreamName{v.StreamName_builder{Type: "order", Id: "1"}.Build()},
 		InputDigest: []byte(request), Due: timestamppb.New(due),
 	}.Build()
 }
@@ -877,7 +877,7 @@ func (q *damagedQueue) GetState(_ context.Context, r *v.GetStateRequest) (*v.Get
 
 func TestDamagedDueIndex(t *testing.T) {
 	q := &damagedQueue{}
-	w := TimerWorker{Runs: func(command, _ string) bool { return command == "credit" }}
+	w := TimerWorker{Runs: func(command string) bool { return command == "credit" }}
 	var sweep DueSweep
 	poll := func() error { return FireDue(t.Context(), q, 0, w, &sweep, func(int) {}) }
 	if err := poll(); connect.CodeOf(err) != connect.CodeDataLoss {

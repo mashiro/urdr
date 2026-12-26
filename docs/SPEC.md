@@ -809,15 +809,17 @@ release wait in the same way before activation.
   the event that schedules. The same event with other content is refused.
   When a timer is due, the Cell commits its firing in the transaction that
   checks the timer. Only a process that can run the command asks for it: one that
-  has the command registered under the target rules of the schedule and chooses
-  the same streams for the request. Other processes leave it alone and read on
+  has the command registered. Other processes leave it alone and read on
   behind it. What one poll of a shard reads is limited, so neither such commands
   nor a shard that fails keep the timers of other shards from firing.
   A cancellation before the firing stops the command. A later one
   neither stops the firing nor harms the timer that replaced it. A firing is
   tried under one command ID until it has a recorded decision or can never run,
-  and its outcome does not expire. It runs only on the streams and under the
-  target rules it was scheduled with. The last change of a timer stays after
+  and its outcome does not expire. The release that runs it chooses its
+  streams, whichever release scheduled it. If that release chooses others than
+  the schedule or an earlier attempt, the outcome on those records that the
+  command moved, unless it was decided there. So it is decided on the streams of
+  one release only. The last change of a timer stays after
   a cancellation and a firing, without the command.
 - **Reservations**: outside a handler, a caller schedules a command under a
   reservation ID that it saves first. The Cell changes the name only from the
