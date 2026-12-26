@@ -449,7 +449,8 @@ func TestAFailedGrantAcknowledgesEarlierReactions(t *testing.T) {
 	}
 }
 
-func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
+// A handler that returned nil has handled its event, also while the process stops.
+func TestStoppingAcknowledgesOnlyWhatIsHandled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -489,8 +490,8 @@ func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
 	if !maps.Equal(calls, want) {
 		t.Errorf("reactions by deposit = %v, want %v", calls, want)
 	}
-	if passed(t, f.cell, "counter", written[3]) {
-		t.Error("an unfinished grant was acknowledged")
+	if !passed(t, f.cell, "counter", written[3]) {
+		t.Error("a deposit reacted to is not recorded")
 	}
 	if passed(t, f.cell, "counter", written[4]) {
 		t.Error("a deposit not reacted to is recorded")

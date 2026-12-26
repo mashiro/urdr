@@ -54,7 +54,8 @@ type cellBatch struct {
 // it, or nothing with blocked.
 type cellProgress struct {
 	revoked bool
-	outage  error
+	// none is a grant without a result, which goes back as it is.
+	none    bool
 	through string
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
@@ -89,21 +90,19 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	if b.revoked {
 		return cellProgress{revoked: true}, nil
 	}
-	var deferred error
+	if ctx.Err() != nil && err != nil {
+		err = nil // The process stops. What it has handled is done.
+	}
 	if unavailable(err) && n < len(active) {
-		deferred = err
 		if !errors.Is(err, errAtCapacity) {
 			b.errs = append(b.errs, eventErr{active[n], err})
 		}
 		err = nil
 	}
-	if ctx.Err() != nil {
-		return cellProgress{}, ctx.Err()
-	}
 	if err != nil {
 		return cellProgress{}, err
 	}
-	done := cellProgress{outage: deferred, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
+	done := cellProgress{park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
 	at := func(pos string) int {
 		return slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position == pos })
 	}
@@ -116,6 +115,7 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 			done.through = rec.Position
 		}
 	}
+	done.none = n < len(active) && done.through == "" && done.blocked == nil
 	for _, i := range delivery.GetSkipped() {
 		if n == len(active) || int(i) <= at(done.through) {
 			done.skips++
@@ -157,8 +157,11 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	_, split := b.r.split.Load(b.shard)
 	if !split && (b.r.batch != nil || (b.r.relay != nil && b.r.maxParked > 0)) {
 		n, err := b.r.runRemoteBatch(ctx, records)
-		if err == nil || ctx.Err() != nil {
-			return len(records), err
+		if err == nil {
+			return len(records), nil
+		}
+		if ctx.Err() != nil {
+			return 0, err
 		}
 		start = max(0, n)
 		if unavailable(err) {
@@ -184,7 +187,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	}
 	unmet := b.r.unmetWaits(ctx, records)
 	if ctx.Err() != nil {
-		return 0, ctx.Err()
+		return start, ctx.Err()
 	}
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
@@ -244,6 +247,10 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			continue
 		}
 		if c.skipped != "" {
+			if work.Err() != nil {
+				// The end of the context can be why the handler gave up.
+				return i, nil
+			}
 			b.skips++
 		}
 	}
