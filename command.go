@@ -605,7 +605,8 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	if !cellatomic.ValidName(effect) {
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name")
 	}
-	id, rc := a.effectKey(effect, item), a.c
+	stored := a.names.effect(effect)
+	id, rc := a.effectKey(stored, item), a.c
 	key := cellatomic.EffectPrefix + id
 	// A RemoteCommand has the same effects.
 	if !rc.once(id) {
@@ -631,7 +632,7 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 			res, err = c.sentBefore(ctx, cmd, key, a.effectSource(), err)
 		}
 		if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
-			res, err = finishSent[S](ctx, a, id, effect, item, c.name)
+			res, err = finishSent[S](ctx, a, id, stored, item, c.name)
 		}
 	} else {
 		refs := c.streams(cmd)
@@ -690,7 +691,7 @@ func finishSent[S any](ctx context.Context, a ActionContext, id, effect string, 
 		return res, cellatomic.SendLost()
 	}
 	saved := record.GetSend()
-	slog.WarnContext(ctx, "urdr: a send goes on with the request to another application that an earlier run began for the effect", "action", g.subscriber, "effect", effect, "command", command, "destination", saved.GetDestination(), "began", saved.GetResend().GetOperation(), "position", a.position)
+	slog.WarnContext(ctx, "urdr: a send goes on with the request to another application that an earlier run began for the effect", "action", g.subscriber, "effect", a.names.both(effect), "command", command, "destination", saved.GetDestination(), "began", saved.GetResend().GetOperation(), "position", a.position)
 	d, err := g.finish(ctx, saved)
 	if err != nil {
 		return res, otherDestination{err}

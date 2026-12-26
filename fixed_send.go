@@ -155,8 +155,9 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 	if r.fixed == nil {
 		r.fixed = map[string]fixedLookup{}
 	}
-	r.fixed[processingID] = func(ctx context.Context, rec store.Record) (*FixedSends, error) {
-		a := ActionContext{ID: rec.Stream.ID, Type: rec.Stream.Type, Version: rec.Version, RecordedAt: rec.RecordedAt, position: rec.Position, processingID: processingID}
+	names := r.app.processors[processingID]
+	r.fixed[names.stored] = func(ctx context.Context, rec store.Record) (*FixedSends, error) {
+		a := ActionContext{ID: rec.Stream.ID, Type: rec.Stream.Type, Version: rec.Version, RecordedAt: rec.RecordedAt, position: rec.Position, processingID: names.stored, names: names}
 		sent := newFixedSends(ctx, a, r.app, r.app.cell, to)
 		sent.lookup = true
 		event, err := stream.decode(rec)
@@ -242,11 +243,11 @@ func (c *RemoteCommand[C, R]) sendFixed(s *FixedSends, name string, item *string
 	if c.contract == nil || !slices.ContainsFunc(s.to, func(d *v.FixedDestination) bool { return proto.Equal(d, c.fixedDestination()) }) {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "SendPlan.To does not name the destination %q", c.name)
 	}
-	send := v.EffectSend_builder{Position: s.action.position, ProcessingId: s.action.processingID, Name: name, Destination: c.name, Procedure: c.client.procedure}.Build()
-	id := s.action.Effect(name)
+	stored := s.action.names.effect(name)
+	send := v.EffectSend_builder{Position: s.action.position, ProcessingId: s.action.processingID, Name: stored, Destination: c.name, Procedure: c.client.procedure}.Build()
+	id := s.action.effectKey(stored, item)
 	if item != nil {
 		send.SetItem([]byte(*item))
-		id = s.action.ItemEffect(name, *item)
 	}
 	if s.decided(id) != nil {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the plan uses the effect %q twice; use SendFixedItem", name)

@@ -44,7 +44,7 @@ type App struct {
 	commands     map[string]boundCommand
 	reactorNames map[string]bool
 	ledgers      adminsvc.LedgerProbe
-	processors   map[string]bool
+	processors   map[string]*handlerNames
 	// remotes are the destinations of its Actions.
 	remotes map[remoteID]registeredRemote
 	uniques map[string]bool
@@ -125,7 +125,7 @@ func New(cell Cell, opts ...Option) *App {
 		appenders:    map[string]eventAppend{},
 		commands:     map[string]boundCommand{},
 		reactorNames: map[string]bool{},
-		processors:   map[string]bool{},
+		processors:   map[string]*handlerNames{},
 		remotes:      map[remoteID]registeredRemote{},
 		uniques:      map[string]bool{},
 		lists:        map[string]*listRows{},
