@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -130,9 +131,10 @@ func TestPacket(t *testing.T) {
 	}
 }
 
-func sentDecision(id, key string, expected uint64, n int) *v.CommitDecisionRequest {
+func sentDecision(g *gateway, id, key string, expected uint64, n int) *v.CommitDecisionRequest {
 	r := decision(id, key, expected, n)
-	r.SetEffect(true)
+	at := g.position(0, []byte{9: 1, 11: 0})
+	r.SetEffect(v.EffectSource_builder{Position: at, ProcessingId: "sender"}.Build())
 	return r
 }
 
@@ -152,7 +154,7 @@ func TestPacketWithARepeatedEffect(t *testing.T) {
 			if !indexed {
 				g.index = nil
 			}
-			first, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{sentDecision("a", "one", 0, 1), sentDecision("b", "two", 0, 1), decision("w", "before", 0, 1)})
+			first, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{sentDecision(g, "a", "one", 0, 1), sentDecision(g, "b", "two", 0, 1), decision("w", "before", 0, 1)})
 			for i, err := range errs {
 				if err != nil || first[i].GetReplayed() {
 					t.Fatal(first, errs)
@@ -161,7 +163,7 @@ func TestPacketWithARepeatedEffect(t *testing.T) {
 			var timed timing
 			// "x" is new, and "w" is not.
 			out, errs := g.commitPacket(withTiming(ctx, &timed), []*v.CommitDecisionRequest{
-				decision("a", "three", 1, 2), decision("b", "four", 1, 1), sentDecision("x", "one", 0, 1), sentDecision("w", "two", 1, 1), sentDecision("y", "five", 0, 1),
+				decision("a", "three", 1, 2), decision("b", "four", 1, 1), sentDecision(g, "x", "one", 0, 1), sentDecision(g, "w", "two", 1, 1), sentDecision(g, "y", "five", 0, 1),
 			})
 			for i, want := range []bool{false, false, true, true, false} {
 				if errs[i] != nil || out[i].GetReplayed() != want || out[i].HasAdopted() != want {
@@ -1115,8 +1117,8 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	}
 }
 
-// The outcome of an effect expires like others. It and its index entry are on
-// the shard of the effect.
+// The outcome of an effect whose handler is gone expires like others. It and its
+// index entry are on the shard of the effect.
 func TestPurgeOfEffects(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
@@ -1141,9 +1143,9 @@ func TestPurgeOfEffects(t *testing.T) {
 	}
 	const effects = 12
 	for i := range effects {
-		r := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(fmt.Sprint("a", i), fmt.Sprint("effect", i), 0, i%2)}}.Build()
+		r := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(g, fmt.Sprint("a", i), fmt.Sprint("effect", i), 0, i%2)}}.Build()
 		if i%3 == 0 {
-			r.SetDecisions(append(r.GetDecisions(), sentDecision(fmt.Sprint("b", i), fmt.Sprint("effect", i), 0, 1)))
+			r.SetDecisions(append(r.GetDecisions(), sentDecision(g, fmt.Sprint("b", i), fmt.Sprint("effect", i), 0, 1)))
 		}
 		if _, err := g.CommitAtomic(ctx, r); err != nil {
 			t.Fatal(err)
@@ -1157,6 +1159,62 @@ func TestPurgeOfEffects(t *testing.T) {
 	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != 0 || count("outcome_exp") != 0 {
 		t.Fatalf("purged %d, %v, and %d outcomes and %d entries are left", n, err, count("outcome"), count("outcome_exp"))
 	}
+}
+
+// The outcome of an effect stays until its handler is done with the event,
+// however long that takes.
+func TestPurgeOfEffectsThatWait(t *testing.T) {
+	c := openMailCell(t)
+	ctx := t.Context()
+	c.outcomeRetention = 10 * time.Minute
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	c.setClock(clk.Now)
+
+	events := map[string]*v.EffectSource{}
+	source := func(name, typ, id string) {
+		events[name] = v.EffectSource_builder{Position: c.store(typ, id, 0), ProcessingId: "mail-" + typ}.Build()
+	}
+	source("done", "cart", "a")
+	c.drain()
+	source("parked", "note", "b")
+	c.settle(park)
+	source("not delivered", "cart", "c")
+	for name, at := range events {
+		d := decision(name, name, 0, 0)
+		d.SetEffect(at)
+		d.SetRejection([]byte("no"))
+		if _, err := c.CommitDecision(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	purge := func(looked int, left ...string) {
+		t.Helper()
+		if n, err := c.PurgeExpiredOutcomes(ctx, 0); err != nil || n != looked {
+			t.Errorf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
+		}
+		for name, at := range events {
+			r := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: name, Command: "add", CommandId: name, Payload: []byte(name), Effect: at}.Build()
+			out, err := c.LookupDecision(ctx, r)
+			if err != nil || out.HasOutcome() != slices.Contains(left, name) {
+				t.Errorf("the outcome of the event that is %s = %v, %v, want it only for %v", name, out, err, left)
+			}
+		}
+	}
+	past := 10*time.Minute + cellatomic.ClockSkew + time.Second
+	clk.Set(base.Add(past))
+	purge(3, "parked", "not delivered")
+	purge(0, "parked", "not delivered") // It asks again later.
+
+	c.drain()
+	past += cellatomic.EffectRecheck
+	clk.Set(base.Add(past))
+	purge(2, "parked")
+	c.pause(true)
+	c.pause(false) // It retries the parked event.
+	c.drain()
+	clk.Set(base.Add(past + cellatomic.EffectRecheck))
+	purge(1)
 }
 
 // TestOneRequestRunsOnceOnTwoClocks has a process whose clock is ahead remove

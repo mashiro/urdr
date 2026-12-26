@@ -83,7 +83,7 @@ func receivedGuarded(req *v.CommitDecisionRequest) (*v.CommitDecisionRequest, er
 	if id == "" {
 		return req, nil
 	}
-	if req.GetCommandId() != "" || !req.GetPrepared() && !req.GetEffect() {
+	if req.GetCommandId() != "" || !req.GetPrepared() && !req.HasEffect() {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid guarded decision")
 	}
 	req = proto.CloneOf(req)

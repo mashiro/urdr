@@ -616,9 +616,9 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 			err = usable(refs)
 		}
 		if err == nil {
-			res, err = c.run(ctx, cmd, attempt{refs: refs, key: key, effect: true}, true)
+			res, err = c.run(ctx, cmd, attempt{refs: refs, key: key, effect: a.effectSource()}, true)
 		} else {
-			res, err = c.sentBefore(ctx, cmd, key, err)
+			res, err = c.sentBefore(ctx, cmd, key, a.effectSource(), err)
 		}
 	} else {
 		refs := c.streams(cmd)
@@ -633,11 +633,16 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	return settled(res, err)
 }
 
+// effectSource tells the Cell for how long an outcome can be asked for.
+func (a ActionContext) effectSource() *v.EffectSource {
+	return v.EffectSource_builder{Position: a.position, ProcessingId: a.processingID}.Build()
+}
+
 // sentBefore returns the outcome of an effect for a command that cannot run,
 // since it names no usable streams. Without one, it returns why.
-func (c *Command[S, C]) sentBefore(ctx context.Context, cmd C, key string, invalid error) (Result[S], error) {
+func (c *Command[S, C]) sentBefore(ctx context.Context, cmd C, key string, effect *v.EffectSource, invalid error) (Result[S], error) {
 	// No request has this hash, so an outcome is always that of another one.
-	run := attempt{key: key, effect: true, hash: []byte("no usable streams")}
+	run := attempt{key: key, effect: effect, hash: []byte("no usable streams")}
 	for _, ref := range c.streams(cmd) {
 		// The Cell wants names, but finds the outcome by the effect.
 		run.refs = append(run.refs, store.StreamRef{Type: ref.Type, ID: fmt.Sprint(len(run.refs))})

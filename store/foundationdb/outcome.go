@@ -35,6 +35,9 @@ type savedOutcome struct {
 	// decided is set for an effect only, whose key names no stream. It has the
 	// streams of the command, and command is always set.
 	decided []store.StreamRef
+	// source is the event of an effect, and processingID the handler of it.
+	source       eventPlace
+	processingID string
 	// response has no token. It is a CommitDecisionResponse, or a
 	// CommitAtomicResponse for a pair and for an effect.
 	response []byte
@@ -44,17 +47,28 @@ type savedOutcome struct {
 	tokenExpires time.Time
 }
 
+// eventPlace is where an event is in the log.
+type eventPlace struct {
+	shard int
+	stamp tuple.Versionstamp
+}
+
 // encodeOutcome returns the tuple to store after the stamp. A pair names its
 // second stream.
 func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, tokenExpires time.Time, second ...store.StreamRef) ([]byte, error) {
+	var names tuple.Tuple
+	for _, ref := range second {
+		names = append(names, ref.Type, ref.ID)
+	}
+	return g.packOutcome(command, digest, counts, response, expires, tokenExpires, names)
+}
+
+func (g *gateway) packOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, tokenExpires time.Time, more tuple.Tuple) ([]byte, error) {
 	data, err := proto.Marshal(response)
 	if err != nil {
 		return nil, err
 	}
-	fields := tuple.Tuple{command, digest, g.log.Epoch(), int64(counts[0]), int64(counts[1]), data, expires, tokenExpires.UnixMicro()}
-	for _, ref := range second {
-		fields = append(fields, ref.Type, ref.ID)
-	}
+	fields := append(tuple.Tuple{command, digest, g.log.Epoch(), int64(counts[0]), int64(counts[1]), data, expires, tokenExpires.UnixMicro()}, more...)
 	raw := fields.Pack()
 	if len(raw)+12 > maxValue {
 		return nil, invalid()
@@ -63,12 +77,21 @@ func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16,
 }
 
 // encodeEffect is encodeOutcome for an effect. Another command can find it, so
-// the value names both the command and its streams.
+// the value names both the command and its streams. The purge needs the event and
+// the handler.
 func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, versions []uint64, expires int64, tokenExpires time.Time, refs []store.StreamRef) ([]byte, error) {
+	shard, stamp, err := g.place(r.GetEffect().GetPosition())
+	if err != nil {
+		return nil, err
+	}
 	hash := sha256.Sum256(r.GetPayload())
 	response := v.CommitAtomicResponse_builder{Versions: versions, Rejection: r.GetRejection()}.Build()
-	names := append(slices.Clone(refs), store.StreamRef{})[:2]
-	return g.encodeOutcome(r.GetCommand(), hash[:], counts, response, expires, tokenExpires, names...)
+	var second store.StreamRef
+	if len(refs) == 2 {
+		second = refs[1]
+	}
+	return g.packOutcome(r.GetCommand(), hash[:], counts, response, expires, tokenExpires,
+		tuple.Tuple{refs[0].Type, refs[0].ID, second.Type, second.ID, shard, stamp.Bytes(), r.GetEffect().GetProcessingId()})
 }
 
 func parseOutcome(raw []byte) (*savedOutcome, error) {
@@ -76,7 +99,7 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 		return nil, gap()
 	}
 	f, err := tuple.Unpack(raw[12:])
-	if err != nil || len(f) != 8 && len(f) != 10 && len(f) != 12 {
+	if err != nil || len(f) != 8 && len(f) != 10 && len(f) != 15 {
 		return nil, gap()
 	}
 	o := &savedOutcome{stamp: raw[:12]}
@@ -94,10 +117,17 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 	if ok != [8]bool{true, true, true, true, true, true, true, true} || o.epoch == "" || first < 0 || second < 0 || first+second > 256 {
 		return nil, gap()
 	}
-	if len(f) == 12 {
-		if err := o.parseDecided(f[8:]); err != nil {
+	if len(f) == 15 {
+		if err := o.parseDecided(f[8:12]); err != nil {
 			return nil, err
 		}
+		shard, placed := f[12].(int64)
+		stamp, stamped := f[13].([]byte)
+		handler, named := f[14].(string)
+		if !placed || !stamped || !named || shard < 0 || !committedStamp(string(stamp)) || !valid(handler) {
+			return nil, gap()
+		}
+		o.source, o.processingID = eventPlace{int(shard), decodeStamp(stamp)}, handler
 	}
 	if len(f) == 10 {
 		o.second.Type, _ = f[8].(string)
@@ -277,7 +307,8 @@ func (g *gateway) written(ref store.StreamRef, version uint64, count uint16, sta
 
 // effect returns the outcome in raw for a request with effect on the streams, or
 // nil for none. It can be of another command on other streams, which must still
-// be there.
+// be there. It counts for as long as it is there, since its event can wait for
+// longer than the retention (PurgeExpiredOutcomes).
 func (g *gateway) effect(tx fdb.ReadTransaction, raw []byte, refs []store.StreamRef, command string, payload []byte) (*v.CommitAtomicResponse, error) {
 	if raw == nil {
 		return nil, nil
@@ -288,9 +319,6 @@ func (g *gateway) effect(tx fdb.ReadTransaction, raw []byte, refs []store.Stream
 	}
 	if o.decided == nil {
 		return nil, gap()
-	}
-	if o.expired(g.clockNow()) {
-		return nil, nil
 	}
 	heads := make([]fdb.FutureByteSlice, len(o.decided))
 	for i, ref := range o.decided {
@@ -341,7 +369,7 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 // replay answers a command again from its saved outcome, or with nothing when
 // there is none. The outcome does not outlive the stream.
 func (g *gateway) replay(tx fdb.Transaction, ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	if r.GetEffect() {
+	if r.HasEffect() {
 		out, err := g.effect(tx, raw, []store.StreamRef{ref}, r.GetCommand(), r.GetPayload())
 		return cellatomic.One(out), err
 	}
@@ -415,13 +443,6 @@ func (g *gateway) found(ctx context.Context, refs []store.StreamRef, r *v.Lookup
 	})
 }
 
-// outcomeExpired reports whether a raw stored outcome value has a finite expiry
-// at or before now.
-func outcomeExpired(raw []byte, now time.Time) bool {
-	o, err := parseOutcome(raw)
-	return err == nil && o.expired(now)
-}
-
 // saveProof belongs to the transaction that writes the outcome. The proof
 // has neither a purge index nor a key that contains a stream ID.
 func (g *gateway) saveProof(tx fdb.Transaction, r *v.CommitDecisionRequest, refs []store.StreamRef, versions []uint64) {
@@ -439,4 +460,15 @@ func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionReque
 		return nil
 	}
 	return cellatomic.ConfirmErased(r, refs, data)
+}
+
+// effectDone reports whether nobody asks for the outcome of an effect any more.
+// One whose event cannot be read stays.
+func (g *gateway) effectDone(tx fdb.ReadTransaction, o *savedOutcome) bool {
+	name := g.processor(tx, o.processingID)
+	if name == "" {
+		return true
+	}
+	done, err := g.passed(tx, name, o.source)
+	return err == nil && done
 }

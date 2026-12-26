@@ -211,7 +211,7 @@ func invalidCellRequest() error {
 // now(), because PostgreSQL searches no index for the volatile
 // clock_timestamp().
 const purgeOutcomesSQL = `DELETE FROM urdr_commands WHERE ctid = ANY(ARRAY(
- SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' LIMIT 4096 FOR UPDATE SKIP LOCKED))`
+ SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NULL LIMIT 4096 FOR UPDATE SKIP LOCKED))`
 
 // purgeOutcomes bounds cleanup work per call, including unkeyed retries.
 func (c *cell) purgeOutcomes(ctx context.Context) {
@@ -223,5 +223,69 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 	result, err := c.db.pool.Exec(ctx, purgeOutcomesSQL+" AND "+c.db.inEpoch())
 	if err != nil || result.RowsAffected() == 4096 {
 		c.nextPurge.Store(0)
+		return
 	}
+	if n, err := c.db.purgeEffects(ctx); err != nil || n == maxPurgedEffects {
+		c.nextPurge.Store(0)
+	}
+}
+
+const maxPurgedEffects = 512
+
+// expiredEffectsSQL tells where the handler of each effect is. A handler that no
+// subscriber has is gone, and will not ask.
+const expiredEffectsSQL = `SELECT c.key,c.event_shard,c.event_seq,coalesce(p.subscriber,''),
+ p.subscriber IS NULL OR coalesce(g.checkpoint,0)>=c.event_seq,coalesce(g.parked,0)>0
+ FROM urdr_commands c LEFT JOIN urdr_processors p ON p.processing_id=c.processing_id
+ LEFT JOIN urdr_grants g ON g.name=p.subscriber AND g.shard=c.event_shard
+ WHERE c.expires_at <= now() - interval '1 minute' AND c.processing_id IS NOT NULL LIMIT $1 FOR UPDATE OF c SKIP LOCKED`
+
+// purgeEffects removes expired outcomes of effects whose events are done, and
+// returns how many it looked at. An event can wait for longer than the
+// retention, because its stream is parked or its subscriber is paused. The
+// Action then sends again, and must find what was decided.
+//
+// No handler goes back to an event that it has passed. So one snapshot is
+// enough, and the workers never wait for this.
+func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
+	begin := "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT " + s.fenceSQL()
+	err = fenced(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
+		type effect struct {
+			key, subscriber string
+			event           eventKey
+			passed, parked  bool
+		}
+		rows, err := tx.Query(ctx, expiredEffectsSQL, maxPurgedEffects)
+		if err != nil {
+			return err
+		}
+		effects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (e effect, err error) {
+			err = row.Scan(&e.key, &e.event.shard, &e.event.seq, &e.subscriber, &e.passed, &e.parked)
+			return e, err
+		})
+		if n = len(effects); err != nil || n == 0 {
+			return err
+		}
+		var done, waiting []string
+		for _, e := range effects {
+			if e.passed && e.parked {
+				held, err := holds(ctx, tx, e.subscriber, e.event)
+				if err != nil {
+					return err
+				}
+				e.passed = !held
+			}
+			if e.passed {
+				done = append(done, e.key)
+			} else {
+				waiting = append(waiting, e.key)
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM urdr_commands WHERE key = ANY($1::text[])`, done); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE urdr_commands SET expires_at = now() + $2::interval WHERE key = ANY($1::text[])`, waiting, cellatomic.EffectRecheck)
+		return err
+	}))
+	return n, err
 }

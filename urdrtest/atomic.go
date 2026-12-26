@@ -19,7 +19,7 @@ import (
 // outcomeRequest is a commit or a lookup.
 type outcomeRequest interface {
 	cellatomic.PreparedWindow
-	GetEffect() bool
+	HasEffect() bool
 	GetCommand() string
 	GetCommandId() string
 	GetPayload() []byte
@@ -52,7 +52,9 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 		return nil, missing
 	}
 	now := c.now()
-	expired := !prior.expires.IsZero() && !now.Before(prior.expires)
+	// Nothing here removes the outcome of an effect. The retention begins only
+	// once the Action has passed the event, and nobody asks for it then.
+	expired := !r.HasEffect() && !prior.expires.IsZero() && !now.Before(prior.expires)
 	if expired && !now.Before(prior.expires.Add(cellatomic.ClockSkew)) {
 		delete(c.outs, key)
 		return nil, missing
@@ -61,7 +63,7 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 	if expired && (!same || !r.GetPrepared()) {
 		return nil, missing
 	}
-	if !same && !r.GetEffect() {
+	if !same && !r.HasEffect() {
 		return nil, cellatomic.ReusedID()
 	}
 	// The command says nothing about a stream that is gone.

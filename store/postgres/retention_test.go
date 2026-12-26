@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -290,4 +293,90 @@ func TestAnOutcomeThatStaysLongEnoughIsNotWrittenAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The outcome of an effect stays until its handler is done with the event,
+// however long that takes.
+func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	contract := v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{ProcessingId: "receipt", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()
+	_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", Contract: contract}.Build())
+	must(err)
+	events := map[string]*v.EffectSource{}
+	source := func(name, handler string) {
+		t.Helper()
+		out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: name, Command: "add", CommandId: name,
+			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
+		must(err)
+		events[name] = v.EffectSource_builder{Position: tokens.End(t, out.GetToken()), ProcessingId: handler}.Build()
+	}
+	settle := func(want int, park bool) {
+		t.Helper()
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail", ContractId: cellstate.ContractID(contract), MaxParked: 1}.Build())
+		must(err)
+		if n := len(d.GetGrant().GetRecords()); n != want {
+			t.Fatalf("got %d events, want %d", n, want)
+		}
+		ack := v.AckRequest_builder{Subscriber: "mail", GrantId: d.GetGrant().GetGrantId()}.Build()
+		if park {
+			ack.SetPark([]*v.ParkedEvent{v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[0].GetPosition(), Error: "no"}.Build()})
+		}
+		_, err = c.Ack(ctx, ack)
+		must(err)
+	}
+	source("done", "receipt")
+	source("of a handler that is gone", "former")
+	settle(2, false)
+	source("parked", "receipt")
+	settle(1, true)
+	source("not delivered", "receipt")
+	for name, at := range events {
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "sent", StreamId: name, Command: "send", CommandId: name,
+			Rejection: []byte("no"), Effect: at}.Build())
+		must(err)
+	}
+	purge := func(looked int, left ...string) {
+		t.Helper()
+		if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != looked {
+			t.Errorf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
+		}
+		for name, at := range events {
+			r := v.LookupDecisionRequest_builder{StreamType: "sent", StreamId: name, Command: "send", CommandId: name, Effect: at}.Build()
+			out, err := c.LookupDecision(ctx, r)
+			if err != nil || out.HasOutcome() != slices.Contains(left, name) {
+				t.Errorf("the outcome of the event that is %s = %v, %v, want it only for %v", name, out, err, left)
+			}
+		}
+	}
+	expire := func() {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE urdr_commands SET expires_at = now() - interval '61 seconds' WHERE processing_id IS NOT NULL`)
+		must(err)
+	}
+	expire()
+	purge(4, "parked", "not delivered")
+	purge(0, "parked", "not delivered") // It asks again later.
+	settle(1, false)
+	expire()
+	purge(2, "parked")
+	for _, paused := range []bool{true, false} { // Resuming retries it.
+		_, err = c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "mail", Paused: paused}.Build())
+		must(err)
+	}
+	settle(1, false)
+	expire()
+	purge(1)
 }

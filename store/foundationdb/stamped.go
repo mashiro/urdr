@@ -160,7 +160,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		admission := g.admit(tx, ref)
 		h := tx.Get(head)
 		var o fdb.FutureByteSlice
-		if r.GetEffect() {
+		if r.HasEffect() {
 			// It can have an outcome of another stream, whatever the head says.
 			o = tx.Get(key)
 		}
@@ -875,29 +875,33 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 		if err := g.audited(tx); err != nil {
 			return nil, err
 		}
-		rec, err := g.readLast(tx, j, s)
+		passed, err := g.passed(tx, name, eventPlace{j, s})
 		if err != nil {
 			return nil, err
-		}
-		l, passed, err := g.reachedLane(tx, j, name, s)
-		if err != nil {
-			return nil, err
-		}
-		if passed && l.Parked > 0 && rec.HasEvent() {
-			row, err := g.readState(tx, j, []string{cellstate.ParkedKey(name, streamRef(rec))})
-			if err != nil {
-				return nil, err
-			}
-			if row[0].GetVersion() != 0 {
-				parks, err := cellstate.ReadParks(row)
-				if err != nil {
-					return nil, err
-				}
-				passed = !parks.Unread(rec)
-			}
 		}
 		return v.PassedEventResponse_builder{Passed: passed}.Build(), nil
 	})
+}
+
+// passed reports whether the subscriber is done with an event.
+func (g *gateway) passed(tx fdb.ReadTransaction, name string, e eventPlace) (bool, error) {
+	rec, err := g.readLast(tx, e.shard, e.stamp)
+	if err != nil {
+		return false, err
+	}
+	l, passed, err := g.reachedLane(tx, e.shard, name, e.stamp)
+	if err != nil || !passed || l.Parked == 0 || !rec.HasEvent() {
+		return passed && err == nil, err
+	}
+	row, err := g.readState(tx, e.shard, []string{cellstate.ParkedKey(name, streamRef(rec))})
+	if err != nil {
+		return false, err
+	}
+	if row[0].GetVersion() == 0 {
+		return true, nil
+	}
+	parks, err := cellstate.ReadParks(row)
+	return err == nil && !parks.Unread(rec), err
 }
 
 // stageStamped reserves consecutive ordinals starting at base. The caller must
@@ -935,7 +939,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, err
 		}
 		counts := [2]uint16{uint16(n)}
-		if r.GetEffect() {
+		if r.HasEffect() {
 			raw, err = g.encodeEffect(r, counts, []uint64{out.GetVersion()}, expiresAt, expires, []store.StreamRef{ref})
 		} else {
 			raw, err = g.encodeOutcome(r.GetCommand(), hash[:], counts, out, expiresAt, expires)
@@ -1071,7 +1075,10 @@ func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, 
 // 256 index entries across log shards starting from a random shard. If
 // limit > 0, at most limit index entries are processed. An outcome goes only
 // when it has expired by every clock within cellatomic.ClockSkew, because a
-// process with a slower one may still decide a request that relies on it.
+// process with a slower one may still decide a request that relies on it. That
+// of an effect also waits until its handler has passed the event, or no
+// subscriber has the handler. Nothing goes back to an event that was passed, so
+// a snapshot tells, and the workers never conflict with this.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
@@ -1109,9 +1116,11 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					return &zero, nil
 				}
 				type entry struct {
-					idxKey fdb.Key
-					outKey fdb.Key
-					fut    fdb.FutureByteSlice
+					idxKey    fdb.Key
+					outKey    fdb.Key
+					fut       fdb.FutureByteSlice
+					ref       store.StreamRef
+					commandID string
 				}
 				entries := make([]entry, 0, len(rows))
 				for _, kv := range rows {
@@ -1127,18 +1136,27 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 						tx.Clear(kv.Key)
 						continue
 					}
-					outKey := g.streamKey("outcome", store.StreamRef{Type: typ, ID: id}, cmdID)
+					ref := store.StreamRef{Type: typ, ID: id}
+					outKey := g.streamKey("outcome", ref, cmdID)
 					entries = append(entries, entry{
-						idxKey: kv.Key,
-						outKey: outKey,
-						fut:    tx.Get(outKey),
+						idxKey:    kv.Key,
+						outKey:    outKey,
+						fut:       tx.Get(outKey),
+						ref:       ref,
+						commandID: cmdID,
 					})
 				}
 				for _, e := range entries {
 					tx.Clear(e.idxKey)
-					if outcomeExpired(e.fut.MustGet(), now) {
-						tx.Clear(e.outKey)
+					o, err := parseOutcome(e.fut.MustGet())
+					if err != nil || !o.expired(now) {
+						continue
 					}
+					if o.decided == nil || g.effectDone(tx.Snapshot(), o) {
+						tx.Clear(e.outKey)
+						continue
+					}
+					tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
 				}
 				n := len(rows)
 				return &n, nil

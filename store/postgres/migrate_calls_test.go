@@ -134,7 +134,7 @@ func TestMigratingANewDatabaseWithTwoNumbersOfShardsKeepsOne(t *testing.T) {
 // version cannot read. It is refused and left as it was.
 func TestMigrateRefusesAnotherSchemaVersion(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"0", "17", "18", "40", "1000"} {
+	for _, version := range []string{"0", "17", "18", "40", "41", "1000"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()

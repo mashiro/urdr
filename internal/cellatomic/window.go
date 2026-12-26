@@ -26,6 +26,10 @@ import (
 //     other one has stopped to decide the request.
 const ClockSkew = time.Minute
 
+// EffectRecheck is how long a Cell waits before it asks again whether the event
+// of an effect is done, once the outcome could otherwise go.
+const EffectRecheck = time.Hour
+
 func expired(format string, args ...any) error {
 	return WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), ResendExpiredReason)
 }
