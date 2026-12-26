@@ -303,7 +303,8 @@ shows it as `firing`. When its error can never go away, such as a value that
 another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
-committed.
+committed. A process that stops during an attempt gives the command back at once.
+After a crash, another process tries it when the lease of a minute is over.
 
 A deployment can change which streams a command is for. Either release then runs
 what the other one scheduled, on the streams that it chooses itself, and the

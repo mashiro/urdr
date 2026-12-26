@@ -1133,6 +1133,9 @@ func FireDue(ctx context.Context, c Storage, j int, w TimerWorker, s *DueSweep, 
 	observe(ready)
 	left := ready > len(found)
 	for _, due := range found {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		refused, err := w.fire(ctx, c, j, due)
 		if err != nil {
 			s.after = due
@@ -1173,8 +1176,10 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	sc := *timer.Schedule
 	sc.Firing = true
 	change := func(r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
+		settle, settled := Settling(ctx)
+		defer settled()
 		r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
-		return c.ChangeTimer(ctx, r.Build())
+		return c.ChangeTimer(settle, r.Build())
 	}
 	f := v.TimerFiring_builder{OperationId: sc.Key}
 	for _, ref := range targets {
@@ -1195,10 +1200,11 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	}
 	f.Version = res.GetFiringVersion()
 	if !w.Run(sc) {
-		f.RetryAt = timestamppb.New(time.Now().Add(min(time.Second<<min(sc.Attempts, 12), time.Hour)))
-	}
-	if ctx.Err() != nil {
-		return false, ctx.Err()
+		pause := min(time.Second<<min(sc.Attempts, 12), time.Hour)
+		if ctx.Err() != nil {
+			pause = 0 // The process stops, and another one can go on.
+		}
+		f.RetryAt = timestamppb.New(time.Now().Add(pause))
 	}
 	// Another worker took the firing after the lease of this one expired.
 	if _, err := change(v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {

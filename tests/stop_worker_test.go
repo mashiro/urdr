@@ -176,3 +176,63 @@ func TestAStoppedBatchLeavesOnlyItsOwnEvents(t *testing.T) {
 		t.Error("nothing is acknowledged")
 	}
 }
+
+// A process that stops while it runs a scheduled command leaves it to the others
+// at once, and not only when the lease of its attempt is over.
+func TestAProcessThatStopsGivesItsScheduledCommandBack(t *testing.T) {
+	t.Parallel()
+	for _, during := range []string{"claim", "run"} {
+		t.Run(during, func(t *testing.T) {
+			t.Parallel()
+			db, another := testCellStore(t, 1, time.Hour)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			stopped := newFixtureFor(db, func() urdr.Cell {
+				c := &stoppedClaim{Cell: another()}
+				if during == "claim" {
+					c.claimed = stop
+				}
+				return c
+			})
+			other := newFixtureFor(db, another)
+			c := urdr.NewCommandWith(stopped.accounts, (*testv1.LimitedDepositRequest).GetAccountId,
+				func(ctx context.Context, _ *testv1.LimitedDepositRequest) (limit, error) {
+					stop()
+					<-ctx.Done()
+					return limit{}, ctx.Err()
+				}, depositUpTo)
+			limitedDeposit(other, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+			other.migrate(t)
+			if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
+				t.Fatal(err)
+			}
+			wait := runContext(ctx, t, stopped.app)
+			<-ctx.Done()
+			wait()
+			since := time.Now()
+			run(t, other.app)
+			settled(t, other)
+			if took := time.Since(since); took > 5*time.Second || other.balance(t, "a") != 5 {
+				t.Errorf("the command ran after %v, and a has %d", took, other.balance(t, "a"))
+			}
+		})
+	}
+}
+
+// stoppedClaim stops the process before it learns that it has a firing.
+type stoppedClaim struct {
+	urdr.Cell
+	claimed func()
+}
+
+func (c *stoppedClaim) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
+	out, err := c.Cell.ChangeTimer(ctx, r)
+	if err == nil && r.HasClaim() && c.claimed != nil {
+		c.claimed()
+		time.Sleep(50 * time.Millisecond)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return out, err
+}
