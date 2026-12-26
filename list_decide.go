@@ -270,7 +270,7 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		repaired := false
 		ownFirst := repairs == 1 && slices.ContainsFunc(stale, func(s outdated) bool { return s.as == nil })
 		for _, s := range stale {
-			if s.as != nil && (ownFirst || emission.Claims(l.declared(), s.as)) {
+			if s.as != nil && ownFirst {
 				continue
 			}
 			rows, err := l.rowsOf(ctx, s.out.GetOutdated(), s.as)
