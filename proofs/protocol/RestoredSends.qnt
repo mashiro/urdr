@@ -8,6 +8,8 @@ module RestoredSends {
     waits: bool, before: Set[str], kept: bool, came: bool, served: bool, twice: bool }
   var s: State
   var restored: bool
+  // The Cell removes nothing that it recorded itself, unless it has a retention.
+  var retention: bool
   // Those that the purge waits for.
   def holders(x) = x.former.union(if (x.owner == "none") Set() else Set(x.owner))
   action init = {
@@ -15,13 +17,14 @@ module RestoredSends {
     nondet owner = Set("B", "none").oneOf()
     nondet former = Set(Set(), Set("B")).oneOf()
     nondet passed = Set(Set(), Set("B")).oneOf()
+    nondet collects = Set(true, false).oneOf()
     val b = { sender: sender, owner: owner, former: former, passed: passed, waits: false,
       before: Set(), kept: false, came: false, served: false, twice: false }
     all {
       not(owner == "B" and former.contains("B")),
       // One that the backup does not know has passed nothing there and sent nothing.
       holders(b) == Set() implies passed == Set() and sender == "C",
-      s' = b, restored' = false
+      s' = b, restored' = false, retention' = collects
     }
   }
   // Nothing runs before it.
@@ -49,14 +52,15 @@ module RestoredSends {
       s' = { ...s, owner: "B", former: s.former.exclude(Set("B")) } },
     all { s.owner == "none", not(s.came), s' = { ...s, owner: "C", came: true } },
     all { s.waits, releasable, s' = { ...s, waits: false } },
-    all { s.kept, not(s.waits), done, s' = { ...s, kept: false } },
+    all { s.kept, not(s.waits), done, retention or fault == "forgets", s' = { ...s, kept: false } },
     s' = s
   }
-  action step = all { if (restored) live else restore, restored' = true }
+  action step = all { if (restored) live else restore, restored' = true, retention' = retention }
   val once = not(s.twice)
   // It goes when the one that sent will not ask any more.
   val goes = restored and s.passed.contains(s.sender) and done implies not(s.waits) or releasable
+  val permanent = restored and not(retention) implies s.kept
   // The fault shows that it does go.
   val gone = fault == "gone" implies not(restored) or s.kept
-  val safety = once and goes and gone
+  val safety = once and goes and permanent and gone
 }

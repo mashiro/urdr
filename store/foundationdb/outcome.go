@@ -100,9 +100,8 @@ func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, ver
 
 // begin records that a send begins (cellstate.Begins). If a command was decided for
 // the effect, it returns that one, and the send must not happen. The send has the
-// end in Unix seconds, or none for 0. waits is for one whose end counts only after
-// another owner has come (cellstate.WorkRepair).
-func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires int64, waits bool) (*v.CommitAtomicResponse, error) {
+// end in Unix seconds, or none for 0.
+func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires int64) (*v.CommitAtomicResponse, error) {
 	home := cellatomic.Home(r, store.StreamRef{})
 	key := g.streamKey("outcome", home, r.GetCommandId())
 	if raw := tx.Get(key).MustGet(); raw != nil {
@@ -117,12 +116,29 @@ func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires 
 		return nil, err
 	}
 	tx.Set(key, append(make([]byte, 12), value...))
-	switch j := g.shard(home); {
-	case waits:
-		tx.Set(g.key(j, "outcome_wait", r.GetEffect().GetProcessingId(), g.log.Epoch(), home.Type, home.ID, r.GetCommandId()), nil)
-	case expires > 0:
-		tx.Set(g.outcomeExpiryKey(j, expires, home, r.GetCommandId()), nil)
+	if expires > 0 {
+		tx.Set(g.outcomeExpiryKey(g.shard(home), expires, home, r.GetCommandId()), nil)
 	}
+	return nil, nil
+}
+
+// restoreSend puts a send back. With waits, its end counts only after another owner
+// than the holders has come (cellstate.WorkRepair).
+func (g *gateway) restoreSend(tx fdb.Transaction, r *v.CommitDecisionRequest, waits bool, holders []string) (*v.CommitAtomicResponse, error) {
+	end := unixCeil(g.clockNow())
+	if decided, err := g.begin(tx, r, end); err != nil || decided != nil {
+		return decided, err
+	}
+	home, id := cellatomic.Home(r, store.StreamRef{}), r.GetEffect().GetProcessingId()
+	j := g.shard(home)
+	index := g.outcomeExpiryKey(j, end, home, r.GetCommandId())
+	if !waits {
+		tx.Set(index, sendRestored)
+		return nil, nil
+	}
+	tx.Clear(index)
+	tx.Set(g.waitKey(id, g.log.Epoch()), encode(append([]string{}, holders...)))
+	tx.Set(g.waitingKey(j, id, g.log.Epoch(), home.Type, home.ID, r.GetCommandId()), nil)
 	return nil, nil
 }
 
@@ -738,7 +754,7 @@ func (g *gateway) releaseSends(ctx context.Context, limit int) (n int, err error
 					if err != nil {
 						return nil, gap()
 					}
-					tx.Set(g.key(j, "outcome_exp", append(tuple.Tuple{now}, rest...)...), nil)
+					tx.Set(g.key(j, "outcome_exp", append(tuple.Tuple{now}, rest...)...), sendRestored)
 				}
 				moved := len(rows)
 				return &moved, nil

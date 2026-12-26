@@ -81,14 +81,15 @@ func (s pgStorage) Expire() bool {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return true
+	return s.retention > 0
 }
 
-func (s pgStorage) Lose(name string) {
+func (s pgStorage) Lose(name string) bool {
 	s.t.Helper()
 	if _, err := s.pool.Exec(s.t.Context(), `DELETE FROM urdr_grants WHERE name = $1`, name); err != nil {
 		s.t.Fatal(err)
 	}
+	return true
 }
 
 func TestRestoredCollection(t *testing.T) {

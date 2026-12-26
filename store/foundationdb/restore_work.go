@@ -129,10 +129,7 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			}
 		}
 		if change.Sent != nil {
-			if change.Waits {
-				tx.Set(g.waitKey(change.Sent.GetEffect().GetProcessingId(), g.log.Epoch()), encode(append([]string{}, change.Holders...)))
-			}
-			if decided, err := g.begin(tx, change.Sent, unixCeil(g.clockNow()), change.Waits); err != nil || decided != nil {
+			if decided, err := g.restoreSend(tx, change.Sent, change.Waits, change.Holders); err != nil || decided != nil {
 				return nil, cmp.Or(err, cellstate.WorkConflict())
 			}
 		}

@@ -191,10 +191,10 @@ func (s fdbStorage) Expire() bool {
 	if _, err := g.PurgeExpiredOutcomes(s.t.Context(), 0); err != nil {
 		s.t.Fatal(err)
 	}
-	return true
+	return s.retention > 0
 }
 
-func (s fdbStorage) Lose(name string) {
+func (s fdbStorage) Lose(name string) bool {
 	s.t.Helper()
 	g := s.gateway(s.t)
 	s.edit(s.t, func(tx fdb.Transaction) {
@@ -203,6 +203,7 @@ func (s fdbStorage) Lose(name string) {
 			tx.Clear(g.key(j, "lane", name))
 		}
 	})
+	return true
 }
 
 func TestRestoredCollection(t *testing.T) {

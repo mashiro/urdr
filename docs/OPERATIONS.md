@@ -2169,12 +2169,14 @@ first recorded attempt. An attempt still pending in the backup must match them.
 #### Records that a restore puts back
 
 RestoreWork goes through the whole ledger, so it also puts back records of sends
-that the Cell had removed before the backup. The Cell removes them again once
-their events are done, and the retention or an hour after that, whichever is longer.
-It does so without a retention too, although such a Cell keeps the records of its
-own sends.
+that the Cell had removed before the backup. With `WithOutcomeRetention`, the Cell
+removes them again once their events are done, and the retention or an hour after
+that, whichever is longer. Without a retention they stay for good, like the records
+of all other sends. The rest of this section is about a Cell with one. The recovery
+does not know the retention, so the first process that looks at a record after the
+restore decides by its own.
 
-Some of them have to wait, because the Action that sent is not in the backup, or did
+Some of the records have to wait, because the Action that sent is not in the backup, or did
 not have the handler there. It gets the event again when it is registered. So a
 record waits unless the backup has the Action that sent, and that one has passed the
 event, or has or had the handler.

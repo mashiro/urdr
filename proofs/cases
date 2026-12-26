@@ -447,9 +447,10 @@ Restore-reuse unique
 Restore-token truthful
 RestoredSends-always goes
 RestoredSends-behind once
+RestoredSends-forgets permanent
 RestoredSends-gone gone
 RestoredSends-never once
-RestoredSends-normal 113 once goes gone
+RestoredSends-normal 202 once goes permanent gone
 RestoredSends-owner once
 RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved

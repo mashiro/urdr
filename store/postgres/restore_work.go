@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/restore"
 	"github.com/mashiro/urdr/recovery"
@@ -119,12 +120,14 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			expires := r.db.now()
 			if change.Waits {
 				expires = time.Time{}
-				if _, err := tx.Exec(ctx, `INSERT INTO urdr_waiting_sends(processing_id,epoch,holders) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
-					change.Sent.GetEffect().GetProcessingId(), b.tokens.Epoch(), append([]string{}, change.Holders...)); err != nil {
+				id, epoch := change.Sent.GetEffect().GetProcessingId(), b.tokens.Epoch()
+				key := decisionKey(cellatomic.Home(change.Sent, store.StreamRef{}), change.Sent.GetCommandId(), false)
+				if _, err := tx.Exec(ctx, `WITH g AS (INSERT INTO urdr_waiting_groups(processing_id,epoch,holders) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING)
+ INSERT INTO urdr_waiting_sends(processing_id,epoch,key) VALUES ($1,$2,$4)`, id, epoch, append([]string{}, change.Holders...), key); err != nil {
 					return err
 				}
 			}
-			if decided, err := b.begin(ctx, tx, r.db, change.Sent, expires, change.Waits); err != nil || decided != nil {
+			if decided, err := b.begin(ctx, tx, r.db, change.Sent, expires, true); err != nil || decided != nil {
 				return cmp.Or(err, cellstate.WorkConflict())
 			}
 		}

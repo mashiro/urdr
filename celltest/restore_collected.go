@@ -20,11 +20,11 @@ import (
 type ExpiringStorage interface {
 	Storage
 	// Expire lets the time of every outcome of an effect pass that has one, and has
-	// the Cell remove what it can. It is false for a Cell that keeps them all.
+	// the Cell remove what it can. It is false for a Cell that keeps them all, as one
+	// without a retention does.
 	Expire() bool
-	// Lose takes the lanes of a subscriber out of the Cell. A Cell that keeps every
-	// outcome need not.
-	Lose(subscriber string)
+	// Lose takes the lanes of a subscriber out of the Cell. It is false if it cannot.
+	Lose(subscriber string) bool
 }
 
 // RunRestoredCollection checks that RestoreWork puts nothing back for good that the
@@ -34,9 +34,12 @@ func RunRestoredCollection(t *testing.T, open func(t *testing.T, retention time.
 	t.Helper()
 	for name, retention := range map[string]time.Duration{"without a retention": 0, "with a retention": 10 * time.Minute} {
 		t.Run(name, func(t *testing.T) {
-			t.Run("registered", func(t *testing.T) { checkRestoredCollection(t, open(t, retention), retention) })
+			t.Run("registered", func(t *testing.T) { checkRestoredCollection(t, open(t, retention)) })
 			for name, check := range map[string]func(*testing.T, ExpiringStorage){"former": checkRestoredFormer, "owner": checkRestoredOwner, "briefly": checkRestoredBriefly, "behind": checkRestoredBehind, "left out later": checkRestoredLeftOutLater, "cleared": checkRestoredCleared, "handed over": checkRestoredHandedOver, "deleted": checkRestoredDeleted} {
 				t.Run(name, func(t *testing.T) { check(t, open(t, retention)) })
+			}
+			if retention == 0 {
+				t.Run("kept", func(t *testing.T) { checkRestoredKept(t, open(t, retention)) })
 			}
 		})
 	}
@@ -121,7 +124,7 @@ func (c *collected) want(when string, cell urdr.Cell, s *v.EffectSend, want bool
 
 // checkRestoredCollection restores work for an event that is done, for one that
 // waits, and for an Action that the backup does not know.
-func checkRestoredCollection(t *testing.T, s ExpiringStorage, retention time.Duration) {
+func checkRestoredCollection(t *testing.T, s ExpiringStorage) {
 	c := newCollected(t, s)
 	group := func(processingID string) *v.GroupContract {
 		return v.GroupContract_builder{WorkLedger: c.id, Handlers: []*v.GroupHandler{
@@ -148,7 +151,7 @@ func checkRestoredCollection(t *testing.T, s ExpiringStorage, retention time.Dur
 	_, err = w.Ack(t.Context(), v.AckRequest_builder{Subscriber: pay.name, GrantId: pay.grant}.Build())
 	c.must(err)
 	collects := c.expire()
-	c.want("before the backup", w, pay.send, !collects || retention == 0)
+	c.want("before the backup", w, pay.send, !collects)
 	w.commit(writes{"waits", 1})
 	waiting := w.records("waits")[0].GetPosition()
 	backup := c.Backup(t) // The copy can end older connections.
@@ -163,7 +166,7 @@ func checkRestoredCollection(t *testing.T, s ExpiringStorage, retention time.Dur
 	c.restore(backup)
 	w = c.open()
 	c.expire()
-	c.want("after the restore, for a done event,", w, pay.send, !collects || retention == 0)
+	c.want("after the restore, for a done event,", w, pay.send, !collects)
 	c.want("after the restore, for a waiting event,", w, waits, true)
 	c.want("after the restore, for an unknown Action,", w, unknown, true)
 
@@ -421,16 +424,34 @@ func checkRestoredCleared(t *testing.T, s ExpiringStorage) {
 	e := newRestoredOrders(t, s)
 	e.place("a", 0, paid)
 	at := e.pass("orders", e.with)
-	s.Lose("orders")
+	loses := s.Lose("orders")
 	backup := e.Backup(t)
 	own := e.sent("orders", e.with, at[0])
 	e.back(backup)
 	collects := e.expire()
-	e.want("of an owner without lanes", e.Cell, own, true)
-	if !collects {
-		return // Its lanes are still there.
+	e.want("of an owner without lanes", e.Cell, own, loses || !collects)
+	if loses {
+		e.starts("orders", e.with, own)
 	}
-	e.starts("orders", e.with, own)
+}
+
+// checkRestoredKept has the Action read the event again long after it was done with
+// it. A Cell without a retention still has the decision then.
+func checkRestoredKept(t *testing.T, s ExpiringStorage) {
+	e := newRestoredOrders(t, s)
+	e.place("a", 0, paid)
+	history, err := e.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "order", StreamId: "a"}.Build())
+	e.must(err)
+	backup := e.Backup(t)
+	own := e.sent("orders", e.with, history.GetRecords()[0].GetPosition())
+	e.back(backup)
+	e.pass("orders", e.with)
+	e.expire()
+	e.want("long after the event", e.Cell, own, true)
+	if e.Storage.(ExpiringStorage).Lose("orders") {
+		e.reopen()
+		e.starts("orders", e.with, own)
+	}
 }
 
 // checkRestoredHandedOver restores a send of an Action that handed its handler over

@@ -15,6 +15,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -1183,7 +1184,7 @@ func TestPurgeBesideADamagedSend(t *testing.T) {
 	damaged := sentDecision(g, "a", "damaged", 0, 0)
 	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
 		tx.Set(g.key(0, "state", cellstate.SentRecordKey(damaged.GetCommandId())), []byte("half of it"))
-		_, err := g.begin(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: damaged.GetCommandId(), Effect: damaged.GetEffect()}.Build(), 1, false)
+		_, err := g.begin(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: damaged.GetCommandId(), Effect: damaged.GetEffect()}.Build(), 1)
 		return nil, err
 	}); err != nil {
 		t.Fatal(err)
@@ -1629,11 +1630,10 @@ func TestWaitingSendsHoldUpNothing(t *testing.T) {
 			for i := range n {
 				r := sentDecision(g, "a", fmt.Sprint(id, i), 0, 0)
 				r.GetEffect().SetProcessingId(id)
-				if _, err := g.begin(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: r.GetCommandId(), Effect: r.GetEffect()}.Build(), base.Unix(), true); err != nil {
+				if _, err := g.restoreSend(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: r.GetCommandId(), Effect: r.GetEffect()}.Build(), true, []string{"known"}); err != nil {
 					return nil, err
 				}
 			}
-			tx.Set(g.waitKey(id, g.log.Epoch()), encode([]string{"known"}))
 		}
 		for id, owner := range map[string]string{"stuck": "known", "free": "new", "early": "registered without lanes"} {
 			g.own(tx, id, owner)
@@ -1672,5 +1672,52 @@ func TestWaitingSendsHoldUpNothing(t *testing.T) {
 	ids["free"] = 0
 	if !maps.Equal(waits, ids) || seen != 1 || groups != 3 {
 		t.Errorf("waiting: %v, looked at %d others, %v groups", waits, seen, groups)
+	}
+}
+
+// The outcome of an effect that was recorded with a retention goes also when the
+// process that looks at it has none. One that a restore put back then stays.
+func TestAProcessWithoutARetentionKeepsWhatWasRestored(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	name := rand.Text()
+	recorder, err := openGatewayWithOptions("/tmp/4501.cluster", name, name, 1, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recorder.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(recorder, "a", "recorded", 0, 0)}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	g, err := openGateway("/tmp/4501.cluster", name, name, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := newTestClock(time.Now())
+	g.setClock(clk.Now)
+	r := sentDecision(g, "a", "restored", 0, 0)
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		return g.restoreSend(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: r.GetCommandId(), Effect: r.GetEffect()}.Build(), false, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, looked := range []int{2, 1, 0} {
+		clk.Add(cellatomic.EffectRecheck + cellatomic.ClockSkew + time.Second)
+		if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != looked {
+			t.Fatalf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
+		}
+	}
+	left, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		var ids []string
+		for _, kv := range tx.GetRange(tupleChildren(g.key(0, "outcome")), fdb.RangeOptions{}).GetSliceOrPanic() {
+			key, err := tuple.Unpack(kv.Key)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, key[len(key)-1].(string))
+		}
+		return ids, nil
+	})
+	if err != nil || !slices.Equal(left.([]string), []string{r.GetCommandId()}) {
+		t.Errorf("left %v, %v, want the restored one", left, err)
 	}
 }

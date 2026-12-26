@@ -38,7 +38,7 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 			if err != nil {
 				return nil, err
 			}
-			if decided, err := g.begin(tx, begins, unixCeil(end), false); err != nil || decided != nil {
+			if decided, err := g.begin(tx, begins, unixCeil(end)); err != nil || decided != nil {
 				return v.RecordEffectResponse_builder{Decided: decided}.Build(), err
 			}
 		}
