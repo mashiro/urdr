@@ -185,6 +185,25 @@ func (c *timerCell) due() map[string]*v.TimerFiring {
 	return out
 }
 
+// attempts returns how often the only scheduled command has failed.
+func (c *timerCell) attempts() int {
+	c.t.Helper()
+	for k, e := range c.state {
+		if !strings.HasPrefix(k, timerNames) && !strings.HasPrefix(k, timerFirings) {
+			continue
+		}
+		var timer Timer
+		if err := Decode(e, &timer); err != nil {
+			c.t.Fatal(err)
+		}
+		if timer.Schedule != nil {
+			return timer.Schedule.Attempts
+		}
+	}
+	c.t.Fatal("nothing is scheduled")
+	return 0
+}
+
 func (c *timerCell) wantCode(what string, err error, want connect.Code) {
 	c.t.Helper()
 	if connect.CodeOf(err) != want {
@@ -237,6 +256,32 @@ func (c *timerCell) decide(name *v.TimerName, kind v.TimerDecision_Kind, id stri
 		d.Evidence = "ticket"
 	}
 	return c.change(v.ChangeTimerRequest_builder{Timer: name, Decide: d.Build()}.Build(), nil)
+}
+
+// An attempt of a process that cannot decide the command is none. Otherwise the first
+// real failure would be followed by a long wait.
+func TestARefusalOfAFormerReleaseIsNoAttempt(t *testing.T) {
+	c := newTimerCell(t)
+	if _, err := c.react(cause("one", "a", 5), scheduled("first", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		later bool
+		want  int
+	}{{true, 0}, {true, 0}, {false, 1}, {true, 1}} {
+		f, err := c.claim(actionTimer, only(t, c.due()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.SetRetryAt(timestamppb.New(c.now))
+		f.SetLaterRelease(step.later)
+		if err := c.settle(actionTimer, f); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.attempts(); got != step.want {
+			t.Errorf("after an attempt with later release %v: %d attempts, want %d", step.later, got, step.want)
+		}
+	}
 }
 
 func only(t *testing.T, due map[string]*v.TimerFiring) *v.TimerFiring {

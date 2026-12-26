@@ -64,6 +64,11 @@ const (
 	// ReasonOverloaded is of a command that found too many others waiting for
 	// its stream in this process (WithMaxQueued). Try it again later.
 	ReasonOverloaded Reason = cellatomic.OverloadedReason
+	// ReasonEventUnknown is of a command that this release did not decide, because
+	// it does not know a stored event that the decision depends on. A later release
+	// has stored it (Ignorable). Send the command to a process of that release, as
+	// the generated client does.
+	ReasonEventUnknown Reason = cellatomic.EventUnknownReason
 )
 
 // ReasonOf returns the reason that urdr gave err, or "".

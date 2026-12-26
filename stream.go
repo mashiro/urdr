@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -70,10 +71,15 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	s.streamAccess = func() operator.Stream[DeleteOption] { return streamOperator[S, E]{s} }
 	app.readables = append(app.readables, s)
 	app.emits = append(app.emits, s.declared)
+	app.eventProblem = append(app.eventProblem, s.eventProblem)
 	app.claims[typ] = s.held
 	app.appenders[typ] = s.append
 	return s
 }
+
+// givenEvents is the command that stores the events of append. They can come from
+// a later release.
+const givenEvents = "urdr.Given"
 
 // append stores events after the stream's last one, as commands deciding them
 // would. A command holds a limited number of events, so many take several.
@@ -100,7 +106,7 @@ func (s *Stream[S, E]) append(ctx context.Context, id string, events []proto.Mes
 				}
 				return decided, nil
 			})
-		c.name = "urdr.Given"
+		c.name = givenEvents
 		if _, err := c.Execute(ctx, &emptypb.Empty{}); err != nil {
 			return err
 		}
@@ -178,7 +184,8 @@ func (s *Stream[S, E]) SnapshotWith(marshal func(S) ([]byte, error), unmarshal f
 }
 
 // caseSet has the field numbers of the event cases that a state comes from, in
-// their order. 0 is an event that this release does not know.
+// their order. An event that this release does not know has the number that it is
+// stored with, and one that an upcaster drops the number from before.
 type caseSet []int32
 
 func (c caseSet) with(n int32) caseSet {
@@ -196,26 +203,46 @@ func (c caseSet) withEvents(events []store.NewEvent) caseSet {
 	return c
 }
 
-func (s *Stream[S, E]) caseOf(e E) int32 {
+// caseOf returns the number of a decoded event for a caseSet. data is the stored
+// event.
+func (s *Stream[S, E]) caseOf(e E, data []byte) int32 {
 	if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil {
 		return int32(f.Number())
 	}
-	return 0
+	n, _, _ := protowire.ConsumeTag(data)
+	return int32(max(n, 0))
 }
 
-// pack returns a state for a snapshot.
+// misses returns the numbers of the events that this release does not know.
+func (s *Stream[S, E]) misses(seen caseSet) []int32 {
+	var out []int32
+	for _, n := range seen {
+		if s.oneof.Fields().ByNumber(protoreflect.FieldNumber(n)) == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// pack returns a state for a snapshot. It says which events the state leaves out: a
+// release that knows them would take it for the whole state.
 func (s *Stream[S, E]) pack(state S, seen caseSet) ([]byte, error) {
 	data, err := s.encodeState(state)
 	if err != nil {
 		return nil, err
 	}
-	return proto.MarshalOptions{Deterministic: true}.Marshal(v.FoldedState_builder{State: data, Cases: seen}.Build())
+	return proto.MarshalOptions{Deterministic: true}.Marshal(v.FoldedState_builder{State: data, Cases: seen, LeftOut: s.misses(seen)}.Build())
 }
 
+// unpack returns the state of a snapshot that leaves out exactly the events that this
+// release does not know. It cannot say what another release made of one of them.
 func (s *Stream[S, E]) unpack(data []byte) (state S, seen caseSet, err error) {
 	var folded v.FoldedState
 	if err := proto.Unmarshal(data, &folded); err != nil {
 		return state, nil, err
+	}
+	if !slices.Equal(s.misses(folded.GetCases()), folded.GetLeftOut()) {
+		return state, nil, errOtherEvents
 	}
 	state, err = s.decodeState(folded.GetState())
 	return state, folded.GetCases(), err
@@ -337,7 +364,7 @@ func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, caseSet
 		if err != nil {
 			return state, 0, nil, err
 		}
-		seen = seen.with(s.caseOf(e))
+		seen = seen.with(s.caseOf(e, ce.data))
 		state = state.Apply(e)
 	}
 	return state, kept.version(), seen, nil
@@ -381,7 +408,7 @@ func (s *Stream[S, E]) snapshot(ref store.StreamRef, before uint64, seen caseSet
 		slog.Warn("urdr: encoding a snapshot failed", "stream", ref, "err", err)
 		return nil
 	}
-	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotStateVersion(), Snapshot: store.Snapshot{Version: version, Data: data}}}
+	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotName(), Snapshot: store.Snapshot{Version: version, Data: data}}}
 }
 
 // HistoryPage is a page of a stream's events.
@@ -419,6 +446,10 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 
 // State returns a stream's current state and version. A stream without events is
 // no error: it has the zero state and version 0.
+//
+// In the Load of a command and in a handler, it fails with ReasonEventUnknown if
+// the stream has an event that this release does not know and that matters
+// (Ignorable). Elsewhere the state is what the events that it knows make of it.
 func (s *Stream[S, E]) State(ctx context.Context, id string) (S, uint64, error) {
 	return s.StateAt(ctx, id, 0)
 }
@@ -426,7 +457,13 @@ func (s *Stream[S, E]) State(ctx context.Context, id string) (S, uint64, error) 
 // StateAt returns a stream's state at version, or the latest when it is 0, as
 // State does. A version the stream has not reached is NotFound.
 func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (S, uint64, error) {
-	state, at, _, err := s.stateAt(ctx, id, version)
+	state, at, seen, err := s.stateAt(ctx, id, version)
+	if err == nil && s.app.decides(ctx) {
+		if err := s.knows(ctx, id, seen); err != nil {
+			var zero S
+			return zero, 0, err
+		}
+	}
 	return state, at, err
 }
 

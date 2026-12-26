@@ -56,6 +56,8 @@ type App struct {
 	ledger    recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
+	// eventProblem say what is wrong with the events of a stream type.
+	eventProblem []func(*v.EmissionContract) error
 	// claims read what a stream holds under the rules of this release.
 	claims  map[string]func(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error)
 	emitted emissionKnown

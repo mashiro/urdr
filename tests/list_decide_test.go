@@ -629,18 +629,21 @@ func (c earlier) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest)
 	return c.Cell.ExtendEmission(ctx, r)
 }
 
-// A release that does not know an event makes other rows of its streams. The one
-// that knows it makes the same for that release, and nobody waits.
+// A release that does not know an event makes other rows of its streams. If it may
+// ignore the event, the one that knows it makes the same for that release, and
+// nobody waits. Otherwise its rows are no ground for a decision.
 func TestDecidingBesideAReleaseThatMissesAnEvent(t *testing.T) {
 	for name, snapshots := range map[string]bool{"events": false, "snapshots": true} {
-		t.Run(name, func(t *testing.T) { testMissedEvent(t, snapshots) })
+		for matters, ignorable := range map[string]bool{"matters": false, "ignorable": true} {
+			t.Run(name+"/"+matters, func(t *testing.T) { testMissedEvent(t, snapshots, ignorable) })
+		}
 	}
 }
 
 // otherVersion gives a list of the tests another version, as other events do.
 var otherVersion = urdr.WithSameRowsAsState[*accountRow]("other")
 
-func testMissedEvent(t *testing.T, snapshots bool) {
+func testMissedEvent(t *testing.T, snapshots, ignorable bool) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
@@ -667,6 +670,9 @@ func testMissedEvent(t *testing.T, snapshots bool) {
 		var outdated atomic.Int64
 		l := newLimiter(open(func(c urdr.Cell) urdr.Cell { return &meddler{Cell: c, outdated: &outdated} }).cell, func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 			now = a
+			if ignorable {
+				urdr.Ignorable(a, (*testv1.AccountEvent).GetWithdrawn)
+			}
 			if !snapshots {
 				return emptyAccounts(a)
 			}
@@ -689,7 +695,12 @@ func testMissedEvent(t *testing.T, snapshots bool) {
 		must(nil, ops.CheckLists(ctx, former))
 		again, _ := start()
 		must(nil, ops.CheckLists(ctx, again))
-		must(l.open.Execute(ctx, openWith("more", "", "ada")))
+		_, err := l.open.Execute(ctx, openWith("more", "", "ada"))
+		if ignorable {
+			must(nil, err)
+		} else {
+			wantCode(t, err, connect.CodeFailedPrecondition)
+		}
 		if n := outdated.Load(); n > 0 {
 			t.Errorf("%d decisions on outdated rows", n)
 		}
@@ -697,7 +708,7 @@ func testMissedEvent(t *testing.T, snapshots bool) {
 		must(nil, ops.RetireLists(ctx, l.app))
 		must(nil, ops.PrepareLists(ctx, l.app))
 		must(nil, ops.CheckLists(ctx, l.app))
-		_, err := l.open.Execute(ctx, openWith("last", "", "ada"))
+		_, err = l.open.Execute(ctx, openWith("last", "", "ada"))
 		wantCode(t, err, connect.CodeFailedPrecondition)
 	})
 }

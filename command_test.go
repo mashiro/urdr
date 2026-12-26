@@ -3,7 +3,10 @@ package urdr
 import (
 	"bytes"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
@@ -30,4 +33,25 @@ func TestRequestHashExcludesOnlyTheCommandID(t *testing.T) {
 	if got, err := c.requestHash(nil, ""); err != nil || got != nil {
 		t.Fatalf("unkeyed command hash = %x, %v", got, err)
 	}
+}
+
+// During a deployment, a client can find servers of three releases. One that does not
+// know the CommandService does not end the search for the one that knows an event.
+func TestAClientLooksForTheLaterReleaseAmongOlderOnes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		got, err := served(t.Context(), false, func() (string, error) {
+			switch d := time.Since(start); {
+			case d > 8*time.Second:
+				return "decided", nil
+			case d > 3*time.Second:
+				return "", connect.NewError(connect.CodeUnimplemented, "")
+			default:
+				return "", eventUnknown("account", 1, nil, "it has")
+			}
+		})
+		if got != "decided" || err != nil {
+			t.Errorf("the client gave up after %v: %q, %v", time.Since(start), got, err)
+		}
+	})
 }

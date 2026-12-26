@@ -21,6 +21,8 @@ import (
 type CommandRPC struct {
 	spec  connect.Spec
 	input protoreflect.MessageType
+	// local tells that this process decides the command.
+	local bool
 	// The three calls authorize the caller first.
 	prepare func(ctx context.Context, q *v.PrepareCommandRequest, request proto.Message) (*v.PrepareCommandResponse, error)
 	lookup  func(ctx context.Context, q *v.LookupCommandRequest, request proto.Message) (*v.LookupCommandResponse, error)
@@ -47,6 +49,7 @@ func ServeCommand[S any, C, R proto.Message](procedure string, command *Command[
 	if command.authorize == nil {
 		panic(fmt.Sprintf("urdr: %s tells its callers whether %s was decided, so the command needs WithAuthorization", procedure, command.name))
 	}
+	rpc.local = true
 	rpc.prepare = func(ctx context.Context, _ *v.PrepareCommandRequest, request proto.Message) (*v.PrepareCommandResponse, error) {
 		contract, err := command.contractOf(ctx, request.(C))
 		if err != nil {
@@ -313,7 +316,8 @@ func QuestionFrom(ctx context.Context) (q Question, ok bool) {
 // the service with Register. App.Handler does both.
 func (s *CommandService) Interceptor() connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) (err error) {
+			defer func() { leave(ctx, err, strings.HasPrefix(spec.Procedure, "/"+urdrv1connect.CommandServiceName+"/")) }()
 			switch spec.Procedure {
 			case urdrv1connect.CommandServicePrepareCommandProcedure:
 				return s.question(ctx, spec, stream, next, new(v.PrepareCommandRequest))
@@ -331,7 +335,19 @@ func (s *CommandService) Interceptor() connect.ServerInterceptor {
 // plainCalls guards a server without a CommandService.
 func plainCalls(next connect.ServerFunc) connect.ServerFunc {
 	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-		return plainCall(ctx, spec, stream, next)
+		err := plainCall(ctx, spec, stream, next)
+		leave(ctx, err, false)
+		return err
+	}
+}
+
+// leave closes the connection after an answer that says that another release has to
+// serve the command. A client that keeps its connection would come back to this
+// server. service tells that the call is one of the CommandService. Any other RPC
+// can be Unimplemented for a reason of its own.
+func leave(ctx context.Context, err error, service bool) {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok && (isElsewhere(err) || service && isUnserved(err)) {
+		info.ResponseHeader().Set("Connection", "close")
 	}
 }
 

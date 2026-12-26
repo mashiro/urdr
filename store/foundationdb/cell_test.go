@@ -1480,6 +1480,17 @@ func TestExpiredGrantsOnFoundationDB(t *testing.T) {
 	celltest.CheckExpiredGrants(t, g.client(), clk.Add)
 }
 
+func TestOverdueForALaterReleaseOnFoundationDB(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	clk := newTestClock(time.Now().Truncate(time.Second))
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-overdue", "grant-overdue", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	celltest.CheckOverdueForLater(t, g.client(), clk.Add)
+}
+
 func TestRenewGrantMaxAgeCap(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()

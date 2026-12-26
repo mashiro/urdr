@@ -10,10 +10,12 @@
 // the first one changes that before. A decision commits only under the contract that
 // it was made under.
 //
-// The new release has its own rows. It does not decide on the ones without Y.
+// The new release has its own rows. It decides on the ones of the old release, which
+// both make, until Y is stored. When the contract changes between a decision and its
+// commit, the decision is sent again under the new one, if its rows still tell all.
 //
-// A snapshot of a state without Y is neither stored nor used, also when Y does not
-// matter: the new release has the same version of the state, and knows Y.
+// The releases have the same version of the state, and share its snapshots. One of a
+// state without Y says that it leaves Y out, and only the old release uses it.
 module UnknownEvents {
   pure val fault = "normal"
   pure val last = 3
@@ -32,7 +34,8 @@ module UnknownEvents {
   var height: int
   var hasY: bool
   var otherY: bool
-  var snapshot: { height: int, blind: bool }
+  // blind: it leaves Y out. labeled: it says so.
+  var snapshot: { height: int, blind: bool, labeled: bool }
   var attempts: str -> Attempt
   // History for the invariants. No step reads it to decide anything.
   var wrong: bool
@@ -47,7 +50,7 @@ module UnknownEvents {
       ignorable' = harmless,
       kind' = if (left) "used" else "absent", version' = 1,
       height' = if (left) 1 else 0, hasY' = left, otherY' = false,
-      snapshot' = { height: if (left) 1 else 0, blind: left },
+      snapshot' = { height: if (left) 1 else 0, blind: left, labeled: left },
       attempts' = releases.mapBy(_ => idle), wrong' = false, spoiled' = false, hasty' = false,
     }
   }
@@ -72,6 +75,9 @@ module UnknownEvents {
     attempts' = attempts, keepContract, keepHistory,
   }
 
+  // Whether the rows of the old release are no ground for a decision any more.
+  val outdated = kind == "used" and not(ignorable)
+
   action begin(release: str, on: str, fromSnapshot: bool): bool = {
     val left = if (fromSnapshot) snapshot.blind or (release == "old" and hasY) else release == "old" and hasY
     val refused = release == "old" and not(ignorable) and
@@ -79,7 +85,8 @@ module UnknownEvents {
        else (kind == "used" and fault != "rows") or (kind == "unused" and fault == "registered"))
     all {
       attempts.get(release) == idle, height < last,
-      fromSnapshot implies (on == "state" and snapshot.height > 0 and (not(snapshot.blind) or fault == "reused")),
+      on == "former" implies (release == "new" and (not(outdated) or fault == "shared")),
+      fromSnapshot implies (on == "state" and snapshot.height > 0 and (release == "old" or not(snapshot.labeled) or fault == "reused")),
       attempts' = if (refused) attempts else attempts.set(release,
         { on: on, height: height, blind: on == "state" and left, version: version }),
       wrong' = wrong, spoiled' = spoiled,
@@ -88,12 +95,24 @@ module UnknownEvents {
     }
   }
 
+  // The contract has changed since the decision.
+  action resend(release: str): bool = {
+    val a = attempts.get(release)
+    val formerRows = a.on == "former" or (a.on == "rows" and release == "old")
+    all {
+      a != idle, a.version != version,
+      formerRows implies (not(outdated) or fault == "resent"),
+      attempts' = attempts.set(release, a.with("version", version)),
+      keepContract, keepStreams, keepHistory,
+    }
+  }
+
   // The Cell compares the version of the stream and of the contract, and the rows.
   // The rows of the old release do not change by Y.
   action commit(release: str, y: bool, snapshots: bool): bool = {
     val a = attempts.get(release)
     val fresh = a.height == height and (a.version == version or fault == "unversioned")
-    val rowsWithout = a.on == "rows" and otherY and (release == "old" or fault == "shared")
+    val rowsWithout = otherY and (a.on == "former" or (a.on == "rows" and release == "old"))
     val state = a.blind or (a.on == "rows" and release == "old" and hasY)
     all {
       a != idle,
@@ -102,8 +121,8 @@ module UnknownEvents {
       if (not(fresh)) all { keepStreams, keepHistory }
       else all {
         height' = height + 1, hasY' = (hasY or y), otherY' = otherY,
-        wrong' = (wrong or ((a.blind or rowsWithout) and (release == "new" or not(ignorable)))),
-        snapshot' = if (snapshots and (not(state) or fault == "kept")) { height: height + 1, blind: state } else snapshot,
+        wrong' = (wrong or (a.blind and release == "new") or ((a.blind or rowsWithout) and not(ignorable))),
+        snapshot' = if (snapshots) { height: height + 1, blind: state, labeled: state and fault != "kept" } else snapshot,
         spoiled' = (spoiled or (snapshots and state and fault == "kept")),
         hasty' = hasty,
       },
@@ -114,7 +133,8 @@ module UnknownEvents {
   action step = any {
     register, open, storeOther,
     { nondet release = releases.oneOf() any {
-      { nondet on = Set("state", "rows").oneOf() nondet from = Set(true, false).oneOf() begin(release, on, from) },
+      resend(release),
+      { nondet on = Set("state", "rows", "former").oneOf() nondet from = Set(true, false).oneOf() begin(release, on, from) },
       { nondet y = Set(true, false).oneOf() nondet snapshots = Set(true, false).oneOf() commit(release, y, snapshots) },
     } },
     all { attempts' = attempts, keepContract, keepStreams, keepHistory },
@@ -122,7 +142,7 @@ module UnknownEvents {
 
   // No decision leaves out an event that matters to it.
   val informed = not(wrong)
-  // No release stores a snapshot of a state without an event.
+  // No release stores a snapshot of a state without an event that does not say so.
   val clean = not(spoiled)
   // Nothing is refused before Y is about to be stored, so a release that only reads Y
   // can run beside the old one.

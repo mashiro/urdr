@@ -369,8 +369,8 @@ message Progress {
   // when the first of them has.
   uint32 full_shards = 92;
   google.protobuf.Timestamp full_since = 93;
-  // The events that wait for a View and did not fail, and since when the first
-  // of them does.
+  // The events that wait for a View or a later release, and since when the first of
+  // them does.
   uint32 waiting = 94;
   google.protobuf.Timestamp waiting_since = 95;
   // The tracked sends without a recorded decision, and when the first of them
@@ -452,7 +452,8 @@ message ParkedStream {
   // When it is retried next, unless the reactor is paused; unset when it waits
   // for an operator.
   google.protobuf.Timestamp retry_at = 8;
-  // The event did not fail, but waits for a tracked View, which error names.
+  // The event did not fail, but waits for a tracked View or for a process of a later
+  // release, as error says.
   bool waiting = 9;
 }
 

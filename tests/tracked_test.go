@@ -1290,7 +1290,7 @@ func TestANewerCaseIsNoTargetOfOtherCases(t *testing.T) {
 	overBoth(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		p := process(b, cell, "v1", nil).migrated(t)
-		permit := extendAccountEvents(t, cell)
+		permit := extendAccountEvents(t, cell, true)
 		token := storeNewerCase(t, cell, "1", permit)
 		// More than the streams that a shard may leave behind.
 		for i := range 40 {
@@ -1339,7 +1339,7 @@ func TestANewerCaseWaitsForItsReaders(t *testing.T) {
 			p := &trackedProcess{fixture: f, books: b, view: view, query: urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))}
 			p.migrated(t)
 			if token == "" {
-				token = storeNewerCase(t, cell, "1", extendAccountEvents(t, cell))
+				token = storeNewerCase(t, cell, "1", extendAccountEvents(t, cell, false))
 			}
 			urdrtest.Run(t, f.app)
 			wantFailure(t, view)
