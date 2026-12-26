@@ -112,7 +112,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   [Action steps](../../step.go) preserve a typed choice under the
-  processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
+  processing ID. An event [waits](../../proofs/protocol/StepTypes.qnt) for a
+  release that reads the type ([tests](../../tests/step_release_test.go)). [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
   of a paused Action, also [after a restore](../../celltest/reconcile.go).
   [External evidence](../../recovery/restore_work.go) can restore the choice

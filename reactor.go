@@ -97,6 +97,8 @@ func WithWorkers(n int) GroupOption {
 // an Action on an event whose handlers there are all optional. It records that
 // with the last error, as ops.SkipFailed does. Without it, the event is retried
 // until it succeeds or is skipped, and the later events of its stream wait.
+// The time counts from the start again after a failure with a step that this
+// release cannot read, because another one recorded it with another type.
 func WithGiveUpAfter(d time.Duration) GroupOption {
 	if d <= 0 {
 		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
@@ -128,6 +130,8 @@ func WithMaxParked(n int) GroupOption {
 // waits for an operator (default UnlimitedRetries). ops.SkipFailed goes on after
 // the event. Resume after Pause, or a higher WithHandlerVersion, retries all
 // waiting streams. An event at which the shard itself waits is always retried.
+// The count starts again after a failure with a step that this release cannot
+// read, because another one recorded it with another type.
 // It excludes WithGiveUpAfter, which ends the retries by skipping the event.
 func WithMaxRetries(n int) GroupOption {
 	if n < UnlimitedRetries || n > math.MaxInt32 {
@@ -246,6 +250,9 @@ type cause struct {
 
 	mu   sync.Mutex
 	sent map[string]bool
+	// unreadStep is set when a step was recorded in a form that this release
+	// cannot read. It holds whatever error the handler returned.
+	unreadStep bool
 	// started are the effects whose first attempt a RemoteCommand made in this run.
 	started []string
 
@@ -588,7 +595,7 @@ func (r *reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)
+			return c, fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)
 		}
 	}
 	return c, nil

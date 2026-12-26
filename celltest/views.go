@@ -688,7 +688,7 @@ func checkViewWaiting(t *testing.T, e *viewCell) {
 		if err != nil || len(parked.GetStreams()) != 1 {
 			t.Fatal(parked, err)
 		}
-		if f := parked.GetStreams()[0]; !f.GetWaiting() || f.GetFailures() != 0 || f.GetError() != "list" || f.GetRetryMicros() == 0 {
+		if f := parked.GetStreams()[0]; !f.GetWaiting() || f.GetFailures() != 0 || f.GetError() != "list" || f.GetRetryMicros() == 0 || f.GetCountedMicros() != 0 {
 			t.Error("the waiting event is", f)
 		}
 		if out, err := e.ReadFailure(t.Context(), v.ReadFailureRequest_builder{Subscriber: "mail"}.Build()); err != nil || out.HasFailure() {
@@ -714,7 +714,8 @@ func checkViewWaiting(t *testing.T, e *viewCell) {
 	_, err := e.Ack(t.Context(), v.AckRequest_builder{Subscriber: "mail", GrantId: grant.GetGrantId(), MaxRetries: new(uint32(0)),
 		Park: []*v.ParkedEvent{v.ParkedEvent_builder{Position: pos, Error: "broken"}.Build()}}.Build())
 	e.must(err)
-	if out, err := e.ReadFailure(t.Context(), v.ReadFailureRequest_builder{Subscriber: "mail"}.Build()); err != nil || out.GetFailure().GetFailures() != 1 || out.GetFailure().GetRetryMicros() != 0 {
+	if out, err := e.ReadFailure(t.Context(), v.ReadFailureRequest_builder{Subscriber: "mail"}.Build()); err != nil || out.GetFailure().GetFailures() != 1 || out.GetFailure().GetRetryMicros() != 0 ||
+		out.GetFailure().GetCountedMicros() != out.GetFailure().GetSinceMicros() {
 		t.Error("the failure is", out, err)
 	}
 }

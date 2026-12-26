@@ -53,6 +53,11 @@ type Failure struct {
 	Since, UpdatedAt time.Time
 	// Failures counts them in a row on this event.
 	Failures int `json:",omitempty"`
+	// Unread is how many of them there were up to the last one of a step that
+	// the release could not read (ParkedEvent.unread_step). The ones after it
+	// are of the event, and Counted is when they began.
+	Unread  int       `json:",omitempty"`
+	Counted time.Time `json:",omitzero"`
 	// Waits counts the checks of an event that waits for a View. Its handler
 	// has not run since, so Failures is zero then.
 	Waits   int       `json:",omitempty"`
@@ -80,6 +85,13 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 	if f.Position != "" && !f.skips(f.Position) {
 		m.Position, m.Error, m.Failures, m.Waiting = f.Position, f.Error, uint32(f.Failures), f.Waits > 0
 		m.SinceMicros, m.UpdatedMicros = f.Since.UnixMicro(), f.UpdatedAt.UnixMicro()
+		switch {
+		case f.Waits > 0: // The handler has not run yet.
+		case f.Unread == 0:
+			m.CountedMicros = m.SinceMicros
+		case !f.Counted.IsZero():
+			m.CountedMicros = f.Counted.UnixMicro()
+		}
 	}
 	retry := f.RetryAt
 	if f.Generation < generation && !f.UpdatedAt.IsZero() {

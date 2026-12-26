@@ -3147,12 +3147,13 @@ func (b0 AckRequest_builder) Build() *AckRequest {
 
 // ParkedEvent is an event whose handler failed or has to wait.
 type ParkedEvent struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Position string                 `protobuf:"bytes,1,opt,name=position,proto3"`
-	xxx_hidden_Error    string                 `protobuf:"bytes,2,opt,name=error,proto3"`
-	xxx_hidden_Waiting  bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Position   string                 `protobuf:"bytes,1,opt,name=position,proto3"`
+	xxx_hidden_Error      string                 `protobuf:"bytes,2,opt,name=error,proto3"`
+	xxx_hidden_Waiting    bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
+	xxx_hidden_UnreadStep bool                   `protobuf:"varint,71,opt,name=unread_step,json=unreadStep,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *ParkedEvent) Reset() {
@@ -3201,6 +3202,13 @@ func (x *ParkedEvent) GetWaiting() bool {
 	return false
 }
 
+func (x *ParkedEvent) GetUnreadStep() bool {
+	if x != nil {
+		return x.xxx_hidden_UnreadStep
+	}
+	return false
+}
+
 func (x *ParkedEvent) SetPosition(v string) {
 	x.xxx_hidden_Position = v
 }
@@ -3213,6 +3221,10 @@ func (x *ParkedEvent) SetWaiting(v bool) {
 	x.xxx_hidden_Waiting = v
 }
 
+func (x *ParkedEvent) SetUnreadStep(v bool) {
+	x.xxx_hidden_UnreadStep = v
+}
+
 type ParkedEvent_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -3221,6 +3233,10 @@ type ParkedEvent_builder struct {
 	// The handler did not run, because a View has not applied the event yet.
 	// The error says for what it waits. It does not count as a failed attempt.
 	Waiting bool
+	// Another release recorded a step of the handler in a form that this one
+	// cannot read. The failure is not of the event, so it neither ends its retries
+	// (AckRequest.max_retries) nor counts for giving up on it.
+	UnreadStep bool
 }
 
 func (b0 ParkedEvent_builder) Build() *ParkedEvent {
@@ -3230,6 +3246,7 @@ func (b0 ParkedEvent_builder) Build() *ParkedEvent {
 	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_Waiting = b.Waiting
+	x.xxx_hidden_UnreadStep = b.UnreadStep
 	return m0
 }
 
@@ -4104,6 +4121,7 @@ type DeliveryFailure struct {
 	xxx_hidden_UpdatedMicros int64                  `protobuf:"varint,8,opt,name=updated_micros,json=updatedMicros,proto3"`
 	xxx_hidden_RetryMicros   int64                  `protobuf:"varint,9,opt,name=retry_micros,json=retryMicros,proto3"`
 	xxx_hidden_Waiting       bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
+	xxx_hidden_CountedMicros int64                  `protobuf:"varint,71,opt,name=counted_micros,json=countedMicros,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -4203,6 +4221,13 @@ func (x *DeliveryFailure) GetWaiting() bool {
 	return false
 }
 
+func (x *DeliveryFailure) GetCountedMicros() int64 {
+	if x != nil {
+		return x.xxx_hidden_CountedMicros
+	}
+	return 0
+}
+
 func (x *DeliveryFailure) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -4243,6 +4268,10 @@ func (x *DeliveryFailure) SetWaiting(v bool) {
 	x.xxx_hidden_Waiting = v
 }
 
+func (x *DeliveryFailure) SetCountedMicros(v int64) {
+	x.xxx_hidden_CountedMicros = v
+}
+
 type DeliveryFailure_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4265,6 +4294,9 @@ type DeliveryFailure_builder struct {
 	// The event waits for a View, as ParkedEvent.waiting tells. ReadFailure
 	// leaves such an event out.
 	Waiting bool
+	// Since when the failures count for giving up on the event. Zero while the
+	// last one does not (ParkedEvent.unread_step) and while the event waits.
+	CountedMicros int64
 }
 
 func (b0 DeliveryFailure_builder) Build() *DeliveryFailure {
@@ -4281,6 +4313,7 @@ func (b0 DeliveryFailure_builder) Build() *DeliveryFailure {
 	x.xxx_hidden_UpdatedMicros = b.UpdatedMicros
 	x.xxx_hidden_RetryMicros = b.RetryMicros
 	x.xxx_hidden_Waiting = b.Waiting
+	x.xxx_hidden_CountedMicros = b.CountedMicros
 	return m0
 }
 
@@ -12188,11 +12221,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vmax_retries\x18\a \x01(\rH\x00R\n" +
 	"maxRetries\x88\x01\x01\x12,\n" +
 	"\x12max_backoff_millis\x18\b \x01(\x03R\x10maxBackoffMillisB\x0e\n" +
-	"\f_max_retries\"Y\n" +
+	"\f_max_retries\"z\n" +
 	"\vParkedEvent\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\tR\bposition\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x18\n" +
-	"\awaiting\x18F \x01(\bR\awaiting\"\r\n" +
+	"\awaiting\x18F \x01(\bR\awaiting\x12\x1f\n" +
+	"\vunread_step\x18G \x01(\bR\n" +
+	"unreadStep\"\r\n" +
 	"\vAckResponse\"E\n" +
 	"\rPassedRequest\x12\x1e\n" +
 	"\n" +
@@ -12242,7 +12277,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x12ReadReplayResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12#\n" +
 	"\rnext_position\x18\x02 \x01(\tR\fnextPosition\x12\x12\n" +
-	"\x04done\x18\x03 \x01(\bR\x04done\"\xbe\x02\n" +
+	"\x04done\x18\x03 \x01(\bR\x04done\"\xe5\x02\n" +
 	"\x0fDeliveryFailure\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -12254,7 +12289,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\fsince_micros\x18\a \x01(\x03R\vsinceMicros\x12%\n" +
 	"\x0eupdated_micros\x18\b \x01(\x03R\rupdatedMicros\x12!\n" +
 	"\fretry_micros\x18\t \x01(\x03R\vretryMicros\x12\x18\n" +
-	"\awaiting\x18F \x01(\bR\awaiting\"U\n" +
+	"\awaiting\x18F \x01(\bR\awaiting\x12%\n" +
+	"\x0ecounted_micros\x18G \x01(\x03R\rcountedMicros\"U\n" +
 	"\x12ReadFailureRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +

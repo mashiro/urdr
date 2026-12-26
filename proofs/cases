@@ -466,6 +466,11 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
+StepTypes-again once
+StepTypes-counted kept
+StepTypes-misread right
+StepTypes-normal 26 once kept right
+StepTypes-passed kept
 Switches-blind evident
 Switches-erase compared
 Switches-forget final

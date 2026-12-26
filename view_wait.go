@@ -303,7 +303,7 @@ func (b *cellBatch) wait(ctx context.Context, rec store.Record, views []unmet) (
 		return true, false, nil
 	}
 	if !waiting {
-		blocked, err = b.failed(ctx, rec, fmt.Errorf("%s at %s (%s version %d): %w", b.r.name, rec.Position, rec.Stream, rec.Version, why))
+		blocked, err = b.failed(ctx, rec, fmt.Errorf("%s at %s (%s version %d): %w", b.r.name, rec.Position, rec.Stream, rec.Version, why), false)
 		return false, blocked, err
 	}
 	return false, b.parkEvent(rec, v.ParkedEvent_builder{Position: rec.Position, Error: errorText(why.Error()), Waiting: true}.Build()), nil
