@@ -29,8 +29,8 @@ func Settling(ctx context.Context) (context.Context, func()) {
 const maxRetries = 64
 
 // Retries repeats calls that end a lease, when the Cell was unavailable for the
-// first one. A lease that is not ended would keep its work from every process
-// until it is over. The worker goes on with other work meanwhile. If only the
+// first one. A lease that is not ended, or that its process does not know of, would
+// keep its work from every process until it is over. The worker goes on with other work meanwhile. If only the
 // answer of a call was lost, the Cell answers the next one with Aborted, since no
 // two leases have the same ID.
 type Retries struct {

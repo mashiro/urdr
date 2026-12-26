@@ -895,3 +895,44 @@ func TestDamagedDueIndex(t *testing.T) {
 		t.Fatalf("read %v, want the timers on both sides of the damaged entry", q.reads)
 	}
 }
+
+// A process that lost the answer of its claim gets the same attempt again, but not
+// more time, and no other process gets it.
+func TestAClaimIsRepeatedWithinItsLease(t *testing.T) {
+	c := newTimerCell(t)
+	if _, err := c.react(cause("one", "a", 1), scheduled("first", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	try := func(f *v.TimerFiring, id string) (uint64, error) {
+		out, err := c.change(v.ChangeTimerRequest_builder{Timer: actionTimer, Claim: v.TimerFiring_builder{
+			OperationId: f.GetOperationId(), Version: f.GetVersion(), AttemptId: id,
+		}.Build()}.Build(), nil)
+		return out.GetFiringVersion(), err
+	}
+	for _, round := range []string{"the name", "a waiting firing"} {
+		f := only(t, c.due())
+		first, err := try(f, round)
+		if err != nil {
+			t.Fatal(round, err)
+		}
+		c.now = c.now.Add(FiringLease / 2)
+		if again, err := try(f, round); err != nil || again != first {
+			t.Fatalf("%s: repeated = %d, %v, want %d", round, again, err, first)
+		}
+		_, err = try(f, "another")
+		c.wantCode(round+": another attempt", err, connect.CodeAborted)
+		c.now = c.now.Add(FiringLease / 2)
+		_, err = try(f, round)
+		c.wantCode(round+": after the lease", err, connect.CodeAborted)
+	}
+	f := only(t, c.due())
+	version, err := try(f, "last")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.settle(actionTimer, v.TimerFiring_builder{OperationId: f.GetOperationId(), Version: version, RetryAt: timestamppb.New(c.now.Add(time.Second))}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = try(f, "last")
+	c.wantCode("an attempt that has ended", err, connect.CodeAborted)
+}

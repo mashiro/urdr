@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -170,7 +171,7 @@ func (c *cell) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (d *v
 // the next events belong to parked streams or none of those is due.
 func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.PullDeliveryResponse, started, again bool, err error) {
 	name := r.GetSubscriber()
-	if !validName(name) {
+	if !validName(name) || r.GetRequestId() != "" && !validName(r.GetRequestId()) {
 		return nil, false, false, invalidCellRequest()
 	}
 	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
@@ -241,7 +242,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			if lane.retry {
 				ref, due := parks.Due(lane.epoch, lane.now)
 				if due {
-					d, err = c.pullParked(ctx, tx, name, lane, parks, ref)
+					d, err = c.pullParked(ctx, tx, r, lane, parks, ref)
 					return err
 				}
 				again = true
@@ -271,10 +272,10 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var epoch uint64
 		var failed bool
 		var pending cellstate.PendingEffects
-		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
+		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=coalesce(nullif($5,''),gen_random_uuid()::text),
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,delivered_seq=greatest(delivered_seq,$3),shard_turn=false,catch_up=NULL,
  park_limit=$4,full_since=`+fullSince("$4::int8", "parked")+`
- WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,pending_effects`, name, j, lane.stop, r.GetMaxParked()).Scan(&id, &epoch, &failed, &pending)
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,pending_effects`, name, j, lane.stop, r.GetMaxParked(), r.GetRequestId()).Scan(&id, &epoch, &failed, &pending)
 		if err != nil {
 			return err
 		}
@@ -328,7 +329,7 @@ func (c *cell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Renew
 }
 
 func (c *cell) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error) {
-	err := c.updateGrant(ctx, `UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL`+currentGrant, r.GetSubscriber(), r.GetGrantId())
+	err := c.updateGrant(ctx, `UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL`+currentGrant, r.GetSubscriber(), cmp.Or(r.GetGrantId(), r.GetRequestId()))
 	if err != nil {
 		return nil, err
 	}

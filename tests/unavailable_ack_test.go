@@ -38,6 +38,118 @@ func restarting[R, T any](c *restartingCell, ctx context.Context, r R, call func
 	return out, connect.NewError(connect.CodeUnavailable, "the server restarts")
 }
 
+// lostTakeCell loses the answer of the first calls that take a lease: the first
+// two of them reach the Cell, and the third does not.
+type lostTakeCell struct {
+	urdr.Cell
+	taken, calls atomic.Int32
+}
+
+func lostTake[R, T any](c *lostTakeCell, ctx context.Context, r R, call func(context.Context, R) (T, error), takes func(T) bool) (out T, err error) {
+	unavailable := connect.NewError(connect.CodeUnavailable, "the server restarts")
+	if c.taken.Load() == 2 && c.calls.CompareAndSwap(0, 1) {
+		return out, unavailable
+	}
+	res, err := call(ctx, r)
+	if err != nil || !takes(res) || c.taken.Add(1) > 2 {
+		return res, err
+	}
+	return out, unavailable
+}
+
+func (c *lostTakeCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	return lostTake(c, ctx, r, c.Cell.PullDelivery, func(d *v.PullDeliveryResponse) bool { return d.GetGrant().GetGrantId() != "" })
+}
+
+// lostClaimCell is lostTakeCell for the attempts of timers.
+type lostClaimCell struct{ lostTakeCell }
+
+func (c *lostClaimCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	return c.Cell.PullDelivery(ctx, r)
+}
+
+func (c *lostClaimCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
+	if !r.HasClaim() {
+		return c.Cell.ChangeTimer(ctx, r)
+	}
+	return lostTake(&c.lostTakeCell, ctx, r, c.Cell.ChangeTimer, func(out *v.ChangeTimerResponse) bool { return out.GetFiringVersion() != 0 })
+}
+
+// A process whose request for work was granted, but not answered, gets that work
+// when it asks again. It does not wait until the lease is over.
+func TestALostAnswerLeavesNoLease(t *testing.T) {
+	const most = 5 * time.Second
+	for _, over := range []string{"direct", "http"} {
+		setup := func(t *testing.T, between func(urdr.Cell) urdr.Cell) *fixture {
+			db, open := testCellStore(t, 4, 0)
+			c := between(open())
+			if over == "http" {
+				if err := c.Migrate(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				srv := httptest.NewServer(cluster.Handler(c))
+				t.Cleanup(srv.Close)
+				var err error
+				if c, err = urdr.Connect(t.Context(), srv.URL, srv.Client()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return newFixtureFor(db, func() urdr.Cell { return c })
+		}
+		t.Run("events/"+over, func(t *testing.T) {
+			t.Parallel()
+			cell := new(lostTakeCell)
+			f := setup(t, func(c urdr.Cell) urdr.Cell { cell.Cell = c; return cell })
+			var handled atomic.Int32
+			urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+				handled.Add(1)
+				return nil
+			}, urdr.WithOptionalProcessing())
+			f.migrate(t)
+			var tokens []string
+			for i := range 8 {
+				tokens = append(tokens, deposit(t, f, fmt.Sprint(i), 1).Token)
+			}
+			since := time.Now()
+			run(t, f.app)
+			for _, token := range tokens {
+				eventually(t, "every event is acknowledged", func() bool { return passed(t, f.cell, "notes", token) })
+			}
+			if took := time.Since(since); took > most {
+				t.Errorf("the events waited for %v", took)
+			}
+			if n := handled.Load(); n != 8 {
+				t.Errorf("handled %d times, want 8", n)
+			}
+			if n := cell.taken.Load(); n < 3 {
+				t.Errorf("the Cell gave work %d times", n)
+			}
+		})
+		t.Run("timer/"+over, func(t *testing.T) {
+			t.Parallel()
+			cell := new(lostClaimCell)
+			f := setup(t, func(c urdr.Cell) urdr.Cell { cell.Cell = c; return cell })
+			urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetOpened, "note", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+				return f.deposit.Schedule(ctx, a, "fill", time.Now(), depositReq(a.ID, 7))
+			}, urdr.WithOptionalProcessing())
+			f.migrate(t)
+			if _, err := f.open.Execute(t.Context(), openReq("a", "a@example.com")); err != nil {
+				t.Fatal(err)
+			}
+			since := time.Now()
+			run(t, f.app)
+			done := func() bool { return f.balance(t, "a") == 7 }
+			eventually(t, "the command runs", func() bool { return done() || time.Since(since) > most })
+			if !done() {
+				t.Errorf("the command has not run within %v", most)
+			}
+			if n := cell.taken.Load(); n < 3 {
+				t.Errorf("the Cell gave the attempt %d times", n)
+			}
+		})
+	}
+}
+
 func (c *restartingCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	if c.timers {
 		return c.Cell.Ack(ctx, r)

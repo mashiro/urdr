@@ -336,6 +336,14 @@ LoadAudit-epoch original
 LoadAudit-normal 50 original separate independent once matched decided caught
 LoadAudit-open decided
 LoadAudit-retry separate
+LostLeases-again free
+LostLeases-any apart
+LostLeases-forget free
+LostLeases-late late
+LostLeases-normal 19992 free apart ended late repeated
+LostLeases-repeated repeated
+LostLeases-revive ended
+LostLeases-share apart
 MovedCommand-back back
 MovedCommand-blind ended
 MovedCommand-normal 723 once own ended open back
