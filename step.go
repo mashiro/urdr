@@ -85,7 +85,7 @@ func actionStep(ctx context.Context, a ActionContext, name, typ string, compute 
 		}
 		span.End()
 	}()
-	step := v.ActionStep_builder{Position: a.position, ProcessingId: a.processingID, Name: name, ResultType: typ}.Build()
+	step := v.ActionStep_builder{Position: a.position, ProcessingId: a.processingID, Name: a.names.effect(name), ResultType: typ}.Build()
 	if o.item != nil {
 		step.SetItem([]byte(*o.item))
 	}
@@ -141,6 +141,7 @@ func (a ActionContext) testStep(ctx context.Context, name, typ string, compute f
 	if !cellatomic.ValidName(name) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid step name")
 	}
+	_ = a.names.effect(name) // It panics for the same names as a run with a Cell.
 	key := "step/" + name
 	if o.item != nil {
 		key = fmt.Sprintf("step/%q/%q", name, *o.item)

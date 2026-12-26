@@ -150,7 +150,7 @@
 								<a class="link font-mono" href={links.reactor(c.reactor)}>{c.reactor}</a>
 								<span class="text-muted-foreground ms-1 font-mono text-xs" title="The timer's id">{c.timerId}</span>
 							{:else if c.processingId}
-								<a class="link font-mono" href={links.scheduled(undefined, undefined, c.processingId)}>{c.processingId}</a>
+								<a class="link font-mono" href={links.scheduled(undefined, undefined, c.processingId)} title={c.handlerName ? `Stored as ${c.processingId}` : undefined}>{c.handlerName || c.processingId}</a>
 								<span class="text-muted-foreground ms-1 font-mono text-xs" title="The timer's id">{c.timerId}</span>
 							{:else}
 								<span class="text-muted-foreground">ScheduleAt</span>
@@ -236,7 +236,7 @@
 											</dd>
 										{:else if c.processingId}
 											<dt class="text-muted-foreground">Processing ID</dt>
-											<dd class="font-mono break-all">{c.processingId}</dd>
+											<dd class="font-mono break-all">{c.handlerName ? `${c.handlerName} (stored as ${c.processingId})` : c.processingId}</dd>
 										{/if}
 										<dt class="text-muted-foreground">{c.reactor || c.processingId ? 'Timer id' : 'Name'}</dt>
 										<dd class="font-mono break-all">{c.timerId}</dd>

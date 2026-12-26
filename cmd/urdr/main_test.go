@@ -812,6 +812,7 @@ func TestStatePrintsTheStateAtAVersion(t *testing.T) {
 func (f *fakeAdmin) ListPendingSends(ctx context.Context, r *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
 	return urdrv1.ListPendingSendsResponse_builder{Sends: []*urdrv1.PendingSend{
 		urdrv1.PendingSend_builder{Key: "fixed", Subscriber: "payment", ProcessingId: "transfer", Name: "fee", Position: "pos", Destination: "bank", Attempt: 2}.Build(),
+		urdrv1.PendingSend_builder{Key: "renamed", Subscriber: "payment", ProcessingId: "transfer", HandlerName: "move", Name: "fee", EffectName: "cost", Position: "pos", Destination: "bank", Attempt: 1}.Build(),
 	}}.Build(), nil
 }
 
@@ -819,7 +820,8 @@ func TestPendingSendsList(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{})
 	code, out, stderr := urdr(t, "--addr", addr, "pending-sends")
-	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "fixed payment transfer fee pos bank 2") {
+	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "fixed payment transfer fee pos bank 2") ||
+		!strings.Contains(strings.Join(strings.Fields(out), " "), "renamed payment move (stored as transfer) cost (stored as fee) pos bank 1") {
 		t.Fatalf("exit %d: %s %s", code, out, stderr)
 	}
 }

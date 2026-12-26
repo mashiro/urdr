@@ -140,6 +140,23 @@ message Reactor {
   google.protobuf.Timestamp last_seen_at = 3;
   // The types of the streams whose events it reacts to.
   repeated string stream_types = 4;
+  // The handlers of an Action that have a new name, or whose effects have one.
+  repeated RenamedHandler renamed_handlers = 5;
+}
+
+// The names that the code has for a handler and its effects, where the Cell keeps
+// other ones (WithStoredName, WithStoredEffect).
+message RenamedHandler {
+  // The processing ID that the Cell stores.
+  string processing_id = 1;
+  // The name in the code. It is the same if only effects were renamed.
+  string name = 2;
+  repeated RenamedEffect effects = 3;
+}
+
+message RenamedEffect {
+  string stored_name = 1;
+  string name = 2;
 }
 
 message GetStatusRequest {}
@@ -651,7 +668,7 @@ message ListScheduledCommandsRequest {
   // Only the commands the reactor's timers scheduled; any without it.
   string reactor = 5;
   // Only the commands of the timers that this processing ID of an Action
-  // owns; any without it.
+  // owns; any without it. The new name of a renamed handler works too.
   string processing_id = 6;
 }
 
@@ -689,6 +706,8 @@ message ScheduledCommand {
   string timer_id = 12;
   // The processing ID that owns the timer of an Action.
   string processing_id = 13;
+  // The name of that handler in the code, if it was renamed.
+  string handler_name = 15;
   // Whether its firing is committed. A cancellation or a new schedule of the
   // timer does not stop it any more.
   bool firing = 14;
@@ -747,6 +766,8 @@ message ScheduledCommandEvidence {
   string processing_id = 8;
   // The epoch in which it was scheduled.
   string epoch = 9;
+  // The name of the handler in the code, if it was renamed.
+  string handler_name = 10;
 }
 
 enum ScheduledCommandVerdict {
@@ -789,4 +810,7 @@ message PendingSend {
   google.protobuf.Timestamp attempted_at = 8;
   // The RPC of the destination that the request is for.
   string procedure = 9;
+  // The names of the handler and of the effect in the code, if they were renamed.
+  string handler_name = 10;
+  string effect_name = 11;
 }

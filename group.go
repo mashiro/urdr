@@ -94,6 +94,7 @@ type ActionContext struct {
 	position     string
 	processingID string
 	timerOwner   string
+	names        *handlerNames
 	sends        *actionSends
 	c            *cause
 }
@@ -107,28 +108,30 @@ func (a ActionContext) Position() string { return a.position }
 // it passes the name to a Send, which does both.
 // It panics on an invalid name, so make name a constant. Use ItemEffect for a
 // value of the event.
-func (a ActionContext) Effect(name string) string { return a.effect(name, "", 0) }
+func (a ActionContext) Effect(name string) string { return a.effectKey(a.names.effect(name), nil) }
 
 // ItemEffect distinguishes multiple items of one effect on the same event. The
 // item can be any string, also an empty one, whose key differs from Effect's.
 // Items that are equal share a key.
 func (a ActionContext) ItemEffect(name, item string) string {
-	if item == "" {
-		return a.effect(name, item, emptyItem)
-	}
-	return a.effect(name, item, 0)
+	return a.effectKey(a.names.effect(name), &item)
 }
 
 // emptyItem stands in the key for an item that is there and empty. No stream
 // has as many versions, so it is apart from the keys of reactions too.
 const emptyItem = math.MaxUint64
 
-// effectKey is Effect without an item, and ItemEffect with one.
-func (a ActionContext) effectKey(name string, item *string) string {
-	if item == nil {
-		return a.Effect(name)
+// effectKey is Effect without an item, and ItemEffect with one, for the stored
+// name of an effect.
+func (a ActionContext) effectKey(stored string, item *string) string {
+	switch {
+	case item == nil:
+		return a.effect(stored, "", 0)
+	case *item == "":
+		return a.effect(stored, "", emptyItem)
+	default:
+		return a.effect(stored, *item, 0)
 	}
-	return a.ItemEffect(name, *item)
 }
 
 func (a ActionContext) effect(name, item string, variant uint64) string {
@@ -150,6 +153,10 @@ type actionOptions struct {
 	waits    []viewWait
 	optional bool
 	timersOf string
+	// storedName and storedEffects are of WithStoredName and WithStoredEffect.
+	storedName    string
+	renamed       bool
+	storedEffects map[string]string
 }
 
 // WithOptionalProcessing lets a handler decline its own work with Skip.
@@ -170,6 +177,40 @@ func WithTimersOf(processingID string) ActionOption {
 	return func(o *actionOptions) { o.timersOf = processingID }
 }
 
+// WithStoredName renames a handler. The processing ID passed to On becomes the
+// name in the code, and processingID stays the one that the Cell stores: the
+// first name that the handler ever had, also after a second rename. Progress,
+// effects, steps and timers go on, also while releases with either name run.
+// Keep the option for good. Without it, the handler is another one.
+//
+// No other handler may have either name. Operations of package ops take the
+// stored name.
+func WithStoredName(processingID string) ActionOption {
+	return func(o *actionOptions) { o.storedName, o.renamed = processingID, true }
+}
+
+// WithStoredEffect renames an effect or a step of the handler. name is the one in
+// the code, and stored the first that it ever had, also after a second rename. An
+// event that an earlier release began goes on, and nothing happens twice. Keep
+// the option for as long as an event of a release without it can run again, and
+// for good if a system outside deduplicates by ActionContext.Effect.
+//
+// The handler may not use stored for another effect or step: the option or the
+// call panics. An effect and a step with the same name are renamed together. To
+// have a rejected command decided again, give the effect a new name without this
+// option.
+func WithStoredEffect(name, stored string) ActionOption {
+	return func(o *actionOptions) {
+		if o.storedEffects == nil {
+			o.storedEffects = map[string]string{}
+		}
+		if _, ok := o.storedEffects[name]; ok {
+			panic(fmt.Sprintf("urdr: two stored names for the effect %q", name))
+		}
+		o.storedEffects[name] = stored
+	}
+}
+
 // On registers a handler for one event case. processingID identifies the
 // same work in every deployment of this Cell. Return nil only after the
 // destination confirms the effect. Delivery is at least once. WithPublicView and
@@ -187,23 +228,29 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 	if stream.app != r.app || get == nil || !cellatomic.ValidName(processingID) {
 		panic("urdr: invalid action handler")
 	}
-	if r.app.processors[processingID] {
-		panic("urdr: duplicate processing ID " + processingID)
-	}
 	var o actionOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
+	names := newHandlerNames(processingID, o)
+	processingID = names.stored
 	owner := processingID
 	if o.timersOf != "" {
 		owner = o.timersOf
+		if of := r.app.processors[owner]; of != nil && of.name == owner {
+			owner = of.stored
+		}
 		if !slices.ContainsFunc(r.contract.GetHandlers(), func(h *v.GroupHandler) bool { return h.GetProcessingId() == owner && h.GetTimerOwner() == "" }) {
-			panic(fmt.Sprintf("urdr: WithTimersOf(%q): register that handler on the Action %q first, with timers of its own", owner, r.name))
+			panic(fmt.Sprintf("urdr: WithTimersOf(%q): register that handler on the Action %q first, with timers of its own", o.timersOf, r.name))
 		}
 	}
 	cases := []string{string(selectedCase(stream.oneof, get).Name())}
-	r.addGroupHandler(stream.typ, cases, processingID, o.timersOf)
-	r.app.processors[processingID] = true
+	timersOf := ""
+	if o.timersOf != "" {
+		timersOf = owner
+	}
+	r.app.takeNames(names)
+	r.addGroupHandler(stream.typ, cases, processingID, timersOf)
 	handlers := r.contract.GetHandlers()
 	registered := handlers[len(handlers)-1]
 	registered.SetOptionalProcessing(o.optional)
@@ -223,7 +270,7 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 		if !e.ProtoReflect().IsValid() {
 			return nil
 		}
-		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, Metadata: re.Metadata, position: re.Position, processingID: processingID, timerOwner: owner, c: re.c}
+		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, Metadata: re.Metadata, position: re.Position, processingID: processingID, timerOwner: owner, names: names, c: re.c}
 		grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
 		if grant != nil || re.c.effects != nil {
 			a.sends = &actionSends{grant: grant}

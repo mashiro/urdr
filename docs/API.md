@@ -1481,6 +1481,39 @@ work then, and takes it up again if an operation gives the group back.
 `Migrate` fails before the handover, so run it afterwards. A tracked View
 changes by a new [generation](#tracked-views) instead.
 
+#### Renaming a handler or an effect
+
+The Cell finds the work of a handler by its processing ID, and an effect or a step
+by its name. To give them other names in the code, tell urdr the stored ones:
+
+```go
+urdr.On(orderMail, orders, (*orderv1.OrderEvent).GetPlaced, "order-confirmation", confirm,
+	urdr.WithStoredName("mail"),
+	urdr.WithStoredEffect("confirmation", "mail-sent"))
+```
+
+In `confirm`, `a.Effect("confirmation")`, a send or a step with that name is then
+what `mail-sent` was in the former release. The registration does not change, so
+this needs no operation. Releases with the old and the new names can run together,
+and you can go back. Timers go on too, and `WithTimersOf` takes the new name of
+their handler. The Action keeps its own name.
+
+- The stored name is the **first** one that the handler or the effect ever had. It
+  stays the same at a second rename: only the name in the code changes.
+- Keep `WithStoredName` for good. Without it the handler is another one, and the
+  start is refused as for any changed registration.
+- Keep `WithStoredEffect` too. Without it the effect is a new one. An event that an
+  earlier release began then does it again, and a system that you gave
+  `a.Effect(name)` sees a new key.
+- No other handler, and no other effect or step of the handler, can use a stored
+  name. Registration panics, and so does a call with the stored name of a renamed
+  effect. An effect and a step with the same name are renamed together.
+- Logs, `urdr pending-sends`, `urdr scheduled` and the console show both names. The
+  operations of package `ops` take the stored one.
+
+This is only for a change of the name. To have a rejected command decided again,
+give the send a new effect name without `WithStoredEffect`.
+
 ## 9. Telemetry, Status, and Administration
 
 Handlers need nothing from package `github.com/mashiro/urdr/ops`. It is for
@@ -2492,9 +2525,10 @@ first one to begin has the effect:
   the reason. Keep the `RemoteCommand` in the App for this, as above.
 
 An effect with another name is another effect. A send that an earlier release has
-begun under the former name is finished too, so a renamed effect can happen twice
-for the events that are under way. Keep the names of effects. urdr logs a warning
-with both names when it finishes a send and the handler has begun new ones.
+begun under the former name is finished too, so the effect can happen twice for
+the events that are under way. urdr logs a warning with both names when it
+finishes a send and the handler has begun new ones. To change only the name in the
+code, [keep the stored name](#renaming-a-handler-or-an-effect).
 
 In `urdrtest.React`, pass a fake command service to the remote constructor.
 Remote calls are not intercepted by `urdrtest.Sent`.
@@ -2791,10 +2825,10 @@ the [native client](FOUNDATIONDB.md) and change `cmd/server/main.go`.
 ```diff
 -// Command server serves TaskService on PostgreSQL. Its settings are environment
 +// Command server serves TaskService on FoundationDB. Its settings are environment
-@@
+
 -    "github.com/mashiro/urdr/store/postgres"
 +    "github.com/mashiro/urdr/store/foundationdb"
-@@
+
 -        Open:      postgres.Open,
 +        Open:      foundationdb.Open,
 ```
