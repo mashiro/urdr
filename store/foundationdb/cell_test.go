@@ -1146,6 +1146,72 @@ func TestAShorterRetentionKeepsWhatWasStored(t *testing.T) {
 	}
 }
 
+// TestAPreparedRequestKeepsAnOutcomeThatWasNotPrepared has a process remove
+// expired outcomes after a prepared request found one that was recorded without
+// it. The outcome has one entry in the index of expiries, with the later time.
+func TestAPreparedRequestKeepsAnOutcomeThatWasNotPrepared(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const window = 2 * time.Hour
+	for _, by := range []string{"commit", "packet", "lookup", "atomic-lookup"} {
+		t.Run(by, func(t *testing.T) {
+			domain := "kept-for-prepared-" + by
+			g, err := openGatewayWithOptions("/tmp/4500.cluster", domain, domain, 1, WithOutcomeRetention(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().Truncate(time.Second)
+			now := start
+			g.setClock(func() time.Time { return now })
+			first, err := g.CommitDecision(ctx, decision("a", "k", 0, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := decision("a", "k", 1, 1)
+			request.SetPrepared(true)
+			request.SetDecideBefore(timestamppb.New(start.Add(window)))
+			lookup := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Payload: []byte("k"),
+				Prepared: true, DecideBefore: request.GetDecideBefore()}.Build()
+			find := func() (token string, err error) {
+				switch by {
+				case "packet":
+					outs, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{request, decision("b", now.String(), 0, 0)})
+					return outs[0].GetToken(), errs[0]
+				case "lookup":
+					out, err := g.LookupDecision(ctx, lookup)
+					return out.GetOutcome().GetToken(), err
+				case "atomic-lookup":
+					out, err := g.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: lookup}.Build())
+					return out.GetOutcome().GetToken(), err
+				}
+				out, err := g.CommitDecision(ctx, request)
+				return out.GetToken(), err
+			}
+			for _, after := range []time.Duration{time.Minute, time.Hour + 2*cellatomic.ClockSkew, window - time.Second} {
+				now = start.Add(after)
+				if _, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil {
+					t.Fatal(err)
+				}
+				if token, err := find(); err != nil || token != first.GetToken() {
+					t.Fatalf("%v later the request has the token %q, %v; want the first one", after, token, err)
+				}
+			}
+			entries, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+				key := g.outcomeExpiryKey(0, start.Add(window).Unix(), store.StreamRef{Type: "cart", ID: "a"}, "k")
+				old := g.outcomeExpiryKey(0, start.Add(time.Hour).Unix(), store.StreamRef{Type: "cart", ID: "a"}, "k")
+				return [2]bool{tx.Get(old).MustGet() != nil, tx.Get(key).MustGet() != nil}, nil
+			})
+			if err != nil || entries != [2]bool{false, true} {
+				t.Errorf("the index has the former and the later time = %v, %v", entries, err)
+			}
+			now = start.Add(window + 2*cellatomic.ClockSkew)
+			if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n == 0 {
+				t.Errorf("%d outcomes were removed in the end, %v", n, err)
+			}
+		})
+	}
+}
+
 func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
