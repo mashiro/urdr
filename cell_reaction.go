@@ -17,10 +17,17 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func (r *reactor) applyCell(ctx context.Context, rec store.Record) (*cause, error) {
+// applyCell handles one event. undecidedSend tells that a send of an earlier run has
+// no decision yet.
+func (r *reactor) applyCell(ctx context.Context, rec store.Record, undecidedSend bool) (*cause, error) {
 	c, err := r.react(ctx, rec, nil)
 	if err != nil {
 		return nil, err
+	}
+	if undecidedSend {
+		if err := r.finishSends(ctx, rec.Position, rec.Shard, c.started); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.storeTimers(ctx); err != nil {
 		return nil, undecided(err)
@@ -46,6 +53,8 @@ type cellBatch struct {
 	blocked    *v.ParkedEvent
 	errs       []eventErr
 	revoked    bool
+	// undecided are the positions of the events with a send that has no decision.
+	undecided map[string]bool
 	// skips counts the events that a handler or WithGiveUpAfter skipped.
 	skips int
 }
@@ -85,6 +94,15 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	active, err := b.active(delivery)
 	if err != nil {
 		return cellProgress{}, err
+	}
+	for _, i := range delivery.GetUndecided() {
+		if int(i) >= len(records) {
+			return cellProgress{}, connect.NewError(connect.CodeDataLoss, "invalid indexes of undecided sends")
+		}
+		if b.undecided == nil {
+			b.undecided = map[string]bool{}
+		}
+		b.undecided[records[i].Position] = true
 	}
 	n, err := b.run(ctx, active)
 	if b.revoked {
@@ -225,7 +243,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		var c *cause
 		apply := func() error {
 			var err error
-			c, err = b.r.applyCell(work, rec)
+			c, err = b.r.applyCell(work, rec, b.undecided[rec.Position])
 			return err
 		}
 		var err error

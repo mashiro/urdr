@@ -84,17 +84,12 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	second := urdr.NewAction(again.app, "payments")
 	urdr.On(second, again.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		remote := trackedDeposit(calls)
-		if _, err := remote.Send(ctx, a, "credit", depositReq("changed", e.GetAmount())); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			return errors.New("another target was not refused")
+		d, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		if err != nil {
+			return err
 		}
-		for range 2 {
-			d, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
-			if err != nil {
-				return err
-			}
-			if d.GetCommandId() != a.Effect("credit") || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
-				return errors.New("wrong decision")
-			}
+		if d.GetCommandId() != a.Effect("credit") || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
+			return errors.New("wrong decision")
 		}
 		return nil
 	})
@@ -180,16 +175,14 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 	remote := trackedDeposit(calls)
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		for range 2 {
-			d, err := remote.Send(ctx, a, "credit", depositReq("target", -1))
-			if err != nil {
-				return err
-			}
-			if d.GetOutcome() != v.Decision_OUTCOME_REJECTED || d.GetCommandId() != a.Effect("credit") {
-				t.Errorf("unexpected rejection %v", d)
-			}
+		d, err := remote.Send(ctx, a, "credit", depositReq("target", -1))
+		if err != nil {
+			return err
 		}
-		d, err := remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
+		if d.GetOutcome() != v.Decision_OUTCOME_REJECTED || d.GetCommandId() != a.Effect("credit") {
+			t.Errorf("unexpected rejection %v", d)
+		}
+		d, err = remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
 		if err != nil {
 			return err
 		}

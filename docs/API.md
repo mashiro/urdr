@@ -1793,7 +1793,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckFormerRemotes` tells when a release can leave out `urdr.WithFormerRemotes` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -2401,8 +2401,10 @@ A send works like this:
   costs one more round trip. The sender's Cell records it, up to 1 MiB with its
   metadata, before the destination is asked to run it. A retry sends the
   recorded request with its original deadline, whichever process does it.
-  Another request under the same effect fails with `FailedPrecondition`.
 - The decision is recorded too. A later run gets it without a call.
+- The first recorded request is the one of the effect, also for another release.
+  See [below](#change-or-remove-a-remote-send). A second send of one effect in
+  one run fails with `FailedPrecondition`.
 - A decision is an acceptance or a final business rejection. Everything else is
   `err`, whatever its code is. A timeout does not prove a rejection. Return the
   error, and the same send is tried again. If a handler ignores the error and
@@ -2426,13 +2428,49 @@ The destination then refuses every send after a restore or a change of its
 rules, also of new events, until an operator has resolved the unfinished events
 and configured the new contract.
 
-Keep the remote name, procedure, authorized namespace, request and choice of
-effects fixed. The name must identify one destination and authorization scope.
+The remote name must identify one destination and authorization scope, also in
+later releases.
 The destination must be an urdr application or answer `urdr.v1.CommandService`
 and `urdr.v1.Resend` like one, and persist command outcomes. Credentials are
 application configuration and are never copied into the record. Review
 [recovery and retention](OPERATIONS.md#tracked-action-sends) before using this
 with sensitive data.
+
+### Change or remove a remote send
+
+A release can get an event again after an earlier one has begun to send for it.
+The request may have been decided, or it may still arrive. So urdr goes on with
+that request, whatever the new handler does, and sends no other one for the
+effect:
+
+- If the handler sends something else under the effect name, it gets the decision
+  about the first request, and urdr logs a warning. The decision names the
+  operation.
+- If the handler does not send any more, urdr finishes the send once all handlers
+  of the event have succeeded. A rejection has no handler that could act on it.
+  urdr logs it, and the event goes on. If the outcome cannot be found out, the
+  event waits as it does for a send of the handler.
+
+A change of the request, or of which items are sent, needs nothing in the code.
+If the Action does not send with a `RemoteCommand` any more, keep that one for
+the sends that are under way:
+
+```go
+ship := urdr.NewAction(app, "ship", urdr.WithFormerRemotes(
+	mailv1.NewMailServiceSendRemote(formerMail),
+))
+```
+
+Without it, an event with such a send waits. A warning names the destination, and
+so do the error of the parked stream and `urdr pending-sends`. A release that has
+the `RemoteCommand` goes on with it. Once the former releases have stopped,
+`ops.CheckFormerRemotes(ctx, ship)` returns nil when no open send needs the
+former remotes. You can remove them then.
+
+An effect with another name is another effect. A send that an earlier release has
+begun under the former name is finished too, so a renamed effect can happen twice
+for the events that are under way. Keep the names of effects. urdr logs a warning
+with both names when it finishes a send and the handler has begun new ones.
 
 In `urdrtest.React`, pass a fake command service to the remote constructor.
 Remote calls are not intercepted by `urdrtest.Sent`.

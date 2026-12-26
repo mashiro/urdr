@@ -1930,16 +1930,20 @@ collection. Deleting a stream does not erase them. Restrict access to
 worker state and backups. Avoid this path for data that must disappear
 with a stream.
 
-After a lost reply, restart with the same processing ID, authorization
-scope and request. The worker asks for the recorded decision before
+After a lost reply, restart with the same processing ID and authorization
+scope. The worker asks for the recorded decision before
 sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
-or missing result alone does not justify compensation. Do not skip, erase
-or change the destination while an attempt is unresolved. A handler that
-omits a previous call on redelivery cannot reconcile it. Its Ack cannot
-pass the affected event, even on a retry of a parked stream. Recover the
-original handler and reconcile the send. Ignoring this subscriber during
-deletion cannot override an outstanding send.
+or missing result alone does not justify compensation. Do not skip or erase
+an event while an attempt is unresolved. No Ack passes it, even on a retry of a
+parked stream. Ignoring this subscriber during deletion cannot override an
+outstanding send.
+
+A release that sends something else, or nothing, finishes the recorded send
+[with its own request](API.md#change-or-remove-a-remote-send). It waits if it
+does not have the `RemoteCommand` of that destination. The error of the parked
+stream and a warning then name `urdr.WithFormerRemotes`. Deploy a release that has
+the remote there. Run `ops.CheckFormerRemotes` before you remove one.
 
 Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
 with `--cursor` and the value printed after the page. Each row identifies

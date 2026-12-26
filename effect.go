@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 
 	"connectrpc.com/connect/v2"
@@ -84,12 +86,34 @@ func (s *actionSends) close(err error) error {
 	return nil
 }
 
+// beginSend admits one send of an effect in a run of the handler. A second one
+// would silently get the decision about the first. Call done with the result,
+// and after an error the handler can send again.
+func (a ActionContext) beginSend(id, effect, destination string) (done func(error), err error) {
+	if !a.c.once(id) {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends a second command, to %q, for one event: name each effect, or use SendItem", effect, destination)
+	}
+	if err := a.sends.begin(id); err != nil {
+		a.c.forget(id)
+		return nil, err
+	}
+	return func(err error) {
+		if err != nil {
+			a.c.forget(id)
+		}
+		a.sends.finish(id, err)
+	}, nil
+}
+
 // Send records a prepared request under a.Effect(name) before sending it.
 // It returns the destination's decision, including a recorded rejection. On
 // error, return the error from the Action so a later delivery can reconcile
 // that same request. Only use a destination that enforces the prepared
-// command's identity and deadline. Keep its logical name and authorization
-// scope fixed for the lifetime of this processing ID.
+// command's identity and deadline.
+//
+// The first recorded request is the one of the effect. A release that sends
+// another one, or to another destination, gets the decision about the first. A
+// handler that leaves the send out has urdr finish it. See WithFormerRemotes.
 func (c *RemoteCommand[C, R]) Send(ctx context.Context, a ActionContext, name string, req C) (*v.Decision, error) {
 	return c.sendEffect(ctx, a, name, nil, req)
 }
@@ -157,19 +181,18 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name or command")
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
 	send := v.EffectSend_builder{Position: a.position, ProcessingId: a.processingID, Name: name, Destination: c.name, Procedure: c.client.procedure}.Build()
-	id := a.Effect(name)
+	id := a.effectKey(name, item)
 	if item != nil {
 		send.SetItem([]byte(*item))
-		id = a.ItemEffect(name, *item)
 	}
-	if err := a.sends.begin(id); err != nil {
+	done, err := a.beginSend(id, name, c.name)
+	if err != nil {
 		return nil, err
 	}
-	defer func() { a.sends.finish(id, err) }()
+	defer func() { done(err) }()
 	g := a.sends.grant
+	g.owner.remotes.Store(remoteKey(send), c)
 	plain := proto.CloneOf(req)
 	decision.ClearResend(plain)
 	c.client.setCommandID(plain, id)
@@ -177,48 +200,142 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	if err != nil {
 		return nil, err
 	}
-	var request C
-	if existing == nil {
-		// An old event may be sent for the first time today. The durable attempt
-		// fixes one deadline for all retries, even after the sender restarts.
-		if c.contract == nil {
-			request, err = c.client.Prepare(ctx, plain)
-		} else {
-			request, err = c.client.PrepareFixed(plain)
-		}
-		if err != nil {
-			return nil, err
-		}
-		data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(request)
-		if err != nil {
-			return nil, err
-		}
-		send.SetRequest(data)
-		send.SetResend(decision.Resend(request))
-	} else {
+	if existing != nil {
+		// The request that was recorded first can be decided at any time. So it
+		// is the one of the effect, whatever this release sends.
 		saved := existing.GetSend()
-		request = plain.ProtoReflect().New().Interface().(C)
-		if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
-			return nil, invalidPrepared()
+		if remoteKey(saved) != remoteKey(send) || !c.asked(saved, plain) {
+			slog.WarnContext(ctx, "urdr: a send goes on with the request that an earlier run began for the effect", "action", g.subscriber, "effect", name, "destination", saved.GetDestination(), "command", saved.GetResend().GetOperation(), "position", a.position)
 		}
-		send.SetResend(saved.GetResend())
-		send.SetRequest(saved.GetRequest())
-		if !proto.Equal(send, saved) || !sends(request, plain) {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "the effect has a different destination or request")
+		return g.finish(ctx, saved)
+	}
+	if err := c.prepare(ctx, send, plain); err != nil {
+		return nil, err
+	}
+	a.c.starts(name)
+	return g.finish(ctx, send)
+}
+
+// prepare completes the send with the request. An old event may be sent for the
+// first time today. The durable attempt fixes one deadline for all retries, even
+// after the sender restarts.
+func (c *RemoteCommand[C, R]) prepare(ctx context.Context, send *v.EffectSend, plain C) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	var request C
+	var err error
+	if c.contract == nil {
+		request, err = c.client.Prepare(ctx, plain)
+	} else {
+		request, err = c.client.PrepareFixed(plain)
+	}
+	if err != nil {
+		return err
+	}
+	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(request)
+	if err != nil {
+		return err
+	}
+	send.SetRequest(data)
+	send.SetResend(decision.Resend(request))
+	return nil
+}
+
+// saved returns the request of a recorded send.
+func (c *RemoteCommand[C, R]) saved(send *v.EffectSend) (C, error) {
+	var command C
+	request := command.ProtoReflect().New().Interface().(C)
+	if proto.Unmarshal(send.GetRequest(), request) != nil || !proto.Equal(send.GetResend(), decision.Resend(request)) {
+		return request, invalidPrepared()
+	}
+	return request, nil
+}
+
+// asked reports whether the recorded send is of the request.
+func (c *RemoteCommand[C, R]) asked(send *v.EffectSend, plain C) bool {
+	request, err := c.saved(send)
+	return err == nil && sends(request, plain)
+}
+
+// FormerRemote is a RemoteCommand that WithFormerRemotes takes.
+type FormerRemote interface {
+	destination() (name, procedure string)
+	// deliver gets the decision about a recorded send that has the attempt.
+	// started tells that this attempt is new and belongs to the caller.
+	deliver(ctx context.Context, g *deliveryGrant, send *v.EffectSend, attempt uint64, started bool) (*v.Decision, error)
+}
+
+func (c *RemoteCommand[C, R]) destination() (name, procedure string) {
+	return c.name, c.client.procedure
+}
+
+// WithFormerRemotes names the RemoteCommands of earlier releases that handlers
+// of the Action do not send with any more. A send that an earlier release has
+// begun is finished with its own request and destination, also if the handler now
+// sends something else or nothing. Without its RemoteCommand the event waits.
+//
+// ops.CheckFormerRemotes tells when they can be left out again.
+func WithFormerRemotes(remotes ...FormerRemote) GroupOption {
+	return func(r *reactor) {
+		for _, remote := range remotes {
+			if remote == nil {
+				panic("urdr: WithFormerRemotes needs RemoteCommands")
+			}
+			name, procedure := remote.destination()
+			key := remoteID{name, procedure}
+			if _, ok := r.formerRemotes[key]; ok {
+				panic("urdr: duplicate former remote " + name)
+			}
+			if r.formerRemotes == nil {
+				r.formerRemotes = map[remoteID]FormerRemote{}
+			}
+			r.formerRemotes[key] = remote
 		}
 	}
-	// Ask for the first attempt even on replay. This checks current ownership
-	// before using stored evidence or querying the original destination.
+}
+
+// remoteID is what a recorded send says about its destination.
+type remoteID struct{ name, procedure string }
+
+func remoteKey(s *v.EffectSend) remoteID { return remoteID{s.GetDestination(), s.GetProcedure()} }
+
+// remote returns the RemoteCommand for a recorded send, or nil. A handler of
+// this process has used it, or the Action names it.
+func (r *reactor) remote(s *v.EffectSend) FormerRemote {
+	if used, ok := r.remotes.Load(remoteKey(s)); ok {
+		return used.(FormerRemote)
+	}
+	return r.formerRemotes[remoteKey(s)]
+}
+
+// finish returns the decision about a send whose request is fixed. It asks for
+// the first attempt even on replay. This checks current ownership before using
+// stored evidence or querying the original destination.
+func (g *deliveryGrant) finish(ctx context.Context, send *v.EffectSend) (*v.Decision, error) {
 	out, err := g.record(ctx, send, 0, nil)
 	if err != nil {
 		return nil, err
 	}
-	rec := out.GetRecord()
-	if rec.HasDecision() {
+	if rec := out.GetRecord(); rec.HasDecision() {
 		return rec.GetDecision(), nil
 	}
+	remote := g.owner.remote(send)
+	if remote == nil {
+		slog.WarnContext(ctx, "urdr: an event waits because this release does not have the destination of a send that an earlier one began; pass its RemoteCommand to urdr.WithFormerRemotes", "action", g.subscriber, "effect", send.GetName(), "destination", send.GetDestination(), "procedure", send.GetProcedure(), "position", send.GetPosition())
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "an earlier release began the effect %q at the destination %q (%s), which this one does not have: pass its RemoteCommand to urdr.WithFormerRemotes", send.GetName(), send.GetDestination(), send.GetProcedure())
+	}
+	return remote.deliver(ctx, g, send, out.GetRecord().GetAttempt(), out.GetStarted())
+}
+
+func (c *RemoteCommand[C, R]) deliver(ctx context.Context, g *deliveryGrant, send *v.EffectSend, attempt uint64, started bool) (*v.Decision, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	request, err := c.saved(send)
+	if err != nil {
+		return nil, err
+	}
 	var d *v.Decision
-	if !out.GetStarted() {
+	if !started {
 		d, err = c.client.Lookup(ctx, request)
 		if err != nil {
 			return nil, err
@@ -226,32 +343,64 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		if d == nil {
 			// A negative lookup does not rule out a delayed send. The destination
 			// must still deduplicate this exact command, including its deadline.
-			out, err = g.record(ctx, send, rec.GetAttempt(), nil)
+			out, err := g.record(ctx, send, attempt, nil)
 			if err != nil {
 				return nil, err
 			}
-			rec = out.GetRecord()
+			rec := out.GetRecord()
 			if rec.HasDecision() {
 				return rec.GetDecision(), nil
 			}
 			if !out.GetStarted() {
 				return nil, connect.NewError(connect.CodeAborted, "another worker started the next attempt")
 			}
+			attempt = rec.GetAttempt()
 		}
 	}
 	if d == nil {
-		d, err = c.execute(ctx, name, request)
+		d, err = c.execute(ctx, send.GetName(), request)
 		if err != nil {
 			return nil, err
 		}
 	} else if !decision.Matches(d, send.GetResend()) {
 		return nil, connect.NewError(connect.CodeUnknown, "the effect has no confirmed outcome")
 	}
-	confirmed, err := g.record(ctx, send, rec.GetAttempt(), d)
+	confirmed, err := g.record(ctx, send, attempt, d)
 	if err != nil {
 		return nil, err
 	}
 	return confirmed.GetRecord().GetDecision(), nil
+}
+
+// finishSends finishes the sends of the event that earlier runs began and that
+// its handlers did not make now. They have all succeeded, but the event is done
+// only when its sends have a decision. started are the effects that this run
+// sent for the first time.
+func (r *reactor) finishSends(ctx context.Context, position string, shard int, started []string) error {
+	g, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
+	if g == nil {
+		return nil
+	}
+	open, err := cellstate.UndecidedSends(ctx, g.cell, shard, r.name, position)
+	if err != nil {
+		return undecided(err)
+	}
+	for _, send := range open {
+		about := []any{"action", r.name, "effect", send.GetName(), "destination", send.GetDestination(), "command", send.GetResend().GetOperation(), "position", position}
+		if len(started) > 0 {
+			slog.WarnContext(ctx, "urdr: a handler sent new effects and left out one that an earlier run began; if it was renamed, it happens twice", append(about, "new_effects", started)...)
+		}
+		d, err := g.finish(ctx, send)
+		if err != nil {
+			return fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", send.GetName(), err)
+		}
+		if d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
+			slog.WarnContext(ctx, "urdr: a destination rejected a send that no handler makes any more", about...)
+		} else {
+			slog.InfoContext(ctx, "urdr: finished a send that no handler makes any more", about...)
+		}
+	}
+	return nil
 }
 
 // testSend sends without a record, in a test without a Cell (urdrtest.React).
@@ -265,10 +414,11 @@ func (c *RemoteCommand[C, R]) testSend(ctx context.Context, a ActionContext, nam
 	plain := proto.CloneOf(req)
 	decision.ClearResend(plain)
 	id := a.effectKey(name, item)
-	if err := a.sends.begin(id); err != nil {
+	done, err := a.beginSend(id, name, c.name)
+	if err != nil {
 		return nil, err
 	}
-	defer func() { a.sends.finish(id, err) }()
+	defer func() { done(err) }()
 	c.client.setCommandID(plain, id)
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -309,6 +459,35 @@ func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, a ActionContext,
 		return Skip(fmt.Errorf("urdr: %s effect %s was rejected", c.name, name))
 	}
 	return err
+}
+
+// CheckFormerRemotes implements operator.Group.
+func (r *reactor) CheckFormerRemotes(ctx context.Context) error {
+	open := map[remoteID]int{}
+	for cursor := ""; len(r.formerRemotes) > 0; {
+		page, err := cellstate.PendingSends(ctx, r.app.cell, v.ListPendingSendsRequest_builder{Cursor: cursor, Limit: 100}.Build())
+		if err != nil {
+			return undecided(err)
+		}
+		for _, s := range page.GetSends() {
+			id := remoteID{s.GetDestination(), s.GetProcedure()}
+			if _, ok := r.formerRemotes[id]; ok && s.GetSubscriber() == r.name {
+				open[id]++
+			}
+		}
+		if cursor = page.GetNextCursor(); cursor == "" {
+			break
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	var needed []string
+	for id, n := range open {
+		needed = append(needed, fmt.Sprintf("%d to %q (%s)", n, id.name, id.procedure))
+	}
+	slices.Sort(needed)
+	return connect.Errorf(connect.CodeFailedPrecondition, "the Action %q still has open sends of an earlier release: %s", r.name, strings.Join(needed, ", "))
 }
 
 // ReconcileSend implements operator.Remote.
@@ -379,10 +558,9 @@ func (c remoteOperator[C, R]) ReconcileSend(ctx context.Context, action operator
 }
 
 func (c *RemoteCommand[C, R]) lookupWork(ctx context.Context, saved *v.EffectSend) (*v.Decision, error) {
-	var command C
-	request := command.ProtoReflect().New().Interface().(C)
-	if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
-		return nil, invalidPrepared()
+	request, err := c.saved(saved)
+	if err != nil {
+		return nil, err
 	}
 	asked, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()

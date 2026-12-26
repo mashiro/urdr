@@ -56,7 +56,11 @@ type reactor struct {
 	contract   *v.GroupContract
 	contractID atomic.Value
 	// fixed runs the fixed sends of an Action's handlers again, by processing ID.
-	fixed         map[string]fixedLookup
+	fixed map[string]fixedLookup
+	// formerRemotes are those of WithFormerRemotes, and remotes the ones that a
+	// handler has sent with in this process (remoteID to FormerRemote).
+	formerRemotes map[remoteID]FormerRemote
+	remotes       sync.Map
 	actionLedger  recovery.ActionSkipLedger
 	skipIdentity  func(context.Context) (string, error)
 	workLedger    recovery.WorkLedger
@@ -247,6 +251,8 @@ type cause struct {
 
 	mu   sync.Mutex
 	sent map[string]bool
+	// started are the effects whose first attempt a RemoteCommand made in this run.
+	started []string
 
 	// effects is set in a test without a Cell (urdrtest.React).
 	effects engine.ReactionEffects
@@ -264,6 +270,13 @@ func (c *cause) once(key string) bool {
 	}
 	c.sent[key] = true
 	return true
+}
+
+// starts notes an effect that no earlier run has sent.
+func (c *cause) starts(effect string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started = append(c.started, effect)
 }
 
 // forget lets the handlers send key again in this run, after an error.

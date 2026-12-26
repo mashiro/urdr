@@ -4803,6 +4803,7 @@ type PullDeliveryResponse struct {
 	xxx_hidden_Skipped    []uint32               `protobuf:"varint,4,rep,packed,name=skipped,proto3"`
 	xxx_hidden_Superseded bool                   `protobuf:"varint,5,opt,name=superseded,proto3"`
 	xxx_hidden_ParkRoom   uint32                 `protobuf:"varint,6,opt,name=park_room,json=parkRoom,proto3"`
+	xxx_hidden_Undecided  []uint32               `protobuf:"varint,7,rep,packed,name=undecided,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -4874,6 +4875,13 @@ func (x *PullDeliveryResponse) GetParkRoom() uint32 {
 	return 0
 }
 
+func (x *PullDeliveryResponse) GetUndecided() []uint32 {
+	if x != nil {
+		return x.xxx_hidden_Undecided
+	}
+	return nil
+}
+
 func (x *PullDeliveryResponse) SetGrant(v *PullResponse) {
 	x.xxx_hidden_Grant = v
 }
@@ -4896,6 +4904,10 @@ func (x *PullDeliveryResponse) SetSuperseded(v bool) {
 
 func (x *PullDeliveryResponse) SetParkRoom(v uint32) {
 	x.xxx_hidden_ParkRoom = v
+}
+
+func (x *PullDeliveryResponse) SetUndecided(v []uint32) {
+	x.xxx_hidden_Undecided = v
 }
 
 func (x *PullDeliveryResponse) HasGrant() bool {
@@ -4937,6 +4949,10 @@ type PullDeliveryResponse_builder struct {
 	Superseded bool
 	// How many streams this grant may park.
 	ParkRoom uint32
+	// Zero-based indexes in grant.records of the events with a tracked send that
+	// has no recorded decision (EffectRecord). The Cell does not let an Ack pass
+	// them before every one has.
+	Undecided []uint32
 }
 
 func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
@@ -4949,6 +4965,7 @@ func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
 	x.xxx_hidden_Skipped = b.Skipped
 	x.xxx_hidden_Superseded = b.Superseded
 	x.xxx_hidden_ParkRoom = b.ParkRoom
+	x.xxx_hidden_Undecided = b.Undecided
 	return m0
 }
 
@@ -12725,7 +12742,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"max_parked\x18\x03 \x01(\rR\tmaxParked\x12\x1f\n" +
 	"\vcontract_id\x18\x04 \x01(\tR\n" +
 	"contractId\x123\n" +
-	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\xee\x01\n" +
+	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\x8c\x02\n" +
 	"\x14PullDeliveryResponse\x12+\n" +
 	"\x05grant\x18\x01 \x01(\v2\x15.urdr.v1.PullResponseR\x05grant\x12\x1e\n" +
 	"\n" +
@@ -12736,7 +12753,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"superseded\x18\x05 \x01(\bR\n" +
 	"superseded\x12\x1b\n" +
-	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\"\xd9\x02\n" +
+	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\x12\x1c\n" +
+	"\tundecided\x18\a \x03(\rR\tundecided\"\xd9\x02\n" +
 	"\x16StartSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +

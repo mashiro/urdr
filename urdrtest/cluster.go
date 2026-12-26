@@ -594,7 +594,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		l.delivered = max(l.delivered, end)
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
-		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)])
+		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)], l.Effects)
 		if err != nil {
 			return nil, err
 		}

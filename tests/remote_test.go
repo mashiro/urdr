@@ -158,7 +158,7 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 	}
 }
 
-func TestNamedRemoteEffectsSeparateActionsAndRejectChangedPayload(t *testing.T) {
+func TestNamedRemoteEffectsSeparateActionsAndHappenOnce(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	var calls, changed atomic.Int32
@@ -174,11 +174,10 @@ func TestNamedRemoteEffectsSeparateActionsAndRejectChangedPayload(t *testing.T) 
 				}
 				decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()+1))
 				if decision != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition {
-					return errors.New("changed request was not rejected before delivery")
+					return errors.New("a second send of the effect was not refused before delivery")
 				}
 				changed.Add(1)
-				// The Action may not finish with a send that failed.
-				return remote.SendAccepted(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+				return nil
 			})
 	}
 	runSourceDeposit(t, source)
