@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,6 +44,18 @@ func (s *database) TestSource() string                     { return s.bound.Load
 // duplicate.
 func DuplicateOutcome(ctx context.Context, opened urdr.Cell, duplicate error, stream store.StreamRef, id string) (Outcome, error) {
 	return opened.(*cell).duplicateOutcome(ctx, duplicate, decisionKey(stream, id, false), false)
+}
+
+// HoldOutcome reads the outcome of a command and keeps it for the prepared
+// request r, with a call of between in the meantime.
+func HoldOutcome(ctx context.Context, opened urdr.Cell, stream store.StreamRef, r *v.LookupDecisionRequest, between func()) error {
+	c := opened.(*cell)
+	o, found, err := c.db.Outcome(ctx, decisionKey(stream, r.GetCommandId(), false))
+	if err != nil || !found {
+		return cmp.Or(err, errors.New("no outcome"))
+	}
+	between()
+	return c.hold(ctx, o, r)
 }
 
 // NextSweep returns when a poll of the Cell asks the database again for released

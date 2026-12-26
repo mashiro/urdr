@@ -640,9 +640,11 @@ longer. The events that the command stores stay longer still, until their stream
 is deleted.
 
 A request without a `Resend` has no such time: a repetition after the retention
-runs the command again. Its outcome expires r after the decision also when the
-same request is prepared later. So do not prepare a request again that you sent
-before, with or without a `Resend`: keep the prepared one and repeat that.
+runs the command again. When the same command is prepared later, its request
+finds that outcome while it is there, and the outcome then stays until d. Only an
+outcome that was gone before the prepared request found it cannot help: the
+command runs again. So prepare a request before you send it for the first time,
+keep it and repeat that one.
 
 #### Changing how streams are chosen
 
@@ -2638,7 +2640,10 @@ answers `RESEND_UNDECIDED`. The Cell keeps an outcome until its retention is ove
 or until `decide_before` if that is later, returns it to the matching prepared
 request also after that, and removes it no earlier than one minute later. It
 keeps the outcome of a prepared request without `decide_before` forever. The time
-is stored with the decision, so another retention does not change it. A
+is stored with the decision, so another retention does not change it. When a
+prepared request finds the outcome of the same command that was decided without
+preparing it, or for an earlier `decide_before`, the Cell first stores the later
+time and answers after that. It never makes the time earlier. A
 lookup with `prepared` that finds no outcome is answered with the command ID in
 `undecided_command_id`, which says that all of this was checked. The App
 takes an answer without it as `Unavailable`. A client that

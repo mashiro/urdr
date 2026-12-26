@@ -57,7 +57,9 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	if err := cellatomic.CheckSource(f, g.source); err != nil {
 		return nil, err
 	}
+	var brief bool
 	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
+		brief = false
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload(), f.GetPrepared())
 		if out != nil || cellatomic.WantsProof(f) && (err == nil || cellatomic.IDReused(err)) {
@@ -90,9 +92,18 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		resp := v.LookupAtomicResponse_builder{Outcome: out}.Build()
 		if out == nil {
 			resp.SetUndecidedCommandId(cellatomic.Undecided(f))
+			return resp, nil
 		}
-		return resp, nil
+		_, brief, err = heldUntil(raw, f)
+		return resp, err
 	})
+	if err == nil && brief {
+		out, err := g.found(ctx, refs, f)
+		if err != nil {
+			return nil, err
+		}
+		return v.LookupAtomicResponse_builder{Outcome: out}.Build(), nil
+	}
 	if cellatomic.ReasonOf(err) == cellatomic.ResendExpiredReason {
 		out, unsettled := g.settled(ctx, refs, f)
 		if out != nil || unsettled != nil {
@@ -159,6 +170,9 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			}
 		}
 		if prior != nil {
+			if _, err := g.hold(tx, refs[0], old.MustGet(), f.GetCommandId(), f); err != nil {
+				return nil, err
+			}
 			return prior, nil
 		}
 		for i, ref := range refs {

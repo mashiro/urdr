@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -167,5 +168,58 @@ func TestAPreparedRequestKeepsAnOutcomeOfAnotherRetention(t *testing.T) {
 		if c.stays == 0 && expires != nil || c.stays > 0 && (expires == nil || expires.Sub(start.Add(c.stays)).Abs() > time.Minute) {
 			t.Errorf("after a request with %v left the outcome expires at %v, want %v after the start", c.before, expires, c.stays)
 		}
+	}
+}
+
+// The outcome that a prepared request has read can go before the Cell keeps it,
+// and the command can be decided again meanwhile. The request must not be
+// answered with the former decision then.
+func TestAPreparedRequestKeepsOnlyTheOutcomeItHasRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	stream := store.StreamRef{Type: "cart", ID: "a"}
+	commit := func(t *testing.T, c urdr.Cell, expected uint64) {
+		t.Helper()
+		out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: stream.Type, StreamId: stream.ID, Command: "add", CommandId: "k", ExpectedVersion: expected,
+			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
+		if err != nil || out.GetReplayed() {
+			t.Fatalf("commit = %v, %v", out, err)
+		}
+	}
+	for name, change := range map[string]struct {
+		sql   string
+		again bool
+	}{
+		"removed":       {`DELETE FROM urdr_commands`, false},
+		"decided again": {`UPDATE urdr_commands SET expires_at = now() - interval '1 second'`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := postgrestest.Pool(t)
+			c, err := postgres.NewCell(ctx, pool, postgres.WithOutcomeRetention(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			if err := c.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			commit(t, c, 0)
+			err = postgres.HoldOutcome(ctx, c, stream, v.LookupDecisionRequest_builder{CommandId: "k", Prepared: true}.Build(), func() {
+				if _, err := pool.Exec(ctx, change.sql); err != nil {
+					t.Fatal(err)
+				}
+				if change.again {
+					commit(t, c, 1)
+				}
+			})
+			if connect.CodeOf(err) != connect.CodeUnavailable {
+				t.Errorf("keeping the former outcome = %v, want Unavailable", err)
+			}
+			var forever int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_commands WHERE expires_at IS NULL`).Scan(&forever); err != nil || forever != 0 {
+				t.Errorf("%d outcomes stay for ever, %v; want none", forever, err)
+			}
+		})
 	}
 }

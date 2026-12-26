@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 )
@@ -13,7 +14,8 @@ import (
 // was reported as expired, only within it.
 //
 // With decide_before d and an outcome that expires at e, which is d or later
-// whatever the retention of the process that records it is:
+// whatever the retention of the process that records it is, or from when the
+// request finds an outcome that was there before (Held):
 //
 //   - a process decides the request before d by its own clock, and reports
 //     until then that it has no outcome,
@@ -99,4 +101,40 @@ func OutcomeExpiry(r *v.CommitDecisionRequest, now time.Time, retention time.Dur
 		end = last
 	}
 	return end, nil
+}
+
+// PreparedWindow is what a commit and a lookup say about when their request may
+// be decided.
+type PreparedWindow interface {
+	GetPrepared() bool
+	HasDecideBefore() bool
+	GetDecideBefore() *timestamppb.Timestamp
+}
+
+// Held returns when an outcome may be forgotten once the request r has found
+// it, or the zero time for never, and whether that is later than expires, the
+// time it has now. The same command can have been decided without preparing it,
+// and its outcome would then go while the prepared request may still be decided.
+//
+// The Cell must store the later time before it answers r with the outcome.
+func Held(r PreparedWindow, expires time.Time) (time.Time, bool) {
+	switch {
+	case !r.GetPrepared() || expires.IsZero():
+		return expires, false
+	case !r.HasDecideBefore():
+		return time.Time{}, true
+	case r.GetDecideBefore().CheckValid() != nil:
+		return expires, false
+	}
+	last := r.GetDecideBefore().AsTime()
+	if !last.After(expires) {
+		return expires, false
+	}
+	return last, true
+}
+
+// NotHeld is the error for an outcome that went before the Cell could keep it
+// for the prepared request that found it.
+func NotHeld() error {
+	return connect.NewError(connect.CodeUnavailable, "the outcome of the command was forgotten while it was looked up")
 }
