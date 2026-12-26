@@ -568,7 +568,7 @@ func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 			if err != nil {
 				return err
 			}
-			if effect != (o.decided != nil) {
+			if effect != o.effect() {
 				return gap()
 			}
 			parts, err := o.parts(ref)

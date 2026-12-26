@@ -8,6 +8,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -22,7 +23,12 @@ type sentKind struct {
 type kindHandler func(ctx context.Context, r *remoteRelease, a urdr.ActionContext) (sentKind, error)
 
 func byCommand[S any](res urdr.Result[S], rejected *connect.Error, err error) (sentKind, error) {
-	return sentKind{res.Decision.GetOperation(), res.ID, rejected != nil}, err
+	if rejected != nil {
+		// The Result of the command's own rejection is empty.
+		d, _ := urdr.DecisionOf(rejected)
+		return sentKind{d.GetOperation(), d.GetStreamId(), true}, err
+	}
+	return sentKind{res.Decision.GetOperation(), res.ID, false}, err
 }
 
 func byRequest(d *v.Decision, err error) (sentKind, error) {
@@ -140,6 +146,57 @@ func TestAnEffectIsACommandOrARequest(t *testing.T) {
 				t.Errorf("the bank has %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+// unreachable is a destination that is down.
+type unreachable struct {
+	urdrv1connect.CommandServiceClient
+}
+
+func (unreachable) PrepareCommand(context.Context, *v.PrepareCommandRequest) (*v.PrepareCommandResponse, error) {
+	return nil, connect.NewError(connect.CodeUnavailable, "down")
+}
+
+// TestADecidedEffectNeedsNoDestination changes a command to a request whose
+// destination is down. The effect has its decision already.
+func TestADecidedEffectNeedsNoDestination(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	s := &remoteSends{source: newFixture(t), bank: newFixture(t), vault: newFixture(t)}
+	s.vault.migrate(t)
+	s.toVault = depositEndpoint(t, s.vault)
+	sent := make(chan error, 8)
+	former, _ := s.release(t, func(ctx context.Context, r *remoteRelease, a urdr.ActionContext) error {
+		_, _, err := r.open.Send(ctx, a, "credit", openReq("copy", "copy@example.com"))
+		sent <- err
+		<-ctx.Done()
+		return ctx.Err()
+	}, unreachable{})
+	former.migrate(t)
+	cmd, err := former.deposit.Execute(ctx, depositReq("source", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, former.app)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	got := make(chan *v.Decision, 8)
+	next, action := s.release(t, func(ctx context.Context, r *remoteRelease, a urdr.ActionContext) error {
+		d, err := r.bank.Send(ctx, a, "credit", depositReq("target", 7))
+		if err == nil {
+			got <- d
+		}
+		return err
+	}, unreachable{})
+	urdrtest.Run(t, next.app)
+	if err := action.Await(ctx, cmd.Token); err != nil {
+		t.Fatal(err, action.Err())
+	}
+	if d := <-got; d.GetOperation() != "urdrtest.v1.OpenRequest" || d.GetStreamId() != "copy" || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
+		t.Errorf("the send got %v", d)
 	}
 }
 

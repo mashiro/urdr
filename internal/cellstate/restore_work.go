@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/recovery"
 )
@@ -58,6 +59,9 @@ type WorkRepair struct {
 	Progress, Record *v.StateEntry
 	Shard            int
 	Resolve          bool
+	// Sent is set if the backup does not have the send at all. Write it as when
+	// the send begins (Begins).
+	Sent *v.CommitDecisionRequest
 }
 
 // ResolvePending removes only the send that gained a decision.
@@ -65,7 +69,8 @@ func (r WorkRepair) ResolvePending(p PendingEffects, position string) (PendingEf
 	return p.resolved(position)
 }
 
-func workConflict() error {
+// WorkConflict refuses a ledger that says something else than the backup.
+func WorkConflict() error {
 	return connect.NewError(connect.CodeFailedPrecondition, "Action work conflicts with the isolated backup")
 }
 
@@ -99,7 +104,7 @@ func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
 	}
 	if CheckEffect(req) != nil || ActionKey(req) != w.Key || ContractID(w.Group) != w.Contract || w.Group.GetWorkLedger() != w.Ledger ||
 		!slices.ContainsFunc(w.Group.GetHandlers(), func(h *v.GroupHandler) bool { return h.GetProcessingId() == id }) {
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	lost, err := c.Log.Lost(w.Position())
 	if err != nil {
@@ -116,7 +121,7 @@ func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
 	// side of the backup. Check both contracts against the same event and
 	// ledger. An unresolved attempt cannot cross a handover.
 	if !Processes(w.Group, id, at.stream) {
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	if at.owner, err = c.Owner(id); err != nil {
 		return at, err
@@ -133,14 +138,14 @@ func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
 		return at, err
 	}
 	if !Processes(at.contract, id, at.stream) {
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	switch at.contract.GetWorkLedger() {
 	case w.Ledger:
 	case "": // The Action began to record its work after the backup.
 		at.gap = recovery.WorkUnregistered
 	default:
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	return at, nil
 }
@@ -156,7 +161,7 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 	src, next := page.Review()
 	epoch := c.Log.Epoch()
 	if src != c.Log.PositionInfo().GetSource() || next.Epoch != epoch || next.Operation == "" {
-		return nil, workConflict()
+		return nil, WorkConflict()
 	}
 	key := reviewKey(epoch, next.Ledger)
 	mark, err := c.State(0, key)
@@ -171,30 +176,30 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		done, reconciled := last.Done, last.Reconciled
 		last.Done, last.Reconciled = next.Done, 0
 		if last != next {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		if done >= next.Done {
 			return nil, nil
 		}
 		if done+1 != next.Done {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		next.Reconciled = reconciled
 	} else if next.Done > 1 {
-		return nil, workConflict()
+		return nil, WorkConflict()
 	}
 	var at workPlace
 	w := page.Entry()
 	if next.Count > 0 {
 		if w.Ledger != next.Ledger {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		if at, err = c.place(w); err != nil {
 			return nil, err
 		}
 		if at.gap != "" {
 			if !page.Reconciled(at.gap) {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			next.Reconciled++
 		}
@@ -214,14 +219,14 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		if old.GetVersion() != 0 {
 			prior := new(v.ActionStep)
 			if old.GetVersion() != 1 || proto.Unmarshal(old.GetValue(), prior) != nil || !proto.Equal(step, prior) {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			return change, nil
 		}
 		message = step
 	} else {
 		if !record.HasDecision() || record.GetAttempt() >= math.MaxInt64 {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		prior, err := ReadEffect(old)
 		if err != nil {
@@ -235,16 +240,19 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 			var pending outstanding
 			if at.owner != w.Subscriber || ContractID(at.contract) != w.Contract || !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
 				Decode(open, &pending) != nil || pending.Subscriber != w.Subscriber || pending.Attempt != prior.GetAttempt() {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			change.Resolve = true
 		} else if open.GetVersion() != 0 {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		} else if prior != nil {
 			if !proto.Equal(prior, record) {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			return change, nil
+		}
+		if prior == nil && record.GetAttempt() > 0 {
+			change.Sent = cellatomic.SentEffect(record.GetSend())
 		}
 		message = record
 		version = record.GetAttempt() + 1

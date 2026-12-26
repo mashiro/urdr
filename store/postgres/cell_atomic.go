@@ -351,6 +351,9 @@ func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.Str
 	if err := c.db.known(out.Epoch); err != nil {
 		return nil, err
 	}
+	if effect && len(out.Streams) == 0 {
+		return nil, cellatomic.EffectSent()
+	}
 	decided, versions := make([]store.StreamRef, len(out.Streams)), make([]uint64, len(out.Streams))
 	for i, s := range out.Streams {
 		decided[i], versions[i] = s.Stream, s.Version

@@ -73,7 +73,8 @@ type outcome struct {
 	Expires      time.Time
 	DecideBefore time.Time
 	// Source is set for an effect. The purge asks whether the handler has passed
-	// the event.
+	// the event. Without Streams, the effect began as a request to another
+	// application (cellatomic.SentEffect), and Command is that of the request.
 	Source *effectSource
 }
 
@@ -950,13 +951,15 @@ func outcomeArgs(o outcome) []any {
 		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires, timeOrNull(o.Expires), shard, seq, handler}
 }
 
+// insertOutcomeSQL begins a statement with the columns of outcomeArgs and the time.
+const insertOutcomeSQL = `INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
+ version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, recorded_at)`
+
 // queueOutcome queues the record of the outcome o of a command without
 // events at the transaction's time. It records nothing for a refused
 // command.
 func queueOutcome(batch *pgx.Batch, o outcome) {
-	batch.Queue(`
-		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, recorded_at)
+	batch.Queue(insertOutcomeSQL+`
 		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, now() WHERE `+appendGate+replaceOutcome,
 		outcomeArgs(o)...,
 	)

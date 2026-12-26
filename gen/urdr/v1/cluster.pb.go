@@ -8800,6 +8800,7 @@ type RecordEffectResponse struct {
 	xxx_hidden_StepValue   []byte                 `protobuf:"bytes,3,opt,name=step_value,json=stepValue,proto3,oneof"`
 	xxx_hidden_Record      *EffectRecord          `protobuf:"bytes,1,opt,name=record,proto3"`
 	xxx_hidden_Started     bool                   `protobuf:"varint,2,opt,name=started,proto3"`
+	xxx_hidden_Decided     *CommitAtomicResponse  `protobuf:"bytes,4,opt,name=decided,proto3"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
 	unknownFields          protoimpl.UnknownFields
@@ -8852,12 +8853,19 @@ func (x *RecordEffectResponse) GetStarted() bool {
 	return false
 }
 
+func (x *RecordEffectResponse) GetDecided() *CommitAtomicResponse {
+	if x != nil {
+		return x.xxx_hidden_Decided
+	}
+	return nil
+}
+
 func (x *RecordEffectResponse) SetStepValue(v []byte) {
 	if v == nil {
 		v = []byte{}
 	}
 	x.xxx_hidden_StepValue = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 3)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 4)
 }
 
 func (x *RecordEffectResponse) SetRecord(v *EffectRecord) {
@@ -8866,6 +8874,10 @@ func (x *RecordEffectResponse) SetRecord(v *EffectRecord) {
 
 func (x *RecordEffectResponse) SetStarted(v bool) {
 	x.xxx_hidden_Started = v
+}
+
+func (x *RecordEffectResponse) SetDecided(v *CommitAtomicResponse) {
+	x.xxx_hidden_Decided = v
 }
 
 func (x *RecordEffectResponse) HasStepValue() bool {
@@ -8882,6 +8894,13 @@ func (x *RecordEffectResponse) HasRecord() bool {
 	return x.xxx_hidden_Record != nil
 }
 
+func (x *RecordEffectResponse) HasDecided() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decided != nil
+}
+
 func (x *RecordEffectResponse) ClearStepValue() {
 	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 0)
 	x.xxx_hidden_StepValue = nil
@@ -8889,6 +8908,10 @@ func (x *RecordEffectResponse) ClearStepValue() {
 
 func (x *RecordEffectResponse) ClearRecord() {
 	x.xxx_hidden_Record = nil
+}
+
+func (x *RecordEffectResponse) ClearDecided() {
+	x.xxx_hidden_Decided = nil
 }
 
 type RecordEffectResponse_builder struct {
@@ -8899,6 +8922,9 @@ type RecordEffectResponse_builder struct {
 	Record    *EffectRecord
 	// Only the caller that advanced the attempt may send it.
 	Started bool
+	// Set instead of a record if a command of the App was decided for the effect.
+	// Nothing may be sent then. It always has adopted.
+	Decided *CommitAtomicResponse
 }
 
 func (b0 RecordEffectResponse_builder) Build() *RecordEffectResponse {
@@ -8906,11 +8932,12 @@ func (b0 RecordEffectResponse_builder) Build() *RecordEffectResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	if b.StepValue != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 3)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 4)
 		x.xxx_hidden_StepValue = b.StepValue
 	}
 	x.xxx_hidden_Record = b.Record
 	x.xxx_hidden_Started = b.Started
+	x.xxx_hidden_Decided = b.Decided
 	return m0
 }
 
@@ -13063,12 +13090,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x04send\x18\x04 \x01(\v2\x13.urdr.v1.EffectSendR\x04send\x12\x14\n" +
 	"\x05after\x18\x05 \x01(\x04R\x05after\x12-\n" +
 	"\bdecision\x18\x06 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\x12'\n" +
-	"\x04step\x18\a \x01(\v2\x13.urdr.v1.ActionStepR\x04step\"\x92\x01\n" +
+	"\x04step\x18\a \x01(\v2\x13.urdr.v1.ActionStepR\x04step\"\xcb\x01\n" +
 	"\x14RecordEffectResponse\x12\"\n" +
 	"\n" +
 	"step_value\x18\x03 \x01(\fH\x00R\tstepValue\x88\x01\x01\x12-\n" +
 	"\x06record\x18\x01 \x01(\v2\x15.urdr.v1.EffectRecordR\x06record\x12\x18\n" +
-	"\astarted\x18\x02 \x01(\bR\astartedB\r\n" +
+	"\astarted\x18\x02 \x01(\bR\astarted\x127\n" +
+	"\adecided\x18\x04 \x01(\v2\x1d.urdr.v1.CommitAtomicResponseR\adecidedB\r\n" +
 	"\v_step_value\"c\n" +
 	"\tFixedSend\x12'\n" +
 	"\x04send\x18\x01 \x01(\v2\x13.urdr.v1.EffectSendR\x04send\x12-\n" +
@@ -13503,111 +13531,112 @@ var file_urdr_v1_cluster_proto_depIdxs = []int32{
 	127, // 66: urdr.v1.RecordEffectRequest.decision:type_name -> urdr.v1.Decision
 	79,  // 67: urdr.v1.RecordEffectRequest.step:type_name -> urdr.v1.ActionStep
 	78,  // 68: urdr.v1.RecordEffectResponse.record:type_name -> urdr.v1.EffectRecord
-	77,  // 69: urdr.v1.FixedSend.send:type_name -> urdr.v1.EffectSend
-	127, // 70: urdr.v1.FixedSend.decision:type_name -> urdr.v1.Decision
-	82,  // 71: urdr.v1.RecordFixedSendsRequest.sends:type_name -> urdr.v1.FixedSend
-	119, // 72: urdr.v1.RecordFixedSendsRequest.operator:type_name -> urdr.v1.RecordFixedSendsRequest.Operator
-	77,  // 73: urdr.v1.ReconcileEffectRequest.send:type_name -> urdr.v1.EffectSend
-	127, // 74: urdr.v1.ReconcileEffectRequest.decision:type_name -> urdr.v1.Decision
-	78,  // 75: urdr.v1.ReconcileEffectResponse.record:type_name -> urdr.v1.EffectRecord
-	89,  // 76: urdr.v1.GetStateResponse.entries:type_name -> urdr.v1.StateEntry
-	89,  // 77: urdr.v1.ScanStateResponse.entries:type_name -> urdr.v1.StateEntry
-	90,  // 78: urdr.v1.ApplyStateRequest.changes:type_name -> urdr.v1.StateChange
-	90,  // 79: urdr.v1.ApplyDeliveryRequest.changes:type_name -> urdr.v1.StateChange
-	18,  // 80: urdr.v1.CommitAtomicRequest.decisions:type_name -> urdr.v1.CommitDecisionRequest
-	101, // 81: urdr.v1.CommitAtomicRequest.uniques:type_name -> urdr.v1.UniqueChange
-	128, // 82: urdr.v1.CommitAtomicRequest.rows:type_name -> urdr.v1.RowChange
-	100, // 83: urdr.v1.CommitAtomicRequest.reads:type_name -> urdr.v1.RowsRead
-	21,  // 84: urdr.v1.CommitAtomicResponse.adopted:type_name -> urdr.v1.AdoptedOutcome
-	15,  // 85: urdr.v1.LookupAtomicRequest.first:type_name -> urdr.v1.LookupDecisionRequest
-	102, // 86: urdr.v1.LookupAtomicResponse.outcome:type_name -> urdr.v1.CommitAtomicResponse
-	108, // 87: urdr.v1.ListRowsRequest.after:type_name -> urdr.v1.RowPlace
-	111, // 88: urdr.v1.ListRowsResponse.rows:type_name -> urdr.v1.ListedRow
-	110, // 89: urdr.v1.ListRowsResponse.outdated:type_name -> urdr.v1.OutdatedRow
-	129, // 90: urdr.v1.Inspection.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
-	5,   // 91: urdr.v1.ClusterService.Identity:input_type -> urdr.v1.IdentityRequest
-	9,   // 92: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
-	11,  // 93: urdr.v1.ClusterService.ReadStreamPage:input_type -> urdr.v1.ReadStreamPageRequest
-	15,  // 94: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
-	18,  // 95: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
-	23,  // 96: urdr.v1.ClusterService.RenewGrant:input_type -> urdr.v1.RenewGrantRequest
-	25,  // 97: urdr.v1.ClusterService.ReleaseGrant:input_type -> urdr.v1.ReleaseGrantRequest
-	27,  // 98: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
-	30,  // 99: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
-	33,  // 100: urdr.v1.ClusterService.PassedEvent:input_type -> urdr.v1.PassedEventRequest
-	35,  // 101: urdr.v1.ClusterService.CaptureReplay:input_type -> urdr.v1.CaptureReplayRequest
-	38,  // 102: urdr.v1.ClusterService.ReadReplay:input_type -> urdr.v1.ReadReplayRequest
-	47,  // 103: urdr.v1.CellSubscribersService.PullDelivery:input_type -> urdr.v1.PullDeliveryRequest
-	49,  // 104: urdr.v1.CellSubscribersService.StartSubscriber:input_type -> urdr.v1.StartSubscriberRequest
-	51,  // 105: urdr.v1.CellSubscribersService.PauseSubscriber:input_type -> urdr.v1.PauseSubscriberRequest
-	53,  // 106: urdr.v1.CellSubscribersService.SetHandlerVersion:input_type -> urdr.v1.SetHandlerVersionRequest
-	41,  // 107: urdr.v1.CellSubscribersService.ReadFailure:input_type -> urdr.v1.ReadFailureRequest
-	43,  // 108: urdr.v1.CellSubscribersService.ListParked:input_type -> urdr.v1.ListParkedRequest
-	45,  // 109: urdr.v1.CellSubscribersService.SkipFailure:input_type -> urdr.v1.SkipFailureRequest
-	58,  // 110: urdr.v1.CellInspectService.ReadEvent:input_type -> urdr.v1.ReadEventRequest
-	60,  // 111: urdr.v1.CellInspectService.ReadLatest:input_type -> urdr.v1.ReadLatestRequest
-	117, // 112: urdr.v1.CellInspectService.ListStreams:input_type -> urdr.v1.Inspection.ListStreamsRequest
-	62,  // 113: urdr.v1.CellInspectService.ReadActivity:input_type -> urdr.v1.ReadActivityRequest
-	55,  // 114: urdr.v1.CellInspectService.ReadAudit:input_type -> urdr.v1.ReadAuditRequest
-	91,  // 115: urdr.v1.CellStateService.GetState:input_type -> urdr.v1.GetStateRequest
-	93,  // 116: urdr.v1.CellStateService.ScanState:input_type -> urdr.v1.ScanStateRequest
-	95,  // 117: urdr.v1.CellStateService.ApplyState:input_type -> urdr.v1.ApplyStateRequest
-	97,  // 118: urdr.v1.CellStateService.ApplyDelivery:input_type -> urdr.v1.ApplyDeliveryRequest
-	80,  // 119: urdr.v1.CellStateService.RecordEffect:input_type -> urdr.v1.RecordEffectRequest
-	83,  // 120: urdr.v1.CellStateService.RecordFixedSends:input_type -> urdr.v1.RecordFixedSendsRequest
-	85,  // 121: urdr.v1.CellStateService.ReadDelivered:input_type -> urdr.v1.ReadDeliveredRequest
-	87,  // 122: urdr.v1.CellStateService.ReconcileEffect:input_type -> urdr.v1.ReconcileEffectRequest
-	68,  // 123: urdr.v1.CellStateService.ChangeTimer:input_type -> urdr.v1.ChangeTimerRequest
-	114, // 124: urdr.v1.CellAtomicService.DeleteStream:input_type -> urdr.v1.DeleteStreamRequest
-	99,  // 125: urdr.v1.CellAtomicService.CommitAtomic:input_type -> urdr.v1.CommitAtomicRequest
-	103, // 126: urdr.v1.CellAtomicService.LookupAtomic:input_type -> urdr.v1.LookupAtomicRequest
-	105, // 127: urdr.v1.CellAtomicService.LookupUnique:input_type -> urdr.v1.LookupUniqueRequest
-	112, // 128: urdr.v1.CellAtomicService.SweepUnique:input_type -> urdr.v1.SweepUniqueRequest
-	107, // 129: urdr.v1.CellAtomicService.ListRows:input_type -> urdr.v1.ListRowsRequest
-	6,   // 130: urdr.v1.ClusterService.Identity:output_type -> urdr.v1.IdentityResponse
-	10,  // 131: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
-	12,  // 132: urdr.v1.ClusterService.ReadStreamPage:output_type -> urdr.v1.ReadStreamPageResponse
-	17,  // 133: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
-	19,  // 134: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
-	24,  // 135: urdr.v1.ClusterService.RenewGrant:output_type -> urdr.v1.RenewGrantResponse
-	26,  // 136: urdr.v1.ClusterService.ReleaseGrant:output_type -> urdr.v1.ReleaseGrantResponse
-	29,  // 137: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
-	31,  // 138: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
-	34,  // 139: urdr.v1.ClusterService.PassedEvent:output_type -> urdr.v1.PassedEventResponse
-	37,  // 140: urdr.v1.ClusterService.CaptureReplay:output_type -> urdr.v1.CaptureReplayResponse
-	39,  // 141: urdr.v1.ClusterService.ReadReplay:output_type -> urdr.v1.ReadReplayResponse
-	48,  // 142: urdr.v1.CellSubscribersService.PullDelivery:output_type -> urdr.v1.PullDeliveryResponse
-	50,  // 143: urdr.v1.CellSubscribersService.StartSubscriber:output_type -> urdr.v1.StartSubscriberResponse
-	52,  // 144: urdr.v1.CellSubscribersService.PauseSubscriber:output_type -> urdr.v1.PauseSubscriberResponse
-	54,  // 145: urdr.v1.CellSubscribersService.SetHandlerVersion:output_type -> urdr.v1.SetHandlerVersionResponse
-	42,  // 146: urdr.v1.CellSubscribersService.ReadFailure:output_type -> urdr.v1.ReadFailureResponse
-	44,  // 147: urdr.v1.CellSubscribersService.ListParked:output_type -> urdr.v1.ListParkedResponse
-	46,  // 148: urdr.v1.CellSubscribersService.SkipFailure:output_type -> urdr.v1.SkipFailureResponse
-	59,  // 149: urdr.v1.CellInspectService.ReadEvent:output_type -> urdr.v1.ReadEventResponse
-	61,  // 150: urdr.v1.CellInspectService.ReadLatest:output_type -> urdr.v1.ReadLatestResponse
-	118, // 151: urdr.v1.CellInspectService.ListStreams:output_type -> urdr.v1.Inspection.ListStreamsResponse
-	63,  // 152: urdr.v1.CellInspectService.ReadActivity:output_type -> urdr.v1.ReadActivityResponse
-	56,  // 153: urdr.v1.CellInspectService.ReadAudit:output_type -> urdr.v1.ReadAuditResponse
-	92,  // 154: urdr.v1.CellStateService.GetState:output_type -> urdr.v1.GetStateResponse
-	94,  // 155: urdr.v1.CellStateService.ScanState:output_type -> urdr.v1.ScanStateResponse
-	96,  // 156: urdr.v1.CellStateService.ApplyState:output_type -> urdr.v1.ApplyStateResponse
-	98,  // 157: urdr.v1.CellStateService.ApplyDelivery:output_type -> urdr.v1.ApplyDeliveryResponse
-	81,  // 158: urdr.v1.CellStateService.RecordEffect:output_type -> urdr.v1.RecordEffectResponse
-	84,  // 159: urdr.v1.CellStateService.RecordFixedSends:output_type -> urdr.v1.RecordFixedSendsResponse
-	86,  // 160: urdr.v1.CellStateService.ReadDelivered:output_type -> urdr.v1.ReadDeliveredResponse
-	88,  // 161: urdr.v1.CellStateService.ReconcileEffect:output_type -> urdr.v1.ReconcileEffectResponse
-	75,  // 162: urdr.v1.CellStateService.ChangeTimer:output_type -> urdr.v1.ChangeTimerResponse
-	115, // 163: urdr.v1.CellAtomicService.DeleteStream:output_type -> urdr.v1.DeleteStreamResponse
-	102, // 164: urdr.v1.CellAtomicService.CommitAtomic:output_type -> urdr.v1.CommitAtomicResponse
-	104, // 165: urdr.v1.CellAtomicService.LookupAtomic:output_type -> urdr.v1.LookupAtomicResponse
-	106, // 166: urdr.v1.CellAtomicService.LookupUnique:output_type -> urdr.v1.LookupUniqueResponse
-	113, // 167: urdr.v1.CellAtomicService.SweepUnique:output_type -> urdr.v1.SweepUniqueResponse
-	109, // 168: urdr.v1.CellAtomicService.ListRows:output_type -> urdr.v1.ListRowsResponse
-	130, // [130:169] is the sub-list for method output_type
-	91,  // [91:130] is the sub-list for method input_type
-	91,  // [91:91] is the sub-list for extension type_name
-	91,  // [91:91] is the sub-list for extension extendee
-	0,   // [0:91] is the sub-list for field type_name
+	102, // 69: urdr.v1.RecordEffectResponse.decided:type_name -> urdr.v1.CommitAtomicResponse
+	77,  // 70: urdr.v1.FixedSend.send:type_name -> urdr.v1.EffectSend
+	127, // 71: urdr.v1.FixedSend.decision:type_name -> urdr.v1.Decision
+	82,  // 72: urdr.v1.RecordFixedSendsRequest.sends:type_name -> urdr.v1.FixedSend
+	119, // 73: urdr.v1.RecordFixedSendsRequest.operator:type_name -> urdr.v1.RecordFixedSendsRequest.Operator
+	77,  // 74: urdr.v1.ReconcileEffectRequest.send:type_name -> urdr.v1.EffectSend
+	127, // 75: urdr.v1.ReconcileEffectRequest.decision:type_name -> urdr.v1.Decision
+	78,  // 76: urdr.v1.ReconcileEffectResponse.record:type_name -> urdr.v1.EffectRecord
+	89,  // 77: urdr.v1.GetStateResponse.entries:type_name -> urdr.v1.StateEntry
+	89,  // 78: urdr.v1.ScanStateResponse.entries:type_name -> urdr.v1.StateEntry
+	90,  // 79: urdr.v1.ApplyStateRequest.changes:type_name -> urdr.v1.StateChange
+	90,  // 80: urdr.v1.ApplyDeliveryRequest.changes:type_name -> urdr.v1.StateChange
+	18,  // 81: urdr.v1.CommitAtomicRequest.decisions:type_name -> urdr.v1.CommitDecisionRequest
+	101, // 82: urdr.v1.CommitAtomicRequest.uniques:type_name -> urdr.v1.UniqueChange
+	128, // 83: urdr.v1.CommitAtomicRequest.rows:type_name -> urdr.v1.RowChange
+	100, // 84: urdr.v1.CommitAtomicRequest.reads:type_name -> urdr.v1.RowsRead
+	21,  // 85: urdr.v1.CommitAtomicResponse.adopted:type_name -> urdr.v1.AdoptedOutcome
+	15,  // 86: urdr.v1.LookupAtomicRequest.first:type_name -> urdr.v1.LookupDecisionRequest
+	102, // 87: urdr.v1.LookupAtomicResponse.outcome:type_name -> urdr.v1.CommitAtomicResponse
+	108, // 88: urdr.v1.ListRowsRequest.after:type_name -> urdr.v1.RowPlace
+	111, // 89: urdr.v1.ListRowsResponse.rows:type_name -> urdr.v1.ListedRow
+	110, // 90: urdr.v1.ListRowsResponse.outdated:type_name -> urdr.v1.OutdatedRow
+	129, // 91: urdr.v1.Inspection.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
+	5,   // 92: urdr.v1.ClusterService.Identity:input_type -> urdr.v1.IdentityRequest
+	9,   // 93: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
+	11,  // 94: urdr.v1.ClusterService.ReadStreamPage:input_type -> urdr.v1.ReadStreamPageRequest
+	15,  // 95: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
+	18,  // 96: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
+	23,  // 97: urdr.v1.ClusterService.RenewGrant:input_type -> urdr.v1.RenewGrantRequest
+	25,  // 98: urdr.v1.ClusterService.ReleaseGrant:input_type -> urdr.v1.ReleaseGrantRequest
+	27,  // 99: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
+	30,  // 100: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
+	33,  // 101: urdr.v1.ClusterService.PassedEvent:input_type -> urdr.v1.PassedEventRequest
+	35,  // 102: urdr.v1.ClusterService.CaptureReplay:input_type -> urdr.v1.CaptureReplayRequest
+	38,  // 103: urdr.v1.ClusterService.ReadReplay:input_type -> urdr.v1.ReadReplayRequest
+	47,  // 104: urdr.v1.CellSubscribersService.PullDelivery:input_type -> urdr.v1.PullDeliveryRequest
+	49,  // 105: urdr.v1.CellSubscribersService.StartSubscriber:input_type -> urdr.v1.StartSubscriberRequest
+	51,  // 106: urdr.v1.CellSubscribersService.PauseSubscriber:input_type -> urdr.v1.PauseSubscriberRequest
+	53,  // 107: urdr.v1.CellSubscribersService.SetHandlerVersion:input_type -> urdr.v1.SetHandlerVersionRequest
+	41,  // 108: urdr.v1.CellSubscribersService.ReadFailure:input_type -> urdr.v1.ReadFailureRequest
+	43,  // 109: urdr.v1.CellSubscribersService.ListParked:input_type -> urdr.v1.ListParkedRequest
+	45,  // 110: urdr.v1.CellSubscribersService.SkipFailure:input_type -> urdr.v1.SkipFailureRequest
+	58,  // 111: urdr.v1.CellInspectService.ReadEvent:input_type -> urdr.v1.ReadEventRequest
+	60,  // 112: urdr.v1.CellInspectService.ReadLatest:input_type -> urdr.v1.ReadLatestRequest
+	117, // 113: urdr.v1.CellInspectService.ListStreams:input_type -> urdr.v1.Inspection.ListStreamsRequest
+	62,  // 114: urdr.v1.CellInspectService.ReadActivity:input_type -> urdr.v1.ReadActivityRequest
+	55,  // 115: urdr.v1.CellInspectService.ReadAudit:input_type -> urdr.v1.ReadAuditRequest
+	91,  // 116: urdr.v1.CellStateService.GetState:input_type -> urdr.v1.GetStateRequest
+	93,  // 117: urdr.v1.CellStateService.ScanState:input_type -> urdr.v1.ScanStateRequest
+	95,  // 118: urdr.v1.CellStateService.ApplyState:input_type -> urdr.v1.ApplyStateRequest
+	97,  // 119: urdr.v1.CellStateService.ApplyDelivery:input_type -> urdr.v1.ApplyDeliveryRequest
+	80,  // 120: urdr.v1.CellStateService.RecordEffect:input_type -> urdr.v1.RecordEffectRequest
+	83,  // 121: urdr.v1.CellStateService.RecordFixedSends:input_type -> urdr.v1.RecordFixedSendsRequest
+	85,  // 122: urdr.v1.CellStateService.ReadDelivered:input_type -> urdr.v1.ReadDeliveredRequest
+	87,  // 123: urdr.v1.CellStateService.ReconcileEffect:input_type -> urdr.v1.ReconcileEffectRequest
+	68,  // 124: urdr.v1.CellStateService.ChangeTimer:input_type -> urdr.v1.ChangeTimerRequest
+	114, // 125: urdr.v1.CellAtomicService.DeleteStream:input_type -> urdr.v1.DeleteStreamRequest
+	99,  // 126: urdr.v1.CellAtomicService.CommitAtomic:input_type -> urdr.v1.CommitAtomicRequest
+	103, // 127: urdr.v1.CellAtomicService.LookupAtomic:input_type -> urdr.v1.LookupAtomicRequest
+	105, // 128: urdr.v1.CellAtomicService.LookupUnique:input_type -> urdr.v1.LookupUniqueRequest
+	112, // 129: urdr.v1.CellAtomicService.SweepUnique:input_type -> urdr.v1.SweepUniqueRequest
+	107, // 130: urdr.v1.CellAtomicService.ListRows:input_type -> urdr.v1.ListRowsRequest
+	6,   // 131: urdr.v1.ClusterService.Identity:output_type -> urdr.v1.IdentityResponse
+	10,  // 132: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
+	12,  // 133: urdr.v1.ClusterService.ReadStreamPage:output_type -> urdr.v1.ReadStreamPageResponse
+	17,  // 134: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
+	19,  // 135: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
+	24,  // 136: urdr.v1.ClusterService.RenewGrant:output_type -> urdr.v1.RenewGrantResponse
+	26,  // 137: urdr.v1.ClusterService.ReleaseGrant:output_type -> urdr.v1.ReleaseGrantResponse
+	29,  // 138: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
+	31,  // 139: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
+	34,  // 140: urdr.v1.ClusterService.PassedEvent:output_type -> urdr.v1.PassedEventResponse
+	37,  // 141: urdr.v1.ClusterService.CaptureReplay:output_type -> urdr.v1.CaptureReplayResponse
+	39,  // 142: urdr.v1.ClusterService.ReadReplay:output_type -> urdr.v1.ReadReplayResponse
+	48,  // 143: urdr.v1.CellSubscribersService.PullDelivery:output_type -> urdr.v1.PullDeliveryResponse
+	50,  // 144: urdr.v1.CellSubscribersService.StartSubscriber:output_type -> urdr.v1.StartSubscriberResponse
+	52,  // 145: urdr.v1.CellSubscribersService.PauseSubscriber:output_type -> urdr.v1.PauseSubscriberResponse
+	54,  // 146: urdr.v1.CellSubscribersService.SetHandlerVersion:output_type -> urdr.v1.SetHandlerVersionResponse
+	42,  // 147: urdr.v1.CellSubscribersService.ReadFailure:output_type -> urdr.v1.ReadFailureResponse
+	44,  // 148: urdr.v1.CellSubscribersService.ListParked:output_type -> urdr.v1.ListParkedResponse
+	46,  // 149: urdr.v1.CellSubscribersService.SkipFailure:output_type -> urdr.v1.SkipFailureResponse
+	59,  // 150: urdr.v1.CellInspectService.ReadEvent:output_type -> urdr.v1.ReadEventResponse
+	61,  // 151: urdr.v1.CellInspectService.ReadLatest:output_type -> urdr.v1.ReadLatestResponse
+	118, // 152: urdr.v1.CellInspectService.ListStreams:output_type -> urdr.v1.Inspection.ListStreamsResponse
+	63,  // 153: urdr.v1.CellInspectService.ReadActivity:output_type -> urdr.v1.ReadActivityResponse
+	56,  // 154: urdr.v1.CellInspectService.ReadAudit:output_type -> urdr.v1.ReadAuditResponse
+	92,  // 155: urdr.v1.CellStateService.GetState:output_type -> urdr.v1.GetStateResponse
+	94,  // 156: urdr.v1.CellStateService.ScanState:output_type -> urdr.v1.ScanStateResponse
+	96,  // 157: urdr.v1.CellStateService.ApplyState:output_type -> urdr.v1.ApplyStateResponse
+	98,  // 158: urdr.v1.CellStateService.ApplyDelivery:output_type -> urdr.v1.ApplyDeliveryResponse
+	81,  // 159: urdr.v1.CellStateService.RecordEffect:output_type -> urdr.v1.RecordEffectResponse
+	84,  // 160: urdr.v1.CellStateService.RecordFixedSends:output_type -> urdr.v1.RecordFixedSendsResponse
+	86,  // 161: urdr.v1.CellStateService.ReadDelivered:output_type -> urdr.v1.ReadDeliveredResponse
+	88,  // 162: urdr.v1.CellStateService.ReconcileEffect:output_type -> urdr.v1.ReconcileEffectResponse
+	75,  // 163: urdr.v1.CellStateService.ChangeTimer:output_type -> urdr.v1.ChangeTimerResponse
+	115, // 164: urdr.v1.CellAtomicService.DeleteStream:output_type -> urdr.v1.DeleteStreamResponse
+	102, // 165: urdr.v1.CellAtomicService.CommitAtomic:output_type -> urdr.v1.CommitAtomicResponse
+	104, // 166: urdr.v1.CellAtomicService.LookupAtomic:output_type -> urdr.v1.LookupAtomicResponse
+	106, // 167: urdr.v1.CellAtomicService.LookupUnique:output_type -> urdr.v1.LookupUniqueResponse
+	113, // 168: urdr.v1.CellAtomicService.SweepUnique:output_type -> urdr.v1.SweepUniqueResponse
+	109, // 169: urdr.v1.CellAtomicService.ListRows:output_type -> urdr.v1.ListRowsResponse
+	131, // [131:170] is the sub-list for method output_type
+	92,  // [92:131] is the sub-list for method input_type
+	92,  // [92:92] is the sub-list for extension type_name
+	92,  // [92:92] is the sub-list for extension extendee
+	0,   // [0:92] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_cluster_proto_init() }
