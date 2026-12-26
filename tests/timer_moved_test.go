@@ -12,7 +12,9 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/engine"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // twoReleases returns a fixture of each release on one Cell. through is what
@@ -325,6 +327,47 @@ func TestTheRecordOfAMoveDoesNotExpire(t *testing.T) {
 	run(t, former.app)
 	settled(t, former)
 	balances(t, former, map[string]int64{"a": 3, "other": 5})
+}
+
+// Two releases can hand a command over any number of times before one decides it,
+// such as during a long outage. The next attempt follows all of it.
+func TestACommandThatMovedManyTimesStillRuns(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	c := limitedDeposit(f, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	f.migrate(t)
+	if _, err := scheduleNew(ctx, c, "due", time.Now(), limitedReq("a", 5)); err != nil {
+		t.Fatal(err)
+	}
+	due := schedules(t, f.cell)[0]
+	id, err := f.cell.Identity(ctx, &urdrv1.IdentityRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An even number, so that the last move is back to the stream of f.
+	const moves = 100
+	from := engine.Moved{Targets: due.Targets, CommandID: due.Key}
+	for n := range moves {
+		to := engine.Moved{Targets: []store.StreamRef{{Type: "account", ID: "other"}}, CommandID: fmt.Sprintf("%s/%d", due.Key, n+1)}
+		if n%2 == 1 {
+			to.Targets = due.Targets
+		}
+		rejection, err := to.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.cell.CommitDecision(ctx, urdrv1.CommitDecisionRequest_builder{
+			StreamType: from.Targets[0].Type, StreamId: from.Targets[0].ID, Command: due.Timer.Command, CommandId: from.CommandID, Payload: due.InputDigest,
+			Rejection: rejection, Firing: true, Moved: true, RunId: "moves", Source: id.GetSource(), Epoch: id.GetEpoch(),
+		}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		from = to
+	}
+	run(t, f.app)
+	settled(t, f)
+	balances(t, f, map[string]int64{"a": 5, "other": 0})
 }
 
 // Both releases run what either of them scheduled, at the same time. Each

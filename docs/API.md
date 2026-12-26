@@ -3255,11 +3255,12 @@ The operation also waits for every scheduled command that targets the stream or
 that one of its events scheduled. While the stream is closed, `Schedule` for it
 returns `Unavailable`. An event of the stream itself can still schedule one, which
 the operation then waits for. A command that comes due meanwhile does not run on
-the closed stream. The operation also waits for a command that another release has tried
-to run on this stream. If a release only then chooses the stream for a command,
-the command ends without running once the stream is erased. Cancel it, give up on a committed firing, or `Abort`. Once the
-stream is erased, `Schedule` returns `FailedPrecondition`, and a handler of an
-event of another stream goes on without scheduling anything on it.
+the closed stream. The operation also waits for a command that another release
+has tried to run on this stream. If a release only then chooses the stream for a
+command, the command ends without running once the stream is erased. Cancel it,
+give up on a committed firing, or `Abort`. Once the stream is erased, `Schedule`
+returns `FailedPrecondition`, and a handler of an event of another stream goes on
+without scheduling anything on it.
 
 An operation outlives its process. `ops.ListErasures` returns the ones that run, and
 `ops.FindErasure(ctx, app, id)` finds one by its ID, also after its end. Repeating any
