@@ -167,7 +167,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
 			if prior := tx.Get(key).MustGet(); prior != nil {
-				out, err := g.replay(ref, h.MustGet(), prior, r)
+				out, err := g.replay(tx, ref, h.MustGet(), prior, r)
 				if err != nil || out != nil {
 					return out, err
 				}
@@ -1032,10 +1032,19 @@ func (g *gateway) outcomeExpiry(r *v.CommitDecisionRequest) (int64, error) {
 		d = g.ephemeralRetention
 	}
 	end, err := cellatomic.OutcomeExpiry(r, g.clockNow(), d)
-	if err != nil || end.IsZero() {
+	if err != nil {
 		return 0, err
 	}
-	return end.Add(time.Second - 1).Unix(), nil
+	return unixCeil(end), nil
+}
+
+// unixCeil returns a time in whole seconds that is not earlier, and 0 for the
+// zero time.
+func unixCeil(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Add(time.Second - 1).Unix()
 }
 
 func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, commandID string) fdb.Key {

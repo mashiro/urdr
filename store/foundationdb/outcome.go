@@ -257,12 +257,75 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 
 // replay answers a command again from its saved outcome, or with nothing when
 // there is none. The outcome does not outlive the stream.
-func (g *gateway) replay(ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+func (g *gateway) replay(tx fdb.Transaction, ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 	if err == nil && out != nil && gone(head) {
 		return nil, cellatomic.Deleted()
 	}
-	return out, err
+	if err == nil && out != nil {
+		_, err = g.hold(tx, ref, raw, r.GetCommandId(), r)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// heldUntil returns when the outcome in raw expires once the request r has found
+// it, in Unix seconds or 0 for never, and whether that is later than now
+// (cellatomic.Held).
+func heldUntil(raw []byte, r cellatomic.PreparedWindow) (until int64, later bool, err error) {
+	o, err := parseOutcome(raw)
+	if err != nil || o.expires == 0 {
+		return 0, false, err
+	}
+	end, later := cellatomic.Held(r, time.Unix(o.expires, 0))
+	return unixCeil(end), later, nil
+}
+
+// hold keeps the outcome in raw, which the prepared request r has found, and
+// tells whether it had to write. ref is the stream of the outcome.
+func (g *gateway) hold(tx fdb.Transaction, ref store.StreamRef, raw []byte, commandID string, r cellatomic.PreparedWindow) (bool, error) {
+	until, later, err := heldUntil(raw, r)
+	if err != nil || !later {
+		return false, err
+	}
+	fields, err := tuple.Unpack(raw[12:])
+	if err != nil {
+		return false, gap()
+	}
+	j := g.shard(ref)
+	tx.Clear(g.outcomeExpiryKey(j, fields[6].(int64), ref, commandID))
+	fields[6] = until
+	tx.Set(g.streamKeyAt(j, "outcome", ref, commandID), append(raw[:12:12], fields.Pack()...))
+	if until > 0 {
+		tx.Set(g.outcomeExpiryKey(j, until, ref, commandID), nil)
+	}
+	return true, nil
+}
+
+// found returns the outcome that a lookup of a prepared request has read, once
+// the Cell keeps it. A lookup writes only for that.
+func (g *gateway) found(ctx context.Context, refs []store.StreamRef, r *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
+		raw := tx.Get(g.streamKey("outcome", refs[0], r.GetCommandId())).MustGet()
+		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
+		if err != nil {
+			return nil, err
+		}
+		if out == nil {
+			return nil, cellatomic.NotHeld()
+		}
+		for _, ref := range refs {
+			if gone(tx.Get(g.streamKey("head", ref)).MustGet()) {
+				return nil, cellatomic.Erased(r, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
+			}
+		}
+		if _, err := g.hold(tx, refs[0], raw, r.GetCommandId(), r); err != nil {
+			return nil, err
+		}
+		return out, nil
+	})
 }
 
 // outcomeExpired reports whether a raw stored outcome value has a finite expiry

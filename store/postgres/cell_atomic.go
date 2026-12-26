@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -104,7 +105,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		return c.refusedCommit(ctx, f, refs, err)
 	}
 	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
-	out.Expires = expires
+	out.Expires = storedTime(expires)
 	out.TokenExpires = commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)
 	if f.GetPrepared() && f.HasDecideBefore() {
 		out.DecideBefore = f.GetDecideBefore().AsTime()
@@ -172,7 +173,59 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	} else if err != nil {
 		return nil, storageError(err)
 	}
-	return c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], replayed, nil)
+	resp, err := c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], replayed, nil)
+	if err == nil && replayed {
+		err = c.hold(ctx, out, f)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// storedTime returns the first time from t that the database can store. pgx cuts
+// off what is below a microsecond, and an outcome must not expire before the end
+// of its request.
+func storedTime(t time.Time) time.Time {
+	if cut := t.Truncate(time.Microsecond); cut.Before(t) {
+		return cut.Add(time.Microsecond)
+	}
+	return t
+}
+
+// hold keeps an outcome for the prepared request r that has found it
+// (cellatomic.Held). It can have gone since it was read, and the command can
+// have been decided again under the same key. Only the decision that was read is
+// kept, because it is the one that the request is answered with.
+func (c *cell) hold(ctx context.Context, o outcome, r cellatomic.PreparedWindow) error {
+	until, later := cellatomic.Held(r, o.Expires)
+	if !later {
+		return nil
+	}
+	var end *time.Time
+	if !until.IsZero() {
+		if until = storedTime(until); !until.After(o.Expires) {
+			return nil
+		}
+		end = &until
+	}
+	first, second := o.Streams[0], streamVersion{}
+	if len(o.Streams) == 2 {
+		second = o.Streams[1]
+	}
+	kept, err := c.db.pool.Exec(ctx, `UPDATE urdr_commands
+ SET expires_at = CASE WHEN expires_at IS NULL OR $2::timestamptz IS NULL THEN NULL ELSE GREATEST(expires_at, $2) END
+ WHERE key = $1 AND command = $3 AND request_hash = $4 AND epoch = $5 AND token_expires = $6
+  AND version = $7 AND last_seq = $8 AND second_type = $9 AND second_id = $10 AND second_ver = $11 AND second_seq = $12 AND `+c.db.inEpoch(),
+		o.Key, end, o.Command, o.RequestHash, o.Epoch, o.TokenExpires,
+		first.Version, first.Seq, second.Stream.Type, second.Stream.ID, second.Version, second.Seq)
+	if err != nil {
+		return storageError(err)
+	}
+	if kept.RowsAffected() == 0 {
+		return cellatomic.NotHeld()
+	}
+	return nil
 }
 
 // refusedCommit answers a commit that is not in time with the outcome of an
@@ -199,7 +252,13 @@ func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []st
 			// outcome still gets it.
 			return nil, nil
 		}
-		return out, err
+		if err == nil {
+			err = c.hold(ctx, o, r)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	key := decisionKey(refs[0], r.GetCommandId(), r.GetEphemeralOutcome())
 	o, found, err := c.db.Outcome(ctx, key)

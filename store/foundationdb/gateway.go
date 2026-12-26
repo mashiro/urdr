@@ -417,8 +417,10 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 
 	var t timing
 	defer func() { t.keep(ctx, timing.lookup) }()
+	var brief bool
 	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
+		brief = false
 		ref := streamRef(r)
 		j := g.shard(ref)
 		prior := tx.Get(g.streamKeyAt(j, "outcome", ref, r.GetCommandId()))
@@ -449,6 +451,9 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 			if err = cellatomic.CheckEpoch(r, g.log.Epoch()); err == nil {
 				err = cellatomic.CheckLookupWindow(r, g.clockNow())
 			}
+		}
+		if err == nil && out != nil {
+			_, brief, err = heldUntil(data, r)
 		}
 		if err != nil || out != nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
@@ -488,6 +493,13 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		}
 		return v.LookupDecisionResponse_builder{History: page}.Build(), err
 	})
+	if err == nil && brief {
+		out, err := g.found(ctx, []store.StreamRef{streamRef(r)}, r)
+		if err != nil {
+			return nil, err
+		}
+		return v.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), nil
+	}
 	if cellatomic.ReasonOf(err) == cellatomic.ResendExpiredReason {
 		out, unsettled := g.settled(ctx, []store.StreamRef{streamRef(r)}, r)
 		if out != nil || unsettled != nil {
