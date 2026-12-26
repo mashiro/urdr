@@ -863,6 +863,14 @@ func TestInspectFindsDamage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := g.CommitDecision(ctx, sentDecision("e", "effect", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	pair := []*v.CommitDecisionRequest{sentDecision("f", "effects", 0, 1), sentDecision("g", "effects", 0, 1)}
+	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: pair}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	effect := g.streamKey("outcome", store.StreamRef{ID: "effect"}, "effect")
 	if _, err := g.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "list"}.Build()); err != nil {
 		t.Fatal(err)
 	}
@@ -931,6 +939,19 @@ func TestInspectFindsDamage(t *testing.T) {
 				panic(err)
 			}
 			tx.Set(g.streamKey("outcome", ref, "one"), append(make([]byte, 12), raw...))
+		},
+		"outcomes of an effect beyond the stream": func(tx fdb.Transaction) {
+			raw, err := g.encodeEffect(sentDecision("e", "effect", 0, 0), [2]uint16{}, []uint64{9}, 0, time.Now(), []store.StreamRef{{Type: "cart", ID: "e"}})
+			if err != nil {
+				panic(err)
+			}
+			tx.Set(effect, append(make([]byte, 12), raw...))
+		},
+		"outcomes of an effect that name no stream": func(tx fdb.Transaction) {
+			tx.Set(effect, tx.Get(g.streamKey("outcome", ref, "one")).MustGet())
+		},
+		"outcomes of a stream that are of an effect": func(tx fdb.Transaction) {
+			tx.Set(g.streamKey("outcome", ref, "one"), tx.Get(effect).MustGet())
 		},
 		"emission control lost":       func(tx fdb.Transaction) { tx.Clear(g.controlKey(1)) },
 		"emission control unreadable": func(tx fdb.Transaction) { tx.Set(g.controlKey(0), []byte("bad")) },

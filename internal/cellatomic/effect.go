@@ -21,7 +21,7 @@ func Home(r interface {
 	return stream
 }
 
-// checkEffect refuses an effect whose ID is not one that urdr made for it.
+// checkEffect refuses an effect with what belongs to other kinds of command IDs.
 func checkEffect(r *v.CommitDecisionRequest) error {
 	if r.GetEffect() && (r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring()) {
 		return invalid()

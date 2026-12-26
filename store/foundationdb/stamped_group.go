@@ -110,17 +110,20 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		for i, x := range jobs {
 			rows[i] = g.readRows(tx, contract, x.rows, x.r)
 		}
+		// The outcome of an effect can be of the stream of another member. Its
+		// head cannot be read any more once that one has written it.
 		for i, x := range jobs {
+			if raw := reads[i].prior; raw != nil {
+				answers[i].out, answers[i].err = g.replay(tx, refs[i], reads[i].headData, raw, x.r)
+			}
+		}
+		for i, x := range jobs {
+			if answers[i] != (answer{}) {
+				continue
+			}
 			r := x.r
 			j := shards[i]
 			a := reads[i]
-			if raw := a.prior; raw != nil {
-				out, err := g.replay(tx, refs[i], a.headData, raw, r)
-				if err != nil || out != nil {
-					answers[i].out, answers[i].err = out, err
-					continue
-				}
-			}
 			// The other members may commit. What they write makes the reads of
 			// this one conflict with a newer contract.
 			if err := contract.CheckDecision(c.epoch, r); err != nil {

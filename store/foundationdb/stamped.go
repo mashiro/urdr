@@ -126,7 +126,8 @@ func (g *gateway) stageRecord(tx fdb.Transaction, j int, ordinal uint16, data []
 }
 
 // Even a stream with only no-event outcomes has a head.
-// The absence of a head therefore rules out every prior command ID.
+// The absence of a head therefore rules out every prior command ID, but no
+// effect: its outcome can be of another stream.
 const emptyHead = "empty"
 
 func (g *gateway) headNumber(raw []byte) (uint64, error) {

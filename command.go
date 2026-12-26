@@ -613,7 +613,12 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	if rc.effects == nil {
 		var refs []store.StreamRef
 		if refs, err = c.named(cmd, key); err == nil {
+			err = usable(refs)
+		}
+		if err == nil {
 			res, err = c.run(ctx, cmd, attempt{refs: refs, key: key, effect: true}, true)
+		} else {
+			res, err = c.sentBefore(ctx, cmd, key, err)
 		}
 	} else {
 		refs := c.streams(cmd)
@@ -626,6 +631,30 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 		}
 	}
 	return settled(res, err)
+}
+
+// sentBefore returns the outcome of an effect for a command that cannot run,
+// since it names no usable streams. Without one, it returns why.
+func (c *Command[S, C]) sentBefore(ctx context.Context, cmd C, key string, invalid error) (Result[S], error) {
+	// No request has this hash, so an outcome is always that of another one.
+	run := attempt{key: key, effect: true, hash: []byte("no usable streams")}
+	for _, ref := range c.streams(cmd) {
+		// The Cell wants names, but finds the outcome by the effect.
+		run.refs = append(run.refs, store.StreamRef{Type: ref.Type, ID: fmt.Sprint(len(run.refs))})
+	}
+	var err error
+	if run.id, err = c.app.identity(ctx); err != nil {
+		return Result[S]{}, undecided(err)
+	}
+	out, err := c.find(ctx, run)
+	if err != nil {
+		return Result[S]{}, undecided(err)
+	}
+	if out == nil {
+		return Result[S]{}, invalid
+	}
+	var empty S
+	return c.remoteResult(ctx, run, out, empty, 0, new(commandTrace))
 }
 
 // settled splits the error of a command that urdr sent into its recorded

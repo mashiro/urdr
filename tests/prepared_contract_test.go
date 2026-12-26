@@ -258,7 +258,7 @@ func lookupWithoutPrepared(r *urdrv1.LookupDecisionRequest) *urdrv1.LookupDecisi
 func withoutPrepared(r *urdrv1.CommitDecisionRequest) *urdrv1.CommitDecisionRequest {
 	r = proto.CloneOf(r)
 	r.SetPrepared(false)
-	r.SetPreparedCommandId("")
+	r.SetGuardedCommandId("")
 	r.ClearDecideBefore()
 	return r
 }

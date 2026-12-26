@@ -79,6 +79,26 @@ func TestPacketWidth(t *testing.T) {
 	}
 }
 
+// Two commands of one effect do not see each other in one transaction.
+func TestPacketWidthOfEffects(t *testing.T) {
+	sent := func(stream, id string, effect bool) *job {
+		return &job{r: v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, CommandId: id, Effect: effect}.Build()}
+	}
+	for _, c := range []struct {
+		first, second *job
+		want          int
+	}{
+		{sent("a", "one", true), sent("b", "one", true), 1},
+		{sent("a", "one", true), sent("a", "two", true), 1},
+		{sent("a", "one", true), sent("b", "two", true), 2},
+		{sent("a", "one", true), sent("b", "one", false), 2},
+	} {
+		if got := width([]*job{c.first, c.second}, 8); got != c.want {
+			t.Errorf("%v and %v: width %d, want %d", c.first.r, c.second.r, got, c.want)
+		}
+	}
+}
+
 // The index may say that a command is absent only when it knows every
 // decision of the stream. Otherwise a repeated command would commit twice.
 func TestDecisionIndexNeedsEveryDecision(t *testing.T) {

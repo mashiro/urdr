@@ -2651,9 +2651,9 @@ time and answers after that. It never makes the time earlier. A
 lookup with `prepared` that finds no outcome is answered with the command ID in
 `undecided_command_id`, which says that all of this was checked. The App
 takes an answer without it as `Unavailable`. A client that
-reaches a Cell over HTTP puts the command ID of a prepared request into
-`prepared_command_id` and leaves `command_id` empty, so that a Cell server from
-before these rules refuses it. The
+reaches a Cell over HTTP puts the command ID of a prepared request or an effect
+into `guarded_command_id` and leaves `command_id` empty, so that a Cell server
+from before these rules refuses it. The
 request fingerprint excludes the ID. A commit carries the source and epoch that
 the App read from `Identity`, and a lookup the epoch of the request's first
 attempt.

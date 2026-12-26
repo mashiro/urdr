@@ -44,7 +44,7 @@ func TestARequestCrossesHTTPWhole(t *testing.T) {
 		// These two fields carry IDs between the client and the server only.
 		sent := func(d *v.CommitDecisionRequest) {
 			d.SetPrepared(prepared)
-			d.SetPreparedCommandId("")
+			d.SetGuardedCommandId("")
 		}
 		decision := fill.Message(&v.CommitDecisionRequest{})
 		sent(decision)

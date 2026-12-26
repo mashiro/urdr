@@ -956,7 +956,8 @@ data in place and requires no change to the Cell or its configuration.
 A command ID identifies a decision on one logical stream, including its
 type and ID. For an ordered pair the first stream
 owns the command ID. The outcome includes the second stream and both
-versions. A command checks a stream even if it emits no events for it.
+versions. The ID of an effect identifies one decision in the Cell, on whatever
+streams it was made. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.
