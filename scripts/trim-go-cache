@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Usage: scripts/trim-go-cache [GiB]
+# Go has no size limit for its build cache and keeps every entry for five days.
+# Work in several worktrees can fill a disk before that. When the cache is larger
+# than the limit (20 GiB), this removes the entries that no build has used for
+# two hours. Go records a use at most once an hour, so a running build keeps its
+# entries. A removed entry is only built again.
+set -euo pipefail
+limit=${1:-20}
+cache=$(go env GOCACHE)
+if [[ $cache != /* || ! -f $cache/trim.txt ]]; then exit 0; fi
+# Builds in other worktrees add and remove files meanwhile.
+size() { { du -sk "$cache" 2>/dev/null || true; } | cut -f1; }
+before=$(size)
+if ((before <= limit * 1024 * 1024)); then exit 0; fi
+# Entries are in directories named by two hexadecimal digits.
+find "$cache"/[0-9a-f][0-9a-f] -type f -mmin +120 -delete 2>/dev/null || true
+echo "Trimmed the Go build cache from $((before / 1024 / 1024)) to $(($(size) / 1024 / 1024)) GiB" >&2

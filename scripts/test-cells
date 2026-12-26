@@ -2,6 +2,7 @@
 # The full matrix and native FoundationDB tests run in compose.cells.yaml.
 # Filtered memory and PostgreSQL tests share the host Go cache.
 set -euo pipefail
+scripts/trim-go-cache
 
 # Keep what the FoundationDB servers recorded when a run fails. It tells whether
 # they stalled, recovered or refused conflicts at that time.

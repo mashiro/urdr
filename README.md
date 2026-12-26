@@ -251,6 +251,12 @@ flags still cause cache misses. Stack traces use module paths. To get
 absolute source paths for debugging, pass `-trimpath=false` directly to
 `go test`.
 
+Go does not limit the size of its build cache. The lint, build and test tasks
+run `scripts/trim-go-cache` first. When the cache has more than 20 GiB, it
+removes what no build has used for two hours. On the host this is the cache of
+all your Go projects. The Docker volume above has the same limit. A `go test`
+that you run directly does not trim.
+
 The Cell jobs restore Go modules and compiled packages from a common cache.
 Only the FoundationDB job on main saves it, since that job builds the most
 packages. Tests run with `-count=1`, even on a cache hit. To reuse these
