@@ -51,13 +51,11 @@ type reactor struct {
 	start       StartPosition
 	version     uint64
 	// superseded is what the last pull learned about version.
-	superseded atomic.Bool
-	relay      *Relay
-	owner      Follower
-	contract   *v.GroupContract
-	contractID atomic.Value
-	// fixed runs the fixed sends of an Action's handlers again, by processing ID.
-	fixed         map[string]fixedLookup
+	superseded    atomic.Bool
+	relay         *Relay
+	owner         Follower
+	contract      *v.GroupContract
+	contractID    atomic.Value
 	actionLedger  recovery.ActionSkipLedger
 	skipIdentity  func(context.Context) (string, error)
 	workLedger    recovery.WorkLedger

@@ -57,13 +57,6 @@ func (c *Cluster) drained(r *v.DeleteStreamRequest) ([]*v.StateChange, error) {
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
 		return nil, err
 	}
-	for key, lane := range c.lanes {
-		if key.shard == j && !lane.unstarted {
-			if err := c.checkUnsent(key, lane, ref); err != nil {
-				return nil, err
-			}
-		}
-	}
 	return c.unpark(ref), nil
 }
 

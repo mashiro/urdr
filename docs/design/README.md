@@ -771,6 +771,9 @@ or when the record of a skip does not commit. A stop before they are saved is
 resolved with the same destination. Static checks cannot guarantee that an
 arbitrary Go function is deterministic.
 
+urdr implements the second form, `RemoteCommand.Send`. The first form stays a
+possible design, with the conditions below.
+
 **Conditions for not writing before a send.** The set of effects that might be
 sent and their requests must be reproducible from the fixed processing contract,
 so that every redelivery yields the same ones. The destination must fix both

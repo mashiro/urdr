@@ -528,3 +528,113 @@ func TestAnOperatorReconcilesASendFromBeforeARestore(t *testing.T) {
 		}
 	})
 }
+
+// The destination erased the stream after it had decided. Its answer has no body
+// then, but proves the outcome, and the event goes on.
+func TestASendFindsTheDecisionOfAnErasedStream(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	src, dst := newFixture(t), newFixture(t)
+	dst.migrate(t)
+	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+	bank := trackedDeposit(src.app, calls)
+	action := urdr.NewAction(src.app, "payments", urdr.WithMaxBackoff(10*time.Millisecond))
+	var lost atomic.Int32
+	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+		d, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		if err != nil {
+			lost.Add(1)
+			if _, err := dst.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "account", StreamId: "target"}.Build()); err != nil {
+				t.Error(err)
+			}
+			return err
+		}
+		if d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED || d.GetCommandId() != a.Effect("credit") {
+			t.Errorf("decision %v", d)
+		}
+		return nil
+	})
+	src.migrate(t)
+	cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, src.app)
+	if err := action.Await(ctx, cmd.Token); err != nil {
+		t.Fatal(err, action.Err())
+	}
+	if lost.Load() != 1 || calls.calls.Load() != 1 || calls.lookups.Load() != 1 {
+		t.Fatalf("%d failures, %d executions, %d lookups", lost.Load(), calls.calls.Load(), calls.lookups.Load())
+	}
+}
+
+// recoveringBank loses the reply to the first command and stays down for one
+// lookup.
+type recoveringBank struct {
+	urdrv1connect.CommandServiceClient
+	accepted       bool
+	sends, lookups atomic.Int32
+	early          atomic.Bool
+}
+
+func (b *recoveringBank) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	if b.sends.Add(1) == 1 {
+		if b.accepted {
+			if _, err := b.CommandServiceClient.ExecuteCommand(ctx, r); err != nil {
+				return nil, err
+			}
+		}
+		return nil, connect.NewError(connect.CodeUnavailable, "lost connection")
+	}
+	if b.lookups.Load() < 2 {
+		b.early.Store(true)
+	}
+	return b.CommandServiceClient.ExecuteCommand(ctx, r)
+}
+
+func (b *recoveringBank) LookupCommand(ctx context.Context, r *v.LookupCommandRequest) (*v.LookupCommandResponse, error) {
+	if b.lookups.Add(1) == 1 {
+		return nil, connect.NewError(connect.CodeUnavailable, "still down")
+	}
+	return b.CommandServiceClient.LookupCommand(ctx, r)
+}
+
+// After an outage a send with an unknown outcome is looked up. It is made again
+// only when the destination answers that it has no decision.
+func TestASendAfterAnOutageLooksUpFirst(t *testing.T) {
+	t.Parallel()
+	for name, accepted := range map[string]bool{"accepted": true, "missing": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			src, dst := newFixture(t), newFixture(t)
+			dst.migrate(t)
+			calls := &recoveringBank{CommandServiceClient: depositEndpoint(t, dst), accepted: accepted}
+			bank := trackedDeposit(src.app, calls)
+			action := urdr.NewAction(src.app, "payments", urdr.WithDestination(urdr.NewDestination(2, 100)))
+			urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+				_, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+				return err
+			})
+			src.migrate(t)
+			cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+			if err != nil {
+				t.Fatal(err)
+			}
+			urdrtest.Run(t, src.app)
+			if err := action.Await(ctx, cmd.Token); err != nil {
+				t.Fatal(err, action.Err())
+			}
+			want := int32(2)
+			if accepted {
+				want = 1
+			}
+			if calls.early.Load() || calls.sends.Load() != want || calls.lookups.Load() != 2 {
+				t.Fatalf("%d sends, %d lookups, sent before a successful lookup: %v", calls.sends.Load(), calls.lookups.Load(), calls.early.Load())
+			}
+			if balance := accountBalance(t, dst.cell, "target"); balance != 7 {
+				t.Fatalf("balance %d", balance)
+			}
+		})
+	}
+}

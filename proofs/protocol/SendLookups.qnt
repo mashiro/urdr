@@ -1,17 +1,17 @@
-// A destination failed while an Action was sending. The first call after
-// backoff must find out whether the destination answers. Only a successful
-// lookup with no decision permits the same fixed command to be sent.
-module SendProbe {
+// A RemoteCommand has recorded an attempt whose outcome is unknown, and the event
+// is handled again. The destination can still be down. Only a lookup that it
+// answers without a decision permits the next attempt.
+module SendLookups {
   pure val fault = "normal"
   type State = { reply: str, stage: str }
   var s: State
   action init = {
     nondet reply = Set("down", "accepted", "missing").oneOf()
-    s' = { reply: reply, stage: "probe" }
+    s' = { reply: reply, stage: "lookup" }
   }
   action step = any {
     all {
-      s.stage == "probe",
+      s.stage == "lookup",
       s' = { ...s, stage:
         if (s.reply == "down" and fault != "failure") "wait"
         else if (s.reply == "accepted" and fault != "repeat") "done"

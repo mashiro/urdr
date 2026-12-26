@@ -524,8 +524,8 @@ release wait in the same way before activation.
      useless, and that no scheduled command targets it or comes from one of its
      events, and marks it erased. A reservation made at the same time either is
      refused or holds the decision back. Like a deletion, it is refused while a
-     delivered event has fixed sends (`OnSend`) that are not settled, also of an
-     ignored subscriber and of an event that was delivered after step 1.
+     send for one of the events has no recorded outcome, also of an ignored
+     subscriber and of an event that was delivered after step 1.
      Afterwards no worker gets the events or records work for them, although they
      are still there. A replay, a subscription and the operator's reads of the log
      leave them out too, and their positions and cursors stay valid. Only a read of
@@ -711,31 +711,6 @@ release wait in the same way before activation.
   send also needs its decision, and the import installs the decision or Step
   for whichever release registers the processing ID.
 
-- **Fixed Action sends** (`OnSend`) have no record before the send and none
-  after a success. The registration fixes the destinations and their contracts,
-  and the application promises that the same event gives the same commands. The
-  destination must keep every outcome. Each lane keeps the end of what it was
-  ever granted. A release, an expiry, a partial Ack, a park or a revocation
-  never lowers it. The events from the checkpoint to that end and the held
-  events of parked streams can have been sent. Held events that no retry has
-  reached count too. Until the decisions of such an event are recorded as
-  complete, the Cell refuses to skip it or to delete its stream, also for an
-  ignored subscriber. A paused Action without a grant can have them recorded
-  from lookups. That starts no send, passes no event and replaces no record. A
-  handover gives the new owner the same end, held events and records, and
-  refuses other destinations under the processing ID. It takes the handler or
-  one of its cases away only after the former owner has passed all events that
-  this concerns.
-
-  A restored backup can have an end that is too low. In a Cell that was
-  restored, each lane that started therefore counts every event that the last
-  restore kept as delivered, unless the lane has passed it. This also holds for
-  subscribers that the backup does not know until they start. Such an event is
-  never sent again. Its handler and `ops.ReconcileFixedSends` only look up the
-  decisions under the original command IDs. Without a decision the event stays
-  unresolved, and a request that arrives late settles it. Sends of events that
-  the restore removed need evidence from outside the Cell.
-
 - **Delivery**. Views, Actions and relays run across shards. Each subscriber
   advances by acknowledging a grant or its completed prefix. The Cell reads the
   current generation, failure and skips in the transaction that grants the work.
@@ -861,8 +836,8 @@ release wait in the same way before activation.
   concurrency. A worker returns untouched work or commits the finished
   prefix. The Cell rejects a release after expiry or replacement. A
   release alone cannot advance progress or exhaust a stream's retries.
-  During recovery, fixed sends first look up the command. An unanswered
-  lookup stops the send. A recorded decision supplies the result and only
+  A `RemoteCommand.Send` with an unknown outcome first looks up the command.
+  An unanswered lookup stops the send. A decision supplies the result and only
   a successful lookup without a decision allows a retry under the same ID.
   The stricter lookup-only rules for restores and reconciliation still apply.
   Individual input failures still use the parking rules. A restart clears

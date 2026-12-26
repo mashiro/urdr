@@ -15,6 +15,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/recovery"
@@ -66,8 +67,6 @@ type raceCell struct {
 	position string // Of the event of "gone".
 	// stage is of the change that splits "index".
 	stage *v.EmissionStage
-	// sends are what "letters" and "index" send without a record.
-	sends []*v.FixedDestination
 }
 
 func newRaceCell(t *testing.T) *raceCell {
@@ -175,7 +174,7 @@ func (c *raceCell) freezeIndex() error {
 	group := func(revision uint64, ids ...string) *v.GroupContract {
 		g := v.GroupContract_builder{Revision: revision}.Build()
 		for _, id := range ids {
-			g.SetHandlers(append(g.GetHandlers(), v.GroupHandler_builder{ProcessingId: id, StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}, FixedSends: c.sends}.Build()))
+			g.SetHandlers(append(g.GetHandlers(), v.GroupHandler_builder{ProcessingId: id, StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()))
 		}
 		return g
 	}
@@ -526,20 +525,15 @@ func TestDeletionMeetsAGrantOfItsStream(t *testing.T) {
 	}
 }
 
-// What an Action with fixed sends gets, and who owns it, can change while its
-// stream goes.
-func TestErasuresMeetFixedSends(t *testing.T) {
+// An Action begins to send for an event of the stream, or is given the event,
+// while its erasure is decided.
+func TestErasuresMeetSends(t *testing.T) {
 	const op = "forget"
-	open := func(t *testing.T) *raceCell {
-		c := newRaceCell(t)
-		c.sends = []*v.FixedDestination{v.FixedDestination_builder{Name: "shop", Procedure: "/shop/Pay", Source: "remote", Epoch: "one", Operation: "pay", TargetRules: "v1"}.Build()}
-		return c
-	}
 	// action starts "index" and closes the stream.
 	action := func(t *testing.T) (c *raceCell, pull func() *v.PullDeliveryResponse) {
-		c = open(t)
+		c = newRaceCell(t)
 		group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
-			v.GroupHandler_builder{ProcessingId: "index", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}, FixedSends: c.sends}.Build(),
+			v.GroupHandler_builder{ProcessingId: "index", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build(),
 		}}.Build()
 		if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index", Contract: group}.Build()); err != nil {
 			t.Fatal(err)
@@ -555,38 +549,71 @@ func TestErasuresMeetFixedSends(t *testing.T) {
 			return d
 		}
 	}
+	send := func(c *raceCell, g *gateway, d *v.PullDeliveryResponse) error {
+		s := v.EffectSend_builder{Position: c.position, ProcessingId: "index", Name: "charge", Destination: "shop", Procedure: "/shop/Pay", Request: []byte("request")}.Build()
+		s.SetResend(v.Resend_builder{Source: "remote", Epoch: "one", CommandId: strings.TrimPrefix(cellstate.EffectKey(s), cellstate.EffectPrefix),
+			Operation: "pay", TargetRules: "v1", InputDigest: make([]byte, 32)}.Build())
+		_, err := g.RecordEffect(c.t.Context(), v.RecordEffectRequest_builder{Subscriber: "index", GrantId: d.GetGrant().GetGrantId(), SourceEpoch: c.log.Epoch(), Send: s}.Build())
+		return err
+	}
 	decide := func(c *raceCell, g *gateway) error {
 		_, err := g.DecideErasure(c.t.Context(), v.DecideErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build())
 		return err
 	}
-	unsettled := func(t *testing.T, err error) {
-		t.Helper()
-		if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "not settled") {
-			t.Fatal("want unsettled sends, got", err)
-		}
-	}
-	t.Run("granted before the decision", func(t *testing.T) {
-		c, pull := action(t)
-		g, granted := c.other(), false
-		g.db = &rival{Transactor: g.db, action: func(int) error {
-			granted = granted || len(pull().GetGrant().GetRecords()) == 1
-			return nil
+	// during runs action once, in the given attempt of the transactions of g.
+	during := func(g *gateway, attempt int, action func() error) *rival {
+		db := &rival{Transactor: g.db, action: func(n int) error {
+			if n != attempt {
+				return nil
+			}
+			return action()
 		}}
-		unsettled(t, decide(c, g))
-		if !granted {
-			t.Fatal("nothing was granted")
+		g.db = db
+		return db
+	}
+	t.Run("sent before the decision", func(t *testing.T) {
+		c, pull := action(t)
+		d, g, other := pull(), c.other(), c.other()
+		// The first transaction only notes how far the events are closed.
+		db := during(g, 2, func() error { return send(c, other, d) })
+		if err := decide(c, g); !emission.IsDraining(err) || db.committed != 1 || db.attempts != 3 {
+			t.Fatalf("want a send that is under way, got %v after %d attempts", err, db.attempts)
+		}
+	})
+	t.Run("sent before a deletion", func(t *testing.T) {
+		c, pull := action(t)
+		d, g, other := pull(), c.other(), c.other()
+		if _, err := c.AbortErasure(t.Context(), v.AbortErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ReleaseErasure(t.Context(), v.ReleaseErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		db := &rival{Transactor: g.db, action: func(int) error {
+			if sent {
+				return nil
+			}
+			sent = true
+			return send(c, other, d)
+		}}
+		g.db = db
+		if _, err := g.DeleteStream(t.Context(), goneRequest()); connect.CodeOf(err) != connect.CodeFailedPrecondition || db.committed != 0 || db.attempts != 2 {
+			t.Fatalf("want a send that is under way, got %v after %d attempts", err, db.attempts)
+		}
+	})
+	t.Run("sent after the decision", func(t *testing.T) {
+		c, pull := action(t)
+		d, g, other := pull(), c.other(), c.other()
+		during(g, 1, func() error { return decide(c, other) })
+		if err := send(c, g, d); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatal("want a refused send, got", err)
 		}
 	})
 	t.Run("granted after the decision", func(t *testing.T) {
 		c, pull := action(t)
 		g, raw := c.other(), c.db
-		db := &rival{Transactor: raw, action: func(attempt int) error {
-			if attempt > 1 {
-				return nil
-			}
-			return decide(c, g)
-		}}
-		c.db = db
+		db := during(c.gateway, 1, func() error { return decide(c, g) })
 		d := pull()
 		c.db = raw
 		if len(d.GetGrant().GetRecords()) != 0 || db.attempts < 2 {
@@ -598,25 +625,6 @@ func TestErasuresMeetFixedSends(t *testing.T) {
 		if err := c.Audit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-	})
-	t.Run("moved during a deletion", func(t *testing.T) {
-		c := open(t)
-		if err := c.freezeIndex(); err != nil {
-			t.Fatal(err)
-		}
-		g := c.other()
-		db := &rival{Transactor: g.db, action: func(attempt int) error {
-			if attempt > 1 {
-				return nil
-			}
-			_, err := c.MoveGroups(t.Context(), v.MoveGroupsRequest_builder{Stage: c.stage}.Build())
-			return err
-		}}
-		g.db = db
-		r := goneRequest()
-		r.SetIgnoredSubscribers(append(r.GetIgnoredSubscribers(), "letters"))
-		_, err := g.DeleteStream(t.Context(), r)
-		unsettled(t, err)
 	})
 }
 
