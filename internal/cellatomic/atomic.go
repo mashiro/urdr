@@ -3,6 +3,7 @@ package cellatomic
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"math"
 	"slices"
 	"strconv"
@@ -60,6 +61,7 @@ func sameCommand(a, b *v.CommitDecisionRequest) bool {
 		bytes.Equal(a.GetPayload(), b.GetPayload()) && a.GetEphemeralOutcome() == b.GetEphemeralOutcome() &&
 		bytes.Equal(a.GetRejection(), b.GetRejection()) && a.GetRunId() == b.GetRunId() &&
 		a.GetActor() == b.GetActor() && a.GetCorrelationId() == b.GetCorrelationId() &&
+		a.GetFiring() == b.GetFiring() && a.GetMoved() == b.GetMoved() && a.GetEffect() == b.GetEffect() &&
 		a.GetSource() == b.GetSource() && a.GetEpoch() == b.GetEpoch() &&
 		a.GetPrepared() == b.GetPrepared() && proto.Equal(a.GetDecideBefore(), b.GetDecideBefore()) &&
 		a.GetCausedBy() == b.GetCausedBy() && a.GetTraceParent() == b.GetTraceParent()
@@ -76,6 +78,9 @@ func Validate(req *v.CommitAtomicRequest) error {
 		return invalid()
 	}
 	if len(first.GetRejection()) > 0 && len(req.GetUniques())+len(req.GetRows()) > 0 {
+		return invalid()
+	}
+	if first.GetMoved() && (!first.GetFiring() || len(first.GetRejection()) == 0) {
 		return invalid()
 	}
 	if err := CheckEvents(ds...); err != nil {
@@ -95,6 +100,14 @@ func Validate(req *v.CommitAtomicRequest) error {
 			return invalid()
 		}
 		if s := r.GetSnapshot(); s != nil && (!ValidName(s.GetStateVersion()) || n == 0 || s.GetVersion() != r.GetExpectedVersion()+uint64(n)) {
+			return invalid()
+		}
+	}
+	if len(req.GetReads()) > MaxReads {
+		return invalid()
+	}
+	for _, r := range req.GetReads() {
+		if !ValidNamespace(r.GetList()) || !validVersion(r.GetVersion()) || !ValidIndex(r.GetIndex()) || !ValidRowValue(r.GetValue()) || len(r.GetDigest()) != sha256.Size {
 			return invalid()
 		}
 	}
@@ -154,7 +167,15 @@ func Single(out *v.CommitDecisionResponse) *v.CommitAtomicResponse {
 	if out == nil {
 		return nil
 	}
-	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection(), Epoch: out.GetEpoch()}.Build()
+	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection(), Epoch: out.GetEpoch(), Adopted: out.GetAdopted()}.Build()
+}
+
+// One converts the outcome of a request on one stream.
+func One(out *v.CommitAtomicResponse) *v.CommitDecisionResponse {
+	if out == nil {
+		return nil
+	}
+	return v.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection(), Epoch: out.GetEpoch(), Adopted: out.GetAdopted()}.Build()
 }
 
 // CheckDelete validates the stream and subscriber names.

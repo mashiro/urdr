@@ -50,13 +50,12 @@ func (d *movedDestination) ExecuteCommand(ctx context.Context, q *urdrv1.Execute
 func TestAnUnsettledSendKeepsItsRequest(t *testing.T) {
 	t.Parallel()
 	for name, first := range map[string]error{
-		"lost":            errNoResponse,
-		"id reused":       refusal(urdr.ReasonCommandIDReused),
-		"undecided":       refusal(urdr.ReasonResendUndecided),
-		"short retention": refusal(urdr.ReasonRetentionTooShort),
-		"expired early":   refusal(urdr.ReasonResendExpired),
-		"rules":           refusal(urdr.ReasonTargetRulesChanged),
-		"unknown":         refusal(urdr.ReasonOutcomeUnknown),
+		"lost":          errNoResponse,
+		"id reused":     refusal(urdr.ReasonCommandIDReused),
+		"undecided":     refusal(urdr.ReasonResendUndecided),
+		"expired early": refusal(urdr.ReasonResendExpired),
+		"rules":         refusal(urdr.ReasonTargetRulesChanged),
+		"unknown":       refusal(urdr.ReasonOutcomeUnknown),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -66,7 +65,7 @@ func TestAnUnsettledSendKeepsItsRequest(t *testing.T) {
 			restored := &restoredCell{Cell: base.cell}
 			f := newFixtureFor(base.db, func() urdr.Cell { return restored })
 			destination := &movedDestination{deployedCommands: &deployedCommands{CommandServiceClient: depositCommands(f)}}
-			remote := testv1.NewAccountServiceDepositRemote(destination)
+			remote := testv1.NewAccountServiceDepositRemote(source.app, destination)
 			destination.next = func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 				// An earlier process sent it, or another request in its place.
 				if _, err := f.deposit.Execute(ctx, depositReqWithID(r, 5)); err != nil {

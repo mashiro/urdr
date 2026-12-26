@@ -209,6 +209,9 @@ func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
 
 // CheckDecision is Check for one stream without unique values.
 func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) error {
+	if r.GetMoved() {
+		return nil // It decides nothing about the stream.
+	}
 	if err := CheckVersion(epoch, d.Version(), r.GetEmission()); err != nil {
 		return err
 	}
@@ -244,16 +247,22 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 // where the rows are, without the lists that the contract does not have. The
 // caller records the outdated ones in the same transaction.
 func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, []Outdated) {
-	uniques := r.GetUniques()
-	if slices.ContainsFunc(uniques, func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
-		uniques = make([]*v.UniqueChange, len(uniques))
+	stored := &v.CommitAtomicRequest{}
+	// The events are not copied, so take the fields and not a clone.
+	for field, value := range r.ProtoReflect().Range {
+		stored.ProtoReflect().Set(field, value)
+	}
+	if slices.ContainsFunc(r.GetUniques(), func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
+		uniques := make([]*v.UniqueChange, len(r.GetUniques()))
 		for i, u := range r.GetUniques() {
 			uniques[i] = proto.CloneOf(u)
 			uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
 		}
+		stored.SetUniques(uniques)
 	}
 	rows, outdated := d.Rows(r.GetDecisions(), r.GetRows())
-	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build(), outdated
+	stored.SetRows(rows)
+	return stored, outdated
 }
 
 // LookupNamespace returns where to look up a value of the namespace.

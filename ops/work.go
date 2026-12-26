@@ -83,3 +83,12 @@ func ReconcileFixedSends(ctx context.Context, action *urdr.Action) ([]Unresolved
 	}
 	return out, err
 }
+
+// CheckRemotes returns nil when this release has the RemoteCommand of every send
+// without a decision, and otherwise an error that names the destinations and the
+// Actions. Call it in a job of the new release before a deployment that leaves a
+// RemoteCommand out, once no process sends with it any more. An event with such
+// a send waits for a release that has the RemoteCommand. It changes nothing.
+func CheckRemotes(ctx context.Context, app *urdr.App) error {
+	return operator.Of[operator.App](app).CheckRemotes(ctx)
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -195,32 +194,38 @@ func (c *httpCell) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, 
 	return c.ClusterServiceClient.Ack(ctx, req)
 }
 
-// CommitDecision keeps the command ID of a prepared request off the wire, as
-// Ack does the grant ID. A server that does not know prepared requests would
-// decide one after its time, and then refuses it for the missing ID instead.
+// CommitDecision keeps the command ID of a prepared request and of an effect off
+// the wire, as Ack does the grant ID. A server that does not know them would
+// decide the request after its time, or the effect again on another stream. It
+// then refuses them for the missing ID instead.
 func (c *httpCell) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	return c.ClusterServiceClient.CommitDecision(ctx, sentPrepared(req))
+	return c.ClusterServiceClient.CommitDecision(ctx, sentGuarded(req))
 }
 
 // CommitAtomic is as CommitDecision for its first decision, which has the
 // command ID.
 func (c *httpCell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
-	if ds := req.GetDecisions(); len(ds) > 0 && ds[0].GetPrepared() {
-		ds = slices.Clone(ds)
-		ds[0] = sentPrepared(ds[0])
-		req = v.CommitAtomicRequest_builder{Decisions: ds, Uniques: req.GetUniques()}.Build()
+	if ds := req.GetDecisions(); len(ds) > 0 && guardedCommit(ds[0]) {
+		req = proto.CloneOf(req)
+		hideCommandID(req.GetDecisions()[0])
 	}
 	return c.CellAtomic.CommitAtomic(ctx, req)
 }
 
-func sentPrepared(req *v.CommitDecisionRequest) *v.CommitDecisionRequest {
-	if !req.GetPrepared() {
+func guardedCommit(req *v.CommitDecisionRequest) bool { return req.GetPrepared() || req.GetEffect() }
+
+func sentGuarded(req *v.CommitDecisionRequest) *v.CommitDecisionRequest {
+	if !guardedCommit(req) {
 		return req
 	}
 	req = proto.CloneOf(req)
-	req.SetPreparedCommandId(req.GetCommandId())
-	req.SetCommandId("")
+	hideCommandID(req)
 	return req
+}
+
+func hideCommandID(req *v.CommitDecisionRequest) {
+	req.SetGuardedCommandId(req.GetCommandId())
+	req.SetCommandId("")
 }
 
 func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Progress, error) {

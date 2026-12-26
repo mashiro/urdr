@@ -424,7 +424,7 @@ func (b0 EmissionContract_builder) Build() *EmissionContract {
 }
 
 // ListVersion is a list of a stream type as one or more releases make it. A
-// command stores the rows of the versions that its release knows. For all others
+// command stores the rows of the versions that its release can make. For all others
 // the Cell records that the stream's row is outdated.
 type ListVersion struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
@@ -433,6 +433,12 @@ type ListVersion struct {
 	xxx_hidden_Version    string                 `protobuf:"bytes,3,opt,name=version,proto3"`
 	xxx_hidden_Number     uint64                 `protobuf:"varint,4,opt,name=number,proto3"`
 	xxx_hidden_Ready      bool                   `protobuf:"varint,5,opt,name=ready,proto3"`
+	xxx_hidden_Cases      []int32                `protobuf:"varint,6,rep,packed,name=cases,proto3"`
+	xxx_hidden_Conversion string                 `protobuf:"bytes,7,opt,name=conversion,proto3"`
+	xxx_hidden_Snapshots  string                 `protobuf:"bytes,8,opt,name=snapshots,proto3"`
+	xxx_hidden_Formers    []string               `protobuf:"bytes,9,rep,name=formers,proto3"`
+	xxx_hidden_Decides    bool                   `protobuf:"varint,10,opt,name=decides,proto3"`
+	xxx_hidden_SameRowsAs []string               `protobuf:"bytes,11,rep,name=same_rows_as,json=sameRowsAs,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -497,6 +503,48 @@ func (x *ListVersion) GetReady() bool {
 	return false
 }
 
+func (x *ListVersion) GetCases() []int32 {
+	if x != nil {
+		return x.xxx_hidden_Cases
+	}
+	return nil
+}
+
+func (x *ListVersion) GetConversion() string {
+	if x != nil {
+		return x.xxx_hidden_Conversion
+	}
+	return ""
+}
+
+func (x *ListVersion) GetSnapshots() string {
+	if x != nil {
+		return x.xxx_hidden_Snapshots
+	}
+	return ""
+}
+
+func (x *ListVersion) GetFormers() []string {
+	if x != nil {
+		return x.xxx_hidden_Formers
+	}
+	return nil
+}
+
+func (x *ListVersion) GetDecides() bool {
+	if x != nil {
+		return x.xxx_hidden_Decides
+	}
+	return false
+}
+
+func (x *ListVersion) GetSameRowsAs() []string {
+	if x != nil {
+		return x.xxx_hidden_SameRowsAs
+	}
+	return nil
+}
+
 func (x *ListVersion) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -517,6 +565,30 @@ func (x *ListVersion) SetReady(v bool) {
 	x.xxx_hidden_Ready = v
 }
 
+func (x *ListVersion) SetCases(v []int32) {
+	x.xxx_hidden_Cases = v
+}
+
+func (x *ListVersion) SetConversion(v string) {
+	x.xxx_hidden_Conversion = v
+}
+
+func (x *ListVersion) SetSnapshots(v string) {
+	x.xxx_hidden_Snapshots = v
+}
+
+func (x *ListVersion) SetFormers(v []string) {
+	x.xxx_hidden_Formers = v
+}
+
+func (x *ListVersion) SetDecides(v bool) {
+	x.xxx_hidden_Decides = v
+}
+
+func (x *ListVersion) SetSameRowsAs(v []string) {
+	x.xxx_hidden_SameRowsAs = v
+}
+
 type ListVersion_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -528,6 +600,21 @@ type ListVersion_builder struct {
 	Number uint64
 	// The rows of all events that were stored before are there.
 	Ready bool
+	// What the state of a stream comes from in the release: the field numbers of the
+	// event cases that it knows, its upcaster and the version of the state in its
+	// snapshots. Another release
+	// makes these rows only if it can make exactly the same ones.
+	Cases      []int32
+	Conversion string
+	Snapshots  string
+	// The versions of a former release that the release makes as well, without the
+	// mark of what the state comes from. It changes while the version stays.
+	Formers []string
+	// Commands of a release with this version decide on the rows.
+	Decides bool
+	// The versions of the state, as in snapshots, whose releases make the same rows
+	// as this one. The application says so, and the rows are compared.
+	SameRowsAs []string
 }
 
 func (b0 ListVersion_builder) Build() *ListVersion {
@@ -539,6 +626,12 @@ func (b0 ListVersion_builder) Build() *ListVersion {
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Number = b.Number
 	x.xxx_hidden_Ready = b.Ready
+	x.xxx_hidden_Cases = b.Cases
+	x.xxx_hidden_Conversion = b.Conversion
+	x.xxx_hidden_Snapshots = b.Snapshots
+	x.xxx_hidden_Formers = b.Formers
+	x.xxx_hidden_Decides = b.Decides
+	x.xxx_hidden_SameRowsAs = b.SameRowsAs
 	return m0
 }
 
@@ -2107,11 +2200,12 @@ func (b0 ReadEmissionResponse_builder) Build() *ReadEmissionResponse {
 }
 
 type ExtendEmissionRequest struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
-	xxx_hidden_Declared    *EmissionContract      `protobuf:"bytes,2,opt,name=declared,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_SourceEpoch  string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
+	xxx_hidden_Declared     *EmissionContract      `protobuf:"bytes,2,opt,name=declared,proto3"`
+	xxx_hidden_RunningLists []string               `protobuf:"bytes,3,rep,name=running_lists,json=runningLists,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ExtendEmissionRequest) Reset() {
@@ -2153,12 +2247,23 @@ func (x *ExtendEmissionRequest) GetDeclared() *EmissionContract {
 	return nil
 }
 
+func (x *ExtendEmissionRequest) GetRunningLists() []string {
+	if x != nil {
+		return x.xxx_hidden_RunningLists
+	}
+	return nil
+}
+
 func (x *ExtendEmissionRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
 
 func (x *ExtendEmissionRequest) SetDeclared(v *EmissionContract) {
 	x.xxx_hidden_Declared = v
+}
+
+func (x *ExtendEmissionRequest) SetRunningLists(v []string) {
+	x.xxx_hidden_RunningLists = v
 }
 
 func (x *ExtendEmissionRequest) HasDeclared() bool {
@@ -2178,6 +2283,10 @@ type ExtendEmissionRequest_builder struct {
 	SourceEpoch string
 	// What the App registers. It can be a part of the Cell's contract.
 	Declared *EmissionContract
+	// The lists that the App has used already. They come back whatever has replaced
+	// them. Another list is left out when commands of this release and of another
+	// one decide on it and neither release has the functions of both.
+	RunningLists []string
 }
 
 func (b0 ExtendEmissionRequest_builder) Build() *ExtendEmissionRequest {
@@ -2186,6 +2295,7 @@ func (b0 ExtendEmissionRequest_builder) Build() *ExtendEmissionRequest {
 	_, _ = b, x
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_Declared = b.Declared
+	x.xxx_hidden_RunningLists = b.RunningLists
 	return m0
 }
 
@@ -3738,8 +3848,8 @@ type CheckRowsRequest_builder struct {
 	List        string
 	Version     string
 	Rows        []*StreamRow
-	// Unset to read only how far the check is. After the last page it starts
-	// again.
+	// Set when the rows are the next ones of the check. After the last page it
+	// starts again. Without it and without rows, the answer has how far it is.
 	Page *RowFill
 }
 
@@ -3760,6 +3870,8 @@ type CheckRowsResponse struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Check     *RowCheck              `protobuf:"bytes,1,opt,name=check,proto3"`
 	xxx_hidden_Different []string               `protobuf:"bytes,2,rep,name=different,proto3"`
+	xxx_hidden_Moved     []string               `protobuf:"bytes,3,rep,name=moved,proto3"`
+	xxx_hidden_Outdated  uint32                 `protobuf:"varint,4,opt,name=outdated,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -3803,12 +3915,34 @@ func (x *CheckRowsResponse) GetDifferent() []string {
 	return nil
 }
 
+func (x *CheckRowsResponse) GetMoved() []string {
+	if x != nil {
+		return x.xxx_hidden_Moved
+	}
+	return nil
+}
+
+func (x *CheckRowsResponse) GetOutdated() uint32 {
+	if x != nil {
+		return x.xxx_hidden_Outdated
+	}
+	return 0
+}
+
 func (x *CheckRowsResponse) SetCheck(v *RowCheck) {
 	x.xxx_hidden_Check = v
 }
 
 func (x *CheckRowsResponse) SetDifferent(v []string) {
 	x.xxx_hidden_Different = v
+}
+
+func (x *CheckRowsResponse) SetMoved(v []string) {
+	x.xxx_hidden_Moved = v
+}
+
+func (x *CheckRowsResponse) SetOutdated(v uint32) {
+	x.xxx_hidden_Outdated = v
 }
 
 func (x *CheckRowsResponse) HasCheck() bool {
@@ -3828,6 +3962,12 @@ type CheckRowsResponse_builder struct {
 	Check *RowCheck
 	// The streams whose stored row is not the given one of the same version.
 	Different []string
+	// The streams that are at another version than the given row. It says nothing
+	// about them.
+	Moved []string
+	// How many of the given rows had no stored row to compare them with, because it
+	// is outdated.
+	Outdated uint32
 }
 
 func (b0 CheckRowsResponse_builder) Build() *CheckRowsResponse {
@@ -3836,6 +3976,8 @@ func (b0 CheckRowsResponse_builder) Build() *CheckRowsResponse {
 	_, _ = b, x
 	x.xxx_hidden_Check = b.Check
 	x.xxx_hidden_Different = b.Different
+	x.xxx_hidden_Moved = b.Moved
+	x.xxx_hidden_Outdated = b.Outdated
 	return m0
 }
 
@@ -3948,12 +4090,14 @@ func (b0 RetireListsRequest_builder) Build() *RetireListsRequest {
 	return m0
 }
 
-// ListUses has when a version of a list was used last, by its number.
+// ListUses has when a version of a list was used last, by its number, and when a
+// release was there last whose commands decide on it.
 type ListUses struct {
-	state             protoimpl.MessageState            `protogen:"opaque.v1"`
-	xxx_hidden_UsedAt map[uint64]*timestamppb.Timestamp `protobuf:"bytes,1,rep,name=used_at,json=usedAt,proto3" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                protoimpl.MessageState            `protogen:"opaque.v1"`
+	xxx_hidden_UsedAt    map[uint64]*timestamppb.Timestamp `protobuf:"bytes,1,rep,name=used_at,json=usedAt,proto3" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	xxx_hidden_DecidedAt map[uint64]*timestamppb.Timestamp `protobuf:"bytes,2,rep,name=decided_at,json=decidedAt,proto3" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ListUses) Reset() {
@@ -3988,14 +4132,26 @@ func (x *ListUses) GetUsedAt() map[uint64]*timestamppb.Timestamp {
 	return nil
 }
 
+func (x *ListUses) GetDecidedAt() map[uint64]*timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_DecidedAt
+	}
+	return nil
+}
+
 func (x *ListUses) SetUsedAt(v map[uint64]*timestamppb.Timestamp) {
 	x.xxx_hidden_UsedAt = v
+}
+
+func (x *ListUses) SetDecidedAt(v map[uint64]*timestamppb.Timestamp) {
+	x.xxx_hidden_DecidedAt = v
 }
 
 type ListUses_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	UsedAt map[uint64]*timestamppb.Timestamp
+	UsedAt    map[uint64]*timestamppb.Timestamp
+	DecidedAt map[uint64]*timestamppb.Timestamp
 }
 
 func (b0 ListUses_builder) Build() *ListUses {
@@ -4003,6 +4159,7 @@ func (b0 ListUses_builder) Build() *ListUses {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_UsedAt = b.UsedAt
+	x.xxx_hidden_DecidedAt = b.DecidedAt
 	return m0
 }
 
@@ -6956,14 +7113,24 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\vgenerations\x18\x03 \x03(\v2\x18.urdr.v1.ClaimGenerationR\vgenerations\x12*\n" +
 	"\x05lists\x18\x04 \x03(\v2\x14.urdr.v1.ListVersionR\x05lists\x12\x1f\n" +
 	"\vlist_number\x18\x05 \x01(\x04R\n" +
-	"listNumber\"\x8a\x01\n" +
+	"listNumber\"\xb4\x02\n" +
 	"\vListVersion\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x12\n" +
 	"\x04list\x18\x02 \x01(\tR\x04list\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x16\n" +
 	"\x06number\x18\x04 \x01(\x04R\x06number\x12\x14\n" +
-	"\x05ready\x18\x05 \x01(\bR\x05ready\"\xe4\x01\n" +
+	"\x05ready\x18\x05 \x01(\bR\x05ready\x12\x14\n" +
+	"\x05cases\x18\x06 \x03(\x05R\x05cases\x12\x1e\n" +
+	"\n" +
+	"conversion\x18\a \x01(\tR\n" +
+	"conversion\x12\x1c\n" +
+	"\tsnapshots\x18\b \x01(\tR\tsnapshots\x12\x18\n" +
+	"\aformers\x18\t \x03(\tR\aformers\x12\x18\n" +
+	"\adecides\x18\n" +
+	" \x01(\bR\adecides\x12 \n" +
+	"\fsame_rows_as\x18\v \x03(\tR\n" +
+	"sameRowsAs\"\xe4\x01\n" +
 	"\fEmissionType\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -7065,10 +7232,11 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\fsource_epoch\x18\x02 \x01(\tR\vsourceEpoch\x12,\n" +
 	"\x05state\x18\x03 \x01(\v2\x16.urdr.v1.EmissionStateR\x05state\x125\n" +
 	"\bcontract\x18\x04 \x01(\v2\x19.urdr.v1.EmissionContractR\bcontract\x128\n" +
-	"\toperation\x18\x05 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"q\n" +
+	"\toperation\x18\x05 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"\x96\x01\n" +
 	"\x15ExtendEmissionRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x125\n" +
-	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\"}\n" +
+	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\x12#\n" +
+	"\rrunning_lists\x18\x03 \x03(\tR\frunningLists\"}\n" +
 	"\x16ExtendEmissionResponse\x12,\n" +
 	"\x05state\x18\x01 \x01(\v2\x16.urdr.v1.EmissionStateR\x05state\x125\n" +
 	"\bcontract\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bcontract\"\x8d\x02\n" +
@@ -7148,18 +7316,25 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\x04list\x18\x03 \x01(\tR\x04list\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\tR\aversion\x12&\n" +
 	"\x04rows\x18\x05 \x03(\v2\x12.urdr.v1.StreamRowR\x04rows\x12$\n" +
-	"\x04page\x18\x06 \x01(\v2\x10.urdr.v1.RowFillR\x04page\"Z\n" +
+	"\x04page\x18\x06 \x01(\v2\x10.urdr.v1.RowFillR\x04page\"\x8c\x01\n" +
 	"\x11CheckRowsResponse\x12'\n" +
 	"\x05check\x18\x01 \x01(\v2\x11.urdr.v1.RowCheckR\x05check\x12\x1c\n" +
-	"\tdifferent\x18\x02 \x03(\tR\tdifferent\"\xa8\x01\n" +
+	"\tdifferent\x18\x02 \x03(\tR\tdifferent\x12\x14\n" +
+	"\x05moved\x18\x03 \x03(\tR\x05moved\x12\x1a\n" +
+	"\boutdated\x18\x04 \x01(\rR\boutdated\"\xa8\x01\n" +
 	"\x12RetireListsRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x125\n" +
 	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\x128\n" +
 	"\n" +
-	"unused_for\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\tunusedFor\"\x99\x01\n" +
+	"unused_for\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\tunusedFor\"\xb4\x02\n" +
 	"\bListUses\x126\n" +
-	"\aused_at\x18\x01 \x03(\v2\x1d.urdr.v1.ListUses.UsedAtEntryR\x06usedAt\x1aU\n" +
+	"\aused_at\x18\x01 \x03(\v2\x1d.urdr.v1.ListUses.UsedAtEntryR\x06usedAt\x12?\n" +
+	"\n" +
+	"decided_at\x18\x02 \x03(\v2 .urdr.v1.ListUses.DecidedAtEntryR\tdecidedAt\x1aU\n" +
 	"\vUsedAtEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\x04R\x03key\x120\n" +
+	"\x05value\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05value:\x028\x01\x1aX\n" +
+	"\x0eDecidedAtEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x120\n" +
 	"\x05value\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05value:\x028\x01\")\n" +
 	"\x13RetireListsResponse\x12\x12\n" +
@@ -7350,7 +7525,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\vcom.urdr.v1B\rEmissionProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_emission_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_urdr_v1_emission_proto_msgTypes = make([]protoimpl.MessageInfo, 70)
+var file_urdr_v1_emission_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_urdr_v1_emission_proto_goTypes = []any{
 	(EmissionOperation_Stage)(0),        // 0: urdr.v1.EmissionOperation.Stage
 	(ViewSwitch_Stage)(0),               // 1: urdr.v1.ViewSwitch.Stage
@@ -7425,28 +7600,29 @@ var file_urdr_v1_emission_proto_goTypes = []any{
 	(*ReleaseOmissionRequest)(nil),      // 70: urdr.v1.ReleaseOmissionRequest
 	(*ReleaseOmissionResponse)(nil),     // 71: urdr.v1.ReleaseOmissionResponse
 	nil,                                 // 72: urdr.v1.ListUses.UsedAtEntry
-	(*timestamppb.Timestamp)(nil),       // 73: google.protobuf.Timestamp
-	(*GroupContract)(nil),               // 74: urdr.v1.GroupContract
-	(*durationpb.Duration)(nil),         // 75: google.protobuf.Duration
-	(*StreamErasure)(nil),               // 76: urdr.v1.StreamErasure
-	(*BeginErasureRequest)(nil),         // 77: urdr.v1.BeginErasureRequest
-	(*ReadyErasureRequest)(nil),         // 78: urdr.v1.ReadyErasureRequest
-	(*DecideErasureRequest)(nil),        // 79: urdr.v1.DecideErasureRequest
-	(*ConfirmErasureRequest)(nil),       // 80: urdr.v1.ConfirmErasureRequest
-	(*FinishErasureRequest)(nil),        // 81: urdr.v1.FinishErasureRequest
-	(*AbortErasureRequest)(nil),         // 82: urdr.v1.AbortErasureRequest
-	(*ReleaseErasureRequest)(nil),       // 83: urdr.v1.ReleaseErasureRequest
-	(*ReadErasureRequest)(nil),          // 84: urdr.v1.ReadErasureRequest
-	(*ListErasuresRequest)(nil),         // 85: urdr.v1.ListErasuresRequest
-	(*BeginErasureResponse)(nil),        // 86: urdr.v1.BeginErasureResponse
-	(*ReadyErasureResponse)(nil),        // 87: urdr.v1.ReadyErasureResponse
-	(*DecideErasureResponse)(nil),       // 88: urdr.v1.DecideErasureResponse
-	(*ConfirmErasureResponse)(nil),      // 89: urdr.v1.ConfirmErasureResponse
-	(*FinishErasureResponse)(nil),       // 90: urdr.v1.FinishErasureResponse
-	(*AbortErasureResponse)(nil),        // 91: urdr.v1.AbortErasureResponse
-	(*ReleaseErasureResponse)(nil),      // 92: urdr.v1.ReleaseErasureResponse
-	(*ReadErasureResponse)(nil),         // 93: urdr.v1.ReadErasureResponse
-	(*ListErasuresResponse)(nil),        // 94: urdr.v1.ListErasuresResponse
+	nil,                                 // 73: urdr.v1.ListUses.DecidedAtEntry
+	(*timestamppb.Timestamp)(nil),       // 74: google.protobuf.Timestamp
+	(*GroupContract)(nil),               // 75: urdr.v1.GroupContract
+	(*durationpb.Duration)(nil),         // 76: google.protobuf.Duration
+	(*StreamErasure)(nil),               // 77: urdr.v1.StreamErasure
+	(*BeginErasureRequest)(nil),         // 78: urdr.v1.BeginErasureRequest
+	(*ReadyErasureRequest)(nil),         // 79: urdr.v1.ReadyErasureRequest
+	(*DecideErasureRequest)(nil),        // 80: urdr.v1.DecideErasureRequest
+	(*ConfirmErasureRequest)(nil),       // 81: urdr.v1.ConfirmErasureRequest
+	(*FinishErasureRequest)(nil),        // 82: urdr.v1.FinishErasureRequest
+	(*AbortErasureRequest)(nil),         // 83: urdr.v1.AbortErasureRequest
+	(*ReleaseErasureRequest)(nil),       // 84: urdr.v1.ReleaseErasureRequest
+	(*ReadErasureRequest)(nil),          // 85: urdr.v1.ReadErasureRequest
+	(*ListErasuresRequest)(nil),         // 86: urdr.v1.ListErasuresRequest
+	(*BeginErasureResponse)(nil),        // 87: urdr.v1.BeginErasureResponse
+	(*ReadyErasureResponse)(nil),        // 88: urdr.v1.ReadyErasureResponse
+	(*DecideErasureResponse)(nil),       // 89: urdr.v1.DecideErasureResponse
+	(*ConfirmErasureResponse)(nil),      // 90: urdr.v1.ConfirmErasureResponse
+	(*FinishErasureResponse)(nil),       // 91: urdr.v1.FinishErasureResponse
+	(*AbortErasureResponse)(nil),        // 92: urdr.v1.AbortErasureResponse
+	(*ReleaseErasureResponse)(nil),      // 93: urdr.v1.ReleaseErasureResponse
+	(*ReadErasureResponse)(nil),         // 94: urdr.v1.ReadErasureResponse
+	(*ListErasuresResponse)(nil),        // 95: urdr.v1.ListErasuresResponse
 }
 var file_urdr_v1_emission_proto_depIdxs = []int32{
 	6,   // 0: urdr.v1.EmissionContract.types:type_name -> urdr.v1.EmissionType
@@ -7459,10 +7635,10 @@ var file_urdr_v1_emission_proto_depIdxs = []int32{
 	11,  // 7: urdr.v1.EmissionOperation.closed:type_name -> urdr.v1.ClosedEvents
 	12,  // 8: urdr.v1.EmissionOperation.cut:type_name -> urdr.v1.EmissionCut
 	16,  // 9: urdr.v1.EmissionOperation.groups:type_name -> urdr.v1.GroupMove
-	73,  // 10: urdr.v1.EmissionOperation.begun_at:type_name -> google.protobuf.Timestamp
-	74,  // 11: urdr.v1.GroupChange.contract:type_name -> urdr.v1.GroupContract
+	74,  // 10: urdr.v1.EmissionOperation.begun_at:type_name -> google.protobuf.Timestamp
+	75,  // 11: urdr.v1.GroupChange.contract:type_name -> urdr.v1.GroupContract
 	15,  // 12: urdr.v1.GroupChange.split:type_name -> urdr.v1.NewGroup
-	74,  // 13: urdr.v1.NewGroup.contract:type_name -> urdr.v1.GroupContract
+	75,  // 13: urdr.v1.NewGroup.contract:type_name -> urdr.v1.GroupContract
 	14,  // 14: urdr.v1.GroupMove.change:type_name -> urdr.v1.GroupChange
 	11,  // 15: urdr.v1.EmissionState.closed:type_name -> urdr.v1.ClosedEvents
 	17,  // 16: urdr.v1.ReadEmissionResponse.state:type_name -> urdr.v1.EmissionState
@@ -7481,110 +7657,112 @@ var file_urdr_v1_emission_proto_depIdxs = []int32{
 	28,  // 29: urdr.v1.StreamRow.row:type_name -> urdr.v1.RowChange
 	30,  // 30: urdr.v1.StoreRowsRequest.rows:type_name -> urdr.v1.StreamRow
 	32,  // 31: urdr.v1.StoreRowsRequest.fill:type_name -> urdr.v1.RowFill
-	73,  // 32: urdr.v1.RowCheck.checked_at:type_name -> google.protobuf.Timestamp
+	74,  // 32: urdr.v1.RowCheck.checked_at:type_name -> google.protobuf.Timestamp
 	30,  // 33: urdr.v1.CheckRowsRequest.rows:type_name -> urdr.v1.StreamRow
 	32,  // 34: urdr.v1.CheckRowsRequest.page:type_name -> urdr.v1.RowFill
 	34,  // 35: urdr.v1.CheckRowsResponse.check:type_name -> urdr.v1.RowCheck
 	4,   // 36: urdr.v1.RetireListsRequest.declared:type_name -> urdr.v1.EmissionContract
-	75,  // 37: urdr.v1.RetireListsRequest.unused_for:type_name -> google.protobuf.Duration
+	76,  // 37: urdr.v1.RetireListsRequest.unused_for:type_name -> google.protobuf.Duration
 	72,  // 38: urdr.v1.ListUses.used_at:type_name -> urdr.v1.ListUses.UsedAtEntry
-	13,  // 39: urdr.v1.RebuildClaimsResponse.operation:type_name -> urdr.v1.EmissionOperation
-	25,  // 40: urdr.v1.FreezeGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
-	13,  // 41: urdr.v1.FreezeGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
-	25,  // 42: urdr.v1.MoveGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
-	13,  // 43: urdr.v1.MoveGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
-	25,  // 44: urdr.v1.ActivateEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
-	13,  // 45: urdr.v1.ActivateEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
-	25,  // 46: urdr.v1.AbortEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
-	13,  // 47: urdr.v1.AbortEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
-	50,  // 48: urdr.v1.ViewState.omitted:type_name -> urdr.v1.ViewOmissions
-	12,  // 49: urdr.v1.ViewOmissions.last:type_name -> urdr.v1.EmissionCut
-	1,   // 50: urdr.v1.ViewSwitch.stage:type_name -> urdr.v1.ViewSwitch.Stage
-	11,  // 51: urdr.v1.ViewSwitch.closed:type_name -> urdr.v1.ClosedEvents
-	12,  // 52: urdr.v1.ViewSwitch.last_dependent:type_name -> urdr.v1.EmissionCut
-	12,  // 53: urdr.v1.ViewSwitch.cut:type_name -> urdr.v1.EmissionCut
-	73,  // 54: urdr.v1.ViewSwitch.begun_at:type_name -> google.protobuf.Timestamp
-	49,  // 55: urdr.v1.ReadViewResponse.state:type_name -> urdr.v1.ViewState
-	51,  // 56: urdr.v1.ReadViewResponse.operation:type_name -> urdr.v1.ViewSwitch
-	51,  // 57: urdr.v1.BeginViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	25,  // 58: urdr.v1.PrepareViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
-	51,  // 59: urdr.v1.PrepareViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	25,  // 60: urdr.v1.ActivateViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
-	51,  // 61: urdr.v1.ActivateViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	25,  // 62: urdr.v1.AbortViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
-	51,  // 63: urdr.v1.AbortViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	2,   // 64: urdr.v1.ViewOmission.stage:type_name -> urdr.v1.ViewOmission.Stage
-	73,  // 65: urdr.v1.ViewOmission.begun_at:type_name -> google.protobuf.Timestamp
-	13,  // 66: urdr.v1.ReadOperationsResponse.change:type_name -> urdr.v1.EmissionOperation
-	51,  // 67: urdr.v1.ReadOperationsResponse.view_switch:type_name -> urdr.v1.ViewSwitch
-	64,  // 68: urdr.v1.ReadOperationsResponse.omissions:type_name -> urdr.v1.ViewOmission
-	76,  // 69: urdr.v1.ReadOperationsResponse.erasures:type_name -> urdr.v1.StreamErasure
-	64,  // 70: urdr.v1.ReserveOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
-	64,  // 71: urdr.v1.ReleaseOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
-	73,  // 72: urdr.v1.ListUses.UsedAtEntry.value:type_name -> google.protobuf.Timestamp
-	18,  // 73: urdr.v1.CellEmissionService.ReadEmission:input_type -> urdr.v1.ReadEmissionRequest
-	20,  // 74: urdr.v1.CellEmissionService.ExtendEmission:input_type -> urdr.v1.ExtendEmissionRequest
-	22,  // 75: urdr.v1.CellEmissionService.BeginEmissionChange:input_type -> urdr.v1.BeginEmissionChangeRequest
-	27,  // 76: urdr.v1.CellEmissionService.RebuildClaims:input_type -> urdr.v1.RebuildClaimsRequest
-	31,  // 77: urdr.v1.CellEmissionService.StoreRows:input_type -> urdr.v1.StoreRowsRequest
-	35,  // 78: urdr.v1.CellEmissionService.CheckRows:input_type -> urdr.v1.CheckRowsRequest
-	37,  // 79: urdr.v1.CellEmissionService.RetireLists:input_type -> urdr.v1.RetireListsRequest
-	41,  // 80: urdr.v1.CellEmissionService.FreezeGroups:input_type -> urdr.v1.FreezeGroupsRequest
-	43,  // 81: urdr.v1.CellEmissionService.MoveGroups:input_type -> urdr.v1.MoveGroupsRequest
-	45,  // 82: urdr.v1.CellEmissionService.ActivateEmission:input_type -> urdr.v1.ActivateEmissionRequest
-	47,  // 83: urdr.v1.CellEmissionService.AbortEmission:input_type -> urdr.v1.AbortEmissionRequest
-	52,  // 84: urdr.v1.CellEmissionService.ReadView:input_type -> urdr.v1.ReadViewRequest
-	54,  // 85: urdr.v1.CellEmissionService.BeginViewSwitch:input_type -> urdr.v1.BeginViewSwitchRequest
-	56,  // 86: urdr.v1.CellEmissionService.PrepareViewSwitch:input_type -> urdr.v1.PrepareViewSwitchRequest
-	58,  // 87: urdr.v1.CellEmissionService.ActivateViewSwitch:input_type -> urdr.v1.ActivateViewSwitchRequest
-	60,  // 88: urdr.v1.CellEmissionService.AbortViewSwitch:input_type -> urdr.v1.AbortViewSwitchRequest
-	62,  // 89: urdr.v1.CellEmissionService.RetireView:input_type -> urdr.v1.RetireViewRequest
-	66,  // 90: urdr.v1.CellEmissionService.ReadOperations:input_type -> urdr.v1.ReadOperationsRequest
-	68,  // 91: urdr.v1.CellEmissionService.ReserveOmission:input_type -> urdr.v1.ReserveOmissionRequest
-	70,  // 92: urdr.v1.CellEmissionService.ReleaseOmission:input_type -> urdr.v1.ReleaseOmissionRequest
-	77,  // 93: urdr.v1.CellEmissionService.BeginErasure:input_type -> urdr.v1.BeginErasureRequest
-	78,  // 94: urdr.v1.CellEmissionService.ReadyErasure:input_type -> urdr.v1.ReadyErasureRequest
-	79,  // 95: urdr.v1.CellEmissionService.DecideErasure:input_type -> urdr.v1.DecideErasureRequest
-	80,  // 96: urdr.v1.CellEmissionService.ConfirmErasure:input_type -> urdr.v1.ConfirmErasureRequest
-	81,  // 97: urdr.v1.CellEmissionService.FinishErasure:input_type -> urdr.v1.FinishErasureRequest
-	82,  // 98: urdr.v1.CellEmissionService.AbortErasure:input_type -> urdr.v1.AbortErasureRequest
-	83,  // 99: urdr.v1.CellEmissionService.ReleaseErasure:input_type -> urdr.v1.ReleaseErasureRequest
-	84,  // 100: urdr.v1.CellEmissionService.ReadErasure:input_type -> urdr.v1.ReadErasureRequest
-	85,  // 101: urdr.v1.CellEmissionService.ListErasures:input_type -> urdr.v1.ListErasuresRequest
-	19,  // 102: urdr.v1.CellEmissionService.ReadEmission:output_type -> urdr.v1.ReadEmissionResponse
-	21,  // 103: urdr.v1.CellEmissionService.ExtendEmission:output_type -> urdr.v1.ExtendEmissionResponse
-	24,  // 104: urdr.v1.CellEmissionService.BeginEmissionChange:output_type -> urdr.v1.BeginEmissionChangeResponse
-	40,  // 105: urdr.v1.CellEmissionService.RebuildClaims:output_type -> urdr.v1.RebuildClaimsResponse
-	33,  // 106: urdr.v1.CellEmissionService.StoreRows:output_type -> urdr.v1.StoreRowsResponse
-	36,  // 107: urdr.v1.CellEmissionService.CheckRows:output_type -> urdr.v1.CheckRowsResponse
-	39,  // 108: urdr.v1.CellEmissionService.RetireLists:output_type -> urdr.v1.RetireListsResponse
-	42,  // 109: urdr.v1.CellEmissionService.FreezeGroups:output_type -> urdr.v1.FreezeGroupsResponse
-	44,  // 110: urdr.v1.CellEmissionService.MoveGroups:output_type -> urdr.v1.MoveGroupsResponse
-	46,  // 111: urdr.v1.CellEmissionService.ActivateEmission:output_type -> urdr.v1.ActivateEmissionResponse
-	48,  // 112: urdr.v1.CellEmissionService.AbortEmission:output_type -> urdr.v1.AbortEmissionResponse
-	53,  // 113: urdr.v1.CellEmissionService.ReadView:output_type -> urdr.v1.ReadViewResponse
-	55,  // 114: urdr.v1.CellEmissionService.BeginViewSwitch:output_type -> urdr.v1.BeginViewSwitchResponse
-	57,  // 115: urdr.v1.CellEmissionService.PrepareViewSwitch:output_type -> urdr.v1.PrepareViewSwitchResponse
-	59,  // 116: urdr.v1.CellEmissionService.ActivateViewSwitch:output_type -> urdr.v1.ActivateViewSwitchResponse
-	61,  // 117: urdr.v1.CellEmissionService.AbortViewSwitch:output_type -> urdr.v1.AbortViewSwitchResponse
-	63,  // 118: urdr.v1.CellEmissionService.RetireView:output_type -> urdr.v1.RetireViewResponse
-	67,  // 119: urdr.v1.CellEmissionService.ReadOperations:output_type -> urdr.v1.ReadOperationsResponse
-	69,  // 120: urdr.v1.CellEmissionService.ReserveOmission:output_type -> urdr.v1.ReserveOmissionResponse
-	71,  // 121: urdr.v1.CellEmissionService.ReleaseOmission:output_type -> urdr.v1.ReleaseOmissionResponse
-	86,  // 122: urdr.v1.CellEmissionService.BeginErasure:output_type -> urdr.v1.BeginErasureResponse
-	87,  // 123: urdr.v1.CellEmissionService.ReadyErasure:output_type -> urdr.v1.ReadyErasureResponse
-	88,  // 124: urdr.v1.CellEmissionService.DecideErasure:output_type -> urdr.v1.DecideErasureResponse
-	89,  // 125: urdr.v1.CellEmissionService.ConfirmErasure:output_type -> urdr.v1.ConfirmErasureResponse
-	90,  // 126: urdr.v1.CellEmissionService.FinishErasure:output_type -> urdr.v1.FinishErasureResponse
-	91,  // 127: urdr.v1.CellEmissionService.AbortErasure:output_type -> urdr.v1.AbortErasureResponse
-	92,  // 128: urdr.v1.CellEmissionService.ReleaseErasure:output_type -> urdr.v1.ReleaseErasureResponse
-	93,  // 129: urdr.v1.CellEmissionService.ReadErasure:output_type -> urdr.v1.ReadErasureResponse
-	94,  // 130: urdr.v1.CellEmissionService.ListErasures:output_type -> urdr.v1.ListErasuresResponse
-	102, // [102:131] is the sub-list for method output_type
-	73,  // [73:102] is the sub-list for method input_type
-	73,  // [73:73] is the sub-list for extension type_name
-	73,  // [73:73] is the sub-list for extension extendee
-	0,   // [0:73] is the sub-list for field type_name
+	73,  // 39: urdr.v1.ListUses.decided_at:type_name -> urdr.v1.ListUses.DecidedAtEntry
+	13,  // 40: urdr.v1.RebuildClaimsResponse.operation:type_name -> urdr.v1.EmissionOperation
+	25,  // 41: urdr.v1.FreezeGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
+	13,  // 42: urdr.v1.FreezeGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
+	25,  // 43: urdr.v1.MoveGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
+	13,  // 44: urdr.v1.MoveGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
+	25,  // 45: urdr.v1.ActivateEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
+	13,  // 46: urdr.v1.ActivateEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
+	25,  // 47: urdr.v1.AbortEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
+	13,  // 48: urdr.v1.AbortEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
+	50,  // 49: urdr.v1.ViewState.omitted:type_name -> urdr.v1.ViewOmissions
+	12,  // 50: urdr.v1.ViewOmissions.last:type_name -> urdr.v1.EmissionCut
+	1,   // 51: urdr.v1.ViewSwitch.stage:type_name -> urdr.v1.ViewSwitch.Stage
+	11,  // 52: urdr.v1.ViewSwitch.closed:type_name -> urdr.v1.ClosedEvents
+	12,  // 53: urdr.v1.ViewSwitch.last_dependent:type_name -> urdr.v1.EmissionCut
+	12,  // 54: urdr.v1.ViewSwitch.cut:type_name -> urdr.v1.EmissionCut
+	74,  // 55: urdr.v1.ViewSwitch.begun_at:type_name -> google.protobuf.Timestamp
+	49,  // 56: urdr.v1.ReadViewResponse.state:type_name -> urdr.v1.ViewState
+	51,  // 57: urdr.v1.ReadViewResponse.operation:type_name -> urdr.v1.ViewSwitch
+	51,  // 58: urdr.v1.BeginViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	25,  // 59: urdr.v1.PrepareViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
+	51,  // 60: urdr.v1.PrepareViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	25,  // 61: urdr.v1.ActivateViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
+	51,  // 62: urdr.v1.ActivateViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	25,  // 63: urdr.v1.AbortViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
+	51,  // 64: urdr.v1.AbortViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	2,   // 65: urdr.v1.ViewOmission.stage:type_name -> urdr.v1.ViewOmission.Stage
+	74,  // 66: urdr.v1.ViewOmission.begun_at:type_name -> google.protobuf.Timestamp
+	13,  // 67: urdr.v1.ReadOperationsResponse.change:type_name -> urdr.v1.EmissionOperation
+	51,  // 68: urdr.v1.ReadOperationsResponse.view_switch:type_name -> urdr.v1.ViewSwitch
+	64,  // 69: urdr.v1.ReadOperationsResponse.omissions:type_name -> urdr.v1.ViewOmission
+	77,  // 70: urdr.v1.ReadOperationsResponse.erasures:type_name -> urdr.v1.StreamErasure
+	64,  // 71: urdr.v1.ReserveOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
+	64,  // 72: urdr.v1.ReleaseOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
+	74,  // 73: urdr.v1.ListUses.UsedAtEntry.value:type_name -> google.protobuf.Timestamp
+	74,  // 74: urdr.v1.ListUses.DecidedAtEntry.value:type_name -> google.protobuf.Timestamp
+	18,  // 75: urdr.v1.CellEmissionService.ReadEmission:input_type -> urdr.v1.ReadEmissionRequest
+	20,  // 76: urdr.v1.CellEmissionService.ExtendEmission:input_type -> urdr.v1.ExtendEmissionRequest
+	22,  // 77: urdr.v1.CellEmissionService.BeginEmissionChange:input_type -> urdr.v1.BeginEmissionChangeRequest
+	27,  // 78: urdr.v1.CellEmissionService.RebuildClaims:input_type -> urdr.v1.RebuildClaimsRequest
+	31,  // 79: urdr.v1.CellEmissionService.StoreRows:input_type -> urdr.v1.StoreRowsRequest
+	35,  // 80: urdr.v1.CellEmissionService.CheckRows:input_type -> urdr.v1.CheckRowsRequest
+	37,  // 81: urdr.v1.CellEmissionService.RetireLists:input_type -> urdr.v1.RetireListsRequest
+	41,  // 82: urdr.v1.CellEmissionService.FreezeGroups:input_type -> urdr.v1.FreezeGroupsRequest
+	43,  // 83: urdr.v1.CellEmissionService.MoveGroups:input_type -> urdr.v1.MoveGroupsRequest
+	45,  // 84: urdr.v1.CellEmissionService.ActivateEmission:input_type -> urdr.v1.ActivateEmissionRequest
+	47,  // 85: urdr.v1.CellEmissionService.AbortEmission:input_type -> urdr.v1.AbortEmissionRequest
+	52,  // 86: urdr.v1.CellEmissionService.ReadView:input_type -> urdr.v1.ReadViewRequest
+	54,  // 87: urdr.v1.CellEmissionService.BeginViewSwitch:input_type -> urdr.v1.BeginViewSwitchRequest
+	56,  // 88: urdr.v1.CellEmissionService.PrepareViewSwitch:input_type -> urdr.v1.PrepareViewSwitchRequest
+	58,  // 89: urdr.v1.CellEmissionService.ActivateViewSwitch:input_type -> urdr.v1.ActivateViewSwitchRequest
+	60,  // 90: urdr.v1.CellEmissionService.AbortViewSwitch:input_type -> urdr.v1.AbortViewSwitchRequest
+	62,  // 91: urdr.v1.CellEmissionService.RetireView:input_type -> urdr.v1.RetireViewRequest
+	66,  // 92: urdr.v1.CellEmissionService.ReadOperations:input_type -> urdr.v1.ReadOperationsRequest
+	68,  // 93: urdr.v1.CellEmissionService.ReserveOmission:input_type -> urdr.v1.ReserveOmissionRequest
+	70,  // 94: urdr.v1.CellEmissionService.ReleaseOmission:input_type -> urdr.v1.ReleaseOmissionRequest
+	78,  // 95: urdr.v1.CellEmissionService.BeginErasure:input_type -> urdr.v1.BeginErasureRequest
+	79,  // 96: urdr.v1.CellEmissionService.ReadyErasure:input_type -> urdr.v1.ReadyErasureRequest
+	80,  // 97: urdr.v1.CellEmissionService.DecideErasure:input_type -> urdr.v1.DecideErasureRequest
+	81,  // 98: urdr.v1.CellEmissionService.ConfirmErasure:input_type -> urdr.v1.ConfirmErasureRequest
+	82,  // 99: urdr.v1.CellEmissionService.FinishErasure:input_type -> urdr.v1.FinishErasureRequest
+	83,  // 100: urdr.v1.CellEmissionService.AbortErasure:input_type -> urdr.v1.AbortErasureRequest
+	84,  // 101: urdr.v1.CellEmissionService.ReleaseErasure:input_type -> urdr.v1.ReleaseErasureRequest
+	85,  // 102: urdr.v1.CellEmissionService.ReadErasure:input_type -> urdr.v1.ReadErasureRequest
+	86,  // 103: urdr.v1.CellEmissionService.ListErasures:input_type -> urdr.v1.ListErasuresRequest
+	19,  // 104: urdr.v1.CellEmissionService.ReadEmission:output_type -> urdr.v1.ReadEmissionResponse
+	21,  // 105: urdr.v1.CellEmissionService.ExtendEmission:output_type -> urdr.v1.ExtendEmissionResponse
+	24,  // 106: urdr.v1.CellEmissionService.BeginEmissionChange:output_type -> urdr.v1.BeginEmissionChangeResponse
+	40,  // 107: urdr.v1.CellEmissionService.RebuildClaims:output_type -> urdr.v1.RebuildClaimsResponse
+	33,  // 108: urdr.v1.CellEmissionService.StoreRows:output_type -> urdr.v1.StoreRowsResponse
+	36,  // 109: urdr.v1.CellEmissionService.CheckRows:output_type -> urdr.v1.CheckRowsResponse
+	39,  // 110: urdr.v1.CellEmissionService.RetireLists:output_type -> urdr.v1.RetireListsResponse
+	42,  // 111: urdr.v1.CellEmissionService.FreezeGroups:output_type -> urdr.v1.FreezeGroupsResponse
+	44,  // 112: urdr.v1.CellEmissionService.MoveGroups:output_type -> urdr.v1.MoveGroupsResponse
+	46,  // 113: urdr.v1.CellEmissionService.ActivateEmission:output_type -> urdr.v1.ActivateEmissionResponse
+	48,  // 114: urdr.v1.CellEmissionService.AbortEmission:output_type -> urdr.v1.AbortEmissionResponse
+	53,  // 115: urdr.v1.CellEmissionService.ReadView:output_type -> urdr.v1.ReadViewResponse
+	55,  // 116: urdr.v1.CellEmissionService.BeginViewSwitch:output_type -> urdr.v1.BeginViewSwitchResponse
+	57,  // 117: urdr.v1.CellEmissionService.PrepareViewSwitch:output_type -> urdr.v1.PrepareViewSwitchResponse
+	59,  // 118: urdr.v1.CellEmissionService.ActivateViewSwitch:output_type -> urdr.v1.ActivateViewSwitchResponse
+	61,  // 119: urdr.v1.CellEmissionService.AbortViewSwitch:output_type -> urdr.v1.AbortViewSwitchResponse
+	63,  // 120: urdr.v1.CellEmissionService.RetireView:output_type -> urdr.v1.RetireViewResponse
+	67,  // 121: urdr.v1.CellEmissionService.ReadOperations:output_type -> urdr.v1.ReadOperationsResponse
+	69,  // 122: urdr.v1.CellEmissionService.ReserveOmission:output_type -> urdr.v1.ReserveOmissionResponse
+	71,  // 123: urdr.v1.CellEmissionService.ReleaseOmission:output_type -> urdr.v1.ReleaseOmissionResponse
+	87,  // 124: urdr.v1.CellEmissionService.BeginErasure:output_type -> urdr.v1.BeginErasureResponse
+	88,  // 125: urdr.v1.CellEmissionService.ReadyErasure:output_type -> urdr.v1.ReadyErasureResponse
+	89,  // 126: urdr.v1.CellEmissionService.DecideErasure:output_type -> urdr.v1.DecideErasureResponse
+	90,  // 127: urdr.v1.CellEmissionService.ConfirmErasure:output_type -> urdr.v1.ConfirmErasureResponse
+	91,  // 128: urdr.v1.CellEmissionService.FinishErasure:output_type -> urdr.v1.FinishErasureResponse
+	92,  // 129: urdr.v1.CellEmissionService.AbortErasure:output_type -> urdr.v1.AbortErasureResponse
+	93,  // 130: urdr.v1.CellEmissionService.ReleaseErasure:output_type -> urdr.v1.ReleaseErasureResponse
+	94,  // 131: urdr.v1.CellEmissionService.ReadErasure:output_type -> urdr.v1.ReadErasureResponse
+	95,  // 132: urdr.v1.CellEmissionService.ListErasures:output_type -> urdr.v1.ListErasuresResponse
+	104, // [104:133] is the sub-list for method output_type
+	75,  // [75:104] is the sub-list for method input_type
+	75,  // [75:75] is the sub-list for extension type_name
+	75,  // [75:75] is the sub-list for extension extendee
+	0,   // [0:75] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_emission_proto_init() }
@@ -7600,7 +7778,7 @@ func file_urdr_v1_emission_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_emission_proto_rawDesc), len(file_urdr_v1_emission_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   70,
+			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

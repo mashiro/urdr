@@ -216,7 +216,9 @@ type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx cont
 ```
 
 `Load` runs once per execution, not on retries of optimistic concurrency
-conflicts. A command that is sent again with its `command_id` is authorized
+conflicts on a stream. It runs again only when it read
+[rows of a list](#deciding-on-a-list) that have changed since. Whatever else
+the same `Load` does is then repeated, such as a call of a remote service. A command that is sent again with its `command_id` is authorized
 and then answered from its record, without `Load` or the handler. Two copies
 of a request that run at the same time may both be loaded and decided before
 one of them is recorded. So `Load` only reads, and a handler only decides.
@@ -309,8 +311,7 @@ The token covers every event on both streams. See
   for a request that was already sent. Binding a command by hand panics
   without this option when the command has an ID and its request a
   `urdr.v1.Resend`. `Schedule` and `ScheduleAt` do not need it, because
-  they store the streams that the command has then. The command waits for a
-  process that chooses the same streams.
+  the release that runs the command chooses its streams.
 - `urdr.WithExpectedVersion(func(C) uint64)`: rejects with `Aborted` (not
   recorded) when the stream's current version differs from a non-zero
   expected version. For `Send`/scheduled commands, returns
@@ -486,7 +487,8 @@ Clients without a prepared request keep calling the RPC as before.
 **One path for a prepared request.** A server from before this service does
 not know the `Resend` and would run the command without looking at it. So the
 client never sends a prepared request to the command's own RPC, also not when
-the server answers `Unimplemented`. Then nothing was decided. In the
+the server answers `Unimplemented`. Then nothing was decided, and the client asks
+again for up to three seconds, to reach another server. In the
 other direction, a server refuses a prepared request that arrives on another
 RPC with `InvalidArgument`, before an interceptor or the handler sees it.
 `httpjson.Handle` does the same.
@@ -526,10 +528,9 @@ res, err := addItem.Execute(ctx, req)     // one round trip
 ```
 
 The client never replaces a fixed contract by itself. After a restore of the
-server's database, a change of its target rules or a shorter retention of its
-outcomes, the server refuses all requests of this client, also new ones, with
-`ReasonOutcomeUnknown`, `ReasonSourceMismatch`, `ReasonTargetRulesChanged` or
-`ReasonRetentionTooShort`. Only the application
+server's database or a change of its target rules, the server refuses all
+requests of this client, also new ones, with `ReasonOutcomeUnknown`,
+`ReasonSourceMismatch` or `ReasonTargetRulesChanged`. Only the application
 knows which of its requests were sent before. Settle those with the contract
 they have, then make a client with the new contract. Do not ask for a new
 contract when a request fails, and never prepare a sent request again. `Prepare`
@@ -572,7 +573,6 @@ error, ask in this order:
 | `ReasonOutcomeUnknown` | The request is from before a restore and has no outcome | Compare the business data before issuing a new request |
 | `ReasonOutcomeOfOtherEpoch` | The outcome was committed in another epoch than the request names | The same |
 | `ReasonResendUndecided` | The time of the request ended just now, or an earlier attempt may still decide it | Send the same request again later. See [below](#when-the-server-forgets-outcomes) |
-| `ReasonRetentionTooShort` | The request may be sent for longer than this server keeps outcomes. Another server may have decided it | Send the same request again later, and make a new contract if the client has a fixed one. See [below](#when-the-server-forgets-outcomes) |
 | `ReasonResendExpired` | No server decides the request any more, and an outcome may have been forgotten | Compare the business data before issuing a new request |
 | `ReasonRequestChanged` | An interceptor or the handler changed the request | Fix the server, then send the same request again |
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
@@ -629,18 +629,22 @@ is free once the outcome has expired.
 These rules hold as long as the clocks of all servers and of a PostgreSQL
 database are within one minute of each other. Keep them synchronized.
 
-A server does not keep an outcome longer than r because a request asks for it,
-except for one minute. A request whose d is further away than that gets
-`ReasonRetentionTooShort`, for example after the retention was made shorter. The
-same request is decided once d is near enough. A request from a time when the
-server forgot nothing has no d. It gets `ReasonRetentionTooShort` as long as
-the server has a retention. A client with a fixed contract gives every new
-request the time of that contract, so waiting does not help its new requests: it
-needs a new contract. See
-[Operations](OPERATIONS.md#changing-the-outcome-retention).
+The time d comes from the request, not from the server that it reaches. A server
+with a shorter retention decides the request too and keeps the outcome until d. A
+request from a time when the server forgot nothing has no d, and its outcome is
+kept forever. So during a deployment that changes the retention, every server
+decides every request, and a client with a fixed contract needs no new one.
+
+Whoever may run the command can name a later d and so keep that outcome
+longer. The events that the command stores stay longer still, until their stream
+is deleted.
 
 A request without a `Resend` has no such time: a repetition after the retention
-runs the command again.
+runs the command again. When the same command is prepared later, its request
+finds that outcome while it is there, and the outcome then stays until d. Only an
+outcome that was gone before the prepared request found it cannot help: the
+command runs again. So prepare a request before you send it for the first time,
+keep it and repeat that one.
 
 #### Changing how streams are chosen
 
@@ -652,8 +656,15 @@ a server with the old rules until its requests are settled, or make the change
 a new RPC. An App takes one command for each request message. To look the
 decision up in a process of the new version, bind a command with the old
 accessors and the old `WithTargetRules` name in a second App on the same Cell.
-Scheduled commands keep their streams in the same way: one waits until a
-process with the same rules runs it.
+
+A scheduled command does not wait for the old rules. The release that runs it
+chooses the streams, as for a new request, so its handler never gets the state of
+a stream that its own binding does not name. The binding can also take one stream
+instead of two, or streams of another type. If another release decided the command
+on its streams already, it does not run again. Otherwise the outcome on those
+streams records that the command moved, and no process decides it there any more.
+A process leaves the command to other releases if its binding names no valid
+stream for the request, or the same one twice.
 
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty
@@ -857,7 +868,7 @@ hidden one.
 - **Change a list** by changing its code. Another index, another type of the
   row, a new event of the stream and another version of the upcaster or of
   the snapshots make a new version by themselves. Pass
-  `urdr.WithListVersion("2")` when a function returns something else for the
+  `urdr.WithListVersion[*shopv1.Order]("2")` when a function returns something else for the
   same events. If you forget it, `ops.CheckLists` fails and a running App
   logs an error once it finds a row that differs. Commands go on while the rows of the
   stored events are made. `urdr.Run` waits for them before it serves. With
@@ -865,6 +876,78 @@ hidden one.
   `Unavailable` until then. See
   [Changing a list](OPERATIONS.md#changing-a-list) for a deployment and for
   what happens to the rows of the old release.
+
+#### Deciding on a list
+
+`urdr.RowsBy` gives a command all rows under a value, for a rule about several
+streams, such as "a customer has at most three open orders":
+
+```go
+open := urdr.By(urdr.NewList(orders, "open", Order.OpenRow), "email", (*shopv1.Order).GetEmail)
+openOrders := urdr.RowsBy(open, (*shopv1.PlaceOrderRequest).GetEmail)
+
+shopv1.NewOrderServicePlaceOrderCommandWith(orders, openOrders, Order.Place)
+
+func (o Order) Place(ctx context.Context, cmd *shopv1.PlaceOrderRequest, open []*shopv1.Order) ([]*shopv1.OrderEvent, error) {
+	if len(open) >= 3 {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "you have %d open orders", len(open))
+	}
+	// ...
+}
+```
+
+The Cell stores the events, or the rejection, only if these are still all the
+rows under the value at that moment. Otherwise the rows are loaded and the
+command is decided again. The rule can be added to an application with stored
+orders. No other stream has to be created and filled first, and a request to
+ship an order does not have to name the customer.
+
+- **What gets in the way.** A command that adds, changes or removes a row under
+  the same value. Commands under other values do not, and shipping two orders of
+  a customer at once does not make either wait. But if one is placed at the same
+  time, it is decided again, because its rows have changed. From then on the
+  commands of the App on this value take turns. One that only changes the rows
+  waits for them too, but at most 100 ms. So within one App a command rarely
+  loses more than once. Commands of other processes can still be faster. After
+  many attempts (`urdr.WithMaxAttempts`) the command then fails with `Aborted`.
+  Nothing is recorded, and it is safe to send it again with the same command ID.
+  This happens when several processes change one value all the time. Too many
+  commands that wait at once are refused with `ResourceExhausted` and
+  `ReasonOverloaded`.
+- **The rows** have the order of the index. The row of the command's own stream
+  is one of them, if it has one.
+- **At most 1000 rows** with 1 MiB in all. Beyond that the command fails with
+  `ResourceExhausted` and is not decided. Let the list have only the streams that
+  count, and return nil for the others.
+- **Two values**, or rows and something else: `urdr.LoadBoth(a, b)` gives the
+  handler a `urdr.Loaded` with the fields `A` and `B`. For more, or for names of
+  your own, write a `Load` that calls them and returns your struct. All rows that
+  it reads are checked, under at most 16 different values:
+
+  ```go
+  func(ctx context.Context, cmd *schoolv1.EnrollRequest) (in enrollment, err error) {
+  	if in.course, err = ofCourse(ctx, cmd); err != nil {
+  		return in, err
+  	}
+  	in.student, err = ofStudent(ctx, cmd)
+  	return in, err
+  }
+  ```
+- **Only in a command.** The function that `RowsBy` returns fails with
+  `FailedPrecondition` outside `Load`, where nothing would check the rows. Read a
+  page there. The rows of a page are not checked, in `Load` either.
+- **When a release changes the rows**, pass `urdr.WithFormerList`. When it changes
+  the state (`SnapshotEvery`) and not the rows, pass `urdr.WithSameRowsAsState`. See
+  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on).
+
+Choose by what the rule needs:
+
+| Rule | Use |
+| --- | --- |
+| A value is taken by one stream | [`Unique`](#unique-cross-stream-uniqueness) |
+| Up to a few hundred streams with a value count, and the rows tell what matters | `RowsBy` |
+| Thousands count, such as the seats of a stadium, or the total has a life of its own, such as stock | `NewCommand2` with the number in the state of the second stream |
+| The rule may be broken for a moment and repaired | An Action that sends a command |
 
 A list finds rows by one value and sorts them by one. It does not add up
 streams, search in text or look for a range of values. Use a View for that. For
@@ -1071,14 +1154,20 @@ one. Do not use a loop index that may change on retry.
   is removed once the event was passed.
 - **Commands.** `cmd.Send(ctx, a, effect, req)` returns
   `(result, rejected, err)`. The command ID derives from the event, the
-  processing ID and the effect. Another request under the same effect fails with
-  `FailedPrecondition`, and so does a second send of one effect in one run.
+  processing ID and the effect. An effect happens once for an event, also if you
+  change the handler while the event is handled again: `Send` then returns the
+  outcome of the first command or request, sets `result.Adopted` and does not run
+  the new one. `result.Decision` names the command that was decided. A handler
+  that only needs the effect to be done can ignore this. A second send of one
+  effect in one run fails with `FailedPrecondition`.
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
   rejection comes back as a `urdr.Skip` error that carries the
   `*connect.Error`. The rejection is recorded, so the event then waits for an
-  operator, or an optional handler skips it.
+  operator, or an optional handler skips it. A release that corrects the request
+  gets the earlier rejection too, because the handler may have acted on it. To
+  have the command decided again, send it under a new effect name.
 - **Remote commands.** See
   [durable remote commands](#independent-databases-and-durable-remote-commands).
 - **Timers.** See [Timers and reservations](#timers-and-reservations).
@@ -1229,7 +1318,10 @@ events were handled.
   and load only the remaining pages.
   Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
-  state type or encoding changes. A new version of the upcaster has its own
+  state type, what `Apply` does or the encoding changes. If commands decide on a list
+  of the stream, see
+  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on)
+  first. A new version of the upcaster has its own
   snapshots.
 
 ### Emission contract
@@ -1646,7 +1738,7 @@ app := urdr.New(cell,
   a function as the RPC of an application that remembers its decisions, for
   tests of a `CommandClient` or `RemoteCommand` without that application. It
   returns the command service, which a generated constructor takes:
-  `cartv1.NewCartServiceAddItemRemote(urdrtest.Destination(handle))`.
+  `cartv1.NewCartServiceAddItemRemote(app, urdrtest.Destination(handle))`.
 - **App tests without an event database or cgo**. Pass
   `urdrtest.NewCluster()` to `urdr.New`. To configure retention
   and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
@@ -1697,11 +1789,11 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -1897,7 +1989,7 @@ gets the decision from `Send` once the Action is resumed. See
 [the procedure](OPERATIONS.md#reconcile-a-send-of-a-paused-action).
 
 If the destination forgets old decisions, pass
-`urdr.WithDecisionArchive(lookup)` to `NewRemoteCommand`. The callback
+`urdr.WithDecisionArchive(lookup)` to the constructor of the `RemoteCommand`. The callback
 has type `func(context.Context, *urdrv1.Resend) (*urdrv1.Decision, error)`.
 Return the destination's original committed decision or nil if unavailable.
 Only `ops.ReconcileSend` and `ops.ConfirmWork` use the archive. Authenticate the
@@ -2091,7 +2183,7 @@ again. Take the time from the request or from stored data, not from the clock.
 | --- | --- |
 | `Aborted` | The name has another generation. Look at it again before you decide. |
 | `AlreadyExists` | Another reservation holds the name. Cancel that one first. |
-| `FailedPrecondition` | The reservation was made with another command, time or stream, or was canceled before it was scheduled. |
+| `FailedPrecondition` | The reservation was made with another command or time, or was canceled before it was scheduled. |
 | `FailedPrecondition` with `ReasonOutcomeUnknown` | The reservation is from before a restore, and the Cell has no record of it. It does not schedule it. |
 
 `Unschedule` succeeds also when it comes too late, so read `status.State`. After
@@ -2278,12 +2370,12 @@ tables and new receipts, then
 Events and unique claims commit together. Application handlers run asynchronously.
 
 For commands with a proto `command_id`, code generation provides
-`New<Service><Method>Remote(commands, ...urdr.RemoteOption)`. Pass the client of
+`New<Service><Method>Remote(app, commands, ...urdr.RemoteOption)`. Pass the client of
 the destination's [command service](#sending-a-command-again), which has to
 name the RPC in `urdr.ServeCommands`. Send from the handler of an Action:
 
 ```go
-addItem := cartv1.NewCartServiceAddItemRemote(urdrv1connect.NewCommandServiceClient(conn))
+addItem := cartv1.NewCartServiceAddItemRemote(app, urdrv1connect.NewCommandServiceClient(conn))
 
 // In a handler, with its context and its ActionContext:
 decision, err := addItem.Send(ctx, a, "add-item", request)
@@ -2309,8 +2401,11 @@ A send works like this:
   costs one more round trip. The sender's Cell records it, up to 1 MiB with its
   metadata, before the destination is asked to run it. A retry sends the
   recorded request with its original deadline, whichever process does it.
-  Another request under the same effect fails with `FailedPrecondition`.
 - The decision is recorded too. A later run gets it without a call.
+- The first recorded request is the one of the effect, also for the `Send` of
+  another release.
+  See [below](#change-or-remove-a-remote-send). A second send of one effect in
+  one run fails with `FailedPrecondition`.
 - A decision is an acceptance or a final business rejection. Everything else is
   `err`, whatever its code is. A timeout does not prove a rejection. Return the
   error, and the same send is tried again. If a handler ignores the error and
@@ -2332,16 +2427,60 @@ A send works like this:
 contract in the application's configuration, the same for all of its processes.
 The destination then refuses every send after a restore or a change of its
 rules, also of new events, until an operator has resolved the unfinished events
-and configured the new contract. The same goes for a destination that forgot
-nothing when the contract was made and does now (`ReasonRetentionTooShort`).
+and configured the new contract.
 
-Keep the remote name, procedure, authorized namespace, request and choice of
-effects fixed. The name must identify one destination and authorization scope.
+The remote name must identify one destination and authorization scope, also in
+later releases.
 The destination must be an urdr application or answer `urdr.v1.CommandService`
 and `urdr.v1.Resend` like one, and persist command outcomes. Credentials are
 application configuration and are never copied into the record. Review
 [recovery and retention](OPERATIONS.md#tracked-action-sends) before using this
 with sensitive data.
+
+### Change or remove a remote send
+
+A release can get an event again after an earlier one has begun to send for it.
+The request may have been decided, or it may still arrive. So urdr goes on with
+that request, whatever the new handler does, and sends no other one for the
+effect:
+
+- If the handler sends something else under the effect name, it gets the decision
+  about the first request, and urdr logs a warning. The decision names the
+  operation.
+- If the handler does not send any more, urdr finishes the send once all handlers
+  of the event have succeeded. A rejection has no handler that could act on it.
+  urdr logs it, and the event goes on. If the outcome cannot be found out, the
+  event waits as it does for a send of the handler.
+
+The constructor registers the `RemoteCommand` with the App, so urdr knows every
+destination before the first event. Registering one twice, or after `app.Run`
+started, panics. A change of the request, or of which items are sent, needs
+nothing in the code. If you send to another destination, or not at all, keep the
+constructor of the former one for the sends that are under way:
+
+```go
+mail := mailv1.NewMailServiceSendRemote(app, newMail)
+postv1.NewPostServiceSendRemote(app, post) // No handler sends with it now.
+```
+
+Without it, an event with such a send waits for a release that has it. A warning
+names the destination, and so do the error of the parked stream and
+`urdr pending-sends`. In a job of the release that leaves the constructor out,
+call `ops.CheckRemotes(ctx, app)` once no process sends with it any more. It
+returns nil when no send without a decision needs it.
+
+A failure of the former destination belongs to the event. It does not slow down
+the other events of an Action with `urdr.WithDestination`.
+
+This is about `Send` and `SendItem` of a `RemoteCommand`. A
+[fixed send](#sends-without-a-record) that finds another request under its name
+fails. Do not change between a `RemoteCommand` and a `Command` of the App under
+one effect name while events are under way. Each of them sends once.
+
+An effect with another name is another effect. A send that an earlier release has
+begun under the former name is finished too, so a renamed effect can happen twice
+for the events that are under way. Keep the names of effects. urdr logs a warning
+with both names when it finishes a send and the handler has begun new ones.
 
 In `urdrtest.React`, pass a fake command service to the remote constructor.
 Remote calls are not intercepted by `urdrtest.Sent`.
@@ -2553,15 +2692,18 @@ so the Cell makes sure of it first, for both `CommitDecision` and `LookupDecisio
 it serializes with such an attempt over what every attempt reads or writes, or
 answers `RESEND_UNDECIDED`. The Cell keeps an outcome until its retention is over
 or until `decide_before` if that is later, returns it to the matching prepared
-request also after that, and removes it no earlier than one minute later. With a
-retention, it refuses a prepared request with `RETENTION_TOO_SHORT` when
-`decide_before` is missing or more than the retention and one minute away. A
+request also after that, and removes it no earlier than one minute later. It
+keeps the outcome of a prepared request without `decide_before` forever. The time
+is stored with the decision, so another retention does not change it. When a
+prepared request finds the outcome of the same command that was decided without
+preparing it, or for an earlier `decide_before`, the Cell first stores the later
+time and answers after that. It never makes the time earlier. A
 lookup with `prepared` that finds no outcome is answered with the command ID in
 `undecided_command_id`, which says that all of this was checked. The App
 takes an answer without it as `Unavailable`. A client that
-reaches a Cell over HTTP puts the command ID of a prepared request into
-`prepared_command_id` and leaves `command_id` empty, so that a Cell server from
-before these rules refuses it. The
+reaches a Cell over HTTP puts the command ID of a prepared request or an effect
+into `guarded_command_id` and leaves `command_id` empty, so that a Cell server
+from before these rules refuses it. The
 request fingerprint excludes the ID. A commit carries the source and epoch that
 the App read from `Identity`, and a lookup the epoch of the request's first
 attempt.
@@ -3172,9 +3314,12 @@ The operation also waits for every scheduled command that targets the stream or
 that one of its events scheduled. While the stream is closed, `Schedule` for it
 returns `Unavailable`. An event of the stream itself can still schedule one, which
 the operation then waits for. A command that comes due meanwhile does not run on
-the closed stream. Cancel it, give up on a committed firing, or `Abort`. Once the
-stream is erased, `Schedule` returns `FailedPrecondition`, and a handler of an
-event of another stream goes on without scheduling anything on it.
+the closed stream. The operation also waits for a command that another release
+has tried to run on this stream. If a release only then chooses the stream for a
+command, the command ends without running once the stream is erased. Cancel it,
+give up on a committed firing, or `Abort`. Once the stream is erased, `Schedule`
+returns `FailedPrecondition`, and a handler of an event of another stream goes on
+without scheduling anything on it.
 
 An operation outlives its process. `ops.ListErasures` returns the ones that run, and
 `ops.FindErasure(ctx, app, id)` finds one by its ID, also after its end. Repeating any

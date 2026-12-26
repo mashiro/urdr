@@ -245,6 +245,7 @@ func run[Tx, T any](ctx context.Context, runner func(func(Tx) (any, error)) (any
 	})
 	var fdbErr fdb.Error
 	if errors.As(err, &fdbErr) {
+		unresolved.log(ctx, fdbErr)
 		return nil, connect.NewError(connect.CodeUnavailable, "storage outcome unresolved").WithCause(err)
 	}
 	if err != nil {
@@ -416,11 +417,13 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 
 	var t timing
 	defer func() { t.keep(ctx, timing.lookup) }()
+	var brief bool
 	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
+		brief = false
 		ref := streamRef(r)
 		j := g.shard(ref)
-		prior := tx.Get(g.streamKeyAt(j, "outcome", ref, r.GetCommandId()))
+		prior := tx.Get(g.streamKey("outcome", cellatomic.Home(r, ref), r.GetCommandId()))
 		head := tx.Get(g.streamKeyAt(j, "head", ref))
 		var snapF fdb.FutureByteSlice
 		sv := r.GetSnapshotStateVersion()
@@ -437,8 +440,16 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 				return nil, err
 			}
 		}
-		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
-		if err == nil && out != nil && gone(head.MustGet()) {
+		var out *v.CommitDecisionResponse
+		var err error
+		if r.GetEffect() {
+			var decided *v.CommitAtomicResponse
+			decided, err = g.effect(tx, data, []store.StreamRef{ref}, r.GetCommand(), r.GetPayload())
+			out = cellatomic.One(decided)
+		} else {
+			out, err = g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
+		}
+		if err == nil && out != nil && !r.GetEffect() && gone(head.MustGet()) {
 			return nil, cellatomic.Erased(r, out.GetEpoch(), []uint64{out.GetVersion()}, len(out.GetRejection()) > 0)
 		}
 		if err == nil && out == nil {
@@ -448,6 +459,9 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 			if err = cellatomic.CheckEpoch(r, g.log.Epoch()); err == nil {
 				err = cellatomic.CheckLookupWindow(r, g.clockNow())
 			}
+		}
+		if err == nil && out != nil {
+			_, brief, err = heldUntil(data, r)
 		}
 		if err != nil || out != nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
@@ -487,23 +501,23 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		}
 		return v.LookupDecisionResponse_builder{History: page}.Build(), err
 	})
+	if err == nil && brief {
+		out, err := g.found(ctx, []store.StreamRef{streamRef(r)}, r)
+		if err != nil {
+			return nil, err
+		}
+		return v.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), nil
+	}
 	if cellatomic.ReasonOf(err) == cellatomic.ResendExpiredReason {
 		out, unsettled := g.settled(ctx, []store.StreamRef{streamRef(r)}, r)
 		if out != nil || unsettled != nil {
-			return v.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), unsettled
+			return v.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), unsettled
 		}
 	}
 	if err == nil && !resp.HasOutcome() {
 		resp.SetUndecidedCommandId(cellatomic.Undecided(r))
 	}
 	return resp, err
-}
-
-func oneDecision(out *v.CommitAtomicResponse) *v.CommitDecisionResponse {
-	if out == nil {
-		return nil
-	}
-	return v.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Token: out.GetToken(), Rejection: out.GetRejection(), Replayed: out.GetReplayed(), Epoch: out.GetEpoch()}.Build()
 }
 
 // decisionSize returns the serialized decision size excluding snapshots that
@@ -576,7 +590,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{45, source, shards}
+	config := tuple.Tuple{47, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

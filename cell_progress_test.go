@@ -23,6 +23,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
+	"google.golang.org/protobuf/proto"
 )
 
 func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Context, urdr.Delivery[*load.CartEvent]) error) (*urdr.View, []string) {
@@ -398,6 +399,7 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	}
 }
 
+// oldCellServer knows neither prepared requests nor effects.
 type oldCellServer struct {
 	urdrv1connect.UnimplementedCellInfoServiceHandler
 	urdr.Cell
@@ -405,6 +407,13 @@ type oldCellServer struct {
 
 func (s oldCellServer) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
 	return v.DescribeCellResponse_builder{Positions: s.PositionInfo()}.Build(), nil
+}
+
+func (s oldCellServer) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	req = proto.CloneOf(req)
+	req.SetEffect(false)
+	req.SetGuardedCommandId("")
+	return s.Cell.CommitDecision(ctx, req)
 }
 
 // Ack emulates a server that knows only subscriber and grant_id.
@@ -446,6 +455,10 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 	downgraded.Store(true)
 	if _, err := client.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: g.GetGrantId(), ThroughPosition: first}.Build()); err == nil {
 		t.Error("old server accepted prefix")
+	}
+	// It would decide the effect again on another stream.
+	if out, err := client.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "sent", Command: "add", CommandId: "reaction/one", Effect: true, Rejection: []byte("no")}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("the old server decided an effect: %v, %v", out, err)
 	}
 	failed := v.ParkedEvent_builder{Position: first, Error: "broken"}.Build()
 	for _, ack := range []v.AckRequest_builder{{Park: []*v.ParkedEvent{failed}}, {Blocked: failed}} {

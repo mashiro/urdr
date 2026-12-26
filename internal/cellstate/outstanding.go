@@ -19,9 +19,9 @@ import (
 const OutstandingPrefix = "outstanding/"
 
 type outstanding struct {
-	Subscriber, ProcessingID, Name, Position, Destination string
-	Attempt                                               uint64
-	At                                                    time.Time
+	Subscriber, ProcessingID, Name, Position, Destination, Procedure string
+	Attempt                                                          uint64
+	At                                                               time.Time
 }
 
 // Outstanding returns the index change to commit with the attempt.
@@ -32,7 +32,7 @@ func Outstanding(name string, r *v.EffectRecord) (string, *v.StateEntry) {
 	if r.HasDecision() {
 		return key, nil
 	}
-	value := outstanding{Subscriber: name, ProcessingID: s.GetProcessingId(), Name: s.GetName(), Position: s.GetPosition(), Destination: s.GetDestination(), Attempt: r.GetAttempt(), At: time.Now().UTC()}
+	value := outstanding{Subscriber: name, ProcessingID: s.GetProcessingId(), Name: s.GetName(), Position: s.GetPosition(), Destination: s.GetDestination(), Procedure: s.GetProcedure(), Attempt: r.GetAttempt(), At: time.Now().UTC()}
 	return key, v.StateEntry_builder{Key: key, Version: r.GetAttempt(), Value: Put(key, value, Any).GetValue()}.Build()
 }
 
@@ -41,6 +41,38 @@ func SendPosition(e *v.StateEntry) (string, error) {
 	var row outstanding
 	err := Decode(e, &row)
 	return row.Position, err
+}
+
+// UndecidedSends returns the EffectKeys of the subscriber's sends for one event
+// that have no decision.
+func UndecidedSends(ctx context.Context, c Storage, j int, name, position string) ([]string, error) {
+	prefix := sendMarkers(position)
+	var keys []string
+	for after := ""; ; {
+		entries, err := Scan(ctx, c, j, prefix, after, scanSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			var row outstanding
+			if err := Decode(e, &row); err != nil {
+				return nil, err
+			}
+			if row.Subscriber == name {
+				keys = append(keys, EffectPrefix+strings.TrimPrefix(e.GetKey(), prefix))
+			}
+			after = e.GetKey()
+		}
+		if len(entries) < scanSize {
+			return keys, nil
+		}
+	}
+}
+
+// markedSend returns the ID of the send that the rest of a SendMarker names.
+func markedSend(rest string) (id string, ok bool) {
+	event, id, ok := strings.Cut(rest, "/")
+	return id, ok && event != "" && len(id) == 36 && uuid.Validate(id) == nil
 }
 
 // PendingSends reads at most one page per shard. A cursor resumes after a
@@ -56,12 +88,13 @@ func PendingSends(ctx context.Context, c Storage, r *v.ListPendingSendsRequest) 
 	shard, after := 0, ""
 	if cursor := r.GetCursor(); cursor != "" {
 		epoch, rest, _ := strings.Cut(cursor, "/")
-		raw, id, _ := strings.Cut(rest, "/")
+		raw, marker, _ := strings.Cut(rest, "/")
 		n, err := strconv.Atoi(raw)
-		if epoch != c.Epoch() || err != nil || n < 0 || n >= c.Shards() || strconv.Itoa(n) != raw || uuid.Validate(id) != nil || len(id) != 36 {
+		_, ok := markedSend(marker)
+		if epoch != c.Epoch() || err != nil || n < 0 || n >= c.Shards() || strconv.Itoa(n) != raw || !ok {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid cursor for pending sends")
 		}
-		shard, after = n, OutstandingPrefix+id
+		shard, after = n, OutstandingPrefix+marker
 	}
 	out := v.ListPendingSendsResponse_builder{}
 	var last string
@@ -79,12 +112,13 @@ func PendingSends(ctx context.Context, c Storage, r *v.ListPendingSendsRequest) 
 			if err := Decode(e, &row); err != nil {
 				return nil, err
 			}
-			id, ok := strings.CutPrefix(e.GetKey(), OutstandingPrefix)
-			if !ok || uuid.Validate(id) != nil || row.Attempt == 0 || row.Attempt != e.GetVersion() || row.Position == "" || row.At.IsZero() {
+			marker := strings.TrimPrefix(e.GetKey(), OutstandingPrefix)
+			id, ok := markedSend(marker)
+			if !ok || row.Attempt == 0 || row.Attempt != e.GetVersion() || row.Position == "" || row.At.IsZero() {
 				return nil, damagedEffects()
 			}
-			out.Sends = append(out.Sends, v.PendingSend_builder{Key: id, Subscriber: row.Subscriber, ProcessingId: row.ProcessingID, Name: row.Name, Position: row.Position, Destination: row.Destination, Attempt: row.Attempt, AttemptedAt: timestamppb.New(row.At)}.Build())
-			last = fmt.Sprintf("%s/%d/%s", c.Epoch(), shard, id)
+			out.Sends = append(out.Sends, v.PendingSend_builder{Key: id, Subscriber: row.Subscriber, ProcessingId: row.ProcessingID, Name: row.Name, Position: row.Position, Destination: row.Destination, Procedure: row.Procedure, Attempt: row.Attempt, AttemptedAt: timestamppb.New(row.At)}.Build())
+			last = fmt.Sprintf("%s/%d/%s", c.Epoch(), shard, marker)
 		}
 		after = ""
 	}

@@ -6176,6 +6176,7 @@ type PendingSend struct {
 	xxx_hidden_Destination  string                 `protobuf:"bytes,6,opt,name=destination,proto3"`
 	xxx_hidden_Attempt      uint64                 `protobuf:"varint,7,opt,name=attempt,proto3"`
 	xxx_hidden_AttemptedAt  *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=attempted_at,json=attemptedAt,proto3"`
+	xxx_hidden_Procedure    string                 `protobuf:"bytes,9,opt,name=procedure,proto3"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -6261,6 +6262,13 @@ func (x *PendingSend) GetAttemptedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *PendingSend) GetProcedure() string {
+	if x != nil {
+		return x.xxx_hidden_Procedure
+	}
+	return ""
+}
+
 func (x *PendingSend) SetKey(v string) {
 	x.xxx_hidden_Key = v
 }
@@ -6293,6 +6301,10 @@ func (x *PendingSend) SetAttemptedAt(v *timestamppb.Timestamp) {
 	x.xxx_hidden_AttemptedAt = v
 }
 
+func (x *PendingSend) SetProcedure(v string) {
+	x.xxx_hidden_Procedure = v
+}
+
 func (x *PendingSend) HasAttemptedAt() bool {
 	if x == nil {
 		return false
@@ -6315,6 +6327,8 @@ type PendingSend_builder struct {
 	Destination  string
 	Attempt      uint64
 	AttemptedAt  *timestamppb.Timestamp
+	// The RPC of the destination that the request is for.
+	Procedure string
 }
 
 func (b0 PendingSend_builder) Build() *PendingSend {
@@ -6329,6 +6343,7 @@ func (b0 PendingSend_builder) Build() *PendingSend {
 	x.xxx_hidden_Destination = b.Destination
 	x.xxx_hidden_Attempt = b.Attempt
 	x.xxx_hidden_AttemptedAt = b.AttemptedAt
+	x.xxx_hidden_Procedure = b.Procedure
 	return m0
 }
 
@@ -6646,7 +6661,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x18ListPendingSendsResponse\x12*\n" +
 	"\x05sends\x18\x01 \x03(\v2\x14.urdr.v1.PendingSendR\x05sends\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\"\x8f\x02\n" +
+	"nextCursor\"\xad\x02\n" +
 	"\vPendingSend\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1e\n" +
 	"\n" +
@@ -6657,7 +6672,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x05 \x01(\tR\bposition\x12 \n" +
 	"\vdestination\x18\x06 \x01(\tR\vdestination\x12\x18\n" +
 	"\aattempt\x18\a \x01(\x04R\aattempt\x12=\n" +
-	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\xdd\x03\n" +
+	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt\x12\x1c\n" +
+	"\tprocedure\x18\t \x01(\tR\tprocedure*\xdd\x03\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +

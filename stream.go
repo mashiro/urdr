@@ -47,8 +47,7 @@ type Stream[S State[S, E], E proto.Message] struct {
 	unmarshal       func([]byte) (S, error)
 
 	uniques []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
-	// lists return the row of a stream in each List.
-	lists []func(state S, id string) (*v.RowChange, error)
+	lists   []streamList[S]
 }
 
 // NewStream registers a stream type. typ is part of every stored event, so
@@ -159,7 +158,8 @@ func (s *Stream[S, E]) Upcast(version string, fn func(E) E, opts ...UpcastOption
 // stream does not begin at its first event. Without it, or with n 0, none is
 // stored. Change stateVersion whenever the state type, what Apply does or the
 // encoding changes: an older snapshot is used as it is otherwise. The version of
-// Upcast counts by itself.
+// Upcast counts by itself. If commands decide on a list of the stream (RowsBy), see
+// WithSameRowsAsState.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.app.register("SnapshotEvery of " + s.typ)
 	if n > 0 && (!cellatomic.ValidName(stateVersion) || len(stateVersion) > maxVersionName) {
@@ -175,6 +175,50 @@ func (s *Stream[S, E]) SnapshotWith(marshal func(S) ([]byte, error), unmarshal f
 	s.app.register("SnapshotWith of " + s.typ)
 	s.marshal = marshal
 	s.unmarshal = unmarshal
+}
+
+// caseSet has the field numbers of the event cases that a state comes from, in
+// their order. 0 is an event that this release does not know.
+type caseSet []int32
+
+func (c caseSet) with(n int32) caseSet {
+	i, known := slices.BinarySearch(c, n)
+	if known {
+		return c
+	}
+	return slices.Insert(slices.Clip(c), i, n) // Others may hold the former one.
+}
+
+func (c caseSet) withEvents(events []store.NewEvent) caseSet {
+	for _, e := range events {
+		c = c.with(e.Number)
+	}
+	return c
+}
+
+func (s *Stream[S, E]) caseOf(e E) int32 {
+	if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil {
+		return int32(f.Number())
+	}
+	return 0
+}
+
+// pack returns a state for a snapshot.
+func (s *Stream[S, E]) pack(state S, seen caseSet) ([]byte, error) {
+	data, err := s.encodeState(state)
+	if err != nil {
+		return nil, err
+	}
+	return proto.MarshalOptions{Deterministic: true}.Marshal(v.FoldedState_builder{State: data, Cases: seen}.Build())
+}
+
+func (s *Stream[S, E]) unpack(data []byte) (state S, seen caseSet, err error) {
+	var folded v.FoldedState
+	if err := proto.Unmarshal(data, &folded); err != nil {
+		return state, nil, err
+	}
+	state, err = s.decodeState(folded.GetState())
+	return state, folded.GetCases(), err
 }
 
 func (s *Stream[S, E]) encodeState(state S) ([]byte, error) {
@@ -249,9 +293,9 @@ func (s *Stream[S, E]) uniqueOps(ref store.StreamRef, afterVersion uint64, event
 
 const noVersion = ^uint64(0)
 
-func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64) (state S, version uint64, cached bool, err error) {
+func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64) (state S, version uint64, seen caseSet, cached bool, err error) {
 	if upTo == noVersion {
-		return state, 0, false, nil
+		return state, 0, nil, false, nil
 	}
 	return s.remoteFold(ctx, id, upTo)
 }
@@ -259,17 +303,17 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64) (stat
 // keptAt returns the stream's state at a version from the events the
 // process keeps, when it keeps them up to there: the events up to a version
 // do not change, so they serve even when the stream has more by now.
-func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
+func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, seen caseSet, ok bool) {
 	if version == 0 || !s.cacheable() {
-		return state, false
+		return state, nil, false
 	}
 	kept, ok := s.app.cache.get(s.ref(id))
 	if !ok || kept.base > version || version > kept.version() {
-		return state, false
+		return state, nil, false
 	}
 	kept.events = kept.events[:version-kept.base]
-	state, _, err := s.foldKept(id, kept)
-	return state, err == nil
+	state, _, seen, err := s.foldKept(id, kept)
+	return state, seen, err == nil
 }
 
 func (s *Stream[S, E]) cacheable() bool {
@@ -278,35 +322,40 @@ func (s *Stream[S, E]) cacheable() bool {
 
 // foldKept folds the state the cache keeps: its snapshot, when it has one,
 // and the events after it.
-func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, error) {
+func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, caseSet, error) {
 	var state S
+	var seen caseSet
 	if kept.base > 0 {
-		decoded, err := s.decodeState(kept.snapshot)
-		if err != nil {
-			return state, 0, err
+		var err error
+		if state, seen, err = s.unpack(kept.snapshot); err != nil {
+			return state, 0, nil, err
 		}
-		state = decoded
 	}
 	ref := s.ref(id)
 	for i, ce := range kept.events {
 		e, err := s.decode(store.Record{Stream: ref, Version: kept.base + uint64(i) + 1, Data: ce.data, Decoded: ce.decoded})
 		if err != nil {
-			return state, 0, err
+			return state, 0, nil, err
 		}
+		seen = seen.with(s.caseOf(e))
 		state = state.Apply(e)
 	}
-	return state, kept.version(), nil
-}
-
-func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
-	state, version, _, err := s.remoteFold(ctx, id, upTo)
-	return state, version, err
+	return state, kept.version(), seen, nil
 }
 
 func (s *Stream[S, E]) seed(id string) {
 	if s.cacheable() {
 		s.app.cache.put(s.ref(id), cachedState{})
 	}
+}
+
+// stateVersion is what the application calls its state, or empty without
+// snapshots.
+func (s *Stream[S, E]) stateVersion() string {
+	if s.snapshotEvery == 0 {
+		return ""
+	}
+	return s.snapshotVersion
 }
 
 func (s *Stream[S, E]) snapshotStateVersion() string {
@@ -320,13 +369,14 @@ func (s *Stream[S, E]) snapshotStateVersion() string {
 }
 
 // snapshot returns the snapshot to store with the events that take the
-// stream from the version before to version, in state: one whenever they
-// pass a multiple of SnapshotEvery. The append stores it with the events.
-func (s *Stream[S, E]) snapshot(ref store.StreamRef, before, version uint64, state S) []store.SnapshotWrite {
+// stream from the version before to state: one whenever they pass a
+// multiple of SnapshotEvery. The append stores it with the events.
+func (s *Stream[S, E]) snapshot(ref store.StreamRef, before uint64, seen caseSet, events []store.NewEvent, state S) []store.SnapshotWrite {
+	version := before + uint64(len(events))
 	if s.snapshotEvery == 0 || version/s.snapshotEvery == before/s.snapshotEvery {
 		return nil
 	}
-	data, err := s.encodeState(state)
+	data, err := s.pack(state, seen.withEvents(events))
 	if err != nil {
 		slog.Warn("urdr: encoding a snapshot failed", "stream", ref, "err", err)
 		return nil
@@ -376,23 +426,28 @@ func (s *Stream[S, E]) State(ctx context.Context, id string) (S, uint64, error) 
 // StateAt returns a stream's state at version, or the latest when it is 0, as
 // State does. A version the stream has not reached is NotFound.
 func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (S, uint64, error) {
-	if state, ok := s.keptAt(id, version); ok {
-		return state, version, nil
+	state, at, _, err := s.stateAt(ctx, id, version)
+	return state, at, err
+}
+
+func (s *Stream[S, E]) stateAt(ctx context.Context, id string, version uint64) (S, uint64, caseSet, error) {
+	if state, seen, ok := s.keptAt(id, version); ok {
+		return state, version, seen, nil
 	}
-	state, at, err := s.fold(ctx, id, version)
+	state, at, seen, _, err := s.remoteFold(ctx, id, version)
 	if version > 0 && connect.CodeOf(err) == connect.CodeOutOfRange {
 		var zero S
-		return zero, 0, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
+		return zero, 0, nil, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
 	}
 	if err != nil {
 		var zero S
-		return zero, 0, queryFailure(err)
+		return zero, 0, nil, queryFailure(err)
 	}
 	if version > 0 && at < version {
 		var zero S
-		return zero, 0, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
+		return zero, 0, nil, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
 	}
-	return state, at, nil
+	return state, at, seen, nil
 }
 
 // DeleteOption configures one call to Stream.Delete.

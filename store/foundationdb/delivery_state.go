@@ -19,7 +19,7 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 		}
 		failure = entries[0]
 	}
-	return cellstate.Delivery(p, l.Epoch, failure)
+	return cellstate.Delivery(p, l.Epoch, failure, l.Effects)
 }
 
 // indexDelivery updates the summary in the same transaction as the state

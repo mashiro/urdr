@@ -3,7 +3,6 @@ package urdrtest
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"maps"
 	"slices"
 	"sync"
@@ -49,6 +48,8 @@ type Cluster struct {
 	known emission.Definitions
 	// recovering says that this one works in contents that are isolated.
 	recovering bool
+	// keeps is how long this one retains the outcomes that it records.
+	keeps time.Duration
 	*database
 }
 
@@ -125,7 +126,7 @@ type savedOutcome struct {
 	expires time.Time
 	command string
 	hash    [32]byte
-	second  store.StreamRef
+	refs    []store.StreamRef
 	resp    *v1.CommitAtomicResponse
 }
 
@@ -204,9 +205,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	if shards < 1 || shards > store.MaxShards {
 		panic("urdrtest: invalid shard count")
 	}
-	if d > 0 {
-		d = max(d, 10*time.Second)
-	}
+	d = retained(d)
 	lifetime := opts.TokenLifetime
 	if lifetime == 0 {
 		lifetime = commandtoken.DefaultLifetime
@@ -239,6 +238,14 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	return db.bind()
 }
 
+// retained is the retention for an OutcomeRetention.
+func retained(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return max(d, 10*time.Second)
+}
+
 // bind returns a Cluster that is valid until the next restore.
 func (d *database) bind() *Cluster {
 	log := logposition.New(d.source, d.shards, d.history)
@@ -247,6 +254,7 @@ func (d *database) bind() *Cluster {
 		log:       log,
 		tokens:    commandtoken.NewIssuer(d.source, d.history.Current(), d.key),
 		database:  d,
+		keeps:     d.retention,
 	}
 	c.emissionService = emission.NewService(emissions{c})
 	return c
@@ -387,7 +395,7 @@ func (c *Cluster) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.Iden
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	return cellatomic.Identity(c.source, c.Epoch(), c.retention, c.now()), nil
+	return cellatomic.Identity(c.source, c.Epoch(), c.keeps, c.now()), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
@@ -399,8 +407,6 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid lookup")
 	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
-	hash := sha256.Sum256(req.GetPayload())
-
 	if err := c.lock(); err != nil {
 		return nil, err
 	}
@@ -408,12 +414,12 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := cellatomic.CheckSource(req, c.source); err != nil {
 		return nil, err
 	}
-	out, err := c.atomicOutcome(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}, req.GetCommand(), hash, store.StreamRef{}, req.GetPrepared(), req)
+	out, err := c.atomicOutcome(req, []store.StreamRef{ref}, req)
 	if err != nil {
 		return nil, err
 	}
 	if out != nil {
-		return v1.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), nil
+		return v1.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), nil
 	}
 	if err := cellatomic.CheckEpoch(req, c.Epoch()); err != nil {
 		return nil, err
@@ -442,11 +448,7 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 	if err != nil {
 		return nil, err
 	}
-	return oneDecision(out), nil
-}
-
-func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
-	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: slices.Clone(out.GetRejection()), Epoch: out.GetEpoch()}.Build()
+	return cellatomic.One(out), nil
 }
 
 func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Range {
@@ -592,7 +594,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		l.delivered = max(l.delivered, end)
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
-		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)])
+		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)], l.Effects)
 		if err != nil {
 			return nil, err
 		}

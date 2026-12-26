@@ -103,12 +103,8 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 	past, ended := now.Add(-2*cellatomic.ClockSkew), now.Add(-10*time.Second)
 	soon, later := now.Add(time.Hour), now.Add(retention+time.Hour)
 	// Only after past has every process stopped to decide the request. The
-	// others may still be decided, by another process or later. A Cell with a
-	// retention keeps no outcome for as long as lasting and later may be sent.
-	forgets := ""
-	if retention > 0 {
-		forgets = cellatomic.RetentionTooShortReason
-	}
+	// others may still be decided, by another process or later. The retention of
+	// this Cell refuses none that was prepared under another one.
 	for _, w := range []windowedCommand{{c, false}, {c, true}} {
 		name := "one-stream"
 		if w.pair {
@@ -122,11 +118,11 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 				refused  string
 			}{
 				{"plain", false, time.Time{}, ""},
-				{"lasting", true, time.Time{}, forgets},
+				{"lasting", true, time.Time{}, ""},
 				{"past", true, past, cellatomic.ResendExpiredReason},
 				{"ended", true, ended, cellatomic.ResendUndecidedReason},
 				{"soon", true, soon, ""},
-				{"later", true, later, forgets},
+				{"later", true, later, ""},
 			} {
 				id := name + "-" + r.id
 				_, err := w.commit(t, id, r.prepared, r.before)
@@ -185,6 +181,36 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 			t.Fatal(err)
 		}
 	}
+	// These were decided without preparing them, so their outcomes would go with
+	// the retention. A prepared request finds each of them in time.
+	far := before.Add(time.Hour)
+	finds := map[string]func(w windowedCommand, id string) (bool, error){
+		"lookup":         func(w windowedCommand, id string) (bool, error) { return w.lookup(t, id, far) },
+		"commit":         func(w windowedCommand, id string) (bool, error) { return w.commit(t, id, true, far) },
+		"lookup-forever": func(w windowedCommand, id string) (bool, error) { return w.lookup(t, id, time.Time{}) },
+		"commit-forever": func(w windowedCommand, id string) (bool, error) { return w.commit(t, id, true, time.Time{}) },
+		"twice": func(w windowedCommand, id string) (bool, error) {
+			if found, err := w.lookup(t, id, far); err != nil || !found {
+				return found, err
+			}
+			return w.lookup(t, id, before.Add(-5*time.Second)) // It takes nothing away.
+		},
+	}
+	eachFound := func(check func(w windowedCommand, how, id string)) {
+		for shape, w := range commands {
+			for how := range finds {
+				check(w, how, "plain-"+shape+"-"+how)
+			}
+		}
+	}
+	eachFound(func(w windowedCommand, how, id string) {
+		if _, err := w.commit(t, id, false, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := finds[how](w, id); err != nil || !found {
+			t.Errorf("%s of a command that was not prepared = %v, %v", id, found, err)
+		}
+	})
 	// Time is what expires an outcome, so this has to wait for it.
 	time.Sleep(time.Until(before) - 500*time.Millisecond)
 	for id, w := range commands {
@@ -210,6 +236,14 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 			t.Errorf("%s wrote %d events, want 1", id, got)
 		}
 	}
+	eachFound(func(w windowedCommand, _, id string) {
+		if found, _, err := w.ask(t, id, false, time.Time{}); err != nil || !found {
+			t.Errorf("the outcome of %s, which a prepared request found, is there = %v, %v", id, found, err)
+		}
+		if replayed, err := w.commit(t, id, true, far); err != nil || !replayed {
+			t.Errorf("%s by the prepared request after the retention: replayed = %v, %v", id, replayed, err)
+		}
+	})
 }
 
 // Deadline is a Cell for RunDeadline.

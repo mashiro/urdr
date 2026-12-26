@@ -24,6 +24,7 @@ import (
 // the transaction that commits, whatever the client believes.
 func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 	for name, check := range map[string]func(*testing.T, *emissionCell){
+		"first":          checkEmissionFirst,
 		"permit":         checkEmissionPermit,
 		"replay":         checkEmissionReplay,
 		"extend":         checkEmissionExtend,
@@ -39,6 +40,9 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"claims-abort":   checkEmissionClaimConflict,
 		"claims-delete":  checkEmissionClaimDeleted,
 		"rows":           checkRows,
+		"rows-read":      checkRowReads,
+		"rows-read-race": checkRowReadRace,
+		"rows-prepared":  checkPreparedRowReads,
 		"rows-pages":     checkRowPages,
 		"rows-order":     checkRowOrder,
 		"rows-versions":  checkRowVersions,
@@ -70,6 +74,8 @@ type emissionCell struct {
 	state    *v.EmissionState
 	contract *v.EmissionContract
 	commands int
+	// prepared makes the decisions of decided those of prepared requests.
+	prepared bool
 }
 
 const (
@@ -93,6 +99,25 @@ func orders(edit ...func(*v.EmissionType)) *v.EmissionType {
 
 func declare(t *v.EmissionType, required ...*v.RequiredProcessing) *v.EmissionContract {
 	return v.EmissionContract_builder{Types: []*v.EmissionType{t}, Required: required}.Build()
+}
+
+// checkEmissionFirst starts many processes of a new application at once. Nobody
+// has stored a contract that they could wait for.
+func checkEmissionFirst(t *testing.T, e *emissionCell) {
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			declared := declare(orders(func(o *v.EmissionType) { o.SetStreamType(fmt.Sprint("order", i)) }))
+			if _, err := e.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: e.epoch, Declared: declared}.Build()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	e.read()
+	if n := len(e.contract.GetTypes()); n != 8 {
+		t.Errorf("the contract has %d of 8 stream types", n)
+	}
 }
 
 func (e *emissionCell) read() {

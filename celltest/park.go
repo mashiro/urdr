@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -130,13 +131,31 @@ func (p *parker) fails(id string, version int) *v.ParkedEvent {
 	return v.ParkedEvent_builder{Position: p.at[id][version-1], Error: "broken"}.Build()
 }
 
+// eventually sends r again for a while when the Cell is unavailable, as a
+// database under load can be. Only for requests that are safe to repeat. The
+// limit is longer than a try may take, but shorter than the lease of a grant.
+func eventually[Req, Res any](ctx context.Context, call func(context.Context, Req) (Res, error), r Req) (Res, error) {
+	start := time.Now()
+	for tries := 1; ; tries++ {
+		res, err := call(ctx, r)
+		if err == nil {
+			return res, nil
+		}
+		if connect.CodeOf(err) != connect.CodeUnavailable || time.Since(start) > 8*time.Second {
+			// The message of a connect error leaves its cause out.
+			return res, fmt.Errorf("%w (cause: %v, tries: %d, after %v)", err, errors.Unwrap(err), tries, time.Since(start))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (p *parker) passed(id string, version int) bool {
 	p.t.Helper()
-	res, err := p.Passed(p.t.Context(), v.PassedRequest_builder{Subscriber: p.sub, Token: p.tokens[id][version-1]}.Build())
+	res, err := eventually(p.t.Context(), p.Passed, v.PassedRequest_builder{Subscriber: p.sub, Token: p.tokens[id][version-1]}.Build())
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	event, err := p.PassedEvent(p.t.Context(), v.PassedEventRequest_builder{Subscriber: p.sub, Position: p.at[id][version-1]}.Build())
+	event, err := eventually(p.t.Context(), p.PassedEvent, v.PassedEventRequest_builder{Subscriber: p.sub, Position: p.at[id][version-1]}.Build())
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -553,7 +572,7 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 				continue
 			}
 			late[i].renewed = time.Now()
-			if _, err := p.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
+			if _, err := eventually(ctx, p.RenewGrant, v.RenewGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 				fail("renew: %v", err)
 			}
 		}

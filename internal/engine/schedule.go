@@ -15,10 +15,9 @@ import (
 
 // Command runs the scheduled commands of one message type.
 type Command struct {
-	// Rules are the target rules that this process has for the command.
-	Rules string
-	// Accepts reports whether the command would run as it was scheduled.
-	Accepts func(s store.Scheduled) bool
+	// Targets returns the streams that the command chooses for the request, or
+	// an error if it cannot run it.
+	Targets func(s store.Scheduled) ([]store.StreamRef, error)
 	// Run returns the context it ran the command in (with its span), for what
 	// is logged about the outcome.
 	Run func(ctx context.Context, s store.Scheduled) (context.Context, error)
@@ -34,17 +33,19 @@ func (e *Engine) Register(name string, c Command) bool {
 	return true
 }
 
-// Runs reports whether this process has the command under the target rules that
-// it was scheduled with.
-func (e *Engine) Runs(name, rules string) bool {
-	c, ok := e.commands[name]
-	return ok && c.Rules == rules
+// Runs reports whether this process has the command.
+func (e *Engine) Runs(name string) bool {
+	_, ok := e.commands[name]
+	return ok
 }
 
-// Accepts reports whether this process can run the command. Runs only tells what
-// follows from its name and its target rules.
-func (e *Engine) Accepts(sc store.Scheduled) bool {
-	return e.Runs(sc.Timer.Command, sc.TargetRules) && e.commands[sc.Timer.Command].Accepts(sc)
+// Targets returns the streams that this process runs the command on, or an error
+// if it cannot run it. Runs only tells what follows from its name.
+func (e *Engine) Targets(sc store.Scheduled) ([]store.StreamRef, error) {
+	if !e.Runs(sc.Timer.Command) {
+		return nil, fmt.Errorf("no command %q", sc.Timer.Command)
+	}
+	return e.commands[sc.Timer.Command].Targets(sc)
 }
 
 // Commands identifies what Runs accepts. Processes with the same value can run
@@ -52,13 +53,13 @@ func (e *Engine) Accepts(sc store.Scheduled) bool {
 func (e *Engine) Commands() string {
 	var all []byte
 	for _, name := range slices.Sorted(maps.Keys(e.commands)) {
-		all = fmt.Appendf(all, "%q %q\n", name, e.commands[name].Rules)
+		all = fmt.Appendf(all, "%q\n", name)
 	}
 	sum := sha256.Sum256(all)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// RunScheduled invokes a command that Accepts allows under its durable timer ID.
+// RunScheduled invokes a command that Targets allows under its durable timer ID.
 // An error that is not final (decision.Final) leaves the timer pending.
 func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) bool {
 	commandCtx, err := e.commands[sc.Timer.Command].Run(ctx, sc)

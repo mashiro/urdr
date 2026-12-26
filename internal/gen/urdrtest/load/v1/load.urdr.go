@@ -20,7 +20,7 @@ func NewLoadServiceCreateCartCommand[S urdr.State[S, E], E proto.Message](urdrSt
 }
 
 // NewLoadServiceCreateCartCommandWith is NewLoadServiceCreateCartCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewLoadServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CreateCartRequest, I], urdrDecide urdr.DecideWith[S, E, *CreateCartRequest, I], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
 	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithTargetRules[*CreateCartRequest]("field 1"), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
 }
@@ -44,10 +44,12 @@ func NewLoadServiceCreateCartClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*CreateCartRequest, *CreateCartResponse]("/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
 }
 
-// NewLoadServiceCreateCartRemote sends this command from an Action with durable retries.
+// NewLoadServiceCreateCartRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewLoadServiceCreateCartClient.
-func NewLoadServiceCreateCartRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
-	return urdr.NewRemoteCommand[*CreateCartRequest, *CreateCartResponse]("urdrtest.load.v1.LoadService.CreateCart", "/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
+func NewLoadServiceCreateCartRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.NewRemoteCommand[*CreateCartRequest, *CreateCartResponse](app, "urdrtest.load.v1.LoadService.CreateCart", "/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
 }
 
 // ServeLoadServiceCreateCart lets the clients of the RPC send a request again. Pass it
@@ -73,7 +75,7 @@ func NewLoadServiceAddItemCommand[S urdr.State[S, E], E proto.Message](urdrStrea
 }
 
 // NewLoadServiceAddItemCommandWith is NewLoadServiceAddItemCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewLoadServiceAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*AddItemRequest, I], urdrDecide urdr.DecideWith[S, E, *AddItemRequest, I], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
 	return urdr.NewCommandWith(urdrStream, (*AddItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId), urdr.WithTargetRules[*AddItemRequest]("field 1")}, urdrOpts...)...)
 }
@@ -96,10 +98,12 @@ func NewLoadServiceAddItemClient(commands urdrv1connect.CommandServiceClient) *u
 	return urdr.NewCommandClient[*AddItemRequest, *AddItemResponse]("/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
 }
 
-// NewLoadServiceAddItemRemote sends this command from an Action with durable retries.
+// NewLoadServiceAddItemRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewLoadServiceAddItemClient.
-func NewLoadServiceAddItemRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
-	return urdr.NewRemoteCommand[*AddItemRequest, *AddItemResponse]("urdrtest.load.v1.LoadService.AddItem", "/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
+func NewLoadServiceAddItemRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
+	return urdr.NewRemoteCommand[*AddItemRequest, *AddItemResponse](app, "urdrtest.load.v1.LoadService.AddItem", "/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
 }
 
 // ServeLoadServiceAddItem lets the clients of the RPC send a request again. Pass it

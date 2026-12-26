@@ -25,19 +25,19 @@ import (
 type depositRemote = urdr.RemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]
 
 // fixedDeposit is trackedDeposit for the contract that the destination has now.
-func fixedDeposit(t *testing.T, commands urdrv1connect.CommandServiceClient) *depositRemote {
+func fixedDeposit(t *testing.T, app *urdr.App, commands urdrv1connect.CommandServiceClient) *depositRemote {
 	t.Helper()
-	return fixedDepositTo(t, "bank", commands)
+	return fixedDepositTo(t, app, "bank", commands)
 }
 
-func fixedDepositTo(t *testing.T, name string, commands urdrv1connect.CommandServiceClient) *depositRemote {
+func fixedDepositTo(t *testing.T, app *urdr.App, name string, commands urdrv1connect.CommandServiceClient) *depositRemote {
 	t.Helper()
 	client := urdr.NewCommandClient[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, commands, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
 	contract, err := client.Contract(t.Context(), depositReq("target", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](name, urdrtestv1connect.AccountServiceDepositProcedure, commands, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteContract(contract))
+	return urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](app, name, urdrtestv1connect.AccountServiceDepositProcedure, commands, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteContract(contract))
 }
 
 // credit sends the deposited amount to the account "target".
@@ -75,7 +75,7 @@ func TestAFixedSendThatSucceedsLeavesNoRecord(t *testing.T) {
 	src, dst := newFixture(t), newFixture(t)
 	dst.migrate(t)
 	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-	bank := fixedDeposit(t, calls)
+	bank := fixedDeposit(t, src.app, calls)
 	action := urdr.NewAction(src.app, "payments")
 	urdr.OnSend(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(bank))
 	src.migrate(t)
@@ -102,7 +102,7 @@ func TestAFixedSendKeepsItsDecisionWhenTheRestFails(t *testing.T) {
 	src, dst := newFixture(t), newFixture(t)
 	dst.migrate(t)
 	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-	bank := fixedDeposit(t, calls)
+	bank := fixedDeposit(t, src.app, calls)
 	var attempts atomic.Int32
 	plan := credit(bank)
 	plan.Then = func(ctx context.Context, a urdr.ActionContext, s *urdr.FixedSends, e *testv1.Deposited) error {
@@ -149,7 +149,7 @@ func TestAFixedSendIsMadeAgainAfterALostReply(t *testing.T) {
 			src, dst := newFixture(t), newFixture(t)
 			dst.migrate(t)
 			calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-			bank := fixedDeposit(t, calls)
+			bank := fixedDeposit(t, src.app, calls)
 			var ignored atomic.Int32
 			var ids []string
 			plan := credit(bank)
@@ -214,7 +214,7 @@ func TestAnOperatorReconcilesFixedSends(t *testing.T) {
 	dst.migrate(t)
 	calls := &brokenReplies{CommandServiceClient: depositEndpoint(t, dst)}
 	calls.pass.Store(true)
-	bank := fixedDeposit(t, calls)
+	bank := fixedDeposit(t, src.app, calls)
 	action := urdr.NewAction(src.app, "payments", urdr.WithMaxBackoff(time.Hour))
 	urdr.OnSend(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(bank))
 	src.migrate(t)
@@ -288,10 +288,9 @@ func TestASplitKeepsFixedSends(t *testing.T) {
 		dst := newFixture(t)
 		dst.migrate(t)
 		calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-		bank := fixedDeposit(t, calls)
 		calls.calls.Store(1) // Loses no reply.
 		old, next := open(nil), open(nil)
-		failing := credit(bank)
+		failing := credit(fixedDeposit(t, old.app, calls))
 		failing.Then = func(context.Context, urdr.ActionContext, *urdr.FixedSends, *testv1.Deposited) error {
 			return errors.New("the rest failed")
 		}
@@ -304,7 +303,7 @@ func TestASplitKeepsFixedSends(t *testing.T) {
 		eventually(t, "the event is parked with its decision", func() bool { return whole.Err() != nil && len(sendState(t, old.cell)) == 2 })
 
 		pay, ledger := urdr.NewAction(next.app, "payments"), urdr.NewAction(next.app, "accounts")
-		urdr.OnSend(pay, next.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(bank))
+		urdr.OnSend(pay, next.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(fixedDeposit(t, next.app, calls)))
 		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
 		run(t, next.app)
 		changeEmission(t, next.app, "split", ops.WithSplit(ledger, pay))
@@ -351,11 +350,11 @@ func TestRestoreFixedSends(t *testing.T) {
 	fixed, tracked, delayed := &loseEffectReply{CommandServiceClient: commands}, &loseEffectReply{CommandServiceClient: commands}, &delayedRequests{CommandServiceClient: commands}
 	fixed.calls.Store(1) // Neither loses a reply.
 	tracked.calls.Store(1)
-	bank, late := fixedDeposit(t, fixed), fixedDepositTo(t, "late", delayed)
 	ledger := recovery.WorkDirectory(t.TempDir())
 	var choices atomic.Int32
 	owner := func(c urdr.Cell) (*fixture, *urdr.Action) {
 		src := newFixtureFor(nil, func() urdr.Cell { return c })
+		bank, late, receipts := fixedDeposit(t, src.app, fixed), fixedDepositTo(t, src.app, "late", delayed), remoteTo(src.app, "receipts", tracked)
 		a := urdr.NewAction(src.app, "payments", urdr.WithMaxBackoff(10*time.Millisecond))
 		if err := ops.RecordWork(ctx, a, ledger); err != nil {
 			t.Fatal(err)
@@ -378,7 +377,7 @@ func TestRestoreFixedSends(t *testing.T) {
 					return depositReq("receipt", int64(choices.Add(1))), nil
 				})
 				if err == nil {
-					_, err = trackedDeposit(tracked).Send(ctx, a, "receipt", receipt)
+					_, err = receipts.Send(ctx, a, "receipt", receipt)
 				}
 				return err
 			},
@@ -480,7 +479,7 @@ func TestAFixedSendNeedsAFixedContract(t *testing.T) {
 			t.Fatalf("panic %q", p)
 		}
 	}()
-	urdr.OnSend(urdr.NewAction(src.app, "payments"), src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(trackedDeposit(depositEndpoint(t, dst))))
+	urdr.OnSend(urdr.NewAction(src.app, "payments"), src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(trackedDeposit(src.app, depositEndpoint(t, dst))))
 }
 
 // The first send loses its reply. The destination stays down for one lookup.
@@ -522,7 +521,7 @@ func TestAFixedSendProbesWithALookup(t *testing.T) {
 			dst.migrate(t)
 			bank := &probeBank{CommandServiceClient: depositEndpoint(t, dst), accepted: accepted}
 			action := urdr.NewAction(src.app, "payments", urdr.WithDestination(urdr.NewDestination(2, 100)))
-			urdr.OnSend(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(fixedDeposit(t, bank)))
+			urdr.OnSend(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(fixedDeposit(t, src.app, bank)))
 			src.migrate(t)
 			cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
 			if err != nil {

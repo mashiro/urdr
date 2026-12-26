@@ -1,6 +1,7 @@
 package celltest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	}
 	p.add(p.streams[0], 1)
 	delivery, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId()}.Build())
-	if err != nil || len(delivery.GetGrant().GetRecords()) != 1 {
+	if err != nil || len(delivery.GetGrant().GetRecords()) != 1 || len(delivery.GetUndecided()) != 0 {
 		t.Fatalf("pull %v: %v", delivery, err)
 	}
 	id := delivery.GetGrant().GetGrantId()
@@ -127,6 +128,9 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 			t.Fatal(err)
 		}
 		id = retry.GetGrant().GetGrantId()
+		if id != "" && !slices.Equal(retry.GetUndecided(), []uint32{0}) {
+			t.Fatalf("the grant names the undecided events %v, want the first", retry.GetUndecided())
+		}
 	}
 	if id == "" {
 		t.Fatal("no catch-up grant")
@@ -178,7 +182,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	}
 	refuse(r, connect.CodeAborted)
 	after, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId(), MaxParked: 16}.Build())
-	if err != nil || len(after.GetSkipped()) != 1 || after.GetSkipped()[0] != 0 {
+	if err != nil || len(after.GetSkipped()) != 1 || after.GetSkipped()[0] != 0 || len(after.GetUndecided()) != 0 {
 		t.Fatalf("lost skip %v: %v", after, err)
 	}
 	late := effectRequest(name, after.GetGrant().GetGrantId(), skip.GetPosition(), c.Epoch())

@@ -109,6 +109,14 @@ EffectAttempts-pass decided
 EffectAttempts-replace sealed
 EffectAttempts-resend silent
 EffectAttempts-stale current
+EffectOutcomes-absent once
+EffectOutcomes-content open
+EffectOutcomes-forget once
+EffectOutcomes-normal 228 once open told taken
+EffectOutcomes-race once
+EffectOutcomes-silent told
+EffectOutcomes-taken taken
+EffectOutcomes-target once
 Emission-ack still
 Emission-cut separated
 Emission-drain complete
@@ -205,6 +213,13 @@ FixedSends-rollback covered
 FixedSends-shrink covered
 FixedSends-skip resolved
 FixedSends-unpark handled
+FormerSends-drop settled
+FormerSends-finished finished
+FormerSends-guess honest
+FormerSends-normal 3888 once settled honest taken finished waited
+FormerSends-own once
+FormerSends-taken taken
+FormerSends-waited waited
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated
@@ -261,12 +276,29 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+ListDecisions-half held
+ListDecisions-marked undisturbed
+ListDecisions-normal 219492 held reasoned undisturbed
+ListDecisions-phantom held
+ListDecisions-rejection reasoned
+ListDecisions-silent held
+ListDecisions-unmarked held
+ListDecisions-unready held
 ListReads-again ends
 ListReads-cleared exact
 ListReads-current returned
 ListReads-early returned
 ListReads-normal 16070 exact returned ends
 ListReads-regress exact
+ListStates-early untouched
+ListStates-kept undisturbed
+ListStates-normal 6070 held undisturbed starts caught untouched
+ListStates-once caught
+ListStates-reuse held
+ListStates-stale starts
+ListStates-unchecked caught
+ListStates-undeclared undisturbed
+ListStates-wrong held
 ListVersions-apart moment
 ListVersions-blind exact
 ListVersions-cleared exact
@@ -290,6 +322,14 @@ LoadAudit-epoch original
 LoadAudit-normal 50 original separate independent once matched decided caught
 LoadAudit-open decided
 LoadAudit-retry separate
+MovedCommand-back back
+MovedCommand-blind ended
+MovedCommand-normal 723 once own ended open back
+MovedCommand-race once
+MovedCommand-same open
+MovedCommand-stored own
+MovedCommand-unfenced once
+MovedCommand-unlisted ended
 MovedWork-copy original
 MovedWork-id stable
 MovedWork-last fenced
@@ -359,20 +399,21 @@ RequestPages-shard complete
 RequestPages-time complete
 Resend-absent honest
 Resend-adopt proven
-Resend-brief final
+Resend-brief once
 Resend-cache current
 Resend-cellid once
 Resend-clock once
 Resend-code proven
 Resend-deadline once
 Resend-early once
+Resend-endless once
 Resend-epoch once
 Resend-fallback once
 Resend-hasty honest
 Resend-hide kept
 Resend-late once
 Resend-memory current
-Resend-normal 86256 once fixed proven quiet current honest final kept counted private
+Resend-normal 471318 once fixed proven quiet current honest final kept counted private
 Resend-open private
 Resend-probe quiet
 Resend-question counted
@@ -380,6 +421,7 @@ Resend-reprepare once
 Resend-retag once
 Resend-rule fixed
 Resend-silence honest
+Resend-unheld once
 Resend-unsettled final
 Resend-vague honest
 Resend-wait final

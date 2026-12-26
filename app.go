@@ -45,8 +45,10 @@ type App struct {
 	reactorNames map[string]bool
 	ledgers      adminsvc.LedgerProbe
 	processors   map[string]bool
-	uniques      map[string]bool
-	lists        map[string]*listRows
+	// remotes are the destinations of its Actions.
+	remotes map[remoteID]registeredRemote
+	uniques map[string]bool
+	lists   map[string]*listRows
 	// listsUsed is when this App recorded that it uses them.
 	listsUsed atomic.Int64
 	reactors  []*reactor
@@ -96,7 +98,9 @@ func (a *App) requireStream(typ string) {
 type Option func(*App)
 
 // WithMaxAttempts sets how many times a command retries on optimistic
-// version conflict before returning Aborted (default 5, minimum 1).
+// version conflict before returning Aborted (default 5, minimum 1). A command
+// that decides on a list (RowsBy) is decided up to four times as often again
+// while other processes change the rows.
 func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }
@@ -122,6 +126,7 @@ func New(cell Cell, opts ...Option) *App {
 		commands:     map[string]boundCommand{},
 		reactorNames: map[string]bool{},
 		processors:   map[string]bool{},
+		remotes:      map[remoteID]registeredRemote{},
 		uniques:      map[string]bool{},
 		lists:        map[string]*listRows{},
 		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},

@@ -53,13 +53,6 @@ const (
 	// say that no earlier attempt was decided. Send the same request again
 	// later, and do not issue it as a new one.
 	ReasonResendUndecided Reason = cellatomic.ResendUndecidedReason
-	// ReasonRetentionTooShort is of a prepared request without an outcome that
-	// may be sent for longer than this server keeps outcomes, for example
-	// because its retention was made shorter. A server with a longer retention
-	// may still decide it, and so does this one when the request has a time and
-	// it is near. Do not issue it as a new one. Clients with a fixed contract
-	// need a new one (WithContract), or every new request of theirs is refused.
-	ReasonRetentionTooShort Reason = cellatomic.RetentionTooShortReason
 	// ReasonRequestChanged is of a prepared request that is not the same any
 	// more when it reaches the command, for example because an interceptor
 	// filled in a field. It was not decided. Derive such values in the
@@ -137,6 +130,9 @@ type attempt struct {
 	decideBefore *timestamppb.Timestamp
 	// firing is set for the command of a committed firing.
 	firing bool
+	// effect is set for a command that an Action sends. key is then the ID of the
+	// effect, whose outcome can be of another command.
+	effect bool
 	// uncertain is set when a commit of this run may have gone through.
 	uncertain bool
 }
@@ -328,7 +324,7 @@ func (a attempt) answered(found bool, undecided string) error {
 func (c *Command[S, C]) lookupRequest(run attempt) *v.LookupDecisionRequest {
 	return v.LookupDecisionRequest_builder{
 		StreamType: run.refs[0].Type, StreamId: run.refs[0].ID, Command: c.name, CommandId: run.key,
-		ReconcileErased: run.reconcileErased, Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared,
+		ReconcileErased: run.reconcileErased, Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared, Effect: run.effect,
 	}.Build()
 }
 

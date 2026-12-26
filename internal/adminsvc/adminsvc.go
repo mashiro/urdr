@@ -462,20 +462,34 @@ func (s *Service) decide(ctx context.Context, key string, choose func(store.Sche
 	return successor, nil
 }
 
-// decided reports whether the Cell has the outcome of a scheduled command.
+// decided reports whether the Cell has the decision of a scheduled command, also
+// one on the streams that another release moved it to.
 func (s *Service) decided(ctx context.Context, sc store.Scheduled) (bool, error) {
 	if len(sc.Targets) == 0 {
 		return false, connect.NewError(connect.CodeDataLoss, "the scheduled command names no stream")
 	}
-	first := urdrv1.LookupDecisionRequest_builder{
-		StreamType: sc.Targets[0].Type, StreamId: sc.Targets[0].ID, Command: sc.Timer.Command, CommandId: sc.Key, Payload: sc.InputDigest,
-	}.Build()
-	if len(sc.Targets) == 1 {
-		found, err := s.cell.LookupDecision(ctx, first)
-		return found.HasOutcome(), err
+	at := &engine.Moved{Targets: sc.Targets, CommandID: sc.Key}
+	for {
+		found, rejection, err := s.outcome(ctx, sc, at)
+		if err != nil || !found {
+			return false, err
+		}
+		if at, err = engine.MovedTo(rejection); err != nil || at == nil {
+			return err == nil, err
+		}
 	}
-	found, err := s.cell.LookupAtomic(ctx, urdrv1.LookupAtomicRequest_builder{First: first, SecondStreamType: sc.Targets[1].Type, SecondStreamId: sc.Targets[1].ID}.Build())
-	return found.HasOutcome(), err
+}
+
+func (s *Service) outcome(ctx context.Context, sc store.Scheduled, at *engine.Moved) (found bool, rejection []byte, err error) {
+	first := urdrv1.LookupDecisionRequest_builder{
+		StreamType: at.Targets[0].Type, StreamId: at.Targets[0].ID, Command: sc.Timer.Command, CommandId: at.CommandID, Payload: sc.InputDigest,
+	}.Build()
+	if len(at.Targets) == 1 {
+		res, err := s.cell.LookupDecision(ctx, first)
+		return res.HasOutcome(), res.GetOutcome().GetRejection(), err
+	}
+	res, err := s.cell.LookupAtomic(ctx, urdrv1.LookupAtomicRequest_builder{First: first, SecondStreamType: at.Targets[1].Type, SecondStreamId: at.Targets[1].ID}.Build())
+	return res.HasOutcome(), res.GetOutcome().GetRejection(), err
 }
 
 var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"slices"
 	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -31,7 +32,11 @@ type savedOutcome struct {
 	counts [2]uint16
 	// second is the other stream of a pair. The key has the first one.
 	second store.StreamRef
-	// response has no token.
+	// decided is set for an effect only, whose key names no stream. It has the
+	// streams of the command, and command is always set.
+	decided []store.StreamRef
+	// response has no token. It is a CommitDecisionResponse, or a
+	// CommitAtomicResponse for a pair and for an effect.
 	response []byte
 	// expires is in Unix seconds, or zero.
 	expires int64
@@ -57,12 +62,21 @@ func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16,
 	return raw, nil
 }
 
+// encodeEffect is encodeOutcome for an effect. Another command can find it, so
+// the value names both the command and its streams.
+func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, versions []uint64, expires int64, tokenExpires time.Time, refs []store.StreamRef) ([]byte, error) {
+	hash := sha256.Sum256(r.GetPayload())
+	response := v.CommitAtomicResponse_builder{Versions: versions, Rejection: r.GetRejection()}.Build()
+	names := append(slices.Clone(refs), store.StreamRef{})[:2]
+	return g.encodeOutcome(r.GetCommand(), hash[:], counts, response, expires, tokenExpires, names...)
+}
+
 func parseOutcome(raw []byte) (*savedOutcome, error) {
 	if len(raw) < 12 {
 		return nil, gap()
 	}
 	f, err := tuple.Unpack(raw[12:])
-	if err != nil || len(f) != 8 && len(f) != 10 {
+	if err != nil || len(f) != 8 && len(f) != 10 && len(f) != 12 {
 		return nil, gap()
 	}
 	o := &savedOutcome{stamp: raw[:12]}
@@ -80,11 +94,16 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 	if ok != [8]bool{true, true, true, true, true, true, true, true} || o.epoch == "" || first < 0 || second < 0 || first+second > 256 {
 		return nil, gap()
 	}
+	if len(f) == 12 {
+		if err := o.parseDecided(f[8:]); err != nil {
+			return nil, err
+		}
+	}
 	if len(f) == 10 {
 		o.second.Type, _ = f[8].(string)
 		o.second.ID, _ = f[9].(string)
 	}
-	if pair := o.command == ""; pair != validStream(o.second) || pair != (len(f) == 10) || !pair && second > 0 {
+	if pair := o.command == ""; pair != validStream(o.second) || pair != (len(f) == 10) || !pair && second > 0 && len(o.decided) < 2 {
 		return nil, gap()
 	}
 	o.counts = [2]uint16{uint16(first), uint16(second)}
@@ -92,6 +111,24 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 		return nil, gap()
 	}
 	return o, nil
+}
+
+// parseDecided reads the streams of an effect. The second one is empty for a
+// command on one stream.
+func (o *savedOutcome) parseDecided(f tuple.Tuple) error {
+	for i := 0; i < len(f); i += 2 {
+		typ, named := f[i].(string)
+		id, known := f[i+1].(string)
+		ref := store.StreamRef{Type: typ, ID: id}
+		if i > 0 && named && known && ref == (store.StreamRef{}) {
+			continue
+		}
+		if !validStream(ref) {
+			return gap()
+		}
+		o.decided = append(o.decided, ref)
+	}
+	return nil
 }
 
 // outcomePart is what an outcome says about one stream.
@@ -104,16 +141,19 @@ type outcomePart struct {
 }
 
 // parts returns the part of ref, which has the outcome in its key, and of the
-// second stream of a pair.
+// second stream of a pair. For an effect, ref does not matter.
 func (o *savedOutcome) parts(ref store.StreamRef) ([]outcomePart, error) {
 	versions := make([]uint64, 1, 2)
 	refs := []store.StreamRef{ref}
-	if o.command == "" {
+	if o.command == "" || o.decided != nil {
+		if refs = append(refs, o.second); o.decided != nil {
+			refs = o.decided
+		}
 		out := new(v.CommitAtomicResponse)
-		if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 {
+		if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != len(refs) {
 			return nil, gap()
 		}
-		versions, refs = out.GetVersions(), append(refs, o.second)
+		versions = out.GetVersions()
 	} else {
 		out := new(v.CommitDecisionResponse)
 		if proto.Unmarshal(o.response, out) != nil {
@@ -235,6 +275,49 @@ func (g *gateway) written(ref store.StreamRef, version uint64, count uint16, sta
 	return commandtoken.Appended(ref, version, uint64(count), g.position(g.shard(ref), last))
 }
 
+// effect returns the outcome in raw for a request with effect on the streams, or
+// nil for none. It can be of another command on other streams, which must still
+// be there.
+func (g *gateway) effect(tx fdb.ReadTransaction, raw []byte, refs []store.StreamRef, command string, payload []byte) (*v.CommitAtomicResponse, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	o, err := parseOutcome(raw)
+	if err != nil {
+		return nil, err
+	}
+	if o.decided == nil {
+		return nil, gap()
+	}
+	if o.expired(g.clockNow()) {
+		return nil, nil
+	}
+	heads := make([]fdb.FutureByteSlice, len(o.decided))
+	for i, ref := range o.decided {
+		heads[i] = tx.Get(g.streamKey("head", ref))
+	}
+	for _, head := range heads {
+		if gone(head.MustGet()) {
+			return nil, cellatomic.Deleted()
+		}
+	}
+	out := new(v.CommitAtomicResponse)
+	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != len(o.decided) || out.GetToken() != "" {
+		return nil, gap()
+	}
+	token, err := o.token(g, o.decided, out.GetVersions())
+	if err != nil {
+		return nil, err
+	}
+	out.SetToken(token)
+	out.SetReplayed(true)
+	out.SetEpoch(o.epoch)
+	if hash := sha256.Sum256(payload); o.command != command || !bytes.Equal(o.digest, hash[:]) || !slices.Equal(o.decided, refs) {
+		out.SetAdopted(cellatomic.Adopted(o.command, o.decided, out.GetVersions()))
+	}
+	return out, nil
+}
+
 func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, payload []byte, prepared bool) (*v.CommitDecisionResponse, error) {
 	hash := sha256.Sum256(payload)
 	o, err := g.decodeOutcome(raw, command, hash[:], prepared)
@@ -257,12 +340,79 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 
 // replay answers a command again from its saved outcome, or with nothing when
 // there is none. The outcome does not outlive the stream.
-func (g *gateway) replay(ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+func (g *gateway) replay(tx fdb.Transaction, ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	if r.GetEffect() {
+		out, err := g.effect(tx, raw, []store.StreamRef{ref}, r.GetCommand(), r.GetPayload())
+		return cellatomic.One(out), err
+	}
 	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 	if err == nil && out != nil && gone(head) {
 		return nil, cellatomic.Deleted()
 	}
-	return out, err
+	if err == nil && out != nil {
+		_, err = g.hold(tx, ref, raw, r.GetCommandId(), r)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// heldUntil returns when the outcome in raw expires once the request r has found
+// it, in Unix seconds or 0 for never, and whether that is later than now
+// (cellatomic.Held).
+func heldUntil(raw []byte, r cellatomic.PreparedWindow) (until int64, later bool, err error) {
+	o, err := parseOutcome(raw)
+	if err != nil || o.expires == 0 {
+		return 0, false, err
+	}
+	end, later := cellatomic.Held(r, time.Unix(o.expires, 0))
+	return unixCeil(end), later, nil
+}
+
+// hold keeps the outcome in raw, which the prepared request r has found, and
+// tells whether it had to write. ref is the stream of the outcome.
+func (g *gateway) hold(tx fdb.Transaction, ref store.StreamRef, raw []byte, commandID string, r cellatomic.PreparedWindow) (bool, error) {
+	until, later, err := heldUntil(raw, r)
+	if err != nil || !later {
+		return false, err
+	}
+	fields, err := tuple.Unpack(raw[12:])
+	if err != nil {
+		return false, gap()
+	}
+	j := g.shard(ref)
+	tx.Clear(g.outcomeExpiryKey(j, fields[6].(int64), ref, commandID))
+	fields[6] = until
+	tx.Set(g.streamKeyAt(j, "outcome", ref, commandID), append(raw[:12:12], fields.Pack()...))
+	if until > 0 {
+		tx.Set(g.outcomeExpiryKey(j, until, ref, commandID), nil)
+	}
+	return true, nil
+}
+
+// found returns the outcome that a lookup of a prepared request has read, once
+// the Cell keeps it. A lookup writes only for that.
+func (g *gateway) found(ctx context.Context, refs []store.StreamRef, r *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
+		raw := tx.Get(g.streamKey("outcome", refs[0], r.GetCommandId())).MustGet()
+		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
+		if err != nil {
+			return nil, err
+		}
+		if out == nil {
+			return nil, cellatomic.NotHeld()
+		}
+		for _, ref := range refs {
+			if gone(tx.Get(g.streamKey("head", ref)).MustGet()) {
+				return nil, cellatomic.Erased(r, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
+			}
+		}
+		if _, err := g.hold(tx, refs[0], raw, r.GetCommandId(), r); err != nil {
+			return nil, err
+		}
+		return out, nil
+	})
 }
 
 // outcomeExpired reports whether a raw stored outcome value has a finite expiry

@@ -58,9 +58,9 @@ func (a ActionContext) declare(name store.TimerName, sc *v.ScheduledRequest) {
 // The command runs once, however often it is tried. When it is due, the Cell
 // commits that it fires. A later change of the timer does not stop it any more.
 // It is tried again until it is accepted, its rejection is recorded, or it can
-// never run because its stream was deleted. A command that would run on other
-// streams than when it was scheduled waits for a process that chooses them as
-// before (WithTargetRules). A command that names no stream id and has no
+// never run because its stream was deleted. It runs on the streams that the
+// release that runs it chooses for the request, also when another one scheduled
+// it. A command that names no stream id and has no
 // WithNewID is InvalidArgument at once.
 func (c *Command[S, C]) Schedule(ctx context.Context, a ActionContext, id string, at time.Time, cmd C) error {
 	name, err := c.timer(ctx, a, id, "Schedule")
@@ -122,6 +122,9 @@ func (c *Command[S, C]) scheduled(ctx context.Context, operation string, cmd C, 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := usable(refs); err != nil {
+		return nil, nil, err
+	}
 	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(cmd)
 	if err != nil {
 		return nil, nil, engine.Failure(err)
@@ -131,30 +134,13 @@ func (c *Command[S, C]) scheduled(ctx context.Context, operation string, cmd C, 
 		return nil, nil, err
 	}
 	sc := v.ScheduledRequest_builder{
-		Request: data, TargetRules: c.rules, InputDigest: hash, TraceParent: traceparent(ctx),
+		Request: data, InputDigest: hash, TraceParent: traceparent(ctx),
 		CausedBy: origin.CausedBy, CorrelationId: origin.CorrelationID, Actor: origin.Actor,
 	}
 	for _, ref := range refs {
 		sc.Targets = append(sc.Targets, v.StreamName_builder{Type: ref.Type, Id: ref.ID}.Build())
 	}
 	return sc.Build(), refs, nil
-}
-
-// sameTargets returns the streams of a scheduled command. It refuses one that
-// would now run on others. A stream whose id urdr made keeps that id, also
-// after an operator rebooked the command under another key.
-func (c *Command[S, C]) sameTargets(s store.Scheduled, cmd C) ([]store.StreamRef, error) {
-	refs := c.streams(cmd)
-	same := s.TargetRules == c.rules && len(refs) == len(s.Targets)
-	for i := range refs {
-		if same && refs[i].ID == "" {
-			refs[i].ID = s.Targets[i].ID
-		}
-	}
-	if !same || !slices.Equal(refs, s.Targets) {
-		return nil, refusal(connect.CodeFailedPrecondition, ReasonTargetRulesChanged, "the command was scheduled for %v with the target rules %q and this process has %v with %q", s.Targets, s.TargetRules, refs, c.rules)
-	}
-	return refs, nil
 }
 
 // Reservation identifies one schedule that ScheduleAt makes. Save it before the
@@ -269,8 +255,8 @@ func reservationStatus(b *v.TimerBooking) (ReservationStatus, error) {
 //
 //   - Aborted when the name has another generation,
 //   - AlreadyExists when another reservation holds the name,
-//   - FailedPrecondition when the reservation has another command, time or
-//     streams, or was canceled before, and
+//   - FailedPrecondition when the reservation has another command or time, or
+//     was canceled before, and
 //   - ReasonOutcomeUnknown for a reservation from before a restore.
 //
 // When it is due, the command runs as one that a handler scheduled (Schedule).

@@ -21,6 +21,7 @@ import (
 // of handler call order.
 type RemoteCommand[C, R proto.Message] struct {
 	remoteAccess
+	app    *App
 	name   string
 	client *CommandClient[C, R]
 	remoteOptions
@@ -64,8 +65,7 @@ func WithRemoteTimeout(d time.Duration) RemoteOption {
 // contract of the first attempt, so a restore or a change of the target rules
 // in between cannot run the command a second time. The destination refuses
 // every send after such a change. Resolve the unfinished events first, and
-// configure the new contract then. A destination that is set to forget outcomes
-// refuses them too, with ReasonRetentionTooShort, and then needs a new contract.
+// configure the new contract then.
 func WithRemoteContract(contract *v.CommandContract) RemoteOption {
 	if contract.GetSource() == "" || contract.GetEpoch() == "" || contract.GetTargetRules() == "" {
 		panic("urdr: the remote contract is not complete")
@@ -74,10 +74,14 @@ func WithRemoteContract(contract *v.CommandContract) RemoteOption {
 	return func(o *remoteOptions) { o.contract = contract }
 }
 
-// NewRemoteCommand names what NewCommandClient makes. name is a stable logical destination/operation name; changing
-// endpoints must not change it. Prefer the generated
-// New<Service><Method>Remote constructor.
-func NewRemoteCommand[C, R proto.Message](name, procedure string, commands urdrv1connect.CommandServiceClient, commandID func(C) string, setCommandID func(C, string), opts ...RemoteOption) *RemoteCommand[C, R] {
+// NewRemoteCommand registers a destination that the App's Actions send to. name
+// is a stable logical destination/operation name; changing endpoints must not
+// change it. Prefer the generated New<Service><Method>Remote constructor.
+//
+// The App finishes the sends that an earlier release has begun, also if no
+// handler sends to the destination now. So keep the constructor when the last
+// Send goes, until ops.CheckRemotes passes for a release without it.
+func NewRemoteCommand[C, R proto.Message](app *App, name, procedure string, commands urdrv1connect.CommandServiceClient, commandID func(C) string, setCommandID func(C, string), opts ...RemoteOption) *RemoteCommand[C, R] {
 	if name == "" || utf8.RuneCountInString(name) > 200 {
 		panic("urdr: remote command needs a name of at most 200 characters")
 	}
@@ -93,8 +97,14 @@ func NewRemoteCommand[C, R proto.Message](name, procedure string, commands urdrv
 		}
 		client = fixed
 	}
-	c := &RemoteCommand[C, R]{name: name, client: client, remoteOptions: o}
+	c := &RemoteCommand[C, R]{app: app, name: name, client: client, remoteOptions: o}
 	c.remoteAccess = func() operator.Remote { return remoteOperator[C, R]{c} }
+	app.register("registering the remote command " + name)
+	id := remoteID{name, procedure}
+	if app.remotes[id] != nil {
+		panic(fmt.Sprintf("urdr: remote command %q (%s) is already registered", name, procedure))
+	}
+	app.remotes[id] = c
 	return c
 }
 

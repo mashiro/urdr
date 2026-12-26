@@ -82,13 +82,14 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane gran
 		return nil, err
 	}
 	var id string
+	var pending cellstate.PendingEffects
 	if err := tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
  issued_at=clock_timestamp(),expires_at=clock_timestamp()+interval '10 seconds',end_seq=checkpoint,shard_turn=true,catch_up=$3
- WHERE name=$1 AND shard=$2 RETURNING grant_id`, name, lane.shard, raw).Scan(&id); err != nil {
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,pending_effects`, name, lane.shard, raw).Scan(&id, &pending); err != nil {
 		return nil, err
 	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref))
+	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), pending)
 	if err != nil {
 		return nil, err
 	}

@@ -49,7 +49,17 @@ message IdentityResponse {
 message StreamSnapshot {
   string state_version = 1;
   uint64 version = 2;
+  // A FoldedState for the App. The Cell does not read it.
   bytes data = 3;
+}
+
+// FoldedState is the state of a stream as an App stores it.
+message FoldedState {
+  // In the encoding of the application.
+  bytes state = 1;
+  // The field numbers of the event cases that it comes from, in their order.
+  // 0 is an event that the App did not know.
+  repeated int32 cases = 2;
 }
 
 message ReadHistoryRequest {
@@ -132,6 +142,8 @@ message LookupDecisionRequest {
   // Ask for a proof of a matching decision even if a target was erased.
   // Only a prepared lookup may ask. Execution never uses this proof.
   bool reconcile_erased = 20;
+  // As in CommitDecisionRequest.
+  bool effect = 21;
 }
 
 // ErasedDecision accompanies STREAM_DELETED on a matching reconciliation.
@@ -181,13 +193,24 @@ message CommitDecisionRequest {
   // keeps the outcome until then at least.
   bool prepared = 18;
   google.protobuf.Timestamp decide_before = 19;
-  // The command_id of a prepared request on the way to a Cell server, which
-  // has command_id empty then. A server that would ignore prepared and
-  // decide_before finds no command ID and refuses the request.
-  string prepared_command_id = 20;
+  // The command_id of a prepared request or an effect on the way to a Cell
+  // server, which has command_id empty then. A server that would ignore
+  // prepared, decide_before or effect finds no command ID and refuses the
+  // request.
+  string guarded_command_id = 20;
   // Set for the command of a committed firing. It can run again for as long as
   // the firing is there, so the Cell never forgets the outcome.
   bool firing = 21;
+  // Set for the outcome of a firing whose command another release takes to other
+  // streams. The rejection has a MovedCommand. It decides nothing, so that the
+  // stream type can be one that the release does not know, and it needs no
+  // emission.
+  bool moved = 22;
+  // Set for a command that an Action sends. command_id is the ID that urdr made
+  // for its effect. The Cell decides one command under it, whatever the streams,
+  // the command and the payload are, and answers every other one with the outcome
+  // of the first (AdoptedOutcome).
+  bool effect = 23;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -201,6 +224,20 @@ message CommitDecisionResponse {
   bool replayed = 4;
   // The epoch in which the outcome was first committed.
   string epoch = 16;
+  AdoptedOutcome adopted = 17;
+}
+
+// AdoptedOutcome is set in the answer to a request with effect if another one
+// was decided for the effect. The answer has the outcome of that one.
+message AdoptedOutcome {
+  message Stream {
+    string stream_type = 1;
+    string stream_id = 2;
+    uint64 version = 3;
+  }
+  string command = 1;
+  // In the order of the command, with the versions after it.
+  repeated Stream streams = 2;
 }
 
 message PullResponse {
@@ -439,6 +476,10 @@ message PullDeliveryResponse {
   bool superseded = 5;
   // How many streams this grant may park.
   uint32 park_room = 6;
+  // Zero-based indexes in grant.records of the events with a tracked send that
+  // has no recorded decision (EffectRecord). The Cell does not let an Ack pass
+  // them before every one has.
+  repeated uint32 undecided = 7;
 }
 
 message StartSubscriberRequest {
@@ -600,16 +641,24 @@ message TimerName {
 // ScheduledRequest fixes what a timer sends and when.
 message ScheduledRequest {
   bytes request = 1;
-  // How the command chose its streams, and the streams that it chose.
-  string target_rules = 2;
-  repeated StreamName targets = 3;
+  // The streams that the command chose when it was scheduled. The first one has
+  // the outcome of the command, or the record of where the command moved.
+  repeated StreamName targets = 2;
   // The digest under which the decision of the command is recorded.
-  bytes input_digest = 4;
-  google.protobuf.Timestamp due = 5;
-  string trace_parent = 6;
-  string caused_by = 7;
-  string correlation_id = 8;
-  string actor = 9;
+  bytes input_digest = 3;
+  google.protobuf.Timestamp due = 4;
+  string trace_parent = 5;
+  string caused_by = 6;
+  string correlation_id = 7;
+  string actor = 8;
+}
+
+// MovedCommand is the detail of the outcome that stands for a scheduled command
+// which nothing decides under its command ID any more. A release that chooses
+// other streams took it there.
+message MovedCommand {
+  repeated StreamName targets = 1;
+  string command_id = 2;
 }
 
 message StreamName {
@@ -698,6 +747,9 @@ message TimerFiring {
   uint64 version = 2;
   // For settle: try again then. Absent once the command was decided.
   google.protobuf.Timestamp retry_at = 3;
+  // For claim: the streams that the process runs the command on. They are not
+  // deleted before the command has ended, like the ones of the schedule.
+  repeated StreamName targets = 4;
 }
 
 // TimerDecision is what an operator decides about one operation.
@@ -971,6 +1023,21 @@ message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;
   repeated UniqueChange uniques = 2;
   repeated RowChange rows = 3;
+  // What the command was decided on. The Cell checks it for a rejection too. If
+  // the rows are other ones now, the call fails with Aborted and the reason
+  // ROWS_CHANGED. It fails with the reason ROWS_OUTDATED if the Cell cannot tell,
+  // because rows of this version of the list are missing or outdated.
+  repeated RowsRead reads = 4;
+}
+// All rows that a list has under one value.
+message RowsRead {
+  string list = 1;
+  string version = 2;
+  string index = 3;
+  string value = 4;
+  // SHA-256 of all rows in the order of their stream IDs: the ID, a zero byte
+  // and the SHA-256 of the row's data.
+  bytes digest = 5;
 }
 message UniqueChange {
   uint32 stream_index = 1;
@@ -987,6 +1054,8 @@ message CommitAtomicResponse {
   bool replayed = 4;
   // As in CommitDecisionResponse.
   string epoch = 16;
+  // As in CommitDecisionResponse. The versions are then those of its streams.
+  AdoptedOutcome adopted = 17;
 }
 message LookupAtomicRequest {
   LookupDecisionRequest first = 1;

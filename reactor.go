@@ -247,6 +247,8 @@ type cause struct {
 
 	mu   sync.Mutex
 	sent map[string]bool
+	// started are the effects whose first attempt a RemoteCommand made in this run.
+	started []string
 
 	// effects is set in a test without a Cell (urdrtest.React).
 	effects engine.ReactionEffects
@@ -264,6 +266,13 @@ func (c *cause) once(key string) bool {
 	}
 	c.sent[key] = true
 	return true
+}
+
+// starts notes an effect that no earlier run has sent.
+func (c *cause) starts(effect string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started = append(c.started, effect)
 }
 
 // forget lets the handlers send key again in this run, after an error.
@@ -498,7 +507,7 @@ func (r *reactor) setErr(rec store.Record, err error) {
 
 // clearErrs forgets the errors of the events that a grant is done with.
 func (r *reactor) clearErrs(records []store.Record, p cellProgress) {
-	if p.through == "" && (p.blocked != nil || p.outage != nil) {
+	if p.through == "" && (p.blocked != nil || p.none) {
 		return
 	}
 	r.mu.Lock()

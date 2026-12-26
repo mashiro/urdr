@@ -164,7 +164,7 @@ message EmissionContract {
 }
 
 // ListVersion is a list of a stream type as one or more releases make it. A
-// command stores the rows of the versions that its release knows. For all others
+// command stores the rows of the versions that its release can make. For all others
 // the Cell records that the stream's row is outdated.
 message ListVersion {
   string stream_type = 1;
@@ -175,6 +175,21 @@ message ListVersion {
   uint64 number = 4;
   // The rows of all events that were stored before are there.
   bool ready = 5;
+  // What the state of a stream comes from in the release: the field numbers of the
+  // event cases that it knows, its upcaster and the version of the state in its
+  // snapshots. Another release
+  // makes these rows only if it can make exactly the same ones.
+  repeated int32 cases = 6;
+  string conversion = 7;
+  string snapshots = 8;
+  // The versions of a former release that the release makes as well, without the
+  // mark of what the state comes from. It changes while the version stays.
+  repeated string formers = 9;
+  // Commands of a release with this version decide on the rows.
+  bool decides = 10;
+  // The versions of the state, as in snapshots, whose releases make the same rows
+  // as this one. The application says so, and the rows are compared.
+  repeated string same_rows_as = 11;
 }
 
 // EmissionType is what every writer of a stream type agrees on.
@@ -338,6 +353,10 @@ message ExtendEmissionRequest {
   string source_epoch = 1;
   // What the App registers. It can be a part of the Cell's contract.
   EmissionContract declared = 2;
+  // The lists that the App has used already. They come back whatever has replaced
+  // them. Another list is left out when commands of this release and of another
+  // one decide on it and neither release has the functions of both.
+  repeated string running_lists = 3;
 }
 message ExtendEmissionResponse {
   EmissionState state = 1;
@@ -448,14 +467,20 @@ message CheckRowsRequest {
   string list = 3;
   string version = 4;
   repeated StreamRow rows = 5;
-  // Unset to read only how far the check is. After the last page it starts
-  // again.
+  // Set when the rows are the next ones of the check. After the last page it
+  // starts again. Without it and without rows, the answer has how far it is.
   RowFill page = 6;
 }
 message CheckRowsResponse {
   RowCheck check = 1;
   // The streams whose stored row is not the given one of the same version.
   repeated string different = 2;
+  // The streams that are at another version than the given row. It says nothing
+  // about them.
+  repeated string moved = 3;
+  // How many of the given rows had no stored row to compare them with, because it
+  // is outdated.
+  uint32 outdated = 4;
 }
 message RetireListsRequest {
   string source_epoch = 1;
@@ -464,9 +489,11 @@ message RetireListsRequest {
   // How long nobody has used a list that goes. Zero for all others at once.
   google.protobuf.Duration unused_for = 3;
 }
-// ListUses has when a version of a list was used last, by its number.
+// ListUses has when a version of a list was used last, by its number, and when a
+// release was there last whose commands decide on it.
 message ListUses {
   map<uint64, google.protobuf.Timestamp> used_at = 1;
+  map<uint64, google.protobuf.Timestamp> decided_at = 2;
 }
 message RetireListsResponse {
   // Rows of forgotten lists are left. Call it again to remove more.

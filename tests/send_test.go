@@ -59,15 +59,16 @@ func TestSendsKeepTheirIdentityInAnyOrder(t *testing.T) {
 	}
 }
 
-// One name stands for one command of the event. A second one, or another
-// request on a retry, fails instead of getting the outcome of the first.
-func TestASendRefusesASecondRequestUnderItsName(t *testing.T) {
+// One name stands for one command of the event. A second one in the same run
+// fails, also of another command, instead of getting the outcome of the first.
+// Another request on a retry gets that outcome.
+func TestASendRefusesASecondCommandUnderItsName(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	bonus := urdr.NewAction(f.app, "bonus")
 	var tries atomic.Int32
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	urdr.On(bonus, f.accounts, (*testv1.AccountEvent).GetOpened, "bonus",
 		func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
 			switch tries.Add(1) {
@@ -77,13 +78,12 @@ func TestASendRefusesASecondRequestUnderItsName(t *testing.T) {
 				}
 				err := f.deposit.SendAccepted(ctx, a, "welcome", depositReq(a.ID, 1))
 				errs <- err
-				return err
-			case 2:
-				err := f.deposit.SendAccepted(ctx, a, "welcome", depositReq(a.ID, 20))
-				errs <- err
+				errs <- f.withdraw.SendAccepted(ctx, a, "welcome", testv1.WithdrawRequest_builder{AccountId: a.ID, Amount: 1}.Build())
 				return err
 			}
-			return f.deposit.SendAccepted(ctx, a, "welcome", depositReq(a.ID, 1))
+			err := f.deposit.SendAccepted(ctx, a, "welcome", depositReq(a.ID, 20))
+			errs <- err
+			return err
 		})
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
@@ -96,6 +96,9 @@ func TestASendRefusesASecondRequestUnderItsName(t *testing.T) {
 	}
 	wantCode(t, <-errs, connect.CodeFailedPrecondition)
 	wantCode(t, <-errs, connect.CodeFailedPrecondition)
+	if err := <-errs; err != nil {
+		t.Errorf("another request on a retry: %v", err)
+	}
 	if got := f.balance(t, "1"); got != 1 {
 		t.Errorf("balance = %d, want the first deposit alone", got)
 	}

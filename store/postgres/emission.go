@@ -140,7 +140,16 @@ func (t *emissionTx) Get(key string) ([]byte, error) {
 	if t.reads {
 		return emissionGet(t.ctx, t.tx, "")(key)
 	}
-	return emissionGet(t.ctx, t.tx, " FOR UPDATE")(key)
+	get := emissionGet(t.ctx, t.tx, " FOR UPDATE")
+	if value, err := get(key); value != nil || err != nil {
+		return value, err
+	}
+	// A record that does not exist cannot be locked. Two changes would both be
+	// the first one.
+	if _, err := t.tx.Exec(t.ctx, "LOCK TABLE urdr_emission_records IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		return nil, err
+	}
+	return get(key)
 }
 
 func (t *emissionTx) Put(key string, value []byte) error {

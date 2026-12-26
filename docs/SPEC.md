@@ -95,8 +95,9 @@ it commits. Ordinary calls retain their lookup order.
   re-decision safe. Side effects belong in Actions (§6).
 - **Inputs from outside the stream**: what a decision needs from elsewhere
   (another service, another database, an index, another stream's state) is
-  loaded once per run of the command, before the handler, and passed to it;
-  a re-decision reuses it. Loading only reads. A failure to load is no
+  loaded before the handler, once per run of the command, and passed to it;
+  a re-decision reuses it, unless it comes from rows of a list that have
+  changed (§5). Loading only reads. A failure to load is no
   decision, whatever its code is.
 - **The time and stream id of a decision**: `Now` is one time for the whole
   run of a command, in its authorization, loader and handler, also when it
@@ -153,33 +154,35 @@ it commits. Ordinary calls retain their lookup order.
   deadline within the Cell. After either target is deleted the authorized
   lookup can still reconcile the exact request. It returns no token or
   rejection body. A restore can lose this evidence with the decision.
-- **Sending a request again**: a request can be prepared before its first
-  send. It then holds the application's source, the epoch of its database, the
+- **Sending a request again**: a request can be prepared before its first send.
+  It then holds the application's source, the epoch of its database, the
   operation, the rules that choose the streams, the command id, a digest of
   the input and, if the server forgets outcomes, the time until which it
-  decides the request. The server decides it only while all of these match, and
-  keeps the outcome at least until that time. The clocks of its processes may be
-  one minute apart. Within that bound, no process decides a request that
-  another one reported as expired, also not with an attempt that began before
-  and was held up. A server that cannot make sure of that says so instead. No
-  server lets a request extend its retention by more than one minute. It
-  returns an outcome that it still has to the request, and reports
-  that there is none only after it checked that it has forgotten none. After a
-  restore a prepared request can find the outcome that the backup kept. It is
-  never decided in the new epoch, and a missing outcome is reported as
-  unknown. When the rules differ, the server refuses the request and does not
-  look on another stream. A client asks the server for these values for each
-  new request, or uses values that the application fixed, and never changes
-  them afterwards. Preparing, looking up and executing such a request use their
-  own service, never the command's RPC. A server without the service decides
-  nothing, no server runs a command for a question, and no interceptor sees a
-  question as a success of the command. A prepared request that arrives on
-  another RPC is refused before any code of the application sees it. A server
-  offers this only for the commands that it names, which must have an
-  authorization. All three take that
-  permission first. An interceptor or handler that changes such a request
-  makes the server refuse it before it decides. A request that was not
-  prepared is only deduplicated by its command id.
+  decides the request. The server decides it only while all of these match,
+  and keeps the outcome of the request at least until that time. That includes
+  an outcome that the same command got before without being prepared, from
+  when the request finds it. The clocks of its processes may be one minute
+  apart. The time comes from the request and not from the retention of the
+  server that it reaches, so servers with different retentions decide the same
+  requests. Within that bound, no process decides a request that another one
+  reported as expired, also not with an attempt that began before and was held
+  up. A server that cannot make sure of that says so instead. It returns an
+  outcome that it still has to the request, and reports that there is none
+  only after it checked that it has forgotten none. After a restore a prepared
+  request can find the outcome that the backup kept. It is never decided in
+  the new epoch, and a missing outcome is reported as unknown. When the rules
+  differ, the server refuses the request and does not look on another stream.
+  A client asks the server for these values for each new request, or uses
+  values that the application fixed, and never changes them afterwards.
+  Preparing, looking up and executing such a request use their own service,
+  never the command's RPC. A server without the service decides nothing, no
+  server runs a command for a question, and no interceptor sees a question as
+  a success of the command. A prepared request that arrives on another RPC is
+  refused before any code of the application sees it. A server offers this
+  only for the commands that it names, which must have an authorization. All
+  three take that permission first. An interceptor or handler that changes
+  such a request makes the server refuse it before it decides. A request that
+  was not prepared is only deduplicated by its command id.
 - **Commands on one stream take turns** in one process. A limited number may
   wait for each stream. One more is refused before it loads its input. A copy
   of a request that waited for the first one gets the first one's outcome. A
@@ -411,7 +414,7 @@ release wait in the same way before activation.
   A list has versions. The emission contract names the ones that the Cell keeps,
   at most four of each list. Registering one closes nothing: a release makes the
   rows of the stored events while all commands go on. A command stores the rows of
-  the versions that its release has. For the others the Cell marks the stream
+  the versions that its release can make. For the others the Cell marks the stream
   in the same transaction. A reader gets the marked streams with their versions
   at the moment of the page, makes their rows from the events and leaves out the
   stored ones. A row that arrives after the stream has changed again leaves the
@@ -424,6 +427,42 @@ release wait in the same way before activation.
   Processes record the versions they use, and one that nobody has used for 24
   hours goes. They also compare stored rows with what their code makes, because
   the version cannot tell that a function has changed.
+
+- **Decisions on lists** (`RowsBy`): the Cell stores the events or the rejection
+  of a command only if the rows under a value are the ones that it was decided
+  on and no row of that version of the list is outdated. It checks this in
+  the transaction of the decision, so a row that another command adds at the
+  same time counts too. A command that is refused loads the rows and is decided
+  again. Commands under other values do not conflict. Several values are checked
+  together, at most 16.
+  Within one App a command that was refused is the next one on its values. Others
+  that decide on them get in line, and those that only change them wait at most
+  100 ms. Between processes nothing gives an order. A process that loses again and
+  again leaves pauses for the others, and a command that has used up its attempts
+  fails with `Aborted`, which records nothing.
+  While releases with different versions of the list run, each decides on the
+  oldest complete version without outdated rows that it makes. A release that
+  makes the former one as well (`WithFormerList`) shares it with the release
+  before. Each version in the contract names what its rows come from: the event
+  cases, the upcaster and the version of the state in snapshots. A release
+  stores a row of another version only if it is the one that the release of that
+  version makes. For a release that knows fewer events it leaves these events out.
+  If the state has another version, the application says that the rows are the same
+  (`WithSameRowsAsState`). For a list with such commands, adding or removing
+  snapshots counts as saying so. The new release then compares each stream with the
+  stored row while it fills its own version, and the fill does not go on past a
+  difference. It compares the streams that the former release changes later when it
+  makes their rows, at the latest before the next process serves. It stores no
+  row of the former version before the fill is complete. A difference that
+  only later events show is reported by the checks of both releases.
+  Of two releases whose commands decide on the list, the second does not start if
+  neither makes the rows of both, apart from a list whose stream has an upcaster and
+  a new event. With that, and beside a release without the list, decisions stay
+  correct, but can be made again and fail in the end with `Aborted` or `Unavailable`.
+  This holds for the rows that a release reads and the rule that it has.
+  While a release with another rule or another row function runs, each command
+  obeys the rule of the release that decides it. The rows can then break the
+  rule of the other one.
 
 - **Application-owned read models**: a dedicated View may deliver
   ordered batches for one stream type within a shard. A successful handler
@@ -632,7 +671,13 @@ release wait in the same way before activation.
   A second transaction records the decision under the current grant and
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. The Cell
+  rejection. A confirmed decision survives a worker restart. The first
+  recorded request is the one of the effect for `Send` and `SendItem`. A release
+  whose handler sends another one, or to another destination, goes on with the
+  first. The App knows its destinations before it runs. An event whose recorded
+  destination it does not have waits for a release that has it. A pull names
+  the events that have a pending send, and the worker finishes the sends that
+  the handlers left out after these have succeeded. The Cell
   refuses an Ack that would pass a pending send. The worker can still
   park the stream, and other streams can advance. Even an ignored
   subscriber's undecided send blocks deletion of its source stream. A source
@@ -723,8 +768,10 @@ release wait in the same way before activation.
   already deleted.
 - **Commands from an Action**. The command ID derives from the event position,
   the processing ID, the effect and the optional item. A command of the same Cell
-  runs under it, and its recorded outcome answers every later attempt. Another
-  request under the same ID is refused.
+  runs under it, and its recorded outcome answers every later attempt. The Cell
+  keeps that outcome under the ID alone. So a release that sends another request
+  or another command for the effect, also to another stream, gets the first
+  outcome, and the effect happens once.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
@@ -772,15 +819,17 @@ release wait in the same way before activation.
   the event that schedules. The same event with other content is refused.
   When a timer is due, the Cell commits its firing in the transaction that
   checks the timer. Only a process that can run the command asks for it: one that
-  has the command registered under the target rules of the schedule and chooses
-  the same streams for the request. Other processes leave it alone and read on
+  has the command registered. Other processes leave it alone and read on
   behind it. What one poll of a shard reads is limited, so neither such commands
   nor a shard that fails keep the timers of other shards from firing.
   A cancellation before the firing stops the command. A later one
   neither stops the firing nor harms the timer that replaced it. A firing is
   tried under one command ID until it has a recorded decision or can never run,
-  and its outcome does not expire. It runs only on the streams and under the
-  target rules it was scheduled with. The last change of a timer stays after
+  and its outcome does not expire. The release that runs it chooses its
+  streams, whichever release scheduled it. If that release chooses others than
+  the schedule or an earlier attempt, the outcome on those records that the
+  command moved, unless it was decided there. So it is decided on the streams of
+  one release only. The last change of a timer stays after
   a cancellation and a firing, without the command.
 - **Reservations**: outside a handler, a caller schedules a command under a
   reservation ID that it saves first. The Cell changes the name only from the
@@ -891,7 +940,10 @@ come back. See
   timers).
 - Full-text search, ranges of values and totals in lists (use a View). A list
   answers one value in one order, which every Cell can do at the same cost.
-- Tag-based dynamic consistency boundaries (DCB).
+- Decisions on events found by arbitrary tags. A command decides on the state of
+  one or two streams and on the rows of lists under values (`RowsBy`). A list
+  has the current rows only, so the cost of a decision does not grow with the
+  number of events, and each stream keeps its typed state.
 - Archiving tiers and crypto-shredding.
 - Moving a log between databases (export and import it offline, outside
   urdr).
@@ -910,7 +962,8 @@ data in place and requires no change to the Cell or its configuration.
 A command ID identifies a decision on one logical stream, including its
 type and ID. For an ordered pair the first stream
 owns the command ID. The outcome includes the second stream and both
-versions. A command checks a stream even if it emits no events for it.
+versions. The ID of an effect identifies one decision in the Cell, on whatever
+streams it was made. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.
