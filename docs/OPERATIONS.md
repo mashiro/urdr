@@ -1251,10 +1251,10 @@ conflicts with it:
 
 | | First attempt | After a conflict |
 | --- | --- | --- |
-| Commands with events, on every shard | Go on. Those on the stream itself can wait, and those that also read another stream or decide on a list wait while the deletion removes the stream | Wait until the attempt ends |
+| Commands with events, on every shard | Go on. Those on the stream itself can wait, and those that also read another stream or decide on a list wait while it commits | Wait until the attempt ends |
 | Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the attempt ends |
 | Steps, schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
-| Commands without events, such as rejections | Wait while the deletion removes the stream | Wait while the deletion removes the stream |
+| Commands without events, such as rejections | Go on until the stream is removed, and wait while the deletion commits | The same |
 | Queries and other reads | Go on | Go on |
 
 After a conflict, the deletion locks `urdr_grants`, `urdr_cell_state` and
@@ -1275,9 +1275,9 @@ database user stays in force:
 - `idle_in_transaction_session_timeout` is at most 2 s in every attempt.
   PostgreSQL ends the transaction if the process that deletes is lost, even
   when nothing closes its connection. Until then, a subscriber on which the
-  stream is parked can get nothing from that shard, and commands that only read
-  something wait. A process that stops for
-  longer than this during a deletion gets `Unavailable`.
+  stream is parked can get nothing from that shard, and if
+  the process is lost while it commits, commands that only read something wait
+  too. A process that stops for longer than this during a deletion gets `Unavailable`.
 
 Do not run deletions during maintenance on these tables. A deletion that keeps
 conflicting with other work can ask for the locks and give up several times, and

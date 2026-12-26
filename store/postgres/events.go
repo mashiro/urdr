@@ -807,10 +807,10 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 		if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
 			return err
 		}
-		if err := s.markDeletion(ctx, tx, stream); err != nil {
-			return err
-		}
 		var batch pgx.Batch
+		// A command that writes to the stream has the row before the snapshot. In
+		// another order the two could deadlock.
+		batch.Queue(`SELECT FROM urdr_streams WHERE stream_type = $1 AND stream_id = $2 FOR UPDATE`, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_events WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
 			shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_snapshots WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
@@ -835,7 +835,10 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 				return err
 			}
 		}
-		return br.Close()
+		if err := br.Close(); err != nil {
+			return err
+		}
+		return s.markDeletion(ctx, tx)
 	})
 }
 

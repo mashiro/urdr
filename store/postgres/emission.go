@@ -488,7 +488,7 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	if _, err := t.tx.Exec(t.ctx, "UPDATE urdr_streams SET version=version WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID); err != nil {
 		return err
 	}
-	if err := t.c.db.markDeletion(t.ctx, t.tx, ref); err != nil {
+	if err := t.c.db.markDeletion(t.ctx, t.tx); err != nil {
 		return err
 	}
 	state := streamClosed

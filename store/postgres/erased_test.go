@@ -142,8 +142,8 @@ func TestADeletionAndACommandThatReadsWaitForEachOther(t *testing.T) {
 	if err := pair("warm"); err != nil {
 		t.Fatal(err)
 	}
-	// Whoever is first stops where it writes the last thing that both have, with
-	// the lock on the row of deletions.
+	// Whoever is first stops with its lock on the rows of deletions, or as the
+	// next one to get it.
 	race := func(hold string, first, second func() error) (error, error) {
 		t.Helper()
 		tx, err := pool.Begin(t.Context())
@@ -169,7 +169,8 @@ func TestADeletionAndACommandThatReadsWaitForEachOther(t *testing.T) {
 		t.Errorf("the command that came first = %v, and the deletion after it = %v", decided, removed)
 	}
 	add("y-2")
-	if removed, decided := race(`SELECT FROM urdr_events WHERE stream_id='y-2' FOR UPDATE`, func() error { return remove("y-2") }, func() error { return pair("y-2") }); removed != nil || !cellatomic.IsDeleted(decided) {
+	// The deletion queues for the table first and the command behind it.
+	if removed, decided := race(`SELECT FROM urdr_deletions FOR SHARE`, func() error { return remove("y-2") }, func() error { return pair("y-2") }); removed != nil || !cellatomic.IsDeleted(decided) {
 		t.Errorf("the deletion that came first = %v, and the command after it = %v", removed, decided)
 	}
 	// Without the row nobody would see the other.
@@ -185,6 +186,57 @@ func TestADeletionAndACommandThatReadsWaitForEachOther(t *testing.T) {
 	}
 	if err := pair("warm"); err != nil {
 		t.Errorf("a command that was decided before looks at the control record: %v", err)
+	}
+}
+
+// A deletion of many events takes long. It holds up the commands that only read
+// at its end and not while it removes the events.
+func TestALongDeletionLetsCommandsThatReadPass(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.Pool(t, 8)
+	c, err := postgres.NewCell(t.Context(), pool, postgres.WithShards(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	decision := func(id, command string, version uint64, events ...*v.DecidedEvent) *v.CommitDecisionRequest {
+		return v.CommitDecisionRequest_builder{StreamType: "order", StreamId: id, Command: "place", CommandId: command, ExpectedVersion: version, Events: events}.Build()
+	}
+	event := v.DecidedEvent_builder{EventCase: "placed", Data: []byte{1}}.Build()
+	for _, id := range []string{"long", "other"} {
+		if _, err := c.CommitDecision(t.Context(), decision(id, "first", 0, event)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := hold.Exec(t.Context(), `SELECT FROM urdr_events WHERE stream_id='long' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: "long"}.Build())
+		done <- err
+	}()
+	waitForLock(t, pool, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.CommitDecision(ctx, decision("other", "quiet", 1)); err != nil {
+		t.Errorf("a command without events while the events go: %v", err)
+	}
+	if _, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision("new", "pair", 0, event), decision("other", "pair", 1)}}.Build()); err != nil {
+		t.Errorf("a command that reads another stream while the events go: %v", err)
+	}
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -230,6 +282,55 @@ func TestTheDecisionToEraseOutlastsASlowCommand(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A command has written the row of a stream and comes to its snapshot when the
+// deletion of the stream begins.
+func TestADeletionMeetsACommandBeforeItsSnapshot(t *testing.T) {
+	t.Parallel()
+	seen := &deadlocks{}
+	pool := another(t, postgrestest.Pool(t, 8), seen)
+	c, err := postgres.NewCell(t.Context(), pool, postgres.WithShards(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	place := func(version uint64) error {
+		_, err := c.CommitDecision(t.Context(), v.CommitDecisionRequest_builder{StreamType: "order", StreamId: "a", Command: "place", CommandId: fmt.Sprint(version), ExpectedVersion: version,
+			Events:   []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "placed", Data: []byte{1}}.Build()},
+			Snapshot: v.StreamSnapshot_builder{StateVersion: "s", Version: version + 1, Data: []byte{1}}.Build()}.Build())
+		return err
+	}
+	if err := place(0); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := hold.Exec(t.Context(), `SELECT FROM urdr_shards FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	placed, removed := make(chan error, 1), make(chan error, 1)
+	go func() { placed <- place(1) }()
+	waitForLock(t, pool, 1)
+	go func() {
+		_, err := c.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: "a"}.Build())
+		removed <- err
+	}()
+	waitForLock(t, pool, 2)
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if one, two := <-placed, <-removed; one != nil || two != nil {
+		t.Errorf("the command = %v, the deletion = %v", one, two)
+	}
+	if n := seen.n.Load(); n != 0 {
+		t.Errorf("%d deadlocks, want none", n)
 	}
 }
 
@@ -293,6 +394,8 @@ func TestDeletionsAndCommandsLockInOneOrder(t *testing.T) {
 						t.Error(err)
 						return
 					}
+					// A deletion and a command also meet at the snapshot.
+					one.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "s", Version: one.GetExpectedVersion() + 1, Data: []byte{1}}.Build())
 					_, err = c.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{one, two}}.Build())
 				}
 				if err == nil {

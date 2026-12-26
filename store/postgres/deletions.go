@@ -8,8 +8,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/mashiro/urdr/store"
 )
 
 // noDeletionRow begins what checkDeletions fails with when the row is missing.
@@ -46,17 +44,15 @@ var errNoDeletionRow = connect.NewError(connect.CodeDataLoss, "a shard has no de
 
 // markDeletion waits for the commands that hold checkDeletions and fails those
 // that check later on an older snapshot. It runs in the transaction that deletes
-// or closes a stream, before it removes anything of it. It first locks the row
-// of the stream, as a command does that writes to the stream and also checks for
-// deletions.
+// or closes a stream, after the lock on the row of that stream, because a command
+// can write to the stream and also check for deletions. It holds up every command
+// that only reads until the transaction ends, so whatever takes long comes before
+// it.
 //
 // The lock on the table comes before those on its rows, because a command can
 // share a row with others while somebody waits to change it. Commands that follow
 // each other would keep the deletion waiting. They queue for the table.
-func (s *database) markDeletion(ctx context.Context, tx pgx.Tx, ref store.StreamRef) error {
-	if _, err := tx.Exec(ctx, `SELECT FROM urdr_streams WHERE stream_type=$1 AND stream_id=$2 FOR UPDATE`, ref.Type, ref.ID); err != nil {
-		return waitedTooLong(err)
-	}
+func (s *database) markDeletion(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `LOCK TABLE urdr_deletions IN EXCLUSIVE MODE`); err != nil {
 		return waitedTooLong(err)
 	}
