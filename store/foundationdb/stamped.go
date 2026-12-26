@@ -126,7 +126,8 @@ func (g *gateway) stageRecord(tx fdb.Transaction, j int, ordinal uint16, data []
 }
 
 // Even a stream with only no-event outcomes has a head.
-// The absence of a head therefore rules out every prior command ID.
+// The absence of a head therefore rules out every prior command ID, but no
+// effect: its outcome can be of another stream.
 const emptyHead = "empty"
 
 func (g *gateway) headNumber(raw []byte) (uint64, error) {
@@ -155,18 +156,27 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		t.begin()
 		future = nil
 		confirmed = 0
-		head, key := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, r.GetCommandId())
+		head, key := g.streamKeyAt(j, "head", ref), g.streamKey("outcome", cellatomic.Home(r, ref), r.GetCommandId())
 		admission := g.admit(tx, ref)
 		h := tx.Get(head)
+		var o fdb.FutureByteSlice
+		if r.GetEffect() {
+			// It can have an outcome of another stream, whatever the head says.
+			o = tx.Get(key)
+		}
 		t.issued = time.Now()
 		c, err := admission.wait()
 		if err != nil {
 			return nil, err
 		}
 		// A normal conflict read serializes concurrent first decisions. Keep
-		// both reads in flight for proposals on existing versions.
-		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
-			if prior := tx.Get(key).MustGet(); prior != nil {
+		// both reads in flight for proposals on existing versions. A new stream
+		// has no outcome yet.
+		if o == nil && (r.GetExpectedVersion() != 0 || h.MustGet() != nil) {
+			o = tx.Get(key)
+		}
+		if o != nil {
+			if prior := o.MustGet(); prior != nil {
 				out, err := g.replay(tx, ref, h.MustGet(), prior, r)
 				if err != nil || out != nil {
 					return out, err
@@ -209,7 +219,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 	}
 	if err != nil {
 		earlier, err := g.refused(ctx, []store.StreamRef{ref}, r, err)
-		return oneDecision(earlier), err
+		return cellatomic.One(earlier), err
 	}
 	if future == nil {
 		return out, nil
@@ -924,14 +934,20 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		if err != nil {
 			return nil, err
 		}
-		raw, err = g.encodeOutcome(r.GetCommand(), hash[:], [2]uint16{uint16(n)}, out, expiresAt, expires)
+		counts := [2]uint16{uint16(n)}
+		if r.GetEffect() {
+			raw, err = g.encodeEffect(r, counts, []uint64{out.GetVersion()}, expiresAt, expires, []store.StreamRef{ref})
+		} else {
+			raw, err = g.encodeOutcome(r.GetCommand(), hash[:], counts, out, expiresAt, expires)
+		}
 		if err != nil {
 			return nil, err
 		}
 		out.SetEpoch(g.log.Epoch())
 		g.saveProof(tx, r, []store.StreamRef{ref}, []uint64{out.GetVersion()})
 		if expiresAt > 0 {
-			tx.Set(g.outcomeExpiryKey(j, expiresAt, ref, r.GetCommandId()), nil)
+			home := cellatomic.Home(r, ref)
+			tx.Set(g.outcomeExpiryKey(g.shard(home), expiresAt, home, r.GetCommandId()), nil)
 		}
 	}
 	if n == 0 {

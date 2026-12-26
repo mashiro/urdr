@@ -52,9 +52,9 @@ func (s storageService) Ack(ctx context.Context, req *v.AckRequest) (*v.AckRespo
 }
 
 // CommitDecision restores the command ID sent separately for a prepared
-// request.
+// request or an effect.
 func (s storageService) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	req, err := receivedPrepared(req)
+	req, err := receivedGuarded(req)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ type atomicService struct{ urdr.CellAtomic }
 // CommitAtomic is as storageService.CommitDecision.
 func (s atomicService) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
 	for i, d := range req.GetDecisions() {
-		restored, err := receivedPrepared(d)
+		restored, err := receivedGuarded(d)
 		if err != nil {
 			return nil, err
 		}
@@ -78,17 +78,17 @@ func (s atomicService) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequ
 	return s.CellAtomic.CommitAtomic(ctx, req)
 }
 
-func receivedPrepared(req *v.CommitDecisionRequest) (*v.CommitDecisionRequest, error) {
-	id := req.GetPreparedCommandId()
+func receivedGuarded(req *v.CommitDecisionRequest) (*v.CommitDecisionRequest, error) {
+	id := req.GetGuardedCommandId()
 	if id == "" {
 		return req, nil
 	}
-	if req.GetCommandId() != "" || !req.GetPrepared() {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid prepared decision")
+	if req.GetCommandId() != "" || !req.GetPrepared() && !req.GetEffect() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid guarded decision")
 	}
 	req = proto.CloneOf(req)
 	req.SetCommandId(id)
-	req.SetPreparedCommandId("")
+	req.SetGuardedCommandId("")
 	return req, nil
 }
 

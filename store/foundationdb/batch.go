@@ -33,17 +33,18 @@ type job struct {
 type groupResults []answer
 
 // width selects a FIFO prefix of validated requests without waiting for more.
+// Two of one stream or one effect do not see each other in one transaction.
 func width(waiting []*job, limit int) int {
 	seen := map[store.StreamRef]bool{}
 	size, events := 0, 0
 	for i, x := range waiting {
-		ref := streamRef(x.r)
+		ref, home := streamRef(x.r), cellatomic.Home(x.r, streamRef(x.r))
 		size += x.size
 		events += len(x.r.GetEvents())
-		if i == limit || seen[ref] || size > 1<<20 || events > 256 {
+		if i == limit || seen[ref] || seen[home] || size > 1<<20 || events > 256 {
 			return i
 		}
-		seen[ref] = true
+		seen[ref], seen[home] = true, true
 	}
 	return len(waiting)
 }

@@ -69,8 +69,12 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			ref := refs[i]
 			j := g.shard(ref)
 			shards[i] = j
-			h, k := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, x.r.GetCommandId())
+			h, k := g.streamKeyAt(j, "head", ref), g.streamKey("outcome", cellatomic.Home(x.r, ref), x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
+			if x.r.GetEffect() {
+				// It can have an outcome of another stream, whatever the head says.
+				reads[i].o = tx.Get(k)
+			}
 		}
 		t.issued = time.Now()
 		c, err := admission.wait()
@@ -86,10 +90,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 					return nil, e
 				}
 				confirmed[i] = count + 1
-				if !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
+				if a.o == nil && !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
 					a.o = tx.Get(a.key)
 				}
-			} else if x.r.GetExpectedVersion() != 0 || a.headData != nil {
+			} else if a.o == nil && (x.r.GetExpectedVersion() != 0 || a.headData != nil) {
 				a.o = tx.Get(a.key)
 			}
 		}
@@ -110,17 +114,20 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		for i, x := range jobs {
 			rows[i] = g.readRows(tx, contract, x.rows, x.r)
 		}
+		// The outcome of an effect can be of the stream of another member. Its
+		// head cannot be read any more once that one has written it.
 		for i, x := range jobs {
+			if raw := reads[i].prior; raw != nil {
+				answers[i].out, answers[i].err = g.replay(tx, refs[i], reads[i].headData, raw, x.r)
+			}
+		}
+		for i, x := range jobs {
+			if answers[i] != (answer{}) {
+				continue
+			}
 			r := x.r
 			j := shards[i]
 			a := reads[i]
-			if raw := a.prior; raw != nil {
-				out, err := g.replay(tx, refs[i], a.headData, raw, r)
-				if err != nil || out != nil {
-					answers[i].out, answers[i].err = out, err
-					continue
-				}
-			}
 			// The other members may commit. What they write makes the reads of
 			// this one conflict with a newer contract.
 			if err := contract.CheckDecision(c.epoch, r); err != nil {

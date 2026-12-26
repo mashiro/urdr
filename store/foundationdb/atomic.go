@@ -60,7 +60,14 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	var brief bool
 	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		brief = false
-		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
+		raw := tx.Get(g.streamKey("outcome", cellatomic.Home(f, refs[0]), f.GetCommandId())).MustGet()
+		if f.GetEffect() {
+			out, err := g.effect(tx, raw, refs, f.GetCommand(), f.GetPayload())
+			if err == nil && out == nil {
+				err = cellatomic.CheckEpoch(f, g.log.Epoch())
+			}
+			return v.LookupAtomicResponse_builder{Outcome: out}.Build(), err
+		}
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload(), f.GetPrepared())
 		if out != nil || cellatomic.WantsProof(f) && (err == nil || cellatomic.IDReused(err)) {
 			for _, ref := range refs {
@@ -144,7 +151,8 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		counts[i] = uint16(len(d.GetEvents()))
 	}
 	f := ds[0]
-	key := g.streamKey("outcome", refs[0], f.GetCommandId())
+	home := cellatomic.Home(f, refs[0])
+	key := g.streamKey("outcome", home, f.GetCommandId())
 	var future fdb.FutureKey
 	var expires time.Time
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
@@ -160,9 +168,16 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		prior, err := g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload(), f.GetPrepared())
-		if err != nil {
-			return nil, err
+		if f.GetEffect() {
+			if prior, err := g.effect(tx, old.MustGet(), refs, f.GetCommand(), f.GetPayload()); err != nil || prior != nil {
+				return prior, err
+			}
+		}
+		var prior *v.CommitAtomicResponse
+		if !f.GetEffect() {
+			if prior, err = g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload(), f.GetPrepared()); err != nil {
+				return nil, err
+			}
 		}
 		for i := range refs {
 			if gone(heads[i].MustGet()) {
@@ -236,14 +251,19 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])
+		var raw []byte
+		if f.GetEffect() {
+			raw, err = g.encodeEffect(f, counts, versions, expiry, expires, refs)
+		} else {
+			raw, err = g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])
+		}
 		if err != nil {
 			return nil, err
 		}
 		result.SetEpoch(g.log.Epoch())
 		g.saveProof(tx, f, refs, versions)
 		if expiry > 0 {
-			tx.Set(g.outcomeExpiryKey(g.shard(refs[0]), expiry, refs[0], f.GetCommandId()), nil)
+			tx.Set(g.outcomeExpiryKey(g.shard(home), expiry, home, f.GetCommandId()), nil)
 		}
 		if base == 0 {
 			tx.Set(key, append(make([]byte, 12), raw...))

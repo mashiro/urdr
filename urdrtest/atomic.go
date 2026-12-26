@@ -16,21 +16,37 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// atomicOutcome returns the outcome under the key, or nil for none. It must be
-// of the command, or the ID was reused. An expired one counts only for the
-// prepared request that it is of, until ClockSkew has passed.
-func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef, r cellatomic.PreparedWindow, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
+// outcomeRequest is a commit or a lookup.
+type outcomeRequest interface {
+	cellatomic.PreparedWindow
+	GetEffect() bool
+	GetCommand() string
+	GetCommandId() string
+	GetPayload() []byte
+	GetEphemeralOutcome() bool
+}
+
+func keyOf(r outcomeRequest, first store.StreamRef) outcomeKey {
+	return outcomeKey{cellatomic.Home(r, first), r.GetCommandId(), r.GetEphemeralOutcome()}
+}
+
+func (c *Cluster) anyDeleted(refs []store.StreamRef) bool {
+	return slices.ContainsFunc(refs, func(ref store.StreamRef) bool { return c.deleted[ref] })
+}
+
+// atomicOutcome returns the outcome for a request on the streams, or nil for
+// none. It must be of the command, or the ID was reused. That of an effect can
+// be of another one. An expired one counts only for the prepared request that it
+// is of, until ClockSkew has passed.
+func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
 	var missing error
-	if cellatomic.WantsProof(lookup) && (c.deleted[key.stream] || c.deleted[second]) {
+	if cellatomic.WantsProof(lookup) && c.anyDeleted(refs) {
 		missing = cellatomic.Deleted()
-		refs := []store.StreamRef{key.stream}
-		if second.Type != "" {
-			refs = append(refs, second)
-		}
 		if proof, ok := c.proofs[cellatomic.ProofKey(lookup, lookup.GetEpoch(), refs)]; ok {
 			return nil, cellatomic.ConfirmErased(lookup, refs, proof)
 		}
 	}
+	key := keyOf(r, refs[0])
 	prior, ok := c.outs[key]
 	if !ok {
 		return nil, missing
@@ -41,15 +57,15 @@ func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, seco
 		delete(c.outs, key)
 		return nil, missing
 	}
-	same := prior.command == name && prior.hash == hash && prior.second == second
+	same := prior.command == r.GetCommand() && prior.hash == sha256.Sum256(r.GetPayload()) && slices.Equal(prior.refs, refs)
 	if expired && (!same || !r.GetPrepared()) {
 		return nil, missing
 	}
-	if !same {
+	if !same && !r.GetEffect() {
 		return nil, cellatomic.ReusedID()
 	}
 	// The command says nothing about a stream that is gone.
-	if c.deleted[key.stream] || c.deleted[second] {
+	if c.anyDeleted(prior.refs) {
 		return nil, cellatomic.Erased(lookup, prior.resp.GetEpoch(), prior.resp.GetVersions(), len(prior.resp.GetRejection()) > 0)
 	}
 	if until, later := cellatomic.Held(r, prior.expires); later {
@@ -58,6 +74,9 @@ func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, seco
 	}
 	out := proto.CloneOf(prior.resp)
 	out.SetReplayed(true)
+	if !same {
+		out.SetAdopted(cellatomic.Adopted(prior.command, prior.refs, out.GetVersions()))
+	}
 	return out, nil
 }
 
@@ -70,10 +89,6 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	var second store.StreamRef
-	if len(refs) == 2 {
-		second = refs[1]
-	}
 	f := r.GetFirst()
 	if err := c.lock(); err != nil {
 		return nil, err
@@ -82,7 +97,7 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	if err := cellatomic.CheckSource(f, c.source); err != nil {
 		return nil, err
 	}
-	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second, f, f)
+	out, err := c.atomicOutcome(f, refs, f)
 	if err == nil && out == nil {
 		if err = cellatomic.CheckEpoch(f, c.Epoch()); err == nil {
 			err = cellatomic.CheckLookupWindow(f, c.now())
@@ -108,11 +123,9 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	}
 	ds := r.GetDecisions()
 	f := ds[0]
-	key := outcomeKey{cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome()}
-	hash := sha256.Sum256(f.GetPayload())
-	var second store.StreamRef
-	if len(ds) == 2 {
-		second = cellatomic.Ref(ds[1])
+	refs := make([]store.StreamRef, len(ds))
+	for i, d := range ds {
+		refs[i] = cellatomic.Ref(d)
 	}
 	if err := c.lock(); err != nil {
 		return nil, err
@@ -124,11 +137,11 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if err := cellatomic.CheckCommit(f, c.source, c.Epoch()); err != nil {
 		return nil, err
 	}
-	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second, f, nil); err != nil || out != nil {
+	if out, err := c.atomicOutcome(f, refs, nil); err != nil || out != nil {
 		return out, err
 	}
 	d := c.keeps
-	if key.ephemeral && (d <= 0 || d > time.Hour) {
+	if f.GetEphemeralOutcome() && (d <= 0 || d > time.Hour) {
 		d = time.Hour
 	}
 	expires, err := cellatomic.OutcomeExpiry(f, c.now(), d)
@@ -175,14 +188,10 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	}
 	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.Epoch(), commandtoken.Expiry(c.now(), c.lifetime), written...), Epoch: c.Epoch(), Rejection: slices.Clone(f.GetRejection())}.Build()
 	if f.GetPrepared() {
-		refs := []store.StreamRef{key.stream}
-		if len(ds) == 2 {
-			refs = append(refs, second)
-		}
 		k := cellatomic.ProofKey(f, c.Epoch(), refs)
 		c.proofs[k] = cellatomic.Proof(k, versions, len(f.GetRejection()) > 0)
 	}
-	c.outs[key] = savedOutcome{expires: expires, command: f.GetCommand(), hash: hash, second: second, resp: proto.CloneOf(out)}
+	c.outs[keyOf(f, refs[0])] = savedOutcome{expires: expires, command: f.GetCommand(), hash: sha256.Sum256(f.GetPayload()), refs: refs, resp: proto.CloneOf(out)}
 	return out, nil
 }
 

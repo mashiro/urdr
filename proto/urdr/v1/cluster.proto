@@ -142,6 +142,8 @@ message LookupDecisionRequest {
   // Ask for a proof of a matching decision even if a target was erased.
   // Only a prepared lookup may ask. Execution never uses this proof.
   bool reconcile_erased = 20;
+  // As in CommitDecisionRequest.
+  bool effect = 21;
 }
 
 // ErasedDecision accompanies STREAM_DELETED on a matching reconciliation.
@@ -191,10 +193,11 @@ message CommitDecisionRequest {
   // keeps the outcome until then at least.
   bool prepared = 18;
   google.protobuf.Timestamp decide_before = 19;
-  // The command_id of a prepared request on the way to a Cell server, which
-  // has command_id empty then. A server that would ignore prepared and
-  // decide_before finds no command ID and refuses the request.
-  string prepared_command_id = 20;
+  // The command_id of a prepared request or an effect on the way to a Cell
+  // server, which has command_id empty then. A server that would ignore
+  // prepared, decide_before or effect finds no command ID and refuses the
+  // request.
+  string guarded_command_id = 20;
   // Set for the command of a committed firing. It can run again for as long as
   // the firing is there, so the Cell never forgets the outcome.
   bool firing = 21;
@@ -203,6 +206,11 @@ message CommitDecisionRequest {
   // stream type can be one that the release does not know, and it needs no
   // emission.
   bool moved = 22;
+  // Set for a command that an Action sends. command_id is the ID that urdr made
+  // for its effect. The Cell decides one command under it, whatever the streams,
+  // the command and the payload are, and answers every other one with the outcome
+  // of the first (AdoptedOutcome).
+  bool effect = 23;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -216,6 +224,20 @@ message CommitDecisionResponse {
   bool replayed = 4;
   // The epoch in which the outcome was first committed.
   string epoch = 16;
+  AdoptedOutcome adopted = 17;
+}
+
+// AdoptedOutcome is set in the answer to a request with effect if another one
+// was decided for the effect. The answer has the outcome of that one.
+message AdoptedOutcome {
+  message Stream {
+    string stream_type = 1;
+    string stream_id = 2;
+    uint64 version = 3;
+  }
+  string command = 1;
+  // In the order of the command, with the versions after it.
+  repeated Stream streams = 2;
 }
 
 message PullResponse {
@@ -1028,6 +1050,8 @@ message CommitAtomicResponse {
   bool replayed = 4;
   // As in CommitDecisionResponse.
   string epoch = 16;
+  // As in CommitDecisionResponse. The versions are then those of its streams.
+  AdoptedOutcome adopted = 17;
 }
 message LookupAtomicRequest {
   LookupDecisionRequest first = 1;

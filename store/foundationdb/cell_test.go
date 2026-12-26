@@ -130,6 +130,56 @@ func TestPacket(t *testing.T) {
 	}
 }
 
+func sentDecision(id, key string, expected uint64, n int) *v.CommitDecisionRequest {
+	r := decision(id, key, expected, n)
+	r.SetEffect(true)
+	return r
+}
+
+// TestPacketWithARepeatedEffect repeats effects on other streams, together with
+// commands on the streams where they were decided. Every member gets its answer
+// from the one transaction.
+func TestPacketWithARepeatedEffect(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	for name, indexed := range map[string]bool{"with an index": true, "without an index": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			domain := fmt.Sprint("packet-effect-", indexed)
+			g, err := openCart("/tmp/4500.cluster", domain, domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !indexed {
+				g.index = nil
+			}
+			first, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{sentDecision("a", "one", 0, 1), sentDecision("b", "two", 0, 1), decision("w", "before", 0, 1)})
+			for i, err := range errs {
+				if err != nil || first[i].GetReplayed() {
+					t.Fatal(first, errs)
+				}
+			}
+			var timed timing
+			// "x" is new, and "w" is not.
+			out, errs := g.commitPacket(withTiming(ctx, &timed), []*v.CommitDecisionRequest{
+				decision("a", "three", 1, 2), decision("b", "four", 1, 1), sentDecision("x", "one", 0, 1), sentDecision("w", "two", 1, 1), sentDecision("y", "five", 0, 1),
+			})
+			for i, want := range []bool{false, false, true, true, false} {
+				if errs[i] != nil || out[i].GetReplayed() != want || out[i].HasAdopted() != want {
+					t.Errorf("member %d = %v, %v, want the outcome of an earlier command: %v", i, out[i], errs[i], want)
+				}
+			}
+			if timed.split {
+				t.Error("the members committed one by one")
+			}
+			for i, n := range map[int]int{2: 0, 3: 1} {
+				if out[i].GetToken() != first[n].GetToken() {
+					t.Errorf("member %d has the token %q, want that of the first command", i, out[i].GetToken())
+				}
+			}
+		})
+	}
+}
+
 func TestRecovery(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
@@ -1062,6 +1112,50 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		return tx.Get(g2.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s2"}, "cmd-reuse")).MustGet(), nil
 	}); err != nil || raw.([]byte) != nil {
 		t.Fatalf("expired explicit outcome key still exists after purge: %v, %v", raw, err)
+	}
+}
+
+// The outcome of an effect expires like others. It and its index entry are on
+// the shard of the effect.
+func TestPurgeOfEffects(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "ret-effect", "ret-effect", 8, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	count := func(kind string) (n int) {
+		t.Helper()
+		for j := range g.shards {
+			if _, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+				n += len(tx.GetRange(tupleChildren(g.key(j, kind)), fdb.RangeOptions{}).GetSliceOrPanic())
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n
+	}
+	const effects = 12
+	for i := range effects {
+		r := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(fmt.Sprint("a", i), fmt.Sprint("effect", i), 0, i%2)}}.Build()
+		if i%3 == 0 {
+			r.SetDecisions(append(r.GetDecisions(), sentDecision(fmt.Sprint("b", i), fmt.Sprint("effect", i), 0, 1)))
+		}
+		if _, err := g.CommitAtomic(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.Set(base.Add(10*time.Minute + time.Second))
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 || count("outcome") != effects {
+		t.Fatalf("purged %d before every clock is past the expiry, %v, %d are left", n, err, count("outcome"))
+	}
+	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != 0 || count("outcome_exp") != 0 {
+		t.Fatalf("purged %d, %v, and %d outcomes and %d entries are left", n, err, count("outcome"), count("outcome_exp"))
 	}
 }
 

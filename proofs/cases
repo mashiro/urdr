@@ -109,6 +109,14 @@ EffectAttempts-pass decided
 EffectAttempts-replace sealed
 EffectAttempts-resend silent
 EffectAttempts-stale current
+EffectOutcomes-absent once
+EffectOutcomes-content open
+EffectOutcomes-forget once
+EffectOutcomes-normal 228 once open told taken
+EffectOutcomes-race once
+EffectOutcomes-silent told
+EffectOutcomes-taken taken
+EffectOutcomes-target once
 Emission-ack still
 Emission-cut separated
 Emission-drain complete

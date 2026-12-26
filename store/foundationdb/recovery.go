@@ -560,12 +560,16 @@ func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 			typ, _ := fields[3].(string)
 			id, _ := fields[4].(string)
 			ref := store.StreamRef{Type: typ, ID: id}
-			if !validStream(ref) || g.shard(ref) != j {
+			effect := typ == "" && fields[5] == any(id)
+			if !validStream(ref) && !effect || g.shard(ref) != j {
 				return gap()
 			}
 			o, err := parseOutcome(row.Value)
 			if err != nil {
 				return err
+			}
+			if effect != (o.decided != nil) {
+				return gap()
 			}
 			parts, err := o.parts(ref)
 			if err != nil {

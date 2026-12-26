@@ -762,8 +762,10 @@ release wait in the same way before activation.
   already deleted.
 - **Commands from an Action**. The command ID derives from the event position,
   the processing ID, the effect and the optional item. A command of the same Cell
-  runs under it, and its recorded outcome answers every later attempt. Another
-  request under the same ID is refused.
+  runs under it, and its recorded outcome answers every later attempt. The Cell
+  keeps that outcome under the ID alone. So a release that sends another request
+  or another command for the effect, also to another stream, gets the first
+  outcome, and the effect happens once.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
@@ -954,7 +956,8 @@ data in place and requires no change to the Cell or its configuration.
 A command ID identifies a decision on one logical stream, including its
 type and ID. For an ordered pair the first stream
 owns the command ID. The outcome includes the second stream and both
-versions. A command checks a stream even if it emits no events for it.
+versions. The ID of an effect identifies one decision in the Cell, on whatever
+streams it was made. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.

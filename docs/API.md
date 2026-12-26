@@ -1154,14 +1154,20 @@ one. Do not use a loop index that may change on retry.
   is removed once the event was passed.
 - **Commands.** `cmd.Send(ctx, a, effect, req)` returns
   `(result, rejected, err)`. The command ID derives from the event, the
-  processing ID and the effect. Another request under the same effect fails with
-  `FailedPrecondition`, and so does a second send of one effect in one run.
+  processing ID and the effect. An effect happens once for an event, also if you
+  change the handler while the event is handled again: `Send` then returns the
+  outcome of the first command or request, sets `result.Adopted` and does not run
+  the new one. `result.Decision` names the command that was decided. A handler
+  that only needs the effect to be done can ignore this. A second send of one
+  effect in one run fails with `FailedPrecondition`.
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
   rejection comes back as a `urdr.Skip` error that carries the
   `*connect.Error`. The rejection is recorded, so the event then waits for an
-  operator, or an optional handler skips it.
+  operator, or an optional handler skips it. A release that corrects the request
+  gets the earlier rejection too, because the handler may have acted on it. To
+  have the command decided again, send it under a new effect name.
 - **Remote commands.** See
   [durable remote commands](#independent-databases-and-durable-remote-commands).
 - **Timers.** See [Timers and reservations](#timers-and-reservations).
@@ -2647,9 +2653,9 @@ time and answers after that. It never makes the time earlier. A
 lookup with `prepared` that finds no outcome is answered with the command ID in
 `undecided_command_id`, which says that all of this was checked. The App
 takes an answer without it as `Unavailable`. A client that
-reaches a Cell over HTTP puts the command ID of a prepared request into
-`prepared_command_id` and leaves `command_id` empty, so that a Cell server from
-before these rules refuses it. The
+reaches a Cell over HTTP puts the command ID of a prepared request or an effect
+into `guarded_command_id` and leaves `command_id` empty, so that a Cell server
+from before these rules refuses it. The
 request fingerprint excludes the ID. A commit carries the source and epoch that
 the App read from `Identity`, and a lookup the epoch of the request's first
 attempt.
