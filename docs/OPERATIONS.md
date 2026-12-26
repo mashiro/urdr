@@ -977,13 +977,13 @@ is wrong, run `ops.CheckLists` with the code of the former release:
   list (`urdr.WithFormerList`). Then change the state.
 
 A difference that no stored event shows cannot be found at the start. When a later
-event shows it, a running App of either release logs an error, and
-`ops.CheckLists` reports it. Until then the former release may have decided on wrong
-rows. If the new release is right, finish the deployment and call `ops.RetireLists`
-with its code. If it is wrong, stop it and make the same call: the former
-release then makes all its rows again. Its commands that decide on them are
-`Unavailable` until that is done. Then call `ops.RetireLists` with the code of the
-former release, which removes the rows of the wrong one, and start the corrected one.
+event shows it, a running App of either release logs an error, and `ops.CheckLists`
+reports it. Until then the former release may have decided on wrong rows. If the new
+release is right, finish the deployment and call `ops.RetireLists` with its code. If
+it is wrong, stop it and make the same call, and right after it another one with the
+code of the former release. Together they remove all rows that the wrong release has
+made. The former release makes its own again, and until that is done its commands
+that decide on them are `Unavailable`. Then start the corrected release.
 
 A row that is outdated at the start cannot be compared either. The process logs
 how many there were.

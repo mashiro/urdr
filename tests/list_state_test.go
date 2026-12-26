@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
 )
@@ -161,9 +163,18 @@ func TestTheRowsAreNotTheSame(t *testing.T) {
 
 // No stored event shows the difference when the new release starts.
 func TestTheRowsDifferLater(t *testing.T) {
+	t.Run("declared", func(t *testing.T) {
+		testDifferentLater(t, withState("1", Account.Empty), withState("2", overlooks, "1"), withState("2", Account.Empty, "1"))
+	})
+	t.Run("first snapshots", func(t *testing.T) {
+		testDifferentLater(t, withState("", Account.Empty), withState("1", overlooks), withState("1", Account.Empty))
+	})
+}
+
+func testDifferentLater(t *testing.T, first, second, corrected listOf) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
-		one, two := newLimiter(open(nil).cell, withState("1", Account.Empty)), newLimiter(open(nil).cell, withState("2", overlooks, "1"))
+		one, two := newLimiter(open(nil).cell, first), newLimiter(open(nil).cell, second)
 		for _, l := range []*limiter{one, two} {
 			if err := ops.PrepareLists(ctx, l.app); err != nil {
 				t.Fatal(err)
@@ -185,13 +196,13 @@ func TestTheRowsDifferLater(t *testing.T) {
 		if err := ops.RetireLists(ctx, two.app); err != nil {
 			t.Fatal(err)
 		}
-		if err := ops.PrepareLists(ctx, one.app); err != nil {
-			t.Fatal(err)
-		}
 		if err := ops.RetireLists(ctx, one.app); err != nil {
 			t.Fatal(err)
 		}
-		three := newLimiter(open(nil).cell, withState("2", Account.Empty, "1"))
+		if err := ops.PrepareLists(ctx, one.app); err != nil {
+			t.Fatal("the former release:", err)
+		}
+		three := newLimiter(open(nil).cell, corrected)
 		if err := ops.PrepareLists(ctx, three.app); err != nil {
 			t.Fatal("corrected:", err)
 		}
@@ -585,4 +596,123 @@ func TestEachReleaseHasAnEventOfItsOwn(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// A page has all commands also while many rows differ, which stay outdated.
+func TestAPageWithManyDifferentRows(t *testing.T) {
+	ctx := awaitCtx(t)
+	_, another := testStore(t)
+	c := another()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	one := newLimiter(c, withState("1", Account.Empty))
+	if err := ops.PrepareLists(ctx, one.app); err != nil {
+		t.Fatal(err)
+	}
+	var index *urdr.Index[*accountRow, string]
+	two := newLimiter(another(), func(a *accountStream) *urdr.Index[*accountRow, string] {
+		index = withState("2", func(a Account, id string) *accountRow { return a.Row(id + "!") }, "1")(a)
+		return index
+	})
+	if err := ops.PrepareLists(ctx, two.app); err != nil {
+		t.Fatal(err)
+	}
+	const n = 2*cellatomic.MaxOutdated + 5
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			for i := w; i < n; i += 8 {
+				if _, err := one.open.Execute(ctx, openWith(fmt.Sprintf("%04d", i), "", fmt.Sprint(i))); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, i := range []int{0, cellatomic.MaxOutdated, n - 1} {
+		page, err := index.Page(ctx, fmt.Sprint(i), "", 10)
+		if err != nil || len(page.Items) != 1 {
+			t.Error(i, len(page.Items), err)
+		}
+	}
+}
+
+// faulty answers one call of each kind with Unavailable, once it is told to.
+type faulty struct {
+	urdr.Cell
+	contract, rows atomic.Bool
+}
+
+func (f *faulty) ReadEmission(ctx context.Context, r *v.ReadEmissionRequest) (*v.ReadEmissionResponse, error) {
+	if f.contract.CompareAndSwap(true, false) {
+		return nil, connect.Errorf(connect.CodeUnavailable, "busy")
+	}
+	return f.Cell.ReadEmission(ctx, r)
+}
+
+func (f *faulty) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRowsResponse, error) {
+	if f.rows.CompareAndSwap(true, false) {
+		return nil, connect.Errorf(connect.CodeUnavailable, "busy")
+	}
+	return f.Cell.ListRows(ctx, r)
+}
+
+func TestABusyCellWhileTheStateChanges(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		second := withState("2", Account.Empty, "1")
+		for _, l := range []listOf{withState("1", Account.Empty), second} {
+			if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, l).app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f := &faulty{}
+		f.contract.Store(true)
+		l := newLimiter(open(func(c urdr.Cell) urdr.Cell { f.Cell = c; return f }).cell, second)
+		// The first call of the process is a command. It may fail, but not panic.
+		if _, err := l.deposit.Execute(ctx, depositReq("a", 1)); err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Error(err)
+		}
+		f.rows.Store(true)
+		if err := ops.PrepareLists(ctx, l.app); err != nil {
+			t.Error("the start ends with one busy answer:", err)
+		}
+		if f.rows.Load() || f.contract.Load() {
+			t.Error("nothing was busy")
+		}
+	})
+}
+
+// The function panics for a stream that the former release makes a row of. The
+// rows are not the same, so the release does not serve, whenever it finds that.
+func TestTheRowsOfTheNewStatePanic(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		t.Run(fmt.Sprint("later=", later), func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				ctx := awaitCtx(t)
+				one := newLimiter(open(nil).cell, withState("1", Account.Empty))
+				if err := ops.PrepareLists(ctx, one.app); err != nil {
+					t.Fatal(err)
+				}
+				start := func() error {
+					return ops.PrepareLists(ctx, newLimiter(open(nil).cell, withState("2", func(a Account, id string) *accountRow {
+						if a.Email != "" {
+							panic("an email")
+						}
+						return a.Empty(id)
+					}, "1")).app)
+				}
+				if later {
+					if err := start(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := one.open.Execute(ctx, openWith("a", "", "ada")); err != nil {
+					t.Fatal(err)
+				}
+				wantCode(t, start(), connect.CodeInternal)
+			})
+		})
+	}
 }

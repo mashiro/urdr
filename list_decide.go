@@ -250,7 +250,7 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		if err != nil {
 			return nil, err
 		}
-		wrong, err := l.eachOutdated(ctx, request(own), out, rows)
+		_, wrong, err := l.eachOutdated(ctx, request(own), out, rows)
 		if err = cmp.Or(err, wrong); err != nil {
 			return nil, err
 		}
