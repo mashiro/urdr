@@ -308,7 +308,10 @@ committed.
 A deployment can change which streams a command is for. Either release then runs
 what the other one scheduled, on the streams that it chooses itself, and the
 command takes effect once. Nothing has to wait for the end of the deployment or be
-scheduled again, also when the new release is taken back.
+scheduled again, also when the new release is taken back. While more than one
+release runs, an attempt that outlives its lease of a minute can move a command
+that another release moves at the same time. After eight moves the attempt ends
+with `Unavailable`, is logged as failed and is tried again later like any other.
 
 After a deployment that removes a command, only a process of the old release runs
 what is scheduled of it. A process without the command does not take it. The

@@ -923,7 +923,10 @@ rest and then acknowledges.
   order. The outcome under the operation ID on the scheduled streams keeps two
   releases from deciding the command both. A release that chooses others first
   records there that the command moved, with the new streams and a new command ID.
-  Every attempt follows these records from the start.
+  Every attempt follows these records from the start. The Cell keeps them as long
+  as the outcome of a firing, whatever the retention of outcomes is. The claim of
+  an attempt adds its streams to the index that a deletion of a stream looks at,
+  so that no record on the way disappears before the command has ended.
   [MovedCommand](../../proofs/protocol/MovedCommand.qnt) checks it.
 - A firing uses an immutable operation ID made from the `eventID` at the time of
   the reservation and the timer name, together with the target, the request and

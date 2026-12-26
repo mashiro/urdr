@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,6 +71,9 @@ func TestADueCommandRunsOnTheStreamsOfTheReleaseThatRunsIt(t *testing.T) {
 	forward := transfers(func(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
 		return transferTo(f, "1", (*testv1.TransferRequest).GetToId)
 	})
+	elsewhere := transfers(func(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
+		return transferTo(f, "2", func(*testv1.TransferRequest) string { return "c" })
+	})
 	reversed := transfers(func(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
 		return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetToId, f.accounts, (*testv1.TransferRequest).GetFromId,
 			func(s urdr.Both[Account, Account], ctx context.Context, r *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
@@ -95,6 +99,7 @@ func TestADueCommandRunsOnTheStreamsOfTheReleaseThatRunsIt(t *testing.T) {
 		{"another stream", deposits("1", account), deposits("2", other), map[string]int64{"a": 10, "a-other": 5}},
 		{"another stream under the same rules", deposits("1", account), deposits("1", other), map[string]int64{"a": 10, "a-other": 5}},
 		{"the streams in another order", forward, reversed, map[string]int64{"a": 5, "b": 5}},
+		{"another one of the two streams", forward, elsewhere, map[string]int64{"a": 5, "b": 0, "c": 5}},
 		{"a second stream", withdrawal, forward, map[string]int64{"a": 5, "b": 5}},
 		{"one stream less", forward, withdrawal, map[string]int64{"a": 5, "b": 0}},
 	} {
@@ -186,6 +191,140 @@ func TestAMovedCommandGoesBackWithTheRelease(t *testing.T) {
 	run(t, former.app)
 	settled(t, former)
 	balances(t, former, map[string]int64{"a": 5, "other": 0})
+}
+
+// The next release takes the command and is rolled back before it can decide it.
+// Whatever it chose, the former release goes on as if nothing had happened.
+func TestARolledBackReleaseLeavesTheCommandToTheFormerOne(t *testing.T) {
+	t.Parallel()
+	pay := func(_ Account, _ context.Context, r *testv1.TransferRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.Withdrawn_builder{Amount: r.GetAmount()}.AccountEvent()), nil
+	}
+	from := (*testv1.TransferRequest).GetFromId
+	other := func(*testv1.TransferRequest) string { return "other" }
+	never := func(context.Context, *testv1.TransferRequest) (limit, error) { return limit{}, outage }
+	payLater := func(s Account, ctx context.Context, r *testv1.TransferRequest, _ limit) ([]*testv1.AccountEvent, error) {
+		return pay(s, ctx, r)
+	}
+	for _, c := range []struct {
+		name string
+		req  *testv1.TransferRequest
+		next func(*fixture)
+	}{
+		{"it names one stream twice", transferReq("a", "a", 5), func(f *fixture) {
+			urdr.NewCommand2(f.accounts, from, f.accounts, (*testv1.TransferRequest).GetToId, transfer)
+		}},
+		{"it names a stream that no Cell stores", transferReq("a", strings.Repeat("x", 600), 5), func(f *fixture) {
+			urdr.NewCommand(f.accounts, (*testv1.TransferRequest).GetToId, pay)
+		}},
+		{"it knows the command ID", testv1.TransferRequest_builder{FromId: "a", ToId: "b", Amount: 5, CommandId: "id"}.Build(), func(f *fixture) {
+			urdr.NewCommandWith(f.accounts, other, never, payLater, urdr.WithTargetRules[*testv1.TransferRequest]("2"),
+				urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
+		}},
+		{"it has another stream type", transferReq("a", "b", 5), func(f *fixture) {
+			urdr.NewCommandWith(urdr.NewStream[Account, *testv1.AccountEvent](f.app, "purse"), other, never, payLater)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			former, next := twoReleases(t, nil)
+			c.next(next)
+			cmd := urdr.NewCommand(former.accounts, from, pay)
+			former.migrate(t)
+			if err := next.app.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := scheduleNew(t.Context(), cmd, "due", time.Now(), c.req); err != nil {
+				t.Fatal(err)
+			}
+			stop := run(t, next.app)
+			fireNext(t, next, "after")
+			stop()
+			run(t, former.app)
+			settled(t, former)
+			if got := former.balance(t, "a"); got != -5 {
+				t.Errorf("a has %d, want -5", got)
+			}
+		})
+	}
+}
+
+// While a release takes a command to its stream, that stream cannot be deleted.
+// Otherwise the release before it would find neither a decision nor a place for
+// one.
+func TestAStreamWithAMovedCommandIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	former, next := twoReleases(t, nil)
+	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	var loads atomic.Int32
+	failingElsewhere(next, &loads)
+	next.migrate(t)
+	if _, err := next.deposit.Execute(t.Context(), depositReq("other", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, next.app)
+	eventually(t, "the next release tries it", func() bool { return loads.Load() > 0 })
+	stop()
+	wantCode(t, next.accounts.Delete(t.Context(), "other"), connect.CodeFailedPrecondition)
+	run(t, former.app)
+	settled(t, former)
+	balances(t, former, map[string]int64{"a": 5, "other": 1})
+	if err := next.accounts.Delete(t.Context(), "other"); err != nil {
+		t.Errorf("deleting the stream after the command ended: %v", err)
+	}
+}
+
+// A new release that makes the ID of a stream makes a new one, and does not take
+// the one that the request named for the former release.
+func TestAMovedCommandGetsAStreamOfItsOwn(t *testing.T) {
+	t.Parallel()
+	former, next := twoReleases(t, nil)
+	give := func(_ Account, _ context.Context, r *testv1.TransferRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.Deposited_builder{Amount: r.GetAmount()}.AccountEvent()), nil
+	}
+	c := urdr.NewCommand(former.accounts, (*testv1.TransferRequest).GetFromId, give)
+	made := make(chan string, 1)
+	urdr.NewCommand(next.accounts, (*testv1.TransferRequest).GetToId, func(a Account, ctx context.Context, r *testv1.TransferRequest) ([]*testv1.AccountEvent, error) {
+		made <- urdr.StreamID(ctx)
+		return give(a, ctx, r)
+	}, urdr.WithNewID[*testv1.TransferRequest](urdr.NewID))
+	next.migrate(t)
+	if _, err := scheduleNew(t.Context(), c, "due", time.Now(), transferReq("a", "", 5)); err != nil {
+		t.Fatal(err)
+	}
+	run(t, next.app)
+	settled(t, next)
+	if id := <-made; id == "a" || id == "" || next.balance(t, "a") != 0 || next.balance(t, id) != 5 {
+		t.Errorf("the command ran on %q, and a has %d", id, next.balance(t, "a"))
+	}
+}
+
+// The Cell forgets the outcomes of other commands soon. It keeps the one of a
+// firing, so that no release decides the command again.
+func TestTheRecordOfAMoveDoesNotExpire(t *testing.T) {
+	t.Parallel()
+	db, another := testCellStore(t, 1, time.Millisecond)
+	former := newFixtureFor(db, another)
+	next := newFixtureFor(db, func() urdr.Cell { return &lostAnswers{Cell: another()} })
+	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	limitedDeposit(next, "2", func(*testv1.LimitedDepositRequest) string { return "other" })
+	former.migrate(t)
+	if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, next.app)
+	eventually(t, "the next release decides it and tries again", func() bool {
+		left := schedules(t, former.cell)
+		return len(left) == 1 && left[0].Attempts > 0 && former.balance(t, "other") == 5
+	})
+	stop()
+	depositsToA(t, former, 1, 1, 1)
+	run(t, former.app)
+	settled(t, former)
+	balances(t, former, map[string]int64{"a": 3, "other": 5})
 }
 
 // Both releases run what either of them scheduled, at the same time. Each

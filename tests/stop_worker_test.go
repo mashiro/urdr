@@ -127,3 +127,52 @@ func TestAProcessThatStopsGivesItsEventsBack(t *testing.T) {
 		})
 	}
 }
+
+// ackedCell keeps how far the grants were acknowledged.
+type ackedCell struct {
+	urdr.Cell
+	through chan string
+}
+
+func (c *ackedCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+	out, err := c.Cell.Ack(ctx, r)
+	if err == nil {
+		c.through <- r.GetThroughPosition()
+	}
+	return out, err
+}
+
+// A batch that the stop cuts off is not handled, but the events before it are.
+func TestAStoppedBatchLeavesOnlyItsOwnEvents(t *testing.T) {
+	t.Parallel()
+	db, another := testCellStore(t, 1, time.Hour)
+	acks := &ackedCell{Cell: another(), through: make(chan string, 10)}
+	f := newFixtureFor(db, func() urdr.Cell { return acks })
+	purses := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "purse")
+	fill := urdr.NewCommand(purses, (*testv1.LimitedDepositRequest).GetAccountId, func(_ Account, _ context.Context, r *testv1.LimitedDepositRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.Deposited_builder{Amount: r.GetAmount()}.AccountEvent()), nil
+	})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	urdr.ObserveBatch(urdr.NewView(f.app, "batches"), f.accounts, func(ctx context.Context, _ []urdr.Delivery[*testv1.AccountEvent]) error {
+		stop()
+		return ctx.Err()
+	})
+	f.migrate(t)
+	first, err := fill.Execute(t.Context(), limitedReq("a", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deposit(t, f, "a", 1)
+	wait := runContext(ctx, t, f.app)
+	<-ctx.Done()
+	wait()
+	select {
+	case got := <-acks.through:
+		if want := endOf(t, first.Token); got != want {
+			t.Errorf("acknowledged through %q, want %q", got, want)
+		}
+	default:
+		t.Error("nothing is acknowledged")
+	}
+}

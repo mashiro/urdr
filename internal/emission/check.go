@@ -209,6 +209,9 @@ func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
 
 // CheckDecision is Check for one stream without unique values.
 func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) error {
+	if r.GetMoved() {
+		return nil // It decides nothing about the stream.
+	}
 	if err := CheckVersion(epoch, d.Version(), r.GetEmission()); err != nil {
 		return err
 	}

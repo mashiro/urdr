@@ -9,15 +9,17 @@ import (
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
 
-// maxMoves is how often one attempt of a scheduled command follows it to other
-// streams. Only releases that run at the same time move it back and forth, and
-// the next attempt goes on where this one ended.
-const maxMoves = 64
+// maxMoves is how often one attempt of a scheduled command moves it. An attempt
+// has a lease, so only one that outlives its lease finds another release moving
+// the command at the same time. The next attempt follows the moves that are
+// recorded, however many there are.
+const maxMoves = 8
 
 // movedError is the outcome of a scheduled command that another release took to
 // the streams that it chooses.
@@ -26,19 +28,25 @@ type movedError struct{ to engine.Moved }
 func (*movedError) Error() string { return "the command moved to other streams" }
 
 // targets returns the streams that this release chooses for a scheduled
-// command. A stream whose id urdr made keeps that id, also after an operator
-// rebooked the command under another key.
+// command, or an error if they can be of no use. The id of a stream that urdr
+// makes is the same in every attempt, also after an operator rebooked the command
+// under another key.
 func (c *Command[S, C]) targets(s store.Scheduled, cmd C) ([]store.StreamRef, error) {
-	refs := c.streams(cmd)
-	for i, ref := range refs {
-		if ref.ID == "" && c.newID[i] != nil && len(s.Targets) == len(refs) && s.Targets[i].Type == ref.Type {
-			refs[i].ID = s.Targets[i].ID
+	refs, err := c.named(cmd, s.MadeUnder)
+	if err != nil {
+		return nil, err
+	}
+	return refs, usable(refs)
+}
+
+// usable refuses streams that no command can run on.
+func usable(refs []store.StreamRef) error {
+	for _, ref := range refs {
+		if !cellatomic.ValidStream(ref.Type, ref.ID) {
+			return connect.Errorf(connect.CodeInvalidArgument, "invalid stream %s", ref)
 		}
 	}
-	if !slices.ContainsFunc(refs, func(ref store.StreamRef) bool { return ref.ID == "" }) {
-		return refs, nil
-	}
-	return c.named(cmd, s.Key)
+	return distinct(refs)
 }
 
 // fire runs a scheduled command on the streams that this release chooses for
@@ -51,13 +59,20 @@ func (c *Command[S, C]) fire(ctx context.Context, cmd C, s store.Scheduled) erro
 		return err
 	}
 	at := engine.Moved{Targets: s.Targets, CommandID: s.Key}
-	for n := range maxMoves {
-		run := attempt{refs: at.Targets, key: at.CommandID, firing: s.Firing}
+	for places, moves := 1, 0; ; places++ {
+		// The digest is the one of the schedule. This release can compute another.
+		run := attempt{refs: at.Targets, key: at.CommandID, hash: s.InputDigest, firing: s.Firing}
 		if slices.Equal(own, at.Targets) {
 			_, err = c.run(ctx, cmd, run, true)
+		} else if moves > maxMoves {
+			return connect.NewError(connect.CodeUnavailable, "releases that choose other streams for the command move it back and forth")
 		} else {
 			// The command can come back to a stream, so it has another ID there.
-			err = c.move(ctx, cmd, run, engine.Moved{Targets: own, CommandID: s.Key + "/" + strconv.Itoa(n+1)})
+			var fresh bool
+			fresh, err = c.move(ctx, run, engine.Moved{Targets: own, CommandID: s.Key + "/" + strconv.Itoa(places)})
+			if fresh {
+				moves++
+			}
 		}
 		moved, ok := errors.AsType[*movedError](err)
 		if !ok {
@@ -65,37 +80,34 @@ func (c *Command[S, C]) fire(ctx context.Context, cmd C, s store.Scheduled) erro
 		}
 		at = moved.to
 	}
-	return connect.NewError(connect.CodeUnavailable, "releases that choose other streams for the command move it back and forth")
 }
 
 // move records that the command of run is decided elsewhere, unless there is an
-// outcome. It returns what the outcome is now, as run does.
-func (c *Command[S, C]) move(ctx context.Context, cmd C, run attempt, to engine.Moved) error {
+// outcome. It returns what the outcome is now, as run does. fresh tells that the
+// command may have moved now.
+func (c *Command[S, C]) move(ctx context.Context, run attempt, to engine.Moved) (fresh bool, err error) {
 	if err := c.app.refuseFormer(ctx); err != nil {
-		return err
+		return false, err
 	}
-	var err error
-	if run.hash, err = c.requestHash(cmd, run.key); err != nil {
-		return err
-	}
-	if run, err = c.begin(ctx, cmd, run); err != nil {
-		return err
+	if run.id, err = c.app.identity(ctx); err != nil {
+		return false, undecided(err)
 	}
 	rejection, err := to.Marshal()
 	if err != nil {
-		return engine.Failure(err)
+		return false, engine.Failure(err)
 	}
 	for tries := 1; ; tries++ {
 		out, err := c.findOnce(ctx, run)
 		if err == nil && out == nil {
+			fresh = true
 			out, err = c.commitMove(ctx, run, rejection)
 		}
 		if err == nil {
-			return c.outcome(run, out)
+			return fresh, c.outcome(run, out)
 		}
 		code := connect.CodeOf(err)
 		if code != connect.CodeUnavailable && code != connect.CodeAborted || tries >= c.app.engine.MaxAttempts || !remoteRetry(ctx, tries) {
-			return undecided(c.cellError(err))
+			return fresh, undecided(c.cellError(err))
 		}
 	}
 }
@@ -114,14 +126,12 @@ func (c *Command[S, C]) commitMove(ctx context.Context, run attempt, rejection [
 		}
 		decisions[i] = v.CommitDecisionRequest_builder{
 			StreamType: ref.Type, StreamId: ref.ID, ExpectedVersion: page.GetThroughVersion(),
-			Command: c.name, CommandId: run.key, Payload: run.hash, Rejection: rejection, Firing: run.firing,
+			Command: c.name, CommandId: run.key, Payload: run.hash, Rejection: rejection, Firing: run.firing, Moved: true,
 			RunId: id, CausedBy: origin.CausedBy, CorrelationId: origin.CorrelationID, Actor: origin.Actor, TraceParent: traceparent(ctx),
 			Source: run.id.GetSource(), Epoch: run.id.GetEpoch(),
 		}.Build()
 	}
-	return underContract(ctx, c.app, decisions, func() (*v.CommitAtomicResponse, error) {
-		return c.app.cell.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: decisions}.Build())
-	})
+	return c.app.cell.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: decisions}.Build())
 }
 
 // outcome returns the error that a recorded outcome stands for, or nil for an

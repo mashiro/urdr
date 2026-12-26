@@ -61,6 +61,7 @@ func sameCommand(a, b *v.CommitDecisionRequest) bool {
 		bytes.Equal(a.GetPayload(), b.GetPayload()) && a.GetEphemeralOutcome() == b.GetEphemeralOutcome() &&
 		bytes.Equal(a.GetRejection(), b.GetRejection()) && a.GetRunId() == b.GetRunId() &&
 		a.GetActor() == b.GetActor() && a.GetCorrelationId() == b.GetCorrelationId() &&
+		a.GetFiring() == b.GetFiring() && a.GetMoved() == b.GetMoved() &&
 		a.GetSource() == b.GetSource() && a.GetEpoch() == b.GetEpoch() &&
 		a.GetPrepared() == b.GetPrepared() && proto.Equal(a.GetDecideBefore(), b.GetDecideBefore()) &&
 		a.GetCausedBy() == b.GetCausedBy() && a.GetTraceParent() == b.GetTraceParent()
@@ -77,6 +78,9 @@ func Validate(req *v.CommitAtomicRequest) error {
 		return invalid()
 	}
 	if len(first.GetRejection()) > 0 && len(req.GetUniques())+len(req.GetRows()) > 0 {
+		return invalid()
+	}
+	if first.GetMoved() && (!first.GetFiring() || len(first.GetRejection()) == 0) {
 		return invalid()
 	}
 	if err := CheckEvents(ds...); err != nil {

@@ -210,6 +210,9 @@ func CheckTimer(r *v.ChangeTimerRequest) error {
 		if r.HasSettle() {
 			f = r.GetSettle()
 		}
+		if len(f.GetTargets()) > 2 || slices.ContainsFunc(f.GetTargets(), func(t *v.StreamName) bool { return !cellatomic.ValidStream(t.GetType(), t.GetId()) }) {
+			return invalid("streams of a firing")
+		}
 		if !IsOperation(f.GetOperationId()) || r.HasSettle() && f.GetVersion() == 0 || f.HasRetryAt() && f.GetRetryAt().CheckValid() != nil {
 			return invalid("firing")
 		}
@@ -387,7 +390,7 @@ func changeDigest(n *v.TimerName, s *v.ScheduledRequest) string {
 func stored(n *v.TimerName, operation string, s *v.ScheduledRequest) *store.Scheduled {
 	due := s.GetDue().AsTime().Truncate(time.Microsecond)
 	out := &store.Scheduled{
-		Key: operation, Timer: nameOf(n), Data: s.GetRequest(), InputDigest: s.GetInputDigest(),
+		Key: operation, MadeUnder: operation, Timer: nameOf(n), Data: s.GetRequest(), InputDigest: s.GetInputDigest(),
 		Due: due, Next: due, TraceContext: s.GetTraceParent(),
 		Origin: store.Origin{CausedBy: s.GetCausedBy(), CorrelationID: s.GetCorrelationId(), Actor: s.GetActor()},
 	}
@@ -676,8 +679,30 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		state.firing.value.Ledger = tx.known(state.firing.value, state.origin())
 		state.firing.value.Schedule.Next = lease
 	}
+	if err := tx.tries(state.firing.value.Schedule, f.GetTargets()); err != nil {
+		return nil, nil, err
+	}
 	changes = append(changes, state.firing.put(), putDue(state.firing.key, state.firing.value))
 	return v.ChangeTimerResponse_builder{FiringVersion: state.firing.written()}.Build(), changes, nil
+}
+
+// tries adds the streams of an attempt to the ones that wait for the command. A
+// stream that is erased already keeps nothing for the attempt to find.
+func (tx TimerTx) tries(s *store.Scheduled, targets []*v.StreamName) error {
+	for _, t := range targets {
+		ref := store.StreamRef{Type: t.GetType(), ID: t.GetId()}
+		if slices.Contains(s.Targets, ref) || slices.Contains(s.Tried, ref) {
+			continue
+		}
+		open, err := tx.admits([]store.StreamRef{ref})
+		if err != nil {
+			return err
+		}
+		if open {
+			s.Tried = append(slices.Clip(s.Tried), ref)
+		}
+	}
+	return nil
 }
 
 // settle ends an attempt that still holds its lease.
@@ -871,6 +896,7 @@ func (tx TimerTx) revive(n *v.TimerName, state *timerState, operation string, lo
 		return nil, "", err
 	}
 	schedule := stored(n, successor, lost.GetSchedule())
+	schedule.MadeUnder = operation
 	if err := tx.runs(schedule.Targets); err != nil {
 		return nil, "", err
 	}
@@ -1015,9 +1041,10 @@ type TimerWorker struct {
 	// Runs reports whether the process has a command. It decides from the due
 	// index.
 	Runs func(command string) bool
-	// Accepts reports whether the process can run the request. It has the last
-	// word before the firing is committed.
-	Accepts func(store.Scheduled) bool
+	// Targets returns the streams that the process runs the command on, or an
+	// error if it cannot run it. It has the last word before the firing is
+	// committed.
+	Targets func(store.Scheduled) ([]store.StreamRef, error)
 	// Run reports whether the command was decided.
 	Run func(store.Scheduled) bool
 }
@@ -1038,7 +1065,7 @@ type DueSweep struct {
 	// until is when the sweep started. What becomes due later is for the next
 	// one, so that every sweep comes to its end.
 	until time.Time
-	// refused reports a command that Accepts refused in this sweep. Another
+	// refused reports a command that the worker could not run in this sweep. Another
 	// worker of the group may be able to run it, so the next sweep is shared: it
 	// does not take the lease of the shard.
 	refused, shared bool
@@ -1139,8 +1166,9 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	if timer.Schedule == nil || dueKey(timer.Epoch, key, timer.Schedule.Next) != due {
 		return false, nil
 	}
-	if !w.Accepts(*timer.Schedule) {
-		return true, nil
+	targets, err := w.Targets(*timer.Schedule)
+	if err != nil {
+		return true, nil // Another release can have a use for the request.
 	}
 	sc := *timer.Schedule
 	sc.Firing = true
@@ -1149,12 +1177,18 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 		return c.ChangeTimer(ctx, r.Build())
 	}
 	f := v.TimerFiring_builder{OperationId: sc.Key}
+	for _, ref := range targets {
+		f.Targets = append(f.Targets, v.StreamName_builder{Type: ref.Type, Id: ref.ID}.Build())
+	}
 	if strings.HasPrefix(key, timerFirings) {
 		f.Version = uint64(n)
 	}
 	res, err := change(v.ChangeTimerRequest_builder{Claim: f.Build()})
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return false, nil
+	}
+	if cellatomic.HasReason(err, cellatomic.ClosedReason) {
+		return true, nil // It waits until the erasure of the stream ends.
 	}
 	if err != nil {
 		return false, err

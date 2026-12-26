@@ -660,6 +660,8 @@ a stream that its own binding does not name. The binding can also take one strea
 instead of two, or streams of another type. If another release decided the command
 on its streams already, it does not run again. Otherwise the outcome on those
 streams records that the command moved, and no process decides it there any more.
+A process leaves the command to other releases if its binding names no valid
+stream for the request, or the same one twice.
 
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty
@@ -3253,9 +3255,9 @@ The operation also waits for every scheduled command that targets the stream or
 that one of its events scheduled. While the stream is closed, `Schedule` for it
 returns `Unavailable`. An event of the stream itself can still schedule one, which
 the operation then waits for. A command that comes due meanwhile does not run on
-the closed stream. The operation does not wait for a command that was scheduled for
-another stream and that a newer release would run on this one. It ends without
-running once the stream is erased. Cancel it, give up on a committed firing, or `Abort`. Once the
+the closed stream. The operation also waits for a command that another release has tried
+to run on this stream. If a release only then chooses the stream for a command,
+the command ends without running once the stream is erased. Cancel it, give up on a committed firing, or `Abort`. Once the
 stream is erased, `Schedule` returns `FailedPrecondition`, and a handler of an
 event of another stream goes on without scheduling anything on it.
 

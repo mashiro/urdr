@@ -160,10 +160,10 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		if err == nil {
 			return len(records), nil
 		}
-		if ctx.Err() != nil {
-			return 0, err
-		}
 		start = max(0, n)
+		if ctx.Err() != nil {
+			return start, err
+		}
 		if unavailable(err) {
 			return start, err
 		}
@@ -328,7 +328,7 @@ func (r *reactor) skipCell(ctx context.Context, pos string) error {
 
 func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
-	work := cellstate.TimerWorker{Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Accepts: a.engine.Accepts, Run: func(sc store.Scheduled) bool {
+	work := cellstate.TimerWorker{Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) bool {
 		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 	}}
 	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())

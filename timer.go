@@ -122,6 +122,9 @@ func (c *Command[S, C]) scheduled(ctx context.Context, operation string, cmd C, 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := usable(refs); err != nil {
+		return nil, nil, err
+	}
 	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(cmd)
 	if err != nil {
 		return nil, nil, engine.Failure(err)

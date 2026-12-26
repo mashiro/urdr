@@ -198,6 +198,11 @@ message CommitDecisionRequest {
   // Set for the command of a committed firing. It can run again for as long as
   // the firing is there, so the Cell never forgets the outcome.
   bool firing = 21;
+  // Set for the outcome of a firing whose command another release takes to other
+  // streams. The rejection has a MovedCommand. It decides nothing, so that the
+  // stream type can be one that the release does not know, and it needs no
+  // emission.
+  bool moved = 22;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -716,6 +721,9 @@ message TimerFiring {
   uint64 version = 2;
   // For settle: try again then. Absent once the command was decided.
   google.protobuf.Timestamp retry_at = 3;
+  // For claim: the streams that the process runs the command on. They are not
+  // deleted before the command has ended, like the ones of the schedule.
+  repeated StreamName targets = 4;
 }
 
 // TimerDecision is what an operator decides about one operation.
