@@ -264,6 +264,9 @@ message RenewGrantResponse {
 message ReleaseGrantRequest {
   string subscriber = 1;
   string grant_id = 2;
+  // Instead of grant_id: the request_id of a PullDelivery whose answer was lost.
+  // Aborted when that request holds no grant.
+  string request_id = 3;
 }
 message ReleaseGrantResponse {}
 message AckRequest {
@@ -466,6 +469,9 @@ message PullDeliveryRequest {
   // How many streams the subscriber may park on each shard.
   uint32 max_parked = 3;
   string contract_id = 4;
+  // A random ID that the caller uses for this call alone. With it, the caller can
+  // release a grant that it never learned of.
+  string request_id = 5;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -758,6 +764,9 @@ message TimerFiring {
   // For claim: the streams that the process runs the command on. They are not
   // deleted before the command has ended, like the ones of the schedule.
   repeated StreamName targets = 4;
+  // For claim: a random ID of this attempt. A claim that is repeated with it
+  // within the lease gets the same attempt.
+  string attempt_id = 5;
 }
 
 // TimerDecision is what an operator decides about one operation.

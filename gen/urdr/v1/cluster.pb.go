@@ -2819,6 +2819,7 @@ type ReleaseGrantRequest struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Subscriber string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
 	xxx_hidden_GrantId    string                 `protobuf:"bytes,2,opt,name=grant_id,json=grantId,proto3"`
+	xxx_hidden_RequestId  string                 `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -2862,6 +2863,13 @@ func (x *ReleaseGrantRequest) GetGrantId() string {
 	return ""
 }
 
+func (x *ReleaseGrantRequest) GetRequestId() string {
+	if x != nil {
+		return x.xxx_hidden_RequestId
+	}
+	return ""
+}
+
 func (x *ReleaseGrantRequest) SetSubscriber(v string) {
 	x.xxx_hidden_Subscriber = v
 }
@@ -2870,11 +2878,18 @@ func (x *ReleaseGrantRequest) SetGrantId(v string) {
 	x.xxx_hidden_GrantId = v
 }
 
+func (x *ReleaseGrantRequest) SetRequestId(v string) {
+	x.xxx_hidden_RequestId = v
+}
+
 type ReleaseGrantRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Subscriber string
 	GrantId    string
+	// Instead of grant_id: the request_id of a PullDelivery whose answer was lost.
+	// Aborted when that request holds no grant.
+	RequestId string
 }
 
 func (b0 ReleaseGrantRequest_builder) Build() *ReleaseGrantRequest {
@@ -2883,6 +2898,7 @@ func (b0 ReleaseGrantRequest_builder) Build() *ReleaseGrantRequest {
 	_, _ = b, x
 	x.xxx_hidden_Subscriber = b.Subscriber
 	x.xxx_hidden_GrantId = b.GrantId
+	x.xxx_hidden_RequestId = b.RequestId
 	return m0
 }
 
@@ -4770,6 +4786,7 @@ type PullDeliveryRequest struct {
 	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,2,opt,name=handler_version,json=handlerVersion,proto3"`
 	xxx_hidden_MaxParked      uint32                 `protobuf:"varint,3,opt,name=max_parked,json=maxParked,proto3"`
 	xxx_hidden_ContractId     string                 `protobuf:"bytes,4,opt,name=contract_id,json=contractId,proto3"`
+	xxx_hidden_RequestId      string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3"`
 	xxx_hidden_Emission       *EmissionPermit        `protobuf:"bytes,30,opt,name=emission,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
@@ -4828,6 +4845,13 @@ func (x *PullDeliveryRequest) GetContractId() string {
 	return ""
 }
 
+func (x *PullDeliveryRequest) GetRequestId() string {
+	if x != nil {
+		return x.xxx_hidden_RequestId
+	}
+	return ""
+}
+
 func (x *PullDeliveryRequest) GetEmission() *EmissionPermit {
 	if x != nil {
 		return x.xxx_hidden_Emission
@@ -4849,6 +4873,10 @@ func (x *PullDeliveryRequest) SetMaxParked(v uint32) {
 
 func (x *PullDeliveryRequest) SetContractId(v string) {
 	x.xxx_hidden_ContractId = v
+}
+
+func (x *PullDeliveryRequest) SetRequestId(v string) {
+	x.xxx_hidden_RequestId = v
 }
 
 func (x *PullDeliveryRequest) SetEmission(v *EmissionPermit) {
@@ -4875,6 +4903,9 @@ type PullDeliveryRequest_builder struct {
 	// How many streams the subscriber may park on each shard.
 	MaxParked  uint32
 	ContractId string
+	// A random ID that the caller uses for this call alone. With it, the caller can
+	// release a grant that it never learned of.
+	RequestId string
 	// Aborted when the contract has another version or the source another epoch.
 	Emission *EmissionPermit
 }
@@ -4887,6 +4918,7 @@ func (b0 PullDeliveryRequest_builder) Build() *PullDeliveryRequest {
 	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	x.xxx_hidden_MaxParked = b.MaxParked
 	x.xxx_hidden_ContractId = b.ContractId
+	x.xxx_hidden_RequestId = b.RequestId
 	x.xxx_hidden_Emission = b.Emission
 	return m0
 }
@@ -7626,6 +7658,7 @@ type TimerFiring struct {
 	xxx_hidden_Version     uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
 	xxx_hidden_RetryAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=retry_at,json=retryAt,proto3"`
 	xxx_hidden_Targets     *[]*StreamName         `protobuf:"bytes,4,rep,name=targets,proto3"`
+	xxx_hidden_AttemptId   string                 `protobuf:"bytes,5,opt,name=attempt_id,json=attemptId,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -7685,6 +7718,13 @@ func (x *TimerFiring) GetTargets() []*StreamName {
 	return nil
 }
 
+func (x *TimerFiring) GetAttemptId() string {
+	if x != nil {
+		return x.xxx_hidden_AttemptId
+	}
+	return ""
+}
+
 func (x *TimerFiring) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
@@ -7699,6 +7739,10 @@ func (x *TimerFiring) SetRetryAt(v *timestamppb.Timestamp) {
 
 func (x *TimerFiring) SetTargets(v []*StreamName) {
 	x.xxx_hidden_Targets = &v
+}
+
+func (x *TimerFiring) SetAttemptId(v string) {
+	x.xxx_hidden_AttemptId = v
 }
 
 func (x *TimerFiring) HasRetryAt() bool {
@@ -7724,6 +7768,9 @@ type TimerFiring_builder struct {
 	// For claim: the streams that the process runs the command on. They are not
 	// deleted before the command has ended, like the ones of the schedule.
 	Targets []*StreamName
+	// For claim: a random ID of this attempt. A claim that is repeated with it
+	// within the lease gets the same attempt.
+	AttemptId string
 }
 
 func (b0 TimerFiring_builder) Build() *TimerFiring {
@@ -7734,6 +7781,7 @@ func (b0 TimerFiring_builder) Build() *TimerFiring {
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_RetryAt = b.RetryAt
 	x.xxx_hidden_Targets = &b.Targets
+	x.xxx_hidden_AttemptId = b.AttemptId
 	return m0
 }
 
@@ -12742,12 +12790,14 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12\x19\n" +
 	"\bgrant_id\x18\x02 \x01(\tR\agrantId\"/\n" +
 	"\x12RenewGrantResponse\x12\x19\n" +
-	"\bgrant_id\x18\x01 \x01(\tR\agrantId\"P\n" +
+	"\bgrant_id\x18\x01 \x01(\tR\agrantId\"o\n" +
 	"\x13ReleaseGrantRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
 	"subscriber\x12\x19\n" +
-	"\bgrant_id\x18\x02 \x01(\tR\agrantId\"\x16\n" +
+	"\bgrant_id\x18\x02 \x01(\tR\agrantId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tR\trequestId\"\x16\n" +
 	"\x14ReleaseGrantResponse\"\xd8\x02\n" +
 	"\n" +
 	"AckRequest\x12)\n" +
@@ -12858,7 +12908,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\fsource_epoch\x18\x1e \x01(\tR\vsourceEpochB\r\n" +
 	"\v_generation\"1\n" +
 	"\x13SkipFailureResponse\x12\x1a\n" +
-	"\bposition\x18\x01 \x01(\tR\bposition\"\xd3\x01\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\"\xf2\x01\n" +
 	"\x13PullDeliveryRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -12867,7 +12917,9 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"max_parked\x18\x03 \x01(\rR\tmaxParked\x12\x1f\n" +
 	"\vcontract_id\x18\x04 \x01(\tR\n" +
-	"contractId\x123\n" +
+	"contractId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x123\n" +
 	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\x8c\x02\n" +
 	"\x14PullDeliveryResponse\x12+\n" +
 	"\x05grant\x18\x01 \x01(\v2\x15.urdr.v1.PullResponseR\x05grant\x12\x1e\n" +
@@ -13013,12 +13065,14 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generation\x125\n" +
-	"\bschedule\x18\x04 \x01(\v2\x19.urdr.v1.ScheduledRequestR\bschedule\"\xb0\x01\n" +
+	"\bschedule\x18\x04 \x01(\v2\x19.urdr.v1.ScheduledRequestR\bschedule\"\xcf\x01\n" +
 	"\vTimerFiring\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x125\n" +
 	"\bretry_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\x12-\n" +
-	"\atargets\x18\x04 \x03(\v2\x13.urdr.v1.StreamNameR\atargets\"\xa5\x02\n" +
+	"\atargets\x18\x04 \x03(\v2\x13.urdr.v1.StreamNameR\atargets\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xa5\x02\n" +
 	"\rTimerDecision\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.urdr.v1.TimerDecision.KindR\x04kind\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x14\n" +

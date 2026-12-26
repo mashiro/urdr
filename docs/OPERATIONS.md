@@ -320,7 +320,8 @@ another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
 committed. A process that stops during an attempt gives the command back at once.
-While a Cell server restarts, the process repeats the result of the attempt.
+While a Cell server restarts, the process repeats the result of the attempt. If the
+answer to its request for the attempt was lost, it gives the attempt back.
 After a crash, another process tries it when the lease of a minute is over.
 
 A deployment can change which streams a command is for. Either release then runs
@@ -523,8 +524,9 @@ finish an outstanding batch and acknowledge it. A process that stops
 acknowledges the events that it has handled and gives the others back, so
 that another process has them at once. While a Cell server restarts, a process repeats
 the acknowledgement until the lease expires, or for three seconds once it stops.
-After a crash, or if the Cell does not answer in that time, an unacknowledged batch can be redelivered once
-its lease expires and delivery resumes. The same is so when a handler goes on for
+In the same way it gives back events that the Cell may have granted without an
+answer. After a crash, or if the Cell does not answer in that time, an
+unacknowledged batch can be redelivered once its lease expires and delivery resumes. The same is so when a handler goes on for
 longer than the lease after the stop. Deduplicate by event position. Starting the subscriber
 again leaves its checkpoint and pause flag intact.
 
@@ -537,7 +539,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 50. On
+checks. Use a fresh FoundationDB domain and source for layout 51. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1325,8 +1327,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 44 requires a
-new database. FoundationDB layout 50 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 45 requires a
+new database. FoundationDB layout 51 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1438,7 +1440,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 44 and refuses a database of any other schema
+This version needs schema 45 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

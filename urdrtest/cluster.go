@@ -1,6 +1,7 @@
 package urdrtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"maps"
@@ -505,6 +506,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}
+	gid := cmp.Or(req.GetRequestId(), rand.Text()) // Of the one grant.
 	for j := range c.shards {
 		tail := uint64(len(c.logs[j]))
 		if tail == 0 {
@@ -538,7 +540,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			return nil, err
 		}
 		if retry {
-			d, err := c.pullParked(lk, l, parks, epoch, now, fresh && l.shardTurn)
+			d, err := c.pullParked(lk, l, parks, epoch, now, fresh && l.shardTurn, gid)
 			if d != nil || err != nil {
 				return d, err
 			}
@@ -583,7 +585,6 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		if len(recs) == 0 {
 			continue
 		}
-		gid := rand.Text()
 		l.active = &testGrant{
 			id:      gid,
 			after:   l.ack,
@@ -638,9 +639,10 @@ func (c *Cluster) ReleaseGrant(ctx context.Context, r *v1.ReleaseGrantRequest) (
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	key, ok := c.grants[r.GetGrantId()]
+	id := cmp.Or(r.GetGrantId(), r.GetRequestId())
+	key, ok := c.grants[id]
 	l := c.lanes[key]
-	if !ok || key.subscriber != r.GetSubscriber() || l == nil || l.active == nil || l.active.id != r.GetGrantId() || !time.Now().Before(l.active.expires) {
+	if !ok || key.subscriber != r.GetSubscriber() || l == nil || l.active == nil || l.active.id != id || !time.Now().Before(l.active.expires) {
 		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}
 	delete(c.grants, l.active.id)

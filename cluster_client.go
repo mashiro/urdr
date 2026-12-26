@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"maps"
@@ -1173,10 +1174,18 @@ func (r *reactor) pull(ctx context.Context) error {
 	r.setRefused(nil)
 	settle, settled := cellstate.Settling(ctx)
 	defer settled()
-	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
+	request := rand.Text()
+	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
 	if emission.IsChanged(err) {
 		_, err = r.app.readEmission(ctx, view)
 		return err
+	}
+	if connect.CodeOf(err) == connect.CodeUnavailable {
+		// The Cell may have granted events all the same. They would wait for the lease.
+		r.retries.Go(ctx, remoteGrantLease, func(ctx context.Context) error {
+			_, err := c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, RequestId: request}.Build())
+			return err
+		})
 	}
 	if err != nil {
 		return err
