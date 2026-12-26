@@ -1,6 +1,10 @@
 package cellatomic
 
 import (
+	"strings"
+
+	"connectrpc.com/connect/v2"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
@@ -21,8 +25,17 @@ func Home(r interface {
 	return stream
 }
 
-// checkEffect refuses an effect with what belongs to other kinds of command IDs.
+// EffectPrefix begins the command ID of every effect, and of nothing else: the
+// IDs of an application have their own prefix.
+const EffectPrefix = "reaction/"
+
+// checkEffect refuses an effect with what belongs to other kinds of command IDs,
+// and one that is not marked as such. An App of an earlier urdr sends that to a
+// Cell server. Decided under its stream, it would not be found again.
 func checkEffect(r *v.CommitDecisionRequest) error {
+	if !r.GetEffect() && strings.HasPrefix(r.GetCommandId(), EffectPrefix) {
+		return connect.NewError(connect.CodeFailedPrecondition, "the send does not say that it is an effect: update urdr in the application")
+	}
 	if r.GetEffect() && (r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring()) {
 		return invalid()
 	}

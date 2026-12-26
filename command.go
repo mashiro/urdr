@@ -600,7 +600,7 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name")
 	}
 	id, rc := a.effectKey(effect, item), a.c
-	key := "reaction/" + id
+	key := cellatomic.EffectPrefix + id
 	if !rc.once(key) {
 		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends a second command, %s, for one event: name each effect, or use SendItem", effect, c.name)
 	}
@@ -670,9 +670,14 @@ func settled[R any](res R, err error) (R, *connect.Error, error) {
 // It returns a rejection as an error that carries the *connect.Error. The
 // rejection is recorded, so a retry gets it again: the event waits for an
 // operator, or an optional handler skips it (WithOptionalProcessing). Use Send
-// to act on a rejection.
+// to act on a rejection. A corrected request gets the earlier rejection too, and
+// the error then names the command that was rejected. Give the send a new effect
+// name to have it decided.
 func (c *Command[S, C]) SendAccepted(ctx context.Context, a ActionContext, effect string, cmd C) error {
-	_, rejected, err := c.Send(ctx, a, effect, cmd)
+	res, rejected, err := c.Send(ctx, a, effect, cmd)
+	if rejected != nil && res.Adopted {
+		return Skip(fmt.Errorf("urdr: %s did not run, because %s was rejected for the effect %q before (use a new effect name to have it decided again): %w", c.name, res.Decision.GetOperation(), effect, rejected))
+	}
 	return accepted(c.name, rejected, err)
 }
 

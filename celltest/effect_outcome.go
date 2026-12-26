@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -174,6 +175,27 @@ func checkEffectOutcomeRaces(t *testing.T, c urdr.Cell) {
 		}
 		if fresh != 1 {
 			t.Errorf("%d commands were decided for one effect", fresh)
+		}
+	}
+}
+
+// checkEffectWithoutMark sends an effect as an App from before effects does over
+// HTTP. A current one would not find the outcome under the stream, and send the
+// command again.
+func checkEffectWithoutMark(t *testing.T, c urdr.Cell) {
+	one := func(stream string) *v.CommitDecisionRequest {
+		return v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, Command: "add", CommandId: "reaction/unmarked", Payload: []byte("one"),
+			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build()
+	}
+	if out, err := c.CommitDecision(t.Context(), one("unmarked")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("a command = %v, %v, want FailedPrecondition", out, err)
+	}
+	if out, err := c.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{one("unmarked"), one("unmarked-other")}}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("a command on two streams = %v, %v, want FailedPrecondition", out, err)
+	}
+	for _, stream := range []string{"unmarked", "unmarked-other"} {
+		if h, err := c.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: stream}.Build()); err != nil || h.GetThroughVersion() != 0 {
+			t.Errorf("%s = %v, %v, want no events", stream, h, err)
 		}
 	}
 }

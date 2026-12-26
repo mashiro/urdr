@@ -2,6 +2,8 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -166,5 +168,46 @@ func TestAReleaseThatChangesASendRepeatsNone(t *testing.T) {
 				t.Errorf("the balance of the other account is %d, want %d", second, want)
 			}
 		})
+	}
+}
+
+// TestSendAcceptedNamesAnAdoptedRejection corrects a send whose former command
+// was rejected. The rejection stays, so the handler has to learn whose it is.
+func TestSendAcceptedNamesAnAdoptedRejection(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	runs, seen := 0, make(chan error, 1)
+	r := newSendingRelease(f, func(ctx context.Context, r *sendingRelease, a urdr.ActionContext) error {
+		if runs++; runs == 1 {
+			if _, rejected, err := r.withdraw.Send(ctx, a, "welcome", testv1.WithdrawRequest_builder{AccountId: "1", Amount: 1}.Build()); rejected == nil {
+				t.Errorf("the withdrawal: %v, want a rejection", err)
+			}
+			return errors.New("stop here")
+		}
+		seen <- r.deposit.SendAccepted(ctx, a, "welcome", depositReq("1", 1))
+		// Another name is another effect.
+		return r.deposit.SendAccepted(ctx, a, "welcome-2", depositReq("1", 1))
+	})
+	r.migrate(t)
+	opened, err := r.open.Execute(ctx, openReq("1", "a@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, r.app)
+	if err := r.bonus.Await(ctx, opened.Token); err != nil {
+		t.Fatal(err)
+	}
+	err = <-seen
+	if ce := new(connect.Error); !errors.As(err, &ce) || ce.Code() != connect.CodeFailedPrecondition {
+		t.Errorf("the corrected send = %v, want the rejection", err)
+	}
+	for _, name := range []string{"urdrtest.v1.DepositRequest", "urdrtest.v1.WithdrawRequest", `"welcome"`} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the error %q does not name %s", err, name)
+		}
+	}
+	if got := r.balance(t, "1"); got != 1 {
+		t.Errorf("the balance is %d, want 1 from the send under a new name", got)
 	}
 }

@@ -159,6 +159,11 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		head, key := g.streamKeyAt(j, "head", ref), g.streamKey("outcome", cellatomic.Home(r, ref), r.GetCommandId())
 		admission := g.admit(tx, ref)
 		h := tx.Get(head)
+		var o fdb.FutureByteSlice
+		if r.GetEffect() {
+			// It can have an outcome of another stream, whatever the head says.
+			o = tx.Get(key)
+		}
 		t.issued = time.Now()
 		c, err := admission.wait()
 		if err != nil {
@@ -166,9 +171,12 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		}
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions. A new stream
-		// has no outcome yet, but an effect can have one of another stream.
-		if r.GetEffect() || r.GetExpectedVersion() != 0 || h.MustGet() != nil {
-			if prior := tx.Get(key).MustGet(); prior != nil {
+		// has no outcome yet.
+		if o == nil && (r.GetExpectedVersion() != 0 || h.MustGet() != nil) {
+			o = tx.Get(key)
+		}
+		if o != nil {
+			if prior := o.MustGet(); prior != nil {
 				out, err := g.replay(tx, ref, h.MustGet(), prior, r)
 				if err != nil || out != nil {
 					return out, err

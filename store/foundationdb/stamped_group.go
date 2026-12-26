@@ -71,6 +71,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			shards[i] = j
 			h, k := g.streamKeyAt(j, "head", ref), g.streamKey("outcome", cellatomic.Home(x.r, ref), x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
+			if x.r.GetEffect() {
+				// It can have an outcome of another stream, whatever the head says.
+				reads[i].o = tx.Get(k)
+			}
 		}
 		t.issued = time.Now()
 		c, err := admission.wait()
@@ -86,10 +90,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 					return nil, e
 				}
 				confirmed[i] = count + 1
-				if x.r.GetEffect() || !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
+				if a.o == nil && !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
 					a.o = tx.Get(a.key)
 				}
-			} else if x.r.GetEffect() || x.r.GetExpectedVersion() != 0 || a.headData != nil {
+			} else if a.o == nil && (x.r.GetExpectedVersion() != 0 || a.headData != nil) {
 				a.o = tx.Get(a.key)
 			}
 		}

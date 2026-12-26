@@ -1165,7 +1165,9 @@ one. Do not use a loop index that may change on retry.
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
   rejection comes back as a `urdr.Skip` error that carries the
   `*connect.Error`. The rejection is recorded, so the event then waits for an
-  operator, or an optional handler skips it.
+  operator, or an optional handler skips it. A release that corrects the request
+  gets the earlier rejection too, because the handler may have acted on it. To
+  have the command decided again, send it under a new effect name.
 - **Remote commands.** See
   [durable remote commands](#independent-databases-and-durable-remote-commands).
 - **Timers.** See [Timers and reservations](#timers-and-reservations).
