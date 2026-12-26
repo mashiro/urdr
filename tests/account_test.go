@@ -113,6 +113,27 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 
 func openRecoveryCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(func(recovery.Storage)) urdr.Cell) {
 	t.Helper()
+	pool, c, reopen, storage := openDatabase(t, shards, retention, lifetime, opts...)
+	return pool, c, func(recoverCell func(recovery.Storage)) urdr.Cell {
+		t.Helper()
+		s, err := storage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The PostgreSQL recovery handle borrows the pool used by reopen.
+		recoverCell(s)
+		c, err := reopen(retention)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+}
+
+// openDatabase returns a Cell on a fresh database. reopen opens the same one as
+// a process that keeps outcomes for another time.
+func openDatabase(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, reopen func(retention time.Duration) (urdr.Cell, error), storage func() (recovery.Storage, error)) {
+	t.Helper()
 	pool = postgrestest.Pool(t)
 	if len(opts) > 0 {
 		cfg := pool.Config().Copy()
@@ -128,31 +149,29 @@ func openRecoveryCell(t *testing.T, shards int, retention, lifetime time.Duratio
 		t.Cleanup(pool.Close)
 	}
 	var err error
-	var reopen func() (urdr.Cell, error)
-	var storage func() (recovery.Storage, error)
 	epochs := sync.OnceValue(func() recovery.EpochDirectory { return recovery.EpochDirectory(t.TempDir()) })
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
 		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention, TokenLifetime: lifetime})
 		c = m
-		reopen = func() (urdr.Cell, error) { return m.Reopen() }
+		reopen = func(d time.Duration) (urdr.Cell, error) { return m.ReopenWithRetention(d) }
 		storage = func() (recovery.Storage, error) { return m.Recovery(epochs()), nil }
 	case "foundationdb":
 		id := "test-" + rand.Text()
 		file := os.Getenv("URDR_TEST_FDB_CLUSTER_FILE")
-		reopen = func() (urdr.Cell, error) {
+		reopen = func(retention time.Duration) (urdr.Cell, error) {
 			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention), foundationdb.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
 		}
 		storage = func() (recovery.Storage, error) {
 			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards, epochs())
 		}
-		c, err = reopen()
+		c, err = reopen(retention)
 	case "postgres", "":
-		reopen = func() (urdr.Cell, error) {
+		reopen = func(retention time.Duration) (urdr.Cell, error) {
 			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention), postgres.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
 		}
 		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool, epochs()) }
-		c, err = reopen()
+		c, err = reopen(retention)
 	default:
 		t.Fatal("unknown URDR_TEST_CELL")
 	}
@@ -164,20 +183,7 @@ func openRecoveryCell(t *testing.T, shards int, retention, lifetime time.Duratio
 			t.Error(err)
 		}
 	})
-	return pool, c, func(recoverCell func(recovery.Storage)) urdr.Cell {
-		t.Helper()
-		s, err := storage()
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The PostgreSQL recovery handle borrows the pool used by reopen.
-		recoverCell(s)
-		c, err := reopen()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
+	return pool, c, reopen, storage
 }
 
 func resumeTestBackup(t *testing.T, s recovery.Storage, ledger recovery.TimerLedger) {

@@ -1067,10 +1067,11 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 
 // TestOneRequestRunsOnceOnTwoClocks has a process whose clock is ahead remove
 // expired outcomes, while one whose clock is behind may still get the request.
+// The request may be sent for longer than both retain outcomes.
 func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	const retention = 10 * time.Second
+	const retention, window = 10 * time.Second, 2 * time.Minute
 	for _, apart := range []time.Duration{0, 2 * time.Second, 20 * time.Second, cellatomic.ClockSkew} {
 		t.Run(apart.String(), func(t *testing.T) {
 			domain := "clocks-" + apart.String()
@@ -1089,20 +1090,20 @@ func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
 			request := func(expected uint64) *v.CommitDecisionRequest {
 				r := decision("a", "k", expected, 1)
 				r.SetPrepared(true)
-				r.SetDecideBefore(timestamppb.New(base.Add(retention)))
+				r.SetDecideBefore(timestamppb.New(base.Add(window)))
 				return r
 			}
 			if _, err := slow.CommitDecision(ctx, request(0)); err != nil {
 				t.Fatal(err)
 			}
-			for now = base.Add(retention - 100*time.Millisecond); now.Before(base.Add(retention + 3*cellatomic.ClockSkew)); now = now.Add(9 * time.Second) {
+			for now = base.Add(retention - 100*time.Millisecond); now.Before(base.Add(window + 3*cellatomic.ClockSkew)); now = now.Add(9 * time.Second) {
 				if _, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil {
 					t.Fatal(err)
 				}
 				for name, g := range map[string]*gateway{"slow": slow, "fast": fast} {
 					// The App folds the stream again, so it expects version 1.
 					if out, err := g.CommitDecision(ctx, request(1)); err == nil && !out.GetReplayed() {
-						t.Fatalf("the %s process decided the request again %v after its time", name, now.Sub(base.Add(retention)))
+						t.Fatalf("the %s process decided the request again %v after its time", name, now.Sub(base.Add(window)))
 					}
 				}
 			}
@@ -1110,6 +1111,38 @@ func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
 				t.Errorf("%d outcomes are left, %v", n, err)
 			}
 		})
+	}
+}
+
+// TestAShorterRetentionKeepsWhatWasStored has a process with a longer retention
+// record an outcome that one with a shorter retention reads and purges.
+func TestAShorterRetentionKeepsWhatWasStored(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	open := func(retention time.Duration, now time.Time) *gateway {
+		g, err := openGatewayWithOptions("/tmp/4500.cluster", "shorter-retention", "shorter-retention", 1, WithOutcomeRetention(retention))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.setClock(func() time.Time { return now })
+		return g
+	}
+	start := time.Now().Truncate(time.Second)
+	if _, err := open(time.Hour, start).CommitDecision(ctx, decision("a", "k", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		after time.Duration
+		kept  bool
+	}{{50 * time.Minute, true}, {2 * time.Hour, false}} {
+		g := open(10*time.Second, start.Add(c.after))
+		if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || (n == 0) != c.kept {
+			t.Errorf("%d outcomes were removed after %v, %v", n, c.after, err)
+		}
+		found, err := g.LookupDecision(ctx, v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Payload: []byte("k")}.Build())
+		if err != nil || found.HasOutcome() != c.kept {
+			t.Errorf("after %v the outcome is there = %v, %v; want %v", c.after, found.HasOutcome(), err, c.kept)
+		}
 	}
 }
 

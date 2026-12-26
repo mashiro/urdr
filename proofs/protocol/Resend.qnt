@@ -2,7 +2,7 @@
 // answered. Replies get lost, the server's target rules change, a restore
 // drops or keeps the outcome, and a new request in the restored database has
 // the same command ID. Some servers forget outcomes, their clocks differ and
-// their retention changes. Some are too old to know what a question or a
+// each has another retention. Some are too old to know what a question or a
 // prepared request is. Some callers may not run the command. An attempt may
 // stop between its last look at the clock and its commit, and goes on after its
 // caller gave up.
@@ -39,8 +39,11 @@ module Resend {
     first: { epoch: int, rule: int },
     // The request was prepared for an epoch or rules that had ended.
     stale: bool,
-    // The server forgets outcomes, and does so too early for the request until
-    // its time is nearer.
+    // The request has a time until which it may be decided. One that was
+    // prepared for a server that forgets nothing has none.
+    timed: bool,
+    // The server that has the request forgets outcomes, and keeps them for less
+    // time than the request may be sent.
     forgets: bool,
     short: bool,
     time: int,
@@ -81,7 +84,7 @@ module Resend {
       short implies forgets,
       s' = {
         epoch: 1, known: 1, rule: 1, old: old, results: Map("B" -> none, "C" -> none),
-        first: { epoch: 1, rule: 1 }, stale: false, forgets: forgets, short: short, time: 0, ahead: 0,
+        first: { epoch: 1, rule: 1 }, stale: false, timed: forgets, forgets: forgets, short: short, time: 0, ahead: 0,
         pc: "new", pending: nobody, sent: false, reply: "none", allowed: allowed, claimed: claimed, billed: false,
         over: false, broken: false, misled: false, history: []
       }
@@ -96,20 +99,16 @@ module Resend {
   // An outcome of another epoch than the request's first one is not its own.
   // Its own request gets it for as long as the server has it.
   def found(ahead) =
-    if (saved.epoch == 0 or (fault == "hide" and s.forgets and s.time + ahead >= before)) "miss"
+    if (saved.epoch == 0 or (fault == "hide" and s.timed and s.time + ahead >= before)) "miss"
     else if (saved.epoch == s.first.epoch or fault == "adopt") saved.kind
     else "other"
 
   // Until its time, a request without an outcome was not decided. Then nobody
   // can tell, and it is over once no clock is before its time.
   def ended(ahead) =
-    if (not(s.forgets) or s.time + ahead < before) "no"
+    if (not(s.timed) or s.time + ahead < before) "no"
     else if (s.time + ahead < before + skew) "later"
     else "expired"
-
-  // A server with a shorter retention than the request asks for decides it
-  // only when its time is near.
-  def early(ahead) = s.short and s.time + ahead < before - 1
 
   // The request is over only when no attempt can commit any more. The server
   // makes sure of that by ending the one that holds the key, or says that it
@@ -147,14 +146,15 @@ module Resend {
       else if (fault == "memory") { epoch: s.known, rule: s.rule }
       else { epoch: s.epoch, rule: s.rule }
     s' = { ...s, first: first, stale: first != { epoch: s.epoch, rule: s.rule },
-      known: if (fault == "memory") s.known else s.epoch, pc: "idle", billed: s.billed or fault == "question" }
+      timed: s.forgets, known: if (fault == "memory") s.known else s.epoch, pc: "idle", billed: s.billed or fault == "question" }
   }
 
   // A caller with a fixed contract prepares without asking. The contract is
-  // from the start of the caller, and it may know that it is old.
-  action fix = all {
+  // from the start of the caller, and it may know that it is old. The server may
+  // have forgotten nothing then.
+  action fix(timed) = all {
     s.pc == "new",
-    s' = { ...s, first: { epoch: 1, rule: 1 }, pc: "idle" }
+    s' = { ...s, timed: timed, first: { epoch: 1, rule: 1 }, pc: "idle" }
   }
 
   // An old server does not answer. Without an outcome, an earlier one may be
@@ -198,8 +198,6 @@ module Resend {
       s' = { ...now, known: known, reply: "unknown" }
     else if (ended(ahead) != "no" and fault != "late" and fault != "cellid")
       s' = { ...told(ended(ahead), ends), sent: true, ahead: ahead, known: known }
-    else if (early(ahead))
-      s' = { ...told(if (fault == "brief") "expired" else "short", ends), sent: true, ahead: ahead, known: known }
     else
       s' = { ...now, known: known, reply: "none", pc: "decide" }
   }
@@ -268,16 +266,20 @@ module Resend {
     s' = { ...s, pc: "idle", reply: "lost" }
   }
 
-  action tick = all { s.forgets, s.time < 4, s' = { ...s, time: s.time + 1 } }
-  // A process removes an outcome when it is over by its own clock.
+  action tick = all { s.time < 4, s' = { ...s, time: s.time + 1 } }
+  // A process removes an outcome when it is over by its own clock. The outcome
+  // stays for as long as the request may be decided, whatever the retention of
+  // the server that recorded it: for ever if the request has no time.
   action forget(ahead) = all {
-    s.forgets,
-    s.time + ahead >= before + skew or fault == "early",
+    s.forgets or s.timed,
+    (s.timed and s.time + ahead >= before + skew) or fault == "early" or (fault == "brief" and s.short)
+      or (fault == "endless" and s.time + ahead >= before + skew),
     s.results.get("B").own,
     s' = { ...s, results: s.results.set("B", none) }
   }
-  // Another version of the server has another retention.
-  action configure = all { s.forgets, s' = { ...s, short: not(s.short) } }
+  // Another server has another retention, or none. A request is decided by
+  // whichever it reaches.
+  action configure(forgets, short) = all { short implies forgets, s' = { ...s, forgets: forgets, short: short } }
 
   // A caller that lost the request prepares the same one again. Its deadline
   // comes from the event that it is sent for.
@@ -317,7 +319,8 @@ module Resend {
   action step = any {
     probed,
     prepare,
-    fix,
+    fix(true),
+    fix(false),
     nondet ahead = Set(0, 1).oneOf()
     nondet ends = Set(true, false).oneOf()
     any { lookup(ahead, ends), receive(ahead, ends), recover(ends), forget(ahead) },
@@ -330,7 +333,9 @@ module Resend {
     answer,
     lose,
     tick,
-    configure,
+    configure(false, false),
+    configure(true, false),
+    configure(true, true),
     restart,
     route,
     release,

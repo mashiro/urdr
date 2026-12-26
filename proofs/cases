@@ -384,20 +384,21 @@ RequestPages-shard complete
 RequestPages-time complete
 Resend-absent honest
 Resend-adopt proven
-Resend-brief final
+Resend-brief once
 Resend-cache current
 Resend-cellid once
 Resend-clock once
 Resend-code proven
 Resend-deadline once
 Resend-early once
+Resend-endless once
 Resend-epoch once
 Resend-fallback once
 Resend-hasty honest
 Resend-hide kept
 Resend-late once
 Resend-memory current
-Resend-normal 86256 once fixed proven quiet current honest final kept counted private
+Resend-normal 194994 once fixed proven quiet current honest final kept counted private
 Resend-open private
 Resend-probe quiet
 Resend-question counted

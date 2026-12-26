@@ -396,8 +396,8 @@ func TestAFixedContractHasADeadlineForEachRequest(t *testing.T) {
 }
 
 // TestAFixedContractOutlivesTheRetentionItNames has a server that keeps
-// outcomes for a shorter time than when the contract was fixed. It refuses the
-// new requests of the client for as long as the client keeps the contract.
+// outcomes for another time than when the contract was fixed. The client goes on
+// without a new contract.
 func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
 	t.Parallel()
 	onPaths(t, func(t *testing.T, over string) {
@@ -423,14 +423,10 @@ func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
 			}
 			for n := range 3 {
 				_, err := client.Execute(ctx, openReq(fmt.Sprint(name, n), ""))
-				if name == "less" {
-					if err != nil {
-						t.Errorf("from a contract for %s: %v", name, err)
-					}
-					events++
-					continue
+				if err != nil {
+					t.Errorf("from a contract for %s: %v", name, err)
 				}
-				wantReason(t, err, urdr.ReasonRetentionTooShort)
+				events++
 			}
 			// A client with the new contract goes on.
 			next, err := asking.WithContract(now)
@@ -562,31 +558,4 @@ func TestAReactionSchedulesWithoutNamedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the scheduled command runs", func() bool { return f.balance(t, "late") == 7 })
-}
-
-// TestAnUndecidedRequestIsDecidedOnceItsTimeIsNear sends one that was prepared
-// for a longer retention than the server has now. The refusal does not say
-// that the request is over, because it is not.
-func TestAnUndecidedRequestIsDecidedOnceItsTimeIsNear(t *testing.T) {
-	t.Parallel()
-	onPaths(t, func(t *testing.T, over string) {
-		ctx := t.Context()
-		f := newRetainingFixture(t, 10*time.Second)
-		f.migrate(t)
-		server := path(t, over, f, serveOpen(f.open))
-		client := testv1.NewAccountServiceOpenClient(server.commands)
-		saved := prepareOpen(t, server, "a")
-		saved.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(72 * time.Second)))
-		_, err := client.Execute(ctx, saved)
-		wantReason(t, err, urdr.ReasonRetentionTooShort)
-		if d, err := client.Lookup(ctx, saved); d != nil || err != nil {
-			t.Errorf("lookup = %v, %v; want no decision yet", d, err)
-		}
-		wantEvents(t, f, 0, "the refusal")
-		eventually(t, "the request is decided", func() bool { _, err = client.Execute(ctx, saved); return err == nil })
-		if _, err := client.Execute(ctx, saved); err != nil {
-			t.Error(err)
-		}
-		wantEvents(t, f, 1, "the decision")
-	})
 }

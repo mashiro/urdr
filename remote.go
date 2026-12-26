@@ -64,8 +64,7 @@ func WithRemoteTimeout(d time.Duration) RemoteOption {
 // contract of the first attempt, so a restore or a change of the target rules
 // in between cannot run the command a second time. The destination refuses
 // every send after such a change. Resolve the unfinished events first, and
-// configure the new contract then. A destination that is set to forget outcomes
-// refuses them too, with ReasonRetentionTooShort, and then needs a new contract.
+// configure the new contract then.
 func WithRemoteContract(contract *v.CommandContract) RemoteOption {
 	if contract.GetSource() == "" || contract.GetEpoch() == "" || contract.GetTargetRules() == "" {
 		panic("urdr: the remote contract is not complete")

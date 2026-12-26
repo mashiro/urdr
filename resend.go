@@ -53,13 +53,6 @@ const (
 	// say that no earlier attempt was decided. Send the same request again
 	// later, and do not issue it as a new one.
 	ReasonResendUndecided Reason = cellatomic.ResendUndecidedReason
-	// ReasonRetentionTooShort is of a prepared request without an outcome that
-	// may be sent for longer than this server keeps outcomes, for example
-	// because its retention was made shorter. A server with a longer retention
-	// may still decide it, and so does this one when the request has a time and
-	// it is near. Do not issue it as a new one. Clients with a fixed contract
-	// need a new one (WithContract), or every new request of theirs is refused.
-	ReasonRetentionTooShort Reason = cellatomic.RetentionTooShortReason
 	// ReasonRequestChanged is of a prepared request that is not the same any
 	// more when it reaches the command, for example because an interceptor
 	// filled in a field. It was not decided. Derive such values in the
