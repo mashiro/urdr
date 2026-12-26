@@ -39,8 +39,6 @@ type actionSends struct {
 	mu      sync.Mutex
 	closed  bool
 	pending map[string]error
-	// fixed are the effects that belong to fixed sends of the event.
-	fixed map[string]bool
 }
 
 func (s *actionSends) begin(key string) error {
@@ -48,9 +46,6 @@ func (s *actionSends) begin(key string) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return connect.NewError(connect.CodeFailedPrecondition, "the Action already returned")
-	}
-	if s.fixed[key] {
-		return connect.NewError(connect.CodeFailedPrecondition, "a fixed send has this effect name")
 	}
 	if err, ok := s.pending[key]; ok && err == nil {
 		return connect.NewError(connect.CodeAborted, "this effect is already running")

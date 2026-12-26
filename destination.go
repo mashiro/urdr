@@ -44,17 +44,6 @@ func WithDestination(d *Destination) GroupOption {
 	return func(r *reactor) { r.destination = d }
 }
 
-// probing reports whether the destination has yet to answer after an outage.
-// Only one new attempt is admitted in this state.
-func (d *Destination) probing() bool {
-	if d == nil {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.backoff > 0
-}
-
 // wait is only a hint before a pull. No worker waits with a grant.
 func (d *Destination) wait(now time.Time) time.Duration {
 	d.mu.Lock()

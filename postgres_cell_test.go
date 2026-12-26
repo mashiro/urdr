@@ -263,12 +263,3 @@ func TestPostgresCellLosesTheContract(t *testing.T) {
 		t.Fatal("the contract started again:", err)
 	}
 }
-
-func TestPostgresFixedSendsAfterALostLane(t *testing.T) {
-	pool := legacyDatabase(t)
-	celltest.CheckFixedLostLane(t, openPostgres(t, pool), func(name string) {
-		if _, err := pool.Exec(t.Context(), "DELETE FROM urdr_grants WHERE name=$1 AND shard=0", name); err != nil {
-			t.Fatal(err)
-		}
-	})
-}

@@ -59,8 +59,7 @@ type Reacted struct {
 // Read the commands and timers with Sent, Scheduled and Canceled. A handler
 // that reaches the App's store another way (Execute, a stream's History or
 // StateAt, ScheduleAt) needs an App with a store. For the state, register it
-// with urdr.OnWithState and pass WithHistory. The function of urdr.OnSend is
-// not supported, as fixed sends need a Cell.
+// with urdr.OnWithState and pass WithHistory.
 //
 // The event's Type is the stream's. Its ID, Version, Position and Metadata are
 // as given. Position is required for a send, a timer or an effect key, which

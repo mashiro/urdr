@@ -442,7 +442,7 @@ func (t *emissionTx) Fork(from, to, contractID string) error {
 	}
 	lanes := make([]subscriberLane, len(s.lanes))
 	for j, l := range s.lanes {
-		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Delivered: l.Delivered, DeliveredTo: l.DeliveredTo, Start: l.Start, ContractID: contractID, Frozen: true}}
+		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Start: l.Start, ContractID: contractID, Frozen: true}}
 	}
 	if err := t.g.mark(t.tx, to, lanes, cellstate.Marker{Paused: s.lanes[0].Paused}); err != nil {
 		return err

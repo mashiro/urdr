@@ -45,9 +45,6 @@ const (
 	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
 	// ops.ReconcileSend; its name is the Action's.
 	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 9
-	// ops.ReconcileFixedSends recorded what destinations decided about
-	// an event.
-	RequestKind_REQUEST_KIND_RECONCILE_FIXED_SENDS RequestKind = 80
 	// A change of the emission contract (ops.BeginEmissionChange). It has an
 	// entry for each stage that it reached, like the next two.
 	RequestKind_REQUEST_KIND_EMISSION_CHANGE RequestKind = 90
@@ -73,28 +70,26 @@ var (
 		5:  "REQUEST_KIND_HANDLER_VERSION",
 		6:  "REQUEST_KIND_VIEW_APPLIED",
 		9:  "REQUEST_KIND_RECONCILE_SEND",
-		80: "REQUEST_KIND_RECONCILE_FIXED_SENDS",
 		90: "REQUEST_KIND_EMISSION_CHANGE",
 		91: "REQUEST_KIND_GROUP_HANDOVER",
 		92: "REQUEST_KIND_VIEW_SWITCH",
 		93: "REQUEST_KIND_STREAM_ERASURE",
 	}
 	RequestKind_value = map[string]int32{
-		"REQUEST_KIND_UNSPECIFIED":           0,
-		"REQUEST_KIND_RESUME":                1,
-		"REQUEST_KIND_SKIP_FAILED":           2,
-		"REQUEST_KIND_UNSCHEDULE":            3,
-		"REQUEST_KIND_GIVE_UP_FIRING":        7,
-		"REQUEST_KIND_REBOOK":                8,
-		"REQUEST_KIND_PAUSE":                 4,
-		"REQUEST_KIND_HANDLER_VERSION":       5,
-		"REQUEST_KIND_VIEW_APPLIED":          6,
-		"REQUEST_KIND_RECONCILE_SEND":        9,
-		"REQUEST_KIND_RECONCILE_FIXED_SENDS": 80,
-		"REQUEST_KIND_EMISSION_CHANGE":       90,
-		"REQUEST_KIND_GROUP_HANDOVER":        91,
-		"REQUEST_KIND_VIEW_SWITCH":           92,
-		"REQUEST_KIND_STREAM_ERASURE":        93,
+		"REQUEST_KIND_UNSPECIFIED":     0,
+		"REQUEST_KIND_RESUME":          1,
+		"REQUEST_KIND_SKIP_FAILED":     2,
+		"REQUEST_KIND_UNSCHEDULE":      3,
+		"REQUEST_KIND_GIVE_UP_FIRING":  7,
+		"REQUEST_KIND_REBOOK":          8,
+		"REQUEST_KIND_PAUSE":           4,
+		"REQUEST_KIND_HANDLER_VERSION": 5,
+		"REQUEST_KIND_VIEW_APPLIED":    6,
+		"REQUEST_KIND_RECONCILE_SEND":  9,
+		"REQUEST_KIND_EMISSION_CHANGE": 90,
+		"REQUEST_KIND_GROUP_HANDOVER":  91,
+		"REQUEST_KIND_VIEW_SWITCH":     92,
+		"REQUEST_KIND_STREAM_ERASURE":  93,
 	}
 )
 
@@ -6927,7 +6922,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\fhandler_name\x18\n" +
 	" \x01(\tR\vhandlerName\x12\x1f\n" +
 	"\veffect_name\x18\v \x01(\tR\n" +
-	"effectName*\xdd\x03\n" +
+	"effectName*\xb5\x03\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -6938,8 +6933,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
 	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
 	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12\x1f\n" +
-	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t\x12&\n" +
-	"\"REQUEST_KIND_RECONCILE_FIXED_SENDS\x10P\x12 \n" +
+	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t\x12 \n" +
 	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
 	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[\x12\x1c\n" +
 	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\\x12\x1f\n" +

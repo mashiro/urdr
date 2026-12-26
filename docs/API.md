@@ -1227,11 +1227,9 @@ per worker and 10,000 starts per second. Views and Actions opt in.
   broker failures for you. Use a different error for invalid input.
 - During an outage the worker acknowledges only completed work or
   returns its grant unchanged. It leaves a failed batch intact. The
-  pause applies to everyone sharing `d`. When an `OnSend` handler probes
-  for recovery, it looks up each fixed command first. If the lookup
-  fails, it sends nothing for that command. If the destination has
-  already decided, the handler uses its decision. Custom handlers must
-  reconcile unknown outcomes before sending again.
+  pause applies to everyone sharing `d`. `RemoteCommand.Send` looks up a
+  command with an unknown outcome before it sends it again. Custom
+  handlers must reconcile unknown outcomes themselves.
 
 **Answering after the work.** `action.Await(ctx, token)` waits until
 the Action has handled every event of a command's token, or skipped it. A
@@ -1442,11 +1440,6 @@ stopped. Each gets the streams that `billing` had parked.
   it has already sent, so the destination still has to deduplicate.
 - An effect without a known outcome (`Send`) stays with the release that
   sent it. `Complete` waits until that one has found out.
-- The destinations of `OnSend` go with the processing ID and cannot change under
-  it. The new owner knows which events were delivered and which decisions are
-  recorded, so it protects the same events. If the new registration leaves the
-  handler or one of its cases out, these events are closed until the former
-  release has handled all that are stored.
 - A skip that is recorded goes with the group. New skips are refused from the
   moment that `Complete` stops the grants until the new owner is active.
 - Results of steps and timers belong to the processing ID and go with
@@ -2033,54 +2026,6 @@ Only `ops.ReconcileSend` and `ops.ConfirmWork` use the archive. Authenticate the
 operator and pass their name with `WithActor`. Ordinary delivery never
 calls the archive.
 
-#### Sends without a record
-
-`RemoteCommand.Send` writes to the sender's Cell before and after each send. `OnSend`
-writes neither when its handler succeeds. Use it when the event alone decides
-what is sent.
-
-```go
-urdr.OnSend(payments, accounts, (*accountv1.AccountEvent).GetDeposited, "mirror",
-    urdr.SendPlan[*accountv1.Deposited]{
-        To: []urdr.FixedDestination{bank},
-        Send: func(s *urdr.FixedSends, e *accountv1.Deposited) error {
-            _, err := bank.SendFixed(s, "credit", creditRequest(s.ID, e))
-            return err
-        },
-        Then: func(ctx context.Context, a urdr.ActionContext, s *urdr.FixedSends, e *accountv1.Deposited) error {
-            return notify(ctx, a, s.Decision("credit"))
-        },
-    })
-```
-
-`Send` runs again for every attempt, in any process and release, and must make
-the same sends for the same event. Use only the event, the fields of
-`FixedSends` and the decisions that `SendFixed` returns. A rejection is a
-decision and not an error. urdr cannot check that the function follows this
-rule. It refuses a recorded send whose request differs, and the destination
-refuses another request under the same key. For a choice that needs anything
-else, use `StepResult` and `Send` in `Then`, which is optional.
-
-`To` names every destination. Each one needs `WithRemoteContract` and has to
-keep all outcomes, or `OnSend` panics. Names, procedures and contracts of the
-destinations are part of the registration. After the destination was restored
-or changed its target rules, use a new Action with a new processing ID.
-
-If a send gets no answer, the event is not passed, even when `Send` ignores the
-error. The next attempt sends the same command again. If the handler fails after
-a decision, the request and the decision are recorded, and the next attempt uses
-them. Each attempt reads the sender's Cell once per send. `urdrtest.React`
-cannot run these handlers.
-
-Once such an event was delivered, it can be skipped or its stream deleted or
-[erased](#erasing-a-stream) only if the decisions of all its sends are recorded. An operator can record them with
-`ops.ReconcileFixedSends(ctx, action)`. See
-[reconciling fixed sends](OPERATIONS.md#reconciling-fixed-sends).
-
-After a restore of the sender's Cell, `SendFixed` does not send for an event
-from before the restore. It looks the command up and returns the decision, or an
-error while the destination has none.
-
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination
 semantics. A different revision refuses to start under the same name.
@@ -2508,10 +2453,6 @@ returns nil when no send without a decision needs it.
 
 A failure of the former destination belongs to the event. It does not slow down
 the other events of an Action with `urdr.WithDestination`.
-
-This is about `Send` and `SendItem` of a `RemoteCommand`. A
-[fixed send](#sends-without-a-record) that finds another request under its name
-fails.
 
 A `Command` of the App has the same effects. If you change a send between a
 `Command` and a `RemoteCommand` under one effect name, in either direction, the

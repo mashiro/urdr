@@ -46,9 +46,6 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]ce
 		if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
 			return err
 		}
-		if err := g.checkSettled(tx, j, delta.Settled); err != nil {
-			return err
-		}
 		if delta.Revoke {
 			l.Active = nil
 		}

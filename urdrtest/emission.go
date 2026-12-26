@@ -350,7 +350,7 @@ func (tx *emissionTx) Fork(from, to, contractID string) error {
 	marker := cellstate.Marker{Paused: tx.c.paused(from)}
 	for j := range tx.c.shards {
 		source := tx.c.lanes[laneKey{from, j}]
-		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack, delivered: source.delivered}
+		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack}
 	}
 	_, err := tx.c.applyState(cellstate.Mark(to, marker))
 	return err
