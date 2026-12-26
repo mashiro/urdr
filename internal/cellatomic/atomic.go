@@ -3,6 +3,7 @@ package cellatomic
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"math"
 	"slices"
 	"strconv"
@@ -95,6 +96,14 @@ func Validate(req *v.CommitAtomicRequest) error {
 			return invalid()
 		}
 		if s := r.GetSnapshot(); s != nil && (!ValidName(s.GetStateVersion()) || n == 0 || s.GetVersion() != r.GetExpectedVersion()+uint64(n)) {
+			return invalid()
+		}
+	}
+	if len(req.GetReads()) > MaxReads {
+		return invalid()
+	}
+	for _, r := range req.GetReads() {
+		if !ValidNamespace(r.GetList()) || !validVersion(r.GetVersion()) || !ValidIndex(r.GetIndex()) || !ValidRowValue(r.GetValue()) || len(r.GetDigest()) != sha256.Size {
 			return invalid()
 		}
 	}

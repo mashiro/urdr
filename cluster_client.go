@@ -73,7 +73,7 @@ func (s *Stream[S, E]) keptBefore(ref store.StreamRef, through uint64) (longest 
 	return longest, ok
 }
 
-func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, cached bool, err error) {
+func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, seen caseSet, cached bool, err error) {
 	defer func() { err = undecided(err) }()
 	// Reuse only immutable events. Always ask the current owner for the
 	// head, even when this process was the last writer.
@@ -90,17 +90,17 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			key = pinnedRef(ref)
 			kept, cached = s.keptBefore(ref, through)
 		}
-		state, version, err = s.foldKept(id, kept)
+		state, version, seen, err = s.foldKept(id, kept)
 		if err != nil && through != 0 {
 			// The stored events may do where the kept snapshot does not decode.
 			var empty S
-			kept, cached, state, version, err = cachedState{}, false, empty, 0, nil
+			kept, cached, state, version, seen, err = cachedState{}, false, empty, 0, nil, nil
 		}
 		if err != nil {
-			return state, version, cached, err
+			return state, version, seen, cached, err
 		}
 		if through == 0 && ctx.Value(proposalRef{}) == ref {
-			return state, version, cached, nil
+			return state, version, seen, cached, nil
 		}
 		// Readers may still hold this slice when concurrent folds append.
 		kept.events = slices.Clip(kept.events)
@@ -130,15 +130,15 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				page, err = s.app.cell.ReadHistory(ctx, req)
 				if err == nil && page.GetThroughVersion() == 0 {
 					var empty S
-					return empty, 0, false, nil
+					return empty, 0, nil, false, nil
 				}
 			}
 			if err != nil {
-				return state, version, cached, err
+				return state, version, seen, cached, err
 			}
 		}
 		if through != 0 && page.GetThroughVersion() != through || page.GetThroughVersion() < version {
-			return state, version, cached, connect.NewError(connect.CodeDataLoss, "history version changed")
+			return state, version, seen, cached, connect.NewError(connect.CodeDataLoss, "history version changed")
 		}
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
@@ -148,14 +148,14 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				skipPrefetch = true
 				continue
 			}
-			decoded, derr := s.decodeState(snap.GetData())
+			decoded, cases, derr := s.unpack(snap.GetData())
 			if derr != nil {
 				slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
 				useSnapshot = false
 				skipPrefetch = true
 				continue
 			}
-			state = decoded
+			state, seen = decoded, cases
 			version = snap.GetVersion()
 			useSnapshot = false
 			if keep {
@@ -171,11 +171,11 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 		for _, record := range page.GetRecords() {
 			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id || record.GetStreamType() != s.typ {
-				return state, version, cached, connect.NewError(connect.CodeDataLoss, "history gap")
+				return state, version, seen, cached, connect.NewError(connect.CodeDataLoss, "history gap")
 			}
 			event, err := s.decode(store.Record{Stream: ref, Version: record.GetVersion(), Case: record.GetEvent().GetEventCase(), Data: record.GetEvent().GetData()})
 			if err != nil {
-				return state, version, cached, err
+				return state, version, seen, cached, err
 			}
 			if keep {
 				data := record.GetEvent().GetData()
@@ -188,6 +188,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 					kept = cachedState{}
 				}
 			}
+			seen = seen.with(s.caseOf(event))
 			state = state.Apply(event)
 			version++
 		}
@@ -196,19 +197,23 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				if key != ref && s.snapshotEvery > 0 && uint64(len(kept.events)) >= s.snapshotEvery {
 					// No commit replaces these events by a snapshot, so that
 					// they would grow with the stream.
-					if data, err := s.encodeState(state); err == nil {
+					if data, err := s.pack(state, seen); err == nil {
 						kept = cachedState{base: version, snapshot: data}
 					}
 				}
 				cache.put(key, kept)
 			}
-			return state, version, cached, nil
+			return state, version, seen, cached, nil
 		}
 		if len(page.GetRecords()) == 0 {
-			return state, version, cached, connect.NewError(connect.CodeOutOfRange, "incomplete history")
+			return state, version, seen, cached, connect.NewError(connect.CodeOutOfRange, "incomplete history")
 		}
 	}
 }
+
+// lineAttempts is how many times more often than others a command is decided that
+// has the turns of the rows. It only loses against other processes.
+const lineAttempts = 4
 
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
 	defer func() { err = undecided(err) }()
@@ -222,7 +227,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		run.key = "generated/" + NewID()
 	}
 	var input any
-	prepared, turned := false, false
+	// inLine is set once the command has the turns of the rows that it reads.
+	prepared, turned, inLine := false, false, false
 	// Another run of this request in the process may decide it while this one
 	// waits for its turn. looked is how many had their turn before the last
 	// lookup of the outcome.
@@ -233,13 +239,24 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		defer copies.Leave()
 	}
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
+	reads := &rowReads{app: c.app}
+	if ctx.Value(rowReadsKey{}) != nil {
+		ctx = context.WithValue(ctx, rowReadsKey{}, nil) // The Load of another command sends this one.
+	}
+	outside := ctx
+	// overtaken is set when another command has changed the rows. The next attempt
+	// follows at once: it has the turns, or it gets in line for them.
+	overtaken := false
+	var loaded time.Time
+	var passed time.Duration // How long the command let others pass.
 	var last error
-	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
-		observation.attempts = tries + 1
+	for tries, lost := 0, 0; tries < c.app.engine.MaxAttempts; tries++ {
+		observation.attempts = tries + lost + 1
 		refresh := propose && tries == 1 && connect.CodeOf(last) == connect.CodeAborted
-		if tries > 0 && !refresh && !remoteRetry(ctx, tries) {
+		if tries > 0 && !refresh && !overtaken && !remoteRetry(ctx, tries) {
 			return zero, ctx.Err()
 		}
+		overtaken = false
 		foldCtx := ctx
 		var prefetched *v1.ReadHistoryResponse
 		var prefix uint64
@@ -272,7 +289,18 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			if err != nil {
 				return zero, err
 			}
-			input, err = c.load(ctx, cmd)
+			if values := reads.values(); turned && !inLine && len(values) > 0 {
+				// Commands get in each other's way. In this process, the ones that
+				// decide on the rows now do it one after another.
+				give, err := c.app.engine.TakeRowTurns(outside, values)
+				if err != nil {
+					return zero, err
+				}
+				defer give()
+				inLine = true
+			}
+			loaded = time.Now()
+			input, err = c.load(reads.begin(ctx), cmd)
 			if err != nil {
 				return zero, err
 			}
@@ -310,10 +338,17 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				prefetched = nil
 			}
 		}
+		if prepared && !inLine && c.app.engine.RowsWanted(outside, reads.values()) {
+			// Others are in line for the rows. This command would change them before
+			// the first one has decided, again and again. Get in line, too.
+			prepared = false
+			tries--
+			continue
+		}
 		if prefetched != nil {
 			foldCtx = context.WithValue(foldCtx, historyPrefix{refs[0], prefix}, prefetched)
 		}
-		state, versions, cached, err := c.fold(foldCtx, refs, nil)
+		state, versions, seen, cached, err := c.fold(foldCtx, refs, nil)
 		observation.cached = cached
 		if err != nil {
 			last = err
@@ -379,28 +414,49 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			req.SetRejection(data)
 		}
 		var pair *v1.CommitAtomicRequest
-		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) {
-			if pair, err = c.atomicRequest(req, refs, versions, events, former, next); err != nil {
+		view := c.app.emitted.latest.Load()
+		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) || len(reads.all) > 0 {
+			if pair, err = c.atomicRequest(ctx, req, refs, versions, seen, events, former, next, reads.all); err != nil {
 				return zero, err
 			}
 		}
-		var out *v1.CommitAtomicResponse
-		if pair != nil {
-			out, err = underContract(ctx, c.app, pair.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
-				return c.app.cell.CommitAtomic(ctx, pair)
-			})
-		} else {
+		decisions := pair.GetDecisions()
+		if pair == nil {
+			decisions = []*v1.CommitDecisionRequest{req}
 			if len(events) > 0 {
-				snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
-			}
-			var one *v1.CommitDecisionResponse
-			if one, err = underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
-				return c.app.cell.CommitDecision(ctx, req)
-			}); err == nil {
-				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
-				out = cellatomic.Single(one)
+				snaps = c.setRemoteEvents(req, refs, versions, seen, events, next)
 			}
 		}
+		out, err := underContract(ctx, c.app, decisions, func() (*v1.CommitAtomicResponse, error) {
+			if !inLine {
+				waited, done := c.app.engine.LetRowsPass(outside, changedValues(former, pair.GetRows(), reads.values()), engine.PassTime-observation.waited-passed)
+				defer done()
+				passed += waited
+			}
+			if latest := c.app.emitted.latest.Load(); latest != view && len(events) > 0 {
+				// The rows depend on the lists that the contract has. The Cell would
+				// take one that is left out as unchanged for one that nobody has made.
+				rows, err := c.rowChanges(ctx, refs, versions, seen, events, former, next)
+				if err != nil {
+					return nil, err
+				}
+				if pair == nil && len(rows) > 0 {
+					pair = v1.CommitAtomicRequest_builder{Decisions: decisions}.Build()
+				}
+				if pair != nil {
+					pair.SetRows(rows)
+				}
+				view = latest
+			}
+			if pair != nil {
+				return c.app.cell.CommitAtomic(ctx, pair)
+			}
+			one, err := c.app.cell.CommitDecision(ctx, req)
+			if err == nil {
+				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
+			}
+			return cellatomic.Single(one), err
+		})
 		if err != nil {
 			last = err
 			switch {
@@ -412,6 +468,18 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				run.uncertain = true
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
+				if reads.refused(err) {
+					prepared, overtaken = false, true
+					if inLine && lost > 0 {
+						// Once can be a command of this process that was not in line yet.
+						c.app.engine.RowsLost(reads.values(), time.Since(loaded))
+					}
+					if inLine && lost < lineAttempts*c.app.engine.MaxAttempts {
+						// Another command was faster, so that commands do go on.
+						lost++
+						tries--
+					}
+				}
 				continue
 			}
 			return zero, c.cellError(err)
@@ -477,16 +545,16 @@ func (c *Command[S, C]) staleResult(ctx context.Context, run attempt, tries int,
 	return Result[S]{}, connect.NewError(connect.CodeAborted, "unexpected stream version")
 }
 
-func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
+func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, seen []caseSet, events [][]store.NewEvent, next S) []store.SnapshotWrite {
 	var batch []*v1.DecidedEvent
-	for _, e := range events {
+	for _, e := range events[0] {
 		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, EventNumber: e.Number, Data: e.Data}.Build())
 	}
 	req.SetEvents(batch)
 	if len(batch) == 0 {
 		return nil
 	}
-	snaps := c.snapshot(refs, versions, []uint64{versions[0] + uint64(len(batch))}, next)
+	snaps := c.snapshot(refs, versions, seen, events, next)
 	if len(snaps) > 0 {
 		req.SetSnapshot(v1.StreamSnapshot_builder{
 			StateVersion: snaps[0].StateVersion,
@@ -550,7 +618,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 		// catching up. Retry only the pinned read within the original budget.
 		for {
 			var err error
-			next, _, _, err = c.fold(ctx, refs, versions)
+			next, _, _, _, err = c.fold(ctx, refs, versions)
 			if err == nil {
 				break
 			}

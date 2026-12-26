@@ -65,7 +65,7 @@ func (a *App) declared() (*v.EmissionContract, error) {
 		c.SetTypes(append(c.GetTypes(), declare()))
 	}
 	for _, l := range a.lists {
-		c.SetLists(append(c.GetLists(), v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version()}.Build()))
+		c.SetLists(append(c.GetLists(), l.declared()))
 	}
 	for _, r := range a.reactors {
 		if !r.required {
@@ -95,7 +95,10 @@ type emissionView struct {
 	// unsettled has the stream types of which the Cell keeps other lists than
 	// this release makes.
 	unsettled map[string]bool
-	read      time.Time
+	// unmade tells why commands of this release cannot decide beside another one.
+	// The contract does not have the lists then.
+	unmade error
+	read   time.Time
 }
 
 // emissionKnown keeps the last view. A stale one is never wrong for long,
@@ -138,19 +141,27 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 	}
 	epoch, state, contract := a.cell.Epoch(), current.GetState(), current.GetContract()
 	refused := emission.Refusals(contract, declared)
-	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 {
-		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared}.Build())
+	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 || emission.NewRule(contract, declared) {
+		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared, RunningLists: a.runningLists()}.Build())
 		switch {
 		case err == nil:
 			state, contract = out.GetState(), out.GetContract()
 			refused = emission.Refusals(contract, declared)
 		case !emission.IsClosed(err):
 			return nil, err
+		default:
+			// An operation is running. Another release can have said meanwhile what it
+			// does with a list.
+			if current, err = a.cell.ReadEmission(ctx, &v.ReadEmissionRequest{}); err != nil {
+				return nil, err
+			}
+			state, contract = current.GetState(), current.GetContract()
+			refused = emission.Refusals(contract, declared)
 		}
 	}
 	view := &emissionView{version: state.GetVersion(), contract: contract, declared: declared,
 		permits: emission.Permits(epoch, state, declared), refused: refused,
-		unsettled: emission.OtherLists(contract, declared), read: time.Now()}
+		unsettled: emission.OtherLists(contract, declared), unmade: a.admit(contract), read: time.Now()}
 	a.emitted.latest.Store(view)
 	return view, nil
 }
@@ -160,6 +171,9 @@ func (e *emissionView) missing() error {
 	var errs []error
 	for _, typ := range slices.Sorted(maps.Keys(e.refused)) {
 		errs = append(errs, e.refused[typ])
+	}
+	if e.unmade != nil {
+		errs = append(errs, e.unmade)
 	}
 	if lacks := emission.Missing(e.contract, e.declared); len(lacks) > 0 {
 		errs = append(errs, connect.Errorf(connect.CodeFailedPrecondition, "the emission contract of this Cell does not have %s", strings.Join(lacks, ", ")))

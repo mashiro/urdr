@@ -36,7 +36,9 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   `By` finds and sorts the rows by their values. The Cell changes them in the
   transaction that stores the events, so a page has every command that
   returned. There is no table, no View and no token to wait for. Another version
-  of a list gets its rows while commands go on.
+  of a list gets its rows while commands go on. A command can
+  [decide on the rows](docs/API.md#deciding-on-a-list) under a value (`RowsBy`),
+  such as the open orders of a customer, and commits only if they are current.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a View. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.

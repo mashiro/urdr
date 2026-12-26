@@ -261,12 +261,29 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+ListDecisions-half held
+ListDecisions-marked undisturbed
+ListDecisions-normal 219492 held reasoned undisturbed
+ListDecisions-phantom held
+ListDecisions-rejection reasoned
+ListDecisions-silent held
+ListDecisions-unmarked held
+ListDecisions-unready held
 ListReads-again ends
 ListReads-cleared exact
 ListReads-current returned
 ListReads-early returned
 ListReads-normal 16070 exact returned ends
 ListReads-regress exact
+ListStates-early untouched
+ListStates-kept undisturbed
+ListStates-normal 6070 held undisturbed starts caught untouched
+ListStates-once caught
+ListStates-reuse held
+ListStates-stale starts
+ListStates-unchecked caught
+ListStates-undeclared undisturbed
+ListStates-wrong held
 ListVersions-apart moment
 ListVersions-blind exact
 ListVersions-cleared exact

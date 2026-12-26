@@ -27,7 +27,10 @@ import (
 // such as FailedPrecondition, rejects it.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
-// Load loads external read-only input once before deciding a command.
+// Load loads external read-only input before deciding a command. It runs once,
+// also when the command is decided again because its stream has changed. Only when
+// rows that it has read with RowsBy have changed, all of it runs again, with
+// whatever else it calls.
 type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 
 // DecideWith is Decide receiving external input I loaded by Load.
@@ -71,15 +74,15 @@ type Command[S any, C proto.Message] struct {
 	rules        string
 	unnamedRules bool
 	streams      func(C) []store.StreamRef
-	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
+	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, []caseSet, bool, error)
 	kept         []keptStream
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
 	// formerRows returns the rows of a state, which Apply can change in place.
 	formerRows func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange
-	rowChanges func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error)
-	snapshot   func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite
+	rowChanges func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error)
+	snapshot   func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state S) []store.SnapshotWrite
 }
 
 type keptStream interface {
@@ -236,9 +239,9 @@ func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id
 		app:     stream.app,
 		kept:    []keptStream{stream},
 		streams: func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error) {
-			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
-			return state, []uint64{version}, cached, err
+		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, []caseSet, bool, error) {
+			state, version, seen, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
+			return state, []uint64{version}, []caseSet{seen}, cached, err
 		},
 		decide: func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
 			// Without a load function there is no input: its zero value.
@@ -256,11 +259,11 @@ func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id
 		formerRows: func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange {
 			return stream.formerRows(refs[0], before[0], state)
 		},
-		rowChanges: func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
-			return stream.rowChanges(refs[0], former, state)
+		rowChanges: func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+			return stream.rowChanges(ctx, refs[0], before[0], seen[0], events[0], former, state)
 		},
-		snapshot: func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
-			return stream.snapshot(refs[0], before[0], after[0], state)
+		snapshot: func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state S) []store.SnapshotWrite {
+			return stream.snapshot(refs[0], before[0], seen[0], events[0], state)
 		},
 	}
 }

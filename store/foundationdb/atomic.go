@@ -106,7 +106,7 @@ func (c *client) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v
 	if c.outcomeRetention > 0 || len(r.GetDecisions()) > 0 && r.GetDecisions()[0].GetEphemeralOutcome() {
 		c.maybePurgeOutcomes()
 	}
-	if len(r.GetDecisions()) != 1 || len(r.GetUniques()) > 0 {
+	if len(r.GetDecisions()) != 1 || len(r.GetUniques())+len(r.GetReads()) > 0 {
 		return c.gateway.CommitAtomic(ctx, r)
 	}
 	if err := cellatomic.Validate(r); err != nil {
@@ -183,6 +183,9 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 				return nil, connect.NewError(connect.CodeAborted, "stale version")
 			}
 			versions[i] = current + uint64(counts[i])
+		}
+		if err := g.checkReads(tx, contract, r); err != nil {
+			return nil, err
 		}
 		if len(r.GetUniques()) != 0 {
 			stored, _ := contract.Stored(r)

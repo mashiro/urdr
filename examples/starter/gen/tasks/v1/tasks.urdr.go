@@ -20,7 +20,7 @@ func NewTaskServiceCreateTaskCommand[S urdr.State[S, E], E proto.Message](urdrSt
 }
 
 // NewTaskServiceCreateTaskCommandWith is NewTaskServiceCreateTaskCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewTaskServiceCreateTaskCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CreateTaskRequest, I], urdrDecide urdr.DecideWith[S, E, *CreateTaskRequest, I], urdrOpts ...urdr.CommandOption[*CreateTaskRequest]) *urdr.Command[S, *CreateTaskRequest] {
 	return urdr.NewCommandWith(urdrStream, (*CreateTaskRequest).GetTaskId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateTaskRequest]{urdr.WithCommandID((*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*CreateTaskRequest]("field 1"), urdr.WithNewID[*CreateTaskRequest](urdr.NewID), urdr.WithNewStream[*CreateTaskRequest]}, urdrOpts...)...)
 }
@@ -73,7 +73,7 @@ func NewTaskServiceRenameTaskCommand[S urdr.State[S, E], E proto.Message](urdrSt
 }
 
 // NewTaskServiceRenameTaskCommandWith is NewTaskServiceRenameTaskCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewTaskServiceRenameTaskCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*RenameTaskRequest, I], urdrDecide urdr.DecideWith[S, E, *RenameTaskRequest, I], urdrOpts ...urdr.CommandOption[*RenameTaskRequest]) *urdr.Command[S, *RenameTaskRequest] {
 	return urdr.NewCommandWith(urdrStream, (*RenameTaskRequest).GetTaskId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RenameTaskRequest]{urdr.WithCommandID((*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId), urdr.WithTargetRules[*RenameTaskRequest]("field 1"), urdr.WithExpectedVersion((*RenameTaskRequest).GetExpectedVersion), urdr.WithExistingStream[*RenameTaskRequest]}, urdrOpts...)...)
 }
@@ -125,7 +125,7 @@ func NewTaskServiceCompleteTaskCommand[S urdr.State[S, E], E proto.Message](urdr
 }
 
 // NewTaskServiceCompleteTaskCommandWith is NewTaskServiceCompleteTaskCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewTaskServiceCompleteTaskCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CompleteTaskRequest, I], urdrDecide urdr.DecideWith[S, E, *CompleteTaskRequest, I], urdrOpts ...urdr.CommandOption[*CompleteTaskRequest]) *urdr.Command[S, *CompleteTaskRequest] {
 	return urdr.NewCommandWith(urdrStream, (*CompleteTaskRequest).GetTaskId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CompleteTaskRequest]{urdr.WithCommandID((*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId), urdr.WithTargetRules[*CompleteTaskRequest]("field 1"), urdr.WithExpectedVersion((*CompleteTaskRequest).GetExpectedVersion), urdr.WithExistingStream[*CompleteTaskRequest]}, urdrOpts...)...)
 }

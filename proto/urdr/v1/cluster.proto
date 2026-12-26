@@ -49,7 +49,17 @@ message IdentityResponse {
 message StreamSnapshot {
   string state_version = 1;
   uint64 version = 2;
+  // A FoldedState for the App. The Cell does not read it.
   bytes data = 3;
+}
+
+// FoldedState is the state of a stream as an App stores it.
+message FoldedState {
+  // In the encoding of the application.
+  bytes state = 1;
+  // The field numbers of the event cases that it comes from, in their order.
+  // 0 is an event that the App did not know.
+  repeated int32 cases = 2;
 }
 
 message ReadHistoryRequest {
@@ -971,6 +981,21 @@ message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;
   repeated UniqueChange uniques = 2;
   repeated RowChange rows = 3;
+  // What the command was decided on. The Cell checks it for a rejection too. If
+  // the rows are other ones now, the call fails with Aborted and the reason
+  // ROWS_CHANGED. It fails with the reason ROWS_OUTDATED if the Cell cannot tell,
+  // because rows of this version of the list are missing or outdated.
+  repeated RowsRead reads = 4;
+}
+// All rows that a list has under one value.
+message RowsRead {
+  string list = 1;
+  string version = 2;
+  string index = 3;
+  string value = 4;
+  // SHA-256 of all rows in the order of their stream IDs: the ID, a zero byte
+  // and the SHA-256 of the row's data.
+  bytes digest = 5;
 }
 message UniqueChange {
   uint32 stream_index = 1;

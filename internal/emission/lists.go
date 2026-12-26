@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -136,14 +137,99 @@ func (d *Definition) List(list, version string) (typ, stored string, err error) 
 	return "", "", Refused("the emission contract does not have the list %q in the version %q", list, version)
 }
 
+// Reads returns what a command was decided on with where the rows are stored. A
+// version that does not have all rows is no ground for a decision.
+func (d *Definition) Reads(r *v.CommitAtomicRequest) ([]*v.RowsRead, error) {
+	reads := make([]*v.RowsRead, len(r.GetReads()))
+	for i, read := range r.GetReads() {
+		_, stored, err := d.List(read.GetList(), read.GetVersion())
+		if err != nil {
+			return nil, cellatomic.RowsOutdated()
+		}
+		reads[i] = proto.CloneOf(read)
+		reads[i].SetList(stored)
+	}
+	return reads, nil
+}
+
+// ListShape is a version without what the state of the stream comes from. Two
+// releases with the same one make the same rows of the same state.
+func ListShape(version string) string { return version[:max(strings.LastIndexByte(version, '#'), 0)] }
+
+// HasFunctions tells whether the release of a has the functions that make the
+// rows of b.
+func HasFunctions(a, b *v.ListVersion) bool {
+	shape := ListShape(b.GetVersion())
+	return ListShape(a.GetVersion()) == shape || slices.Contains(a.GetFormers(), shape)
+}
+
+// SameState tells whether the state of the release of a gives the rows of b. With
+// snapshots, the application names the version of its state and says so. Without
+// them there is no name, and it is the same unless the version of the list says
+// otherwise.
+func SameState(a, b *v.ListVersion) bool {
+	return a.GetSnapshots() == b.GetSnapshots() || a.GetSnapshots() == "" || b.GetSnapshots() == "" || slices.Contains(a.GetSameRowsAs(), b.GetSnapshots())
+}
+
+func knowsCases(a, b *v.ListVersion) bool {
+	return !slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) })
+}
+
+// mixed tells whether two releases use the snapshots of each other while one of
+// them does not know all events. Nobody can then tell which events the state of
+// that one has.
+func mixed(a, b *v.ListVersion) bool {
+	return a.GetSnapshots() != "" && a.GetSnapshots() == b.GetSnapshots() && (!knowsCases(a, b) || !knowsCases(b, a))
+}
+
+// Makes tells whether commands of the release of a can store exactly the rows of
+// b. Everything else would stay wrong when the release of a has gone, or give
+// that of b another state than its own. The release of a leaves out the events
+// that the one of b does not know, which it cannot say of an upcaster.
+func Makes(a, b *v.ListVersion) bool {
+	return HasFunctions(a, b) && a.GetConversion() == b.GetConversion() && SameState(a, b) && knowsCases(a, b) &&
+		(knowsCases(b, a) || a.GetConversion() == "" && !mixed(a, b))
+}
+
+// Claims tells whether Makes holds only because the application says so, or because
+// there is no name for the state of one of them.
+func Claims(a, b *v.ListVersion) bool { return a.GetSnapshots() != b.GetSnapshots() && Makes(a, b) }
+
+// Apart returns the versions of a list whose release cannot run beside that of
+// l: commands of both decide on the list and neither can make the rows of both.
+// They would refuse the decisions of each other again and again. With different
+// upcasters only one of them can store events.
+func Apart(c *v.EmissionContract, l *v.ListVersion) []*v.ListVersion {
+	var apart []*v.ListVersion
+	for _, o := range c.GetLists() {
+		if l.GetDecides() && o.GetDecides() && o.GetStreamType() == l.GetStreamType() && o.GetList() == l.GetList() && o.GetVersion() != l.GetVersion() &&
+			o.GetConversion() == l.GetConversion() && !beside(l, o) && !beside(o, l) {
+			apart = append(apart, o)
+		}
+	}
+	return apart
+}
+
+// beside also lets releases run with an upcaster when one of them has a new event.
+// Nothing else is there for them.
+func beside(a, b *v.ListVersion) bool {
+	return Makes(a, b) || a.GetConversion() != "" && HasFunctions(a, b) && SameState(a, b)
+}
+
 // addLists adds the declared lists that the contract does not have. A list of a
 // stream type without events is ready.
-func addLists(next, declared *v.EmissionContract, has written) error {
+func addLists(next, declared *v.EmissionContract, running []string, has written) error {
 	for _, l := range declared.GetLists() {
+		if !slices.Contains(running, l.GetList()) && len(Apart(next, l)) > 0 {
+			continue
+		}
 		same := func(o *v.ListVersion) bool {
 			return o.GetStreamType() == l.GetStreamType() && o.GetList() == l.GetList()
 		}
-		if findList(next.GetLists(), l) != nil || find(next, l.GetStreamType()) == nil {
+		if known := findList(next.GetLists(), l); known != nil || find(next, l.GetStreamType()) == nil {
+			if known != nil {
+				adoptUse(next, known, l)
+			}
 			continue
 		}
 		var oldest *v.ListVersion
@@ -171,6 +257,47 @@ func addLists(next, declared *v.EmissionContract, has written) error {
 		slices.SortFunc(next.GetLists(), compareLists)
 	}
 	return nil
+}
+
+// adoptUse records how a release uses a version that is there. Releases with the
+// same version can keep up different former ones, so none that is still in the
+// contract is taken away.
+func adoptUse(c *v.EmissionContract, known, declared *v.ListVersion) {
+	formers := slices.Clone(declared.GetFormers())
+	for _, f := range known.GetFormers() {
+		if !slices.Contains(formers, f) && slices.ContainsFunc(c.GetLists(), func(o *v.ListVersion) bool {
+			return o.GetStreamType() == known.GetStreamType() && o.GetList() == known.GetList() && ListShape(o.GetVersion()) == f
+		}) {
+			formers = append(formers, f)
+		}
+	}
+	slices.Sort(formers)
+	if !slices.Equal(formers, known.GetFormers()) {
+		known.SetFormers(formers)
+	}
+	if declared.GetDecides() {
+		known.SetDecides(true)
+	}
+}
+
+// NewRule tells whether the contract does not say yet that commands decide on a
+// declared list.
+func NewRule(active, declared *v.EmissionContract) bool {
+	return slices.ContainsFunc(declared.GetLists(), func(l *v.ListVersion) bool {
+		known := findList(active.GetLists(), l)
+		return l.GetDecides() && known != nil && !known.GetDecides()
+	})
+}
+
+// NewUse tells whether the contract does not say yet how declared uses its lists.
+func NewUse(active, declared *v.EmissionContract) bool {
+	next := proto.CloneOf(active)
+	for _, l := range declared.GetLists() {
+		if known := findList(next.GetLists(), l); known != nil {
+			adoptUse(next, known, l)
+		}
+	}
+	return !proto.Equal(next, active)
 }
 
 func listKey(l *v.ListVersion) string { return fmt.Sprint("list/", l.GetNumber()) }
@@ -247,6 +374,10 @@ func (s *Service) dropRetired(ctx context.Context) (more bool, err error) {
 		}
 	}
 	return len(done) < len(gone.GetLists()), s.store.Update(ctx, func(tx Tx) error {
+		// Every change locks the state first.
+		if _, err := load(tx.Get, stateKey, new(v.EmissionState)); err != nil {
+			return err
+		}
 		left := new(v.EmissionContract)
 		if _, err := load(tx.Get, retiredKey, left); err != nil {
 			return err
@@ -382,18 +513,20 @@ func (s *Service) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Chec
 			return err
 		}
 		out = v.CheckRowsResponse_builder{Check: check}.Build()
-		if !r.HasPage() {
+		if !r.HasPage() && len(r.GetRows()) == 0 {
 			return nil
 		}
 		if !l.GetReady() {
 			return connect.Errorf(connect.CodeUnavailable, "the list %q does not have the rows of all stored events yet", r.GetList())
 		}
-		different, err := tx.Differ(r.GetStreamType(), storedRows(l, r.GetRows()))
+		found, err := tx.Differ(r.GetStreamType(), storedRows(l, r.GetRows()))
 		if err != nil {
 			return err
 		}
-		out.SetDifferent(different)
-		if check.GetCursor() != r.GetPage().GetCursor() {
+		out.SetDifferent(found.Different)
+		out.SetMoved(found.Moved)
+		out.SetOutdated(found.Outdated)
+		if !r.HasPage() || check.GetCursor() != r.GetPage().GetCursor() {
 			return nil // Another process is ahead.
 		}
 		check.SetCursor(r.GetPage().GetNextCursor())
@@ -408,18 +541,22 @@ func (s *Service) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Chec
 
 const usesKey = "list-uses"
 
-// unused returns the numbers of the lists that go, and records the use of the
-// declared ones. A list that nobody has recorded counts from now on.
-func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration) (map[uint64]bool, error) {
+// unused returns the numbers of the lists that go, and tells of the others
+// whether commands decide on them. It records the use of the declared ones. A
+// list that nobody has recorded counts from now on.
+func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration) (gone, decides map[uint64]bool, err error) {
 	uses := new(v.ListUses)
 	if _, err := load(tx.Get, usesKey, uses); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	now, gone, used := time.Now(), map[uint64]bool{}, map[uint64]*timestamppb.Timestamp{}
+	gone, decides = map[uint64]bool{}, map[uint64]bool{}
+	decided := map[uint64]*timestamppb.Timestamp{}
+	now, used := time.Now(), map[uint64]*timestamppb.Timestamp{}
 	for _, l := range active.GetLists() {
 		n := l.GetNumber()
 		at := uses.GetUsedAt()[n]
-		mine := findList(declared.GetLists(), l) != nil
+		own := findList(declared.GetLists(), l)
+		mine := own != nil
 		if mine || at == nil {
 			at = timestamppb.New(now)
 		}
@@ -428,9 +565,17 @@ func unused(tx Tx, active, declared *v.EmissionContract, unusedFor time.Duration
 			continue
 		}
 		used[n] = at
+		at = uses.GetDecidedAt()[n]
+		if own.GetDecides() || l.GetDecides() && at == nil {
+			at = timestamppb.New(now)
+		}
+		if at != nil && (own.GetDecides() || find(declared, l.GetStreamType()) == nil || now.Sub(at.AsTime()) < unusedFor) {
+			decides[n], decided[n] = true, at
+		}
 	}
 	uses.SetUsedAt(used)
-	return gone, save(tx, usesKey, uses)
+	uses.SetDecidedAt(decided)
+	return gone, decides, save(tx, usesKey, uses)
 }
 
 // RetireLists removes the versions that the caller does not have and nobody has
@@ -451,12 +596,17 @@ func (s *Service) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.
 		if err != nil {
 			return err
 		}
-		gone, err := unused(tx, active, declared, r.GetUnusedFor().AsDuration())
-		if err != nil || len(gone) == 0 {
+		gone, decides, err := unused(tx, active, declared, r.GetUnusedFor().AsDuration())
+		if err != nil || len(gone) == 0 && !slices.ContainsFunc(active.GetLists(), func(l *v.ListVersion) bool { return l.GetDecides() != decides[l.GetNumber()] }) {
 			return err // The writers have nothing to wait for.
 		}
 		return changeLists(tx, func(next *v.EmissionContract) error {
 			next.SetLists(slices.DeleteFunc(next.GetLists(), func(l *v.ListVersion) bool { return gone[l.GetNumber()] }))
+			for _, l := range next.GetLists() {
+				if l.GetDecides() != decides[l.GetNumber()] {
+					l.SetDecides(decides[l.GetNumber()])
+				}
+			}
 			return nil
 		})
 	})

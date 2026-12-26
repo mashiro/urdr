@@ -43,6 +43,11 @@ const (
 	OverloadedReason = "TARGET_OVERLOADED"
 	// StreamDeletedReason is of a command on a deleted stream.
 	StreamDeletedReason = "STREAM_DELETED"
+	// RowsChangedReason marks a command whose rows of a list are other ones now.
+	RowsChangedReason = "ROWS_CHANGED"
+	// RowsOutdatedReason marks a command that was decided on a version of a list
+	// that does not have the current rows of all streams.
+	RowsOutdatedReason = "ROWS_OUTDATED"
 	// ClosedReason: an operation keeps the stream or the event closed for now.
 	ClosedReason = "EMISSION_CLOSED"
 )

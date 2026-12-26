@@ -253,7 +253,7 @@ func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, [
 		}
 	}
 	rows, outdated := d.Rows(r.GetDecisions(), r.GetRows())
-	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build(), outdated
+	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows, Reads: r.GetReads()}.Build(), outdated
 }
 
 // LookupNamespace returns where to look up a value of the namespace.

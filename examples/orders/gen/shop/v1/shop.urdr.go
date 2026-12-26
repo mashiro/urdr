@@ -20,7 +20,7 @@ func NewOrderServicePlaceOrderCommand[S urdr.State[S, E], E proto.Message](urdrS
 }
 
 // NewOrderServicePlaceOrderCommandWith is NewOrderServicePlaceOrderCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServicePlaceOrderCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*PlaceOrderRequest, I], urdrDecide urdr.DecideWith[S, E, *PlaceOrderRequest, I], urdrOpts ...urdr.CommandOption[*PlaceOrderRequest]) *urdr.Command[S, *PlaceOrderRequest] {
 	return urdr.NewCommandWith(urdrStream, (*PlaceOrderRequest).GetOrderId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*PlaceOrderRequest]{urdr.WithCommandID((*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId), urdr.WithTargetRules[*PlaceOrderRequest]("field 1"), urdr.WithNewID[*PlaceOrderRequest](urdr.NewID), urdr.WithNewStream[*PlaceOrderRequest]}, urdrOpts...)...)
 }
@@ -73,7 +73,7 @@ func NewOrderServiceConfirmOrderCommand[S urdr.State[S, E], E proto.Message](urd
 }
 
 // NewOrderServiceConfirmOrderCommandWith is NewOrderServiceConfirmOrderCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServiceConfirmOrderCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*ConfirmOrderRequest, I], urdrDecide urdr.DecideWith[S, E, *ConfirmOrderRequest, I], urdrOpts ...urdr.CommandOption[*ConfirmOrderRequest]) *urdr.Command[S, *ConfirmOrderRequest] {
 	return urdr.NewCommandWith(urdrStream, (*ConfirmOrderRequest).GetOrderId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*ConfirmOrderRequest]{urdr.WithCommandID((*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId), urdr.WithTargetRules[*ConfirmOrderRequest]("field 1"), urdr.WithExistingStream[*ConfirmOrderRequest]}, urdrOpts...)...)
 }
@@ -125,7 +125,7 @@ func NewOrderServiceCancelOrderCommand[S urdr.State[S, E], E proto.Message](urdr
 }
 
 // NewOrderServiceCancelOrderCommandWith is NewOrderServiceCancelOrderCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServiceCancelOrderCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CancelOrderRequest, I], urdrDecide urdr.DecideWith[S, E, *CancelOrderRequest, I], urdrOpts ...urdr.CommandOption[*CancelOrderRequest]) *urdr.Command[S, *CancelOrderRequest] {
 	return urdr.NewCommandWith(urdrStream, (*CancelOrderRequest).GetOrderId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CancelOrderRequest]{urdr.WithCommandID((*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId), urdr.WithTargetRules[*CancelOrderRequest]("field 1"), urdr.WithExistingStream[*CancelOrderRequest]}, urdrOpts...)...)
 }

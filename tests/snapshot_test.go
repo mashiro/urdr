@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -116,9 +118,12 @@ func TestSnapshotsUseTheEncodingTheStreamSets(t *testing.T) {
 	if err != nil || len(page.GetRecords()) != 0 {
 		t.Fatal(page, err)
 	}
-	data := page.GetSnapshot().GetData()
-	if string(data) != "balance=7" {
-		t.Errorf("snapshot = %q, want the stream's encoding", data)
+	var folded v.FoldedState
+	if err := proto.Unmarshal(page.GetSnapshot().GetData(), &folded); err != nil {
+		t.Fatal(err)
+	}
+	if string(folded.GetState()) != "balance=7" {
+		t.Errorf("snapshot = %q, want the stream's encoding", folded.GetState())
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {

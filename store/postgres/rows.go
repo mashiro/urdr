@@ -3,8 +3,11 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -23,6 +26,33 @@ const putRowSQL = `INSERT INTO urdr_rows (stream_type, stream_id, list, idx, val
  FROM unnest($4::text[], $5::text[], $6::text[]) AS k(idx, value, sort) WHERE ` + appendGate + `
  ON CONFLICT (stream_type, stream_id, list, idx) DO UPDATE SET value = excluded.value, sort = excluded.sort, data = excluded.data, version = excluded.version
  WHERE urdr_rows.version < excluded.version`
+
+// checkReadSQL fails the batch of a command that is not a replay when the rows
+// under a value are not the ones that it was decided on (cellatomic.RowsDigest).
+// The transaction is serializable, so that it also fails when another command
+// changes them at the same time. The errors use a column, because PostgreSQL
+// evaluates constants while it plans.
+const checkReadSQL = `SELECT CASE WHEN $6::bool AND current_setting('urdr.claim', true) IS DISTINCT FROM 'true' THEN NULL
+ WHEN c.outdated THEN ('` + rowsOutdated + ` ' || c.rows)::int
+ WHEN c.digest <> $5 THEN ('` + rowsChanged + ` ' || c.rows)::int END
+ FROM (SELECT count(*) AS rows, EXISTS(SELECT FROM urdr_row_marks WHERE list=$1) AS outdated,
+  sha256(coalesce(string_agg(convert_to(stream_id, 'UTF8') || '\x00'::bytea || sha256(data), ''::bytea ORDER BY stream_id COLLATE "C"), ''::bytea)) AS digest
+  FROM (SELECT stream_id, data FROM urdr_rows WHERE list=$1 AND idx=$2 AND value=$3 LIMIT $4) r) c`
+
+const rowsOutdated, rowsChanged = "urdr: outdated rows", "urdr: other rows"
+
+func readReadCheck(br pgx.BatchResults) error {
+	_, err := br.Exec()
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		switch {
+		case strings.Contains(pgErr.Message, rowsOutdated):
+			return cellatomic.RowsOutdated()
+		case strings.Contains(pgErr.Message, rowsChanged):
+			return cellatomic.RowsChanged()
+		}
+	}
+	return err
+}
 
 // markRowSQL records that a row is outdated.
 const markRowSQL = `INSERT INTO urdr_row_marks (list, stream_id) SELECT $1, $2 WHERE ` + appendGate + ` ON CONFLICT DO NOTHING`
@@ -96,30 +126,31 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error
 }
 
 // Differ reads the streams, their marks and their rows in one statement.
-func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
+func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (result emission.Difference, err error) {
 	if len(rows) == 0 {
-		return nil, nil
+		return result, nil
 	}
 	ids := make([]string, len(rows))
 	for i, r := range rows {
 		ids[i] = r.GetStreamId()
 	}
-	stored, versions := map[string]*v.RowChange{}, map[string]uint64{}
-	found, err := t.tx.Query(t.ctx, `SELECT s.stream_id, s.version, r.idx, r.value, r.sort, r.data FROM urdr_streams s
+	stored, versions, outdated := map[string]*v.RowChange{}, map[string]uint64{}, map[string]bool{}
+	found, err := t.tx.Query(t.ctx, `SELECT s.stream_id, s.version,
+  EXISTS(SELECT FROM urdr_row_marks m WHERE m.list=$3 AND m.stream_id=s.stream_id), r.idx, r.value, r.sort, r.data FROM urdr_streams s
  LEFT JOIN urdr_rows r ON r.stream_type=s.stream_type AND r.stream_id=s.stream_id AND r.list=$3 AND r.value IS NOT NULL
  WHERE s.stream_type=$1 AND s.stream_id=ANY($2::text[])
- AND NOT EXISTS(SELECT FROM urdr_row_marks m WHERE m.list=$3 AND m.stream_id=s.stream_id)
  AND NOT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=s.shard AND d.stream_type=s.stream_type AND d.stream_id=s.stream_id AND d.state<>'closed')`,
 		typ, ids, rows[0].GetRow().GetList())
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	var id string
 	var version int64
+	var marked bool
 	var index, value, sort *string
 	var data []byte
-	if _, err := pgx.ForEachRow(found, []any{&id, &version, &index, &value, &sort, &data}, func() error {
-		versions[id] = uint64(version)
+	if _, err := pgx.ForEachRow(found, []any{&id, &version, &marked, &index, &value, &sort, &data}, func() error {
+		versions[id], outdated[id] = uint64(version), marked
 		if stored[id] == nil {
 			stored[id] = new(v.RowChange)
 		}
@@ -130,14 +161,20 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string
 		}
 		return nil
 	}); err != nil {
-		return nil, err
+		return result, err
 	}
 	for _, r := range rows {
-		if id := r.GetStreamId(); stored[id] != nil && versions[id] == r.GetVersion() && !cellatomic.SameRow(stored[id], r.GetRow()) {
-			different = append(different, id)
+		switch id := r.GetStreamId(); {
+		case stored[id] == nil:
+		case versions[id] != r.GetVersion():
+			result.Moved = append(result.Moved, id)
+		case outdated[id]:
+			result.Outdated++
+		case !cellatomic.SameRow(stored[id], r.GetRow()):
+			result.Different = append(result.Different, id)
 		}
 	}
-	return different, nil
+	return result, nil
 }
 
 // dropPage limits what one transaction removes of a list.

@@ -216,7 +216,9 @@ type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx cont
 ```
 
 `Load` runs once per execution, not on retries of optimistic concurrency
-conflicts. A command that is sent again with its `command_id` is authorized
+conflicts on a stream. It runs again only when it read
+[rows of a list](#deciding-on-a-list) that have changed since. Whatever else
+the same `Load` does is then repeated, such as a call of a remote service. A command that is sent again with its `command_id` is authorized
 and then answered from its record, without `Load` or the handler. Two copies
 of a request that run at the same time may both be loaded and decided before
 one of them is recorded. So `Load` only reads, and a handler only decides.
@@ -857,7 +859,7 @@ hidden one.
 - **Change a list** by changing its code. Another index, another type of the
   row, a new event of the stream and another version of the upcaster or of
   the snapshots make a new version by themselves. Pass
-  `urdr.WithListVersion("2")` when a function returns something else for the
+  `urdr.WithListVersion[*shopv1.Order]("2")` when a function returns something else for the
   same events. If you forget it, `ops.CheckLists` fails and a running App
   logs an error once it finds a row that differs. Commands go on while the rows of the
   stored events are made. `urdr.Run` waits for them before it serves. With
@@ -865,6 +867,78 @@ hidden one.
   `Unavailable` until then. See
   [Changing a list](OPERATIONS.md#changing-a-list) for a deployment and for
   what happens to the rows of the old release.
+
+#### Deciding on a list
+
+`urdr.RowsBy` gives a command all rows under a value, for a rule about several
+streams, such as "a customer has at most three open orders":
+
+```go
+open := urdr.By(urdr.NewList(orders, "open", Order.OpenRow), "email", (*shopv1.Order).GetEmail)
+openOrders := urdr.RowsBy(open, (*shopv1.PlaceOrderRequest).GetEmail)
+
+shopv1.NewOrderServicePlaceOrderCommandWith(orders, openOrders, Order.Place)
+
+func (o Order) Place(ctx context.Context, cmd *shopv1.PlaceOrderRequest, open []*shopv1.Order) ([]*shopv1.OrderEvent, error) {
+	if len(open) >= 3 {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "you have %d open orders", len(open))
+	}
+	// ...
+}
+```
+
+The Cell stores the events, or the rejection, only if these are still all the
+rows under the value at that moment. Otherwise the rows are loaded and the
+command is decided again. The rule can be added to an application with stored
+orders. No other stream has to be created and filled first, and a request to
+ship an order does not have to name the customer.
+
+- **What gets in the way.** A command that adds, changes or removes a row under
+  the same value. Commands under other values do not, and shipping two orders of
+  a customer at once does not make either wait. But if one is placed at the same
+  time, it is decided again, because its rows have changed. From then on the
+  commands of the App on this value take turns. One that only changes the rows
+  waits for them too, but at most 100 ms. So within one App a command rarely
+  loses more than once. Commands of other processes can still be faster. After
+  many attempts (`urdr.WithMaxAttempts`) the command then fails with `Aborted`.
+  Nothing is recorded, and it is safe to send it again with the same command ID.
+  This happens when several processes change one value all the time. Too many
+  commands that wait at once are refused with `ResourceExhausted` and
+  `ReasonOverloaded`.
+- **The rows** have the order of the index. The row of the command's own stream
+  is one of them, if it has one.
+- **At most 1000 rows** with 1 MiB in all. Beyond that the command fails with
+  `ResourceExhausted` and is not decided. Let the list have only the streams that
+  count, and return nil for the others.
+- **Two values**, or rows and something else: `urdr.LoadBoth(a, b)` gives the
+  handler a `urdr.Loaded` with the fields `A` and `B`. For more, or for names of
+  your own, write a `Load` that calls them and returns your struct. All rows that
+  it reads are checked, under at most 16 different values:
+
+  ```go
+  func(ctx context.Context, cmd *schoolv1.EnrollRequest) (in enrollment, err error) {
+  	if in.course, err = ofCourse(ctx, cmd); err != nil {
+  		return in, err
+  	}
+  	in.student, err = ofStudent(ctx, cmd)
+  	return in, err
+  }
+  ```
+- **Only in a command.** The function that `RowsBy` returns fails with
+  `FailedPrecondition` outside `Load`, where nothing would check the rows. Read a
+  page there. The rows of a page are not checked, in `Load` either.
+- **When a release changes the rows**, pass `urdr.WithFormerList`. When it changes
+  the state (`SnapshotEvery`) and not the rows, pass `urdr.WithSameRowsAsState`. See
+  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on).
+
+Choose by what the rule needs:
+
+| Rule | Use |
+| --- | --- |
+| A value is taken by one stream | [`Unique`](#unique-cross-stream-uniqueness) |
+| Up to a few hundred streams with a value count, and the rows tell what matters | `RowsBy` |
+| Thousands count, such as the seats of a stadium, or the total has a life of its own, such as stock | `NewCommand2` with the number in the state of the second stream |
+| The rule may be broken for a moment and repaired | An Action that sends a command |
 
 A list finds rows by one value and sorts them by one. It does not add up
 streams, search in text or look for a range of values. Use a View for that. For
@@ -1229,7 +1303,10 @@ events were handled.
   and load only the remaining pages.
   Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
-  state type or encoding changes. A new version of the upcaster has its own
+  state type, what `Apply` does or the encoding changes. If commands decide on a list
+  of the stream, see
+  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on)
+  first. A new version of the upcaster has its own
   snapshots.
 
 ### Emission contract
@@ -1697,7 +1774,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
