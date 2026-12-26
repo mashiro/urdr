@@ -245,6 +245,7 @@ func run[Tx, T any](ctx context.Context, runner func(func(Tx) (any, error)) (any
 	})
 	var fdbErr fdb.Error
 	if errors.As(err, &fdbErr) {
+		unresolved.log(ctx, fdbErr)
 		return nil, connect.NewError(connect.CodeUnavailable, "storage outcome unresolved").WithCause(err)
 	}
 	if err != nil {

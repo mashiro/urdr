@@ -482,10 +482,21 @@ stop the old writers and consumers, copy the complete domain and follow
 Keep the old copy offline. The [bounded models](../proofs/README.md)
 cover fixed ownership, typed routing, cursor isolation and stamp ordering.
 
+## Why a transaction failed
+
+A call that got no result from FoundationDB returns `Unavailable` with the text
+`storage outcome unresolved`. The process that runs the direct adapter, which is
+the Cell server behind HTTP, logs the cause with the FoundationDB error `code`,
+at most once a second for each code. `unlogged` counts the failures in between. For
+example, 1031 says that a transaction took longer than five seconds, which
+points to a database that is stalled or recovering.
+
 ## Run tests against a local cluster
 
-`mise run test:cells foundationdb` needs none of this. To run the tests
-with the host's Go, install the client and start disposable 8.0.1 clusters.
+`mise run test:cells foundationdb` needs none of this. When it fails, it leaves
+the status and traces of the servers in `foundationdb-logs`, and CI uploads
+them. To run the tests with the host's Go, install the client and start
+disposable 8.0.1 clusters.
 
 - `go test ./cluster` creates new domains. Set
   `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.

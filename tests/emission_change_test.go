@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -113,13 +114,20 @@ func TestDeletingAStreamBetweenPagesOfClaims(t *testing.T) {
 					})
 					owners := next.parts()
 					change := func(ctx context.Context, r *deployment) error {
+						var last error
 						for {
 							op, err := ops.BeginEmissionChange(ctx, r.app, "parts")
 							if err == nil {
 								return op.Complete(ctx)
 							}
 							if connect.CodeOf(err) != connect.CodeUnavailable {
-								return err
+								return errors.Join(err, last)
+							}
+							last = err
+							select {
+							case <-ctx.Done():
+								return errors.Join(ctx.Err(), last)
+							case <-time.After(50 * time.Millisecond):
 							}
 						}
 					}

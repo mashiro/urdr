@@ -186,6 +186,15 @@ jobs:
           URDR_CELL_CACHE: ${{ runner.temp }}/cell-cache
         run: mise run test:cells ${{ matrix.cell }}
 
+      - name: Upload the FoundationDB logs of a failed run
+        if: failure() && matrix.cell == 'foundationdb'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: foundationdb-logs
+          path: foundationdb-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload ${{ matrix.cell }} coverage
         uses: actions/upload-artifact@v7.0.2
         with:
