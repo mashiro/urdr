@@ -213,6 +213,13 @@ FixedSends-rollback covered
 FixedSends-shrink covered
 FixedSends-skip resolved
 FixedSends-unpark handled
+FormerSends-drop settled
+FormerSends-finished finished
+FormerSends-guess honest
+FormerSends-normal 3888 once settled honest taken finished waited
+FormerSends-own once
+FormerSends-taken taken
+FormerSends-waited waited
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated
