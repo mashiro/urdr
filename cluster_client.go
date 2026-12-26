@@ -375,6 +375,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			Prepared:         run.prepared,
 			DecideBefore:     run.decideBefore,
 			Firing:           run.firing,
+			Effect:           run.effect,
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
@@ -595,6 +596,9 @@ func (cache *stateCache) recordRemoteCommit(ref store.StreamRef, before uint64, 
 }
 
 func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.CommitAtomicResponse, next S, tries int, observation *commandTrace) (Result[S], error) {
+	if out.HasAdopted() {
+		return c.adopted(ctx, run, out, tries, observation)
+	}
 	var zero Result[S]
 	refs, versions := run.refs, out.GetVersions()
 	if len(versions) != len(refs) {
@@ -609,30 +613,77 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 		return zero, err
 	}
 	if observation.replayed {
-		// A lost response can be recovered while the new owner is still
-		// catching up. Retry only the pinned read within the original budget.
-		for {
-			var err error
-			next, _, _, _, err = c.fold(ctx, refs, versions)
-			if err == nil {
-				break
-			}
-			if connect.CodeOf(err) == connect.CodeOutOfRange {
-				// The versions that the outcome names are gone.
-				return zero, c.cellError(cellatomic.Deleted())
-			}
-			tries++
-			if connect.CodeOf(err) != connect.CodeUnavailable || tries >= c.app.engine.MaxAttempts {
-				return zero, err
-			}
-			if !remoteRetry(ctx, tries) {
-				return zero, ctx.Err()
-			}
+		var err error
+		if next, err = c.stateAfter(ctx, refs, versions, tries); err != nil {
+			return zero, err
 		}
 	}
 	res := result(refs, versions, observation.token, next)
 	res.Decision = c.decision(run, out)
 	return res, nil
+}
+
+// stateAfter returns the state that a decided command left.
+func (c *Command[S, C]) stateAfter(ctx context.Context, refs []store.StreamRef, versions []uint64, tries int) (S, error) {
+	var zero S
+	// A lost response can be recovered while the new owner is still
+	// catching up. Retry only the pinned read within the original budget.
+	for {
+		state, _, _, _, err := c.fold(ctx, refs, versions)
+		if err == nil {
+			return state, nil
+		}
+		if connect.CodeOf(err) == connect.CodeOutOfRange {
+			// The versions that the outcome names are gone.
+			return zero, c.cellError(cellatomic.Deleted())
+		}
+		tries++
+		if connect.CodeOf(err) != connect.CodeUnavailable || tries >= c.app.engine.MaxAttempts {
+			return zero, err
+		}
+		if !remoteRetry(ctx, tries) {
+			return zero, ctx.Err()
+		}
+	}
+}
+
+// adopted returns the outcome that an effect has from another request. A
+// rejection comes with the Result, too.
+func (c *Command[S, C]) adopted(ctx context.Context, run attempt, out *v1.CommitAtomicResponse, tries int, observation *commandTrace) (Result[S], error) {
+	a := out.GetAdopted()
+	refs, versions := make([]store.StreamRef, len(a.GetStreams())), make([]uint64, len(a.GetStreams()))
+	for i, s := range a.GetStreams() {
+		refs[i], versions[i] = cellatomic.Ref(s), s.GetVersion()
+	}
+	if len(refs) == 0 {
+		return Result[S]{}, connect.NewError(connect.CodeDataLoss, "incomplete adopted outcome")
+	}
+	observation.replayed, observation.version, observation.token = true, versions[0], out.GetToken()
+	known := slices.EqualFunc(refs, run.refs, func(a, b store.StreamRef) bool { return a.Type == b.Type })
+	run.refs = refs
+	d := c.proof(run, out.GetEpoch(), versions, len(out.GetRejection()) > 0)
+	d.SetOperation(a.GetCommand())
+	d.SetInputDigest(nil) // It is not the one of this request.
+	var state S
+	if len(out.GetRejection()) == 0 && known {
+		var err error
+		if state, err = c.stateAfter(ctx, refs, versions, tries); err != nil {
+			return Result[S]{}, err
+		}
+	}
+	if !known {
+		slog.WarnContext(ctx, "urdr: a send got the outcome of a command on streams of other types, which was decided for the effect before", "command", c.name, "decided", a.GetCommand(), "stream", refs[0], "effect", run.key)
+	}
+	res := result(refs, versions, out.GetToken(), state)
+	res.Decision, res.Adopted = d, true
+	if len(out.GetRejection()) == 0 {
+		return res, nil
+	}
+	rejection, err := engine.UnmarshalRejection(out.GetRejection())
+	if err != nil {
+		return Result[S]{}, err
+	}
+	return res, decision.Recorded(rejection, d)
 }
 
 func remotePause(ctx context.Context) bool { return remoteRetry(ctx, 1) }

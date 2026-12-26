@@ -110,6 +110,12 @@ type Result[S any] struct {
 	// Decision is the record of the command that the Cell committed. Respond
 	// puts it in the response. It is nil in urdrtest.React.
 	Decision *v.Decision
+	// Adopted is set by Send if another request was decided for the effect, as
+	// after a change of the handler. The effect happens once, so this is the
+	// outcome of that request, and the one of this call has not run. Decision
+	// names its command. The other fields are of its streams. State is empty if
+	// they are of other types than the ones of this command.
+	Adopted bool
 }
 
 // CommandOption configures a command.
@@ -409,7 +415,7 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 			key = appKey(id)
 		}
 	}
-	return c.execute(ctx, cmd, key, false)
+	return c.execute(ctx, cmd, key)
 }
 
 func appKey(id string) string { return "app/" + id }
@@ -450,12 +456,12 @@ func (c *Command[S, C]) named(cmd C, key string) ([]store.StreamRef, error) {
 	return refs, nil
 }
 
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (Result[S], error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (Result[S], error) {
 	refs, err := c.named(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
 	}
-	return c.run(ctx, cmd, attempt{refs: refs, key: key}, authorizeOnce)
+	return c.run(ctx, cmd, attempt{refs: refs, key: key}, false)
 }
 
 // run executes a command whose streams and key are known.
@@ -562,7 +568,12 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of an Action's handler, once however often
 // the handler runs for the event. effect names the send within the handler. The
 // command ID derives from the event, the processing ID and effect, as
-// ActionContext.Effect does, so keep the name and the command fixed.
+// ActionContext.Effect does, so keep the name fixed, and use each for one
+// command of the event.
+//
+// The effect happens once. If a former release, or an earlier run of the handler,
+// had another command or another request decided under the name, Send returns the
+// outcome of that one (Result.Adopted) and does not run this one.
 //
 // rejected is the command's own refusal, for the handler to act on: ignoring it
 // loses it. Return err for urdr to retry the event. It is any error without a
@@ -590,17 +601,20 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	}
 	id, rc := a.effectKey(effect, item), a.c
 	key := "reaction/" + id
-	if !rc.once(c.name + "/" + key) {
-		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends %s twice for one event: name each effect, or use SendItem", effect, c.name)
+	if !rc.once(key) {
+		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends a second command, %s, for one event: name each effect, or use SendItem", effect, c.name)
 	}
 	defer func() {
 		if err != nil {
-			rc.forget(c.name + "/" + key)
+			rc.forget(key)
 		}
 	}()
 	ctx = withOrigin(rc.work.in(ctx), rc.origin)
 	if rc.effects == nil {
-		res, err = c.execute(ctx, cmd, key, true)
+		var refs []store.StreamRef
+		if refs, err = c.named(cmd, key); err == nil {
+			res, err = c.run(ctx, cmd, attempt{refs: refs, key: key, effect: true}, true)
+		}
 	} else {
 		refs := c.streams(cmd)
 		err = rc.effects.Send(c.name, cmd, refs, c.newID, func() error { return c.authorized(deciding(ctx, refs), cmd) })
@@ -610,9 +624,6 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 				res.IDs = append(res.IDs, ref.ID)
 			}
 		}
-	}
-	if cellatomic.IDReused(err) {
-		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q on %q changed its request", effect, c.name).WithCause(err)
 	}
 	return settled(res, err)
 }

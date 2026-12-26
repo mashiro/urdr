@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,7 +100,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	for i, d := range ds {
 		refs[i] = cellatomic.Ref(d)
 	}
-	key := decisionKey(refs[0], f.GetCommandId(), f.GetEphemeralOutcome())
+	key := decisionKey(cellatomic.Home(f, refs[0]), f.GetCommandId(), f.GetEphemeralOutcome())
 	expires, err := cellatomic.OutcomeExpiry(f, c.db.now(), c.retention(f.GetEphemeralOutcome()))
 	if err != nil {
 		return c.refusedCommit(ctx, f, refs, err)
@@ -173,7 +174,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	} else if err != nil {
 		return nil, storageError(err)
 	}
-	resp, err := c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], replayed, nil)
+	resp, err := c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], f.GetEffect(), replayed, nil)
 	if err == nil && replayed {
 		err = c.hold(ctx, out, f)
 	}
@@ -246,7 +247,7 @@ func (c *cell) refusedCommit(ctx context.Context, f *v.CommitDecisionRequest, re
 func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []store.StreamRef) (*v.CommitAtomicResponse, error) {
 	hash := sha256.Sum256(r.GetPayload())
 	recall := func(o outcome) (*v.CommitAtomicResponse, error) {
-		out, err := c.atomicResponse(ctx, o, refs, r.GetCommand(), hash[:], true, r)
+		out, err := c.atomicResponse(ctx, o, refs, r.GetCommand(), hash[:], r.GetEffect(), true, r)
 		if !o.Expires.IsZero() && !c.db.now().Before(o.Expires) && (cellatomic.IDReused(err) || !r.GetPrepared()) {
 			// The command ID is free again. Only the request that has the
 			// outcome still gets it.
@@ -260,7 +261,7 @@ func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []st
 		}
 		return out, nil
 	}
-	key := decisionKey(refs[0], r.GetCommandId(), r.GetEphemeralOutcome())
+	key := decisionKey(cellatomic.Home(r, refs[0]), r.GetCommandId(), r.GetEphemeralOutcome())
 	o, found, err := c.db.Outcome(ctx, key)
 	if err != nil {
 		return nil, storageError(err)
@@ -337,29 +338,33 @@ func (c *cell) duplicateOutcome(ctx context.Context, duplicate error, key string
 	return out, nil
 }
 
-func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
+// atomicResponse answers a request on the streams with an outcome. It must be of
+// that command, except for an effect, which can have another one.
+func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.StreamRef, name string, hash []byte, effect, replayed bool, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
 	if err := c.db.known(out.Epoch); err != nil {
 		return nil, err
 	}
-	if name != out.Command || !bytes.Equal(hash, out.RequestHash) || len(out.Streams) != len(refs) {
+	decided, versions := make([]store.StreamRef, len(out.Streams)), make([]uint64, len(out.Streams))
+	for i, s := range out.Streams {
+		decided[i], versions[i] = s.Stream, s.Version
+	}
+	same := name == out.Command && bytes.Equal(hash, out.RequestHash) && slices.Equal(decided, refs)
+	if !same && !effect {
 		return nil, cellatomic.ReusedID()
 	}
-	versions := make([]uint64, len(refs))
-	for i, ref := range refs {
-		if out.Streams[i].Stream != ref {
-			return nil, cellatomic.ReusedID()
-		}
-		versions[i] = out.Streams[i].Version
-	}
 	if replayed {
-		if err := c.checkDeleted(ctx, refs...); err != nil {
+		if err := c.checkDeleted(ctx, decided...); err != nil {
 			if cellatomic.IsDeleted(err) {
 				return nil, cellatomic.Erased(lookup, out.Epoch, versions, len(out.Rejection) > 0)
 			}
 			return nil, err
 		}
 	}
-	return v.CommitAtomicResponse_builder{Replayed: replayed, Versions: versions, Rejection: out.Rejection, Token: c.token(out), Epoch: out.Epoch}.Build(), nil
+	resp := v.CommitAtomicResponse_builder{Replayed: replayed, Versions: versions, Rejection: out.Rejection, Token: c.token(out), Epoch: out.Epoch}.Build()
+	if !same {
+		resp.SetAdopted(cellatomic.Adopted(out.Command, decided, versions))
+	}
+	return resp, nil
 }
 
 // checkDeleted keeps a saved outcome from speaking for a stream that is gone.

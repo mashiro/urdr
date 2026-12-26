@@ -147,11 +147,7 @@ func (c *cell) CommitDecision(ctx context.Context, r *v1.CommitDecisionRequest) 
 	if err != nil {
 		return nil, err
 	}
-	return oneDecision(out), nil
-}
-
-func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
-	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Token: out.GetToken(), Rejection: out.GetRejection(), Replayed: out.GetReplayed(), Epoch: out.GetEpoch()}.Build()
+	return cellatomic.One(out), nil
 }
 
 func (c *cell) retention(ephemeral bool) time.Duration {
@@ -161,7 +157,8 @@ func (c *cell) retention(ephemeral bool) time.Duration {
 	return c.db.OutcomeRetention()
 }
 
-// decisionKey scopes a command ID to both parts of the logical stream.
+// decisionKey scopes a command ID to both parts of the logical stream
+// (cellatomic.Home).
 // Hash the components together to keep even the largest key indexable.
 func decisionKey(ref store.StreamRef, id string, ephemeral bool) string {
 	hash := sha256.Sum256([]byte(ref.Type + "\x00" + ref.ID + "\x00" + id))
@@ -190,7 +187,7 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 		return nil, err
 	}
 	if out != nil {
-		return v1.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), nil
+		return v1.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), nil
 	}
 	resp := v1.LookupDecisionResponse_builder{UndecidedCommandId: cellatomic.Undecided(r)}.Build()
 	if r.HasHistoryAfterVersion() {

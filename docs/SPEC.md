@@ -762,8 +762,10 @@ release wait in the same way before activation.
   already deleted.
 - **Commands from an Action**. The command ID derives from the event position,
   the processing ID, the effect and the optional item. A command of the same Cell
-  runs under it, and its recorded outcome answers every later attempt. Another
-  request under the same ID is refused.
+  runs under it, and its recorded outcome answers every later attempt. The Cell
+  keeps that outcome under the ID alone. So a release that sends another request
+  or another command for the effect, also to another stream, gets the first
+  outcome, and the effect happens once.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.

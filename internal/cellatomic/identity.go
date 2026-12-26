@@ -79,7 +79,10 @@ func CheckEpoch(r owned, epoch string) error {
 }
 
 // CheckCommit refuses a commit for another log or another epoch.
-func CheckCommit(r owned, source, epoch string) error {
+func CheckCommit(r *v.CommitDecisionRequest, source, epoch string) error {
+	if err := checkEffect(r); err != nil {
+		return err
+	}
 	if err := CheckSource(r, source); err != nil {
 		return err
 	}

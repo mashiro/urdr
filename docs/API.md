@@ -1154,8 +1154,12 @@ one. Do not use a loop index that may change on retry.
   is removed once the event was passed.
 - **Commands.** `cmd.Send(ctx, a, effect, req)` returns
   `(result, rejected, err)`. The command ID derives from the event, the
-  processing ID and the effect. Another request under the same effect fails with
-  `FailedPrecondition`, and so does a second send of one effect in one run.
+  processing ID and the effect. An effect happens once for an event, also if you
+  change the handler while the event is handled again: `Send` then returns the
+  outcome of the first command or request, sets `result.Adopted` and does not run
+  the new one. `result.Decision` names the command that was decided. A handler
+  that only needs the effect to be done can ignore this. A second send of one
+  effect in one run fails with `FailedPrecondition`.
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
