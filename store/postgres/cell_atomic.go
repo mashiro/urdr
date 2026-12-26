@@ -105,7 +105,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		return c.refusedCommit(ctx, f, refs, err)
 	}
 	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
-	out.Expires = expires
+	out.Expires = storedTime(expires)
 	out.TokenExpires = commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)
 	if f.GetPrepared() && f.HasDecideBefore() {
 		out.DecideBefore = f.GetDecideBefore().AsTime()
@@ -183,6 +183,16 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	return resp, nil
 }
 
+// storedTime returns the first time from t that the database can store. pgx cuts
+// off what is below a microsecond, and an outcome must not expire before the end
+// of its request.
+func storedTime(t time.Time) time.Time {
+	if cut := t.Truncate(time.Microsecond); cut.Before(t) {
+		return cut.Add(time.Microsecond)
+	}
+	return t
+}
+
 // hold keeps an outcome for the prepared request r that has found it
 // (cellatomic.Held). It can have gone since it was read, and the command can
 // have been decided again under the same key. Only the decision that was read is
@@ -194,6 +204,9 @@ func (c *cell) hold(ctx context.Context, o outcome, r cellatomic.PreparedWindow)
 	}
 	var end *time.Time
 	if !until.IsZero() {
+		if until = storedTime(until); !until.After(o.Expires) {
+			return nil
+		}
 		end = &until
 	}
 	first, second := o.Streams[0], streamVersion{}
