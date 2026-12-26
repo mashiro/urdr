@@ -15,7 +15,9 @@
 // commit, the decision is sent again under the new one, if its rows still tell all.
 //
 // The releases have the same version of the state, and share its snapshots. One of a
-// state without Y says that it leaves Y out, and only the old release uses it.
+// state without Y says that it leaves Y out, and only the old release uses it. The old
+// release can convert the events that it reads (Upcast). Y does not get to that
+// function, which could turn it into an event that the release knows.
 module UnknownEvents {
   pure val fault = "normal"
   pure val last = 3
@@ -81,7 +83,7 @@ module UnknownEvents {
   action begin(release: str, on: str, fromSnapshot: bool): bool = {
     val left = if (fromSnapshot) snapshot.blind or (release == "old" and hasY) else release == "old" and hasY
     val refused = release == "old" and not(ignorable) and
-      (if (on == "state") hasY and fault != "blind"
+      (if (on == "state") hasY and fault != "blind" and fault != "converted"
        else (kind == "used" and fault != "rows") or (kind == "unused" and fault == "registered"))
     all {
       attempts.get(release) == idle, height < last,
@@ -122,8 +124,8 @@ module UnknownEvents {
       else all {
         height' = height + 1, hasY' = (hasY or y), otherY' = otherY,
         wrong' = (wrong or (a.blind and release == "new") or ((a.blind or rowsWithout) and not(ignorable))),
-        snapshot' = if (snapshots) { height: height + 1, blind: state, labeled: state and fault != "kept" } else snapshot,
-        spoiled' = (spoiled or (snapshots and state and fault == "kept")),
+        snapshot' = if (snapshots) { height: height + 1, blind: state, labeled: state and fault != "kept" and fault != "converted" } else snapshot,
+        spoiled' = (spoiled or (snapshots and state and (fault == "kept" or fault == "converted"))),
         hasty' = hasty,
       },
       keepContract,

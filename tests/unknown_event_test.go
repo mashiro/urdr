@@ -18,6 +18,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -112,6 +113,123 @@ func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
 		// A query answers with what it knows.
 		if state, version, err := former.accounts.State(ctx, "a"); err != nil || version != 3 || state.Balance != 2*mostMoney {
 			t.Errorf("the former release reads %+v at %d, %v", state, version, err)
+		}
+	})
+}
+
+// The function of an upcaster can take an event that it does not know for another one.
+// The release still sees that it misses the event.
+func TestAnUpcasterDoesNotGetAnUnknownEvent(t *testing.T) {
+	for name, ignorable := range map[string]bool{"used": false, "ignorable": true} {
+		t.Run(name, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				testUpcasterOfUnknownEvents(t, func() *deployment {
+					now := open(nil)
+					now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
+					now.accounts.SnapshotEvery(2, "1")
+					if ignorable {
+						urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
+					}
+					return now
+				}, ignorable)
+			})
+		})
+	}
+}
+
+func testUpcasterOfUnknownEvents(t *testing.T, open func() *deployment, ignorable bool) {
+	ctx := awaitCtx(t)
+	former := newConvertingRelease(open().cell, func(s *oldStream) { s.SnapshotEvery(2, "1") })
+	var deposits atomic.Int64
+	urdr.On(urdr.NewAction(former.app, "deposits"), former.accounts, (*testv1.FormerAccountEvent).GetDeposited, "count", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+		deposits.Add(1)
+		return nil
+	})
+	former.start(t)
+	now := open()
+	storeWithdrawal(t, now, "a", mostMoney)
+	want := int64(1)
+	if ignorable {
+		for range 2 { // The former release stores a snapshot at 4.
+			if _, err := former.deposit.Execute(ctx, depositReq("a", 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want = 3
+	} else {
+		_, err := former.deposit.Execute(ctx, depositReq("a", 0))
+		wantMissed(t, err)
+	}
+	if state, version, err := open().accounts.State(ctx, "a"); err != nil || version != uint64(want)+1 || state.Balance != 0 {
+		t.Errorf("the new release reads %+v at %d, %v", state, version, err)
+	}
+	urdrtest.Run(t, former.app)
+	urdrtest.Settle(t, former.app)
+	if n := deposits.Load(); n != want {
+		t.Errorf("the handler of deposits got %d events, and there are %d", n, want)
+	}
+}
+
+// slowCommit commits the first command with an event after its client was told that the
+// Cell is not available.
+type slowCommit struct {
+	urdr.Cell
+	between func()
+	later   func() error
+}
+
+func (c *slowCommit) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	if c.between == nil {
+		return c.Cell.CommitDecision(ctx, r)
+	}
+	between := c.between
+	c.between, r = nil, proto.CloneOf(r)
+	c.later = func() error {
+		_, err := c.Cell.CommitDecision(context.WithoutCancel(ctx), r)
+		return err
+	}
+	between()
+	return nil, connect.NewError(connect.CodeUnavailable, "the answer is lost")
+}
+
+// A command that may have been decided is not refused as one that was not. With a
+// command ID, the caller can send it again in any case.
+func TestAnUncertainCommandIsNotSentToAnotherRelease(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		for _, id := range []string{"", "k"} {
+			slow := &slowCommit{}
+			former := newFormerRelease(open(func(c urdr.Cell) urdr.Cell { slow.Cell = c; return slow }).cell)
+			other := "other" + id
+			deposit := urdr.NewCommand(former.accounts, (*testv1.OpenRequest).GetAccountId, func(_ oldAccount, ctx context.Context, _ *testv1.OpenRequest) ([]*testv1.FormerAccountEvent, error) {
+				_, _, err := former.accounts.State(ctx, other)
+				return oldDeposit(1), err
+			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
+			former.start(t)
+			now := open(nil)
+			// Both releases are to have the contract that the late commit needs.
+			storeWithdrawal(t, now, "first"+id, 1)
+			if _, err := former.deposit.Execute(ctx, depositReq("second"+id, 1)); err != nil {
+				t.Fatal(err)
+			}
+			slow.between = func() { storeWithdrawal(t, now, other, 1) }
+			_, err := deposit.Execute(ctx, openWith("b"+id, id, ""))
+			if slow.later == nil {
+				t.Fatal("nothing was committed")
+			}
+			if id != "" {
+				wantMissed(t, err)
+			} else if connect.CodeOf(err) != connect.CodeUnknown || urdr.ReasonOf(err) != "" {
+				t.Errorf("the command failed with %v, and not as one whose outcome is unknown", err)
+			}
+			if err := slow.later(); err != nil {
+				t.Fatal(err)
+			}
+			if id != "" {
+				if res, err := deposit.Execute(ctx, openWith("b"+id, id, "")); err != nil || res.Version != 1 {
+					t.Errorf("the command sent again has %+v, %v", res, err)
+				}
+			}
 		}
 	})
 }

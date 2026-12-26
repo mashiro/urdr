@@ -22,12 +22,16 @@ type formerCell struct {
 	urdr.Cell
 	// contracts has the ID of a group's contract in the Cell under the one here.
 	contracts *sync.Map
+	// rules are the ones of the former release for the union of the later one.
+	rules string
 }
 
 var (
 	laterUnion  = string((*testv1.AccountEvent)(nil).ProtoReflect().Descriptor().FullName())
 	formerUnion = string((*testv1.FormerAccountEvent)(nil).ProtoReflect().Descriptor().FullName())
 	laterRules  = emission.Rules(v.EmissionType_builder{EventUnion: laterUnion}.Build())
+	// convertingRules are of a release with an upcaster.
+	convertingRules = emission.Rules(v.EmissionType_builder{EventUnion: laterUnion, Conversion: "1", AnyCase: true}.Build())
 )
 
 func inUnion(c *v.EmissionContract, from, to string) {
@@ -62,14 +66,14 @@ func (c formerCell) ExtendEmission(ctx context.Context, r *v.ExtendEmissionReque
 
 func (c formerCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	r = proto.CloneOf(r)
-	r.GetEmission().SetRules(laterRules)
+	r.GetEmission().SetRules(c.rules)
 	return c.Cell.CommitDecision(ctx, r)
 }
 
 func (c formerCell) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
 	r = proto.CloneOf(r)
 	for _, d := range r.GetDecisions() {
-		d.GetEmission().SetRules(laterRules)
+		d.GetEmission().SetRules(c.rules)
 	}
 	return c.Cell.CommitAtomic(ctx, r)
 }
@@ -152,7 +156,24 @@ type formerRelease struct {
 }
 
 func newFormerRelease(cell urdr.Cell, opts ...func(*oldStream)) *formerRelease {
-	app := urdr.New(formerCell{cell, new(sync.Map)})
+	return newFormerReleaseOf(cell, laterRules, opts...)
+}
+
+// newConvertingRelease returns a former release that takes every event but the ones it
+// names for the oldest one, MoneyIn.
+func newConvertingRelease(cell urdr.Cell, opts ...func(*oldStream)) *formerRelease {
+	return newFormerReleaseOf(cell, convertingRules, append(opts, func(s *oldStream) {
+		s.Upcast("1", func(e *testv1.FormerAccountEvent) *testv1.FormerAccountEvent {
+			if e.HasOpened() || e.HasDeposited() {
+				return e
+			}
+			return oldDeposit(e.GetMoneyIn().GetCents() / 100)[0]
+		})
+	})...)
+}
+
+func newFormerReleaseOf(cell urdr.Cell, rules string, opts ...func(*oldStream)) *formerRelease {
+	app := urdr.New(formerCell{cell, new(sync.Map), rules})
 	accounts := urdr.NewStream[oldAccount, *testv1.FormerAccountEvent](app, "account")
 	for _, opt := range opts {
 		opt(accounts)

@@ -57,7 +57,7 @@ func eventUnknown(typ string, number int32, c *v.EmissionCase, where string) err
 		name = fmt.Sprintf("%q", c.GetName())
 	}
 	return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable,
-		"this release does not know the event %s of the stream type %q, which %s: it decided nothing, and a process of the release that stores the event can", name, typ, where), cellatomic.EventUnknownReason)
+		"this release does not know the event %s of the stream type %q, which %s: a process of the release that stores the event can decide the command", name, typ, where), cellatomic.EventUnknownReason)
 }
 
 func isEventUnknown(err error) bool {

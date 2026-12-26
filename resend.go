@@ -12,6 +12,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -66,8 +67,9 @@ const (
 	ReasonOverloaded Reason = cellatomic.OverloadedReason
 	// ReasonEventUnknown is of a command that this release did not decide, because
 	// it does not know a stored event that the decision depends on. A later release
-	// has stored it (Ignorable). Send the command to a process of that release, as
-	// the generated client does.
+	// has stored it (Ignorable). Send the same request to a process of that release,
+	// as the generated client does. If the request has a command ID, an earlier
+	// attempt may have been decided, and that process then answers with its outcome.
 	ReasonEventUnknown Reason = cellatomic.EventUnknownReason
 )
 
@@ -140,6 +142,16 @@ type attempt struct {
 	effect *v.EffectSource
 	// uncertain is set when a commit of this run may have gone through.
 	uncertain bool
+}
+
+// maybeDecided is for a command without an ID after a commit that may have gone
+// through. Some errors say that a process did not decide the command and that it can
+// be sent again. It could then be decided twice.
+func maybeDecided(err error) error {
+	if !isEventUnknown(err) && !emission.IsRefused(err) && !cellatomic.HasReason(err, cellatomic.OverloadedReason) {
+		return err
+	}
+	return connect.Errorf(connect.CodeUnknown, "the outcome of the command is unknown: an earlier attempt may have been committed, and the next one failed: %v", err)
 }
 
 func (a attempt) ephemeral() bool { return len(a.hash) == 0 }

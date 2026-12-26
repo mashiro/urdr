@@ -815,9 +815,11 @@ with `FailedPrecondition` if the first step is missing. It cannot see whether
 processes from before the first step still run. An event with `urdr.Ignorable` needs
 only one release.
 
-If you store the case in one step anyway, clients of the generated code still get
-their answers, because they look for a process that knows it. At the start of the
-deployment that costs them several attempts for each command. Other clients see
+Only these two steps make sure that no command fails. If you store the case in one step
+anyway, clients of the generated code look for a process that knows it for at most ten
+seconds, and then fail as well. At the start of the deployment few processes know it. If
+one of 100 does and each attempt goes to any of them, about one command in eight that
+depends on the event finds none in 200 attempts. Other clients see
 `Unavailable` with `EVENT_UNKNOWN` and have to send the command again. Commands that
 decide on a list of the stream type can also be `Aborted` or `Unavailable` more often
 until the former release has stopped, because the two no longer share the rows. The

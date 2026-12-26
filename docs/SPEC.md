@@ -325,14 +325,18 @@ for:
 
 An application can say that an event does not matter (`Ignorable`), which the contract
 keeps for good. A snapshot of a release without the event says that it leaves the event
-out. Only a release that does not know the event either uses it. A release can say that it only reads one (`ReadsOnly`). When it runs
-everywhere before the one that stores the event, no command is refused. The check
-before a deployment (`ops.CheckEmission`) requires that such a release has come first.
+out. Only a release that does not know the event either uses it. A release can say that
+it only reads one (`ReadsOnly`). When it runs everywhere before the one that stores
+the event, no command is refused. The check before a deployment (`ops.CheckEmission`) requires that such a release has come first.
 It does not see which processes run.
 
-A prepared request that is refused can be sent again to any process, because nothing
-was decided. The generated client does so for up to ten seconds, and the server
-closes the connection that it answered on. A handler of an Action that meets such a
+An upcaster does not get an event that the release does not know, so it cannot hide one.
+
+A prepared request that is refused can be sent again to any process: its command ID
+keeps it from being decided twice. The generated client does so for up to ten seconds,
+and the server closes the connection that it answered on. A command without an ID is
+refused for this reason only if no commit of it may have gone through. Otherwise its
+outcome is unknown, and the error says so. A handler of an Action that meets such a
 refusal leaves its event to a worker of a later release. The Cell offers the next
 retry to one first. A worker that is behind gets the event only when nobody has taken
 it for 30 seconds, because the reason can have gone. It counts as no failure and is never given up. A scheduled command is

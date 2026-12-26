@@ -578,7 +578,7 @@ error, ask in this order:
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
 | `ReasonCommandIDReused` | The command ID belongs to another request on the stream | Fix the caller. It does not prove that this request never ran: an earlier outcome may have been forgotten since |
 | `ReasonStreamDeleted` | The stream was deleted | `Lookup` still finds an earlier decision |
-| `ReasonEventUnknown` | A later release has stored an event that this one does not know, and the decision depends on it. This process decided nothing | Send the same request to a process of the later release. The generated client looks for one for up to ten seconds. See [Adding an event](#adding-an-event) |
+| `ReasonEventUnknown` | A later release has stored an event that this one does not know, and the decision depends on it. This process cannot decide it | Send the same request, with its command ID, to a process of the later release. The generated client looks for one for up to ten seconds. See [Adding an event](#adding-an-event) |
 
 3. After any other error the outcome is unknown. Send the same prepared
    request again, or look it up.
@@ -1301,7 +1301,8 @@ events were handled.
   argument is the version of the function, a name of up to 255 bytes. Change
   it with the function. Kept state and snapshots of another version are not
   used. If the stream type has events, the new version needs a
-  [change of the emission contract](#emission-contract).
+  [change of the emission contract](#emission-contract). The function does not get an
+  event that this release does not know, because it could take it for another one.
 - Say which cases an upcaster changes. A change of
   [required processing](#emission-contract) then closes only the cases that
   can turn into a required one, and not the whole stream type. Without an
@@ -1345,7 +1346,10 @@ release does not decide on it:
   decides it, for up to ten seconds. The server closes the connection with its answer,
   so that a balancer that chooses a server for each connection can choose another
   one. `Execute` in the same process and a client of another kind get the error. Send
-  the request again then: nothing was decided.
+  the same request again then. One with a command ID may have been decided by an
+  earlier attempt, and gets that outcome. Without an ID nothing was decided: if a commit
+  of the command may have gone through, `Execute` fails with `Unknown` and no reason
+  instead.
 - An event of an Action or a scheduled command that meets this waits for a process of
   the new release. That is no failed attempt, and it is never given up for it.
 - A query answers with the events that the release knows, and so does `State` outside

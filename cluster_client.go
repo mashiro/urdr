@@ -219,13 +219,18 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 const lineAttempts = 4
 
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
-	defer func() { err = undecided(err) }()
+	ephemeral := run.key == ""
+	defer func() {
+		if ephemeral && run.uncertain {
+			err = maybeDecided(err)
+		}
+		err = undecided(err)
+	}()
 	var zero Result[S]
 	if err := c.app.refuseFormer(ctx); err != nil {
 		return zero, err
 	}
 	refs, hash := run.refs, run.hash
-	ephemeral := run.key == ""
 	if ephemeral {
 		run.key = "generated/" + NewID()
 	}
@@ -478,7 +483,9 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			case emission.IsRefused(err) || cellatomic.HasReason(err, cellatomic.EventUnknownReason):
 				return zero, err
 			case connect.CodeOf(err) == connect.CodeUnavailable:
-				run.uncertain = true
+				if !emission.IsClosed(err) { // The Cell has refused this one.
+					run.uncertain = true
+				}
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
 				if reads.refused(err) {

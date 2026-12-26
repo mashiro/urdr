@@ -277,7 +277,9 @@ func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 
 // decode returns the event as today's code reads it. Each reader decodes for
 // itself: an upcaster may change its input, so an event that it has seen must
-// not get to it again.
+// not get to it again. An event that this release does not know does not get to it at
+// all: the upcaster could take it for another one, and nothing would tell that the
+// state misses an event.
 func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	if dec, ok := r.Decoded.(E); ok && s.upcast == nil {
 		return dec, nil
@@ -291,6 +293,9 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 		return e, nil
 	}
 	before := e.ProtoReflect().WhichOneof(s.oneof)
+	if before == nil {
+		return e, nil
+	}
 	e = s.upcast(e)
 	if !s.rules.allows(before, e.ProtoReflect().WhichOneof(s.oneof)) {
 		return zero, fmt.Errorf("urdr: the upcaster %q changed the case %s of %s version %d in a way that its options do not name", s.rules.conversion, before.Name(), r.Stream, r.Version)
