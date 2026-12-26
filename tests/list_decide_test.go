@@ -1238,3 +1238,40 @@ func TestACommandIsNotOvertakenForever(t *testing.T) {
 		})
 	}
 }
+
+// Another process is faster again and again. The command has a place in the line
+// of its own process, so that it is tried more often than WithMaxAttempts says.
+func TestAnotherProcessIsFaster(t *testing.T) {
+	for name, opts := range map[string][]urdr.Option{"default": nil, "two attempts": {urdr.WithMaxAttempts(2)}} {
+		t.Run(name, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				ctx := awaitCtx(t)
+				in := new(intruder)
+				start := func(cell urdr.Cell, opts ...urdr.Option) *urdr.Command[Account, *testv1.OpenRequest] {
+					accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(cell, opts...), "account")
+					rows := urdr.RowsBy(emptyAccounts(accounts), (*testv1.OpenRequest).GetEmail)
+					return urdr.NewCommandWith(accounts, (*testv1.OpenRequest).GetAccountId, rows, func(a Account, ctx context.Context, cmd *testv1.OpenRequest, _ []*accountRow) ([]*testv1.AccountEvent, error) {
+						return a.OpenAccount(ctx, cmd)
+					})
+				}
+				another := start(open(nil).cell)
+				place := start(open(func(c urdr.Cell) urdr.Cell { in.Cell = c; return in }).cell, opts...)
+				const losses = 8
+				in.send = func(n int) {
+					if n <= losses {
+						if _, err := another.Execute(ctx, openWith(fmt.Sprint("new", n), "", "ada")); err != nil {
+							t.Error("another process:", err)
+						}
+					}
+				}
+				if _, err := place.Execute(ctx, openWith("a", "", "ada")); err != nil {
+					t.Error(err)
+				}
+				in.sent.Wait()
+				if in.n != losses+1 {
+					t.Errorf("the command was decided %d times; want %d", in.n, losses+1)
+				}
+			})
+		})
+	}
+}

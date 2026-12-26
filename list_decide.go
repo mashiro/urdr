@@ -178,8 +178,17 @@ func valueRef(list, index, value string) store.StreamRef {
 }
 
 // changedValues names the values whose rows a command changes, without the ones
-// that it has decided on.
+// that it has decided on. The rows of other versions of a list, which follow the
+// one of this release, change with it.
 func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []store.StreamRef {
+	var own []*v.RowChange
+	for _, row := range rows {
+		if !slices.ContainsFunc(own, func(o *v.RowChange) bool {
+			return o.GetList() == row.GetList() && o.GetStreamIndex() == row.GetStreamIndex()
+		}) {
+			own = append(own, row)
+		}
+	}
 	var refs []store.StreamRef
 	add := func(row *v.RowChange, others []*v.RowChange) {
 		if slices.ContainsFunc(others, func(o *v.RowChange) bool { return o.GetList() == row.GetList() && cellatomic.SameRow(o, row) }) {
@@ -191,13 +200,13 @@ func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []sto
 			}
 		}
 	}
-	if len(rows) == 0 {
-		return nil
-	}
 	for _, row := range former {
-		add(row, rows)
+		// Without a row of its list here, it stays as it is.
+		if slices.ContainsFunc(own, func(o *v.RowChange) bool { return o.GetList() == row.GetList() }) {
+			add(row, own)
+		}
 	}
-	for _, row := range rows {
+	for _, row := range own {
 		add(row, former)
 	}
 	return refs

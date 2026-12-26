@@ -231,29 +231,51 @@ func TestRowsAreWantedWhileACommandHasTheirTurn(t *testing.T) {
 
 func TestRowsPassOnlyForAShortTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		e, ctx, start := New(), context.Background(), time.Now()
-		e.LetRowsPass(ctx, slices.Clone(hot))()
+		e, ctx := New(), context.Background()
+		pass := func(want time.Duration) {
+			t.Helper()
+			took, done := e.LetRowsPass(ctx, hot, PassTime)
+			if took != want {
+				t.Errorf("the command waited %s; want %s", took, want)
+			}
+			time.Sleep(time.Millisecond) // The change of the rows.
+			done()
+		}
+		pass(0)
 		give, err := e.TakeRowTurns(ctx, hot)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if took := time.Since(start); took != 0 {
-			t.Errorf("a value that nobody wants took %s", took)
+		pass(PassTime) // The other one does not end.
+		if took, done := e.LetRowsPass(ctx, hot, 0); took != 0 {
+			t.Errorf("the command waited %s without any time left", took)
+		} else {
+			done()
 		}
-		time.AfterFunc(passTime/2, give)
-		pass := e.LetRowsPass(ctx, slices.Clone(hot))
-		if took := time.Since(start); took != passTime/2 {
-			t.Errorf("the command went on after %s", took)
+		next, start := make(chan struct{}), time.Now()
+		go func() {
+			defer close(next)
+			give, err := e.TakeRowTurns(ctx, hot)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			// It decides on what those have changed that waited before it.
+			if took := time.Since(start); took != PassTime/2+time.Millisecond {
+				t.Errorf("the next one had its turn after %s", took)
+			}
+			time.Sleep(PassTime)
+			give()
+		}()
+		synctest.Wait()
+		time.AfterFunc(PassTime/2, give)
+		// Many at once wait for the one command, not for the next or each other.
+		var wg sync.WaitGroup
+		for range 2 * e.turns.limit {
+			wg.Go(func() { pass(PassTime / 2) })
 		}
-		if !e.RowsWanted(ctx, hot) {
-			t.Error("the command has no turn")
-		}
-		start = time.Now()
-		e.LetRowsPass(ctx, slices.Clone(hot))()
-		if took := time.Since(start); took != passTime {
-			t.Errorf("the command waited %s for one that does not end", took)
-		}
-		pass()
+		wg.Wait()
+		<-next
 		if len(e.turns.streams) != 0 {
 			t.Errorf("%d turns are left", len(e.turns.streams))
 		}

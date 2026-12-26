@@ -248,13 +248,9 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 	// follows at once: it has the turns, or it gets in line for them.
 	overtaken := false
 	var loaded time.Time
+	var passed time.Duration // How long the command let others pass.
 	var last error
 	for tries, lost := 0, 0; tries < c.app.engine.MaxAttempts; tries++ {
-		if overtaken && inLine && lost < lineAttempts*c.app.engine.MaxAttempts {
-			// Another process was faster, so that commands do go on.
-			lost++
-			tries--
-		}
 		observation.attempts = tries + lost + 1
 		refresh := propose && tries == 1 && connect.CodeOf(last) == connect.CodeAborted
 		if tries > 0 && !refresh && !overtaken && !remoteRetry(ctx, tries) {
@@ -431,14 +427,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				snaps = c.setRemoteEvents(req, refs, versions, seen, events, next)
 			}
 		}
-		pass := func() func() {
-			if inLine {
-				return func() {}
-			}
-			return c.app.engine.LetRowsPass(outside, changedValues(former, pair.GetRows(), reads.values()))
-		}
 		out, err := underContract(ctx, c.app, decisions, func() (*v1.CommitAtomicResponse, error) {
-			defer pass()()
+			if !inLine {
+				waited, done := c.app.engine.LetRowsPass(outside, changedValues(former, pair.GetRows(), reads.values()), engine.PassTime-observation.waited-passed)
+				defer done()
+				passed += waited
+			}
 			if latest := c.app.emitted.latest.Load(); latest != view && len(events) > 0 {
 				// The rows depend on the lists that the contract has. The Cell would
 				// take one that is left out as unchanged for one that nobody has made.
@@ -479,6 +473,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 					if inLine && lost > 0 {
 						// Once can be a command of this process that was not in line yet.
 						c.app.engine.RowsLost(reads.values(), time.Since(loaded))
+					}
+					if inLine && lost < lineAttempts*c.app.engine.MaxAttempts {
+						// Another command was faster, so that commands do go on.
+						lost++
+						tries--
 					}
 				}
 				continue
