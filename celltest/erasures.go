@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -42,6 +43,7 @@ func runErasures(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"timers":       checkErasureTimers,
 		"rows":         checkErasureRows,
 		"reactions":    checkErasureReactions,
+		"sends":        checkErasureSends,
 		"timer_race":   checkErasureTimerRace,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -292,6 +294,40 @@ func checkErasurePlain(t *testing.T, e *erasureCell) {
 	e.must(e.abortErasure("gone"))
 	e.must(e.release("gone"))
 	e.wantGone("b")
+}
+
+// checkErasureSends erases a stream while an Action that the erasure may miss
+// sends for its events. The erasure waits for the outcome of what is under way,
+// and once it is decided nobody sends for them any more.
+func checkErasureSends(t *testing.T, e *erasureCell) {
+	h := &handoverCell{emissionCell: e.emissionCell}
+	g := action(1, on("send", "paid"))
+	e.must(h.start("orders", g))
+	d, r := h.event(g, "a")
+	record := func(what string, r *v.RecordEffectRequest, want func(error) bool) {
+		t.Helper()
+		_, err := e.RecordEffect(t.Context(), r)
+		if want == nil {
+			e.must(err)
+		} else {
+			e.want(what, err, want)
+		}
+	}
+	record("", r, nil)
+	e.mustBeginErasure("one", "a", func(r *v.BeginErasureRequest) { r.SetIgnoredSubscribers([]string{"orders"}) })
+	e.want("a decision with a send under way", e.decide("one"), emission.IsDraining)
+	answered := proto.CloneOf(r)
+	answered.SetAfter(1)
+	answered.SetDecision(decided(r.GetSend()))
+	record("", answered, nil)
+	e.must(e.decide("one"))
+	late := proto.CloneOf(r)
+	late.GetSend().SetName("late")
+	late.GetSend().GetResend().SetCommandId(strings.TrimPrefix(cellstate.EffectKey(late.GetSend()), cellstate.EffectPrefix))
+	record("a send after the decision", late, refused)
+	e.must(h.ack("orders", d))
+	e.must(e.finish("one"))
+	e.wantGone("a")
 }
 
 // checkErasureParticipants waits for every View with any of its generations.

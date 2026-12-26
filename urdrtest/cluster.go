@@ -1,6 +1,7 @@
 package urdrtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"maps"
@@ -153,12 +154,10 @@ type testLane struct {
 	// the same on every lane.
 	frozen bool
 	// start is the sequence after which the subscriber gets events.
-	start uint64
-	ack   uint64
-	// delivered is the last sequence that a grant of the shard reached.
-	delivered uint64
-	active    *testGrant
-	version   uint64
+	start   uint64
+	ack     uint64
+	active  *testGrant
+	version uint64
 	cellstate.Lane
 	// shardTurn alternates the shard with its parked streams.
 	shardTurn bool
@@ -505,6 +504,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}
+	gid := cmp.Or(req.GetRequestId(), rand.Text()) // Of the one grant.
 	for j := range c.shards {
 		tail := uint64(len(c.logs[j]))
 		if tail == 0 {
@@ -538,7 +538,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			return nil, err
 		}
 		if retry {
-			d, err := c.pullParked(lk, l, parks, epoch, now, fresh && l.shardTurn)
+			d, err := c.pullParked(lk, l, parks, epoch, now, fresh && l.shardTurn, gid)
 			if d != nil || err != nil {
 				return d, err
 			}
@@ -583,7 +583,6 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		if len(recs) == 0 {
 			continue
 		}
-		gid := rand.Text()
 		l.active = &testGrant{
 			id:      gid,
 			after:   l.ack,
@@ -591,7 +590,6 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			issued:  now,
 			expires: now.Add(clusterTestLease),
 		}
-		l.delivered = max(l.delivered, end)
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
 		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)], l.Effects)
@@ -638,9 +636,10 @@ func (c *Cluster) ReleaseGrant(ctx context.Context, r *v1.ReleaseGrantRequest) (
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	key, ok := c.grants[r.GetGrantId()]
+	id := cmp.Or(r.GetGrantId(), r.GetRequestId())
+	key, ok := c.grants[id]
 	l := c.lanes[key]
-	if !ok || key.subscriber != r.GetSubscriber() || l == nil || l.active == nil || l.active.id != r.GetGrantId() || !time.Now().Before(l.active.expires) {
+	if !ok || key.subscriber != r.GetSubscriber() || l == nil || l.active == nil || l.active.id != id || !time.Now().Before(l.active.expires) {
 		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}
 	delete(c.grants, l.active.id)

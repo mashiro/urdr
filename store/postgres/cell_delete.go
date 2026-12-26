@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"maps"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -79,16 +78,8 @@ func (c *cell) checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStrea
 		unread[names[key]] = true
 		unpark = append(unpark, cellstate.Delete(key, cellstate.Any))
 	}
-	behind := maps.Clone(unread)
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
 		return err
-	}
-	for name, missed := range behind {
-		if missed {
-			if err := c.checkUnsent(ctx, tx, name, shard, cellatomic.Ref(r), held[cellstate.ParkedKey(name, cellatomic.Ref(r))]); err != nil {
-				return err
-			}
-		}
 	}
 	if len(unpark) == 0 {
 		return nil

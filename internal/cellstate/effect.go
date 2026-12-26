@@ -60,14 +60,13 @@ func checkSend(s *v.EffectSend, d *v.Decision) error {
 	return nil
 }
 
-// ReadEffect decodes one immutable request and its current attempt. A fixed
-// send has no attempts, and its record begins with the decision.
+// ReadEffect decodes one immutable request and its current attempt.
 func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 	if e.GetVersion() == 0 && len(e.GetValue()) == 0 {
 		return nil, nil
 	}
 	record := new(v.EffectRecord)
-	if proto.Unmarshal(e.GetValue(), record) != nil || !record.HasSend() || record.GetAttempt() == 0 && !record.HasDecision() || EffectKey(record.GetSend()) != e.GetKey() ||
+	if proto.Unmarshal(e.GetValue(), record) != nil || !record.HasSend() || record.GetAttempt() == 0 || EffectKey(record.GetSend()) != e.GetKey() ||
 		record.HasDecision() && !decision.Matches(record.GetDecision(), record.GetSend().GetResend()) {
 		return nil, connect.NewError(connect.CodeDataLoss, "invalid effect record")
 	}
@@ -93,9 +92,6 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 	}
 	if record != nil && !proto.Equal(record.GetSend(), r.GetSend()) {
 		return nil, nil, otherSend()
-	}
-	if record != nil && record.GetAttempt() == 0 {
-		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "a fixed send has this effect")
 	}
 	out := v.RecordEffectResponse_builder{Record: record}.Build()
 	if record.HasDecision() {

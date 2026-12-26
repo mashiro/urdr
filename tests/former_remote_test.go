@@ -24,6 +24,8 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
+type depositRemote = urdr.RemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]
+
 // remoteRelease is a release whose Action "payments" can send to two other
 // applications for each deposit on the source. bank is nil in a release that
 // left it out.

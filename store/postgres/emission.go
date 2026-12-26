@@ -294,8 +294,8 @@ func (t *emissionTx) Unresolved(name string) (open bool, err error) {
 }
 
 func (t *emissionTx) Fork(from, to, contractID string) error {
-	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,delivered_seq,start_seq,contract_id,unstarted,paused,frozen)
- SELECT $2,shard,checkpoint,delivered_seq,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
+	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,start_seq,contract_id,unstarted,paused,frozen)
+ SELECT $2,shard,checkpoint,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
 	if err != nil {
 		return err
 	}

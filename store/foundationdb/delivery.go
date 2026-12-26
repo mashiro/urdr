@@ -40,11 +40,6 @@ type lane struct {
 	// not look like another choice.
 	Start  string `json:",omitempty"`
 	Active *grant
-	// Delivered counts the events through DeliveredTo, the last one that a
-	// grant of the shard reached. Nothing lowers it. A checkpoint that moved
-	// without a grant can be further.
-	Delivered   uint64 `json:",omitempty"`
-	DeliveredTo string `json:",omitempty"`
 	// Epoch fences failure writes across pause/resume.
 	Epoch     uint64 `json:",omitempty"`
 	Unstarted bool   `json:",omitempty"`
@@ -60,6 +55,8 @@ type lane struct {
 	cellstate.Lane
 	// ShardTurn alternates the shard with its parked streams.
 	ShardTurn bool `json:",omitempty"`
+	// request is the pull that gets the next grant. It is not stored.
+	request string
 }
 
 // limitKey holds how many events of the shard the lane may be granted, while a
@@ -215,9 +212,10 @@ func (g *gateway) probeLanes(tx fdb.Transaction, name string, start, count int) 
 // All consumers still compete for the same durable grants.
 func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, assigned int) (*v.PullDeliveryResponse, error) {
 	name, version, maxParked := r.GetSubscriber(), r.GetHandlerVersion(), r.GetMaxParked()
-	if !valid(name) || assigned < -1 || assigned >= g.shards {
+	if !valid(name) || assigned < -1 || assigned >= g.shards || r.GetRequestId() != "" && !valid(r.GetRequestId()) {
 		return nil, invalid()
 	}
+	request := cmp.Or(r.GetRequestId(), rand.Text())
 	var cursor *laneCursor
 	var ticket uint64
 	start, count := assigned, 1
@@ -234,7 +232,15 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 		count = g.shards
 	}
 	selected := start
+	// tried are the shards of the grants that a try made. It may have committed
+	// although it runs again, and nobody gets to know of such a grant.
+	var tried []int
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullDeliveryResponse, error) {
+		for _, j := range tried {
+			if _, err := g.endRequest(tx, j, name, request); err != nil {
+				return nil, err
+			}
+		}
 		// A damaged lane must not hide a grant of another shard, and an idle
 		// subscriber must not hide a damaged lane.
 		var damaged error
@@ -364,6 +370,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				}
 				l.recount(parks, g.clockNow())
 			}
+			l.request = request
 			now := g.clockNow()
 			fresh, retry := l.Ready(l.Checkpoint < end, now)
 			if retry {
@@ -372,7 +379,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 					l.RetryAt = parks.NextRetry(l.Epoch, now)
 				}
 				if due && (!fresh || !l.ShardTurn) {
-					selected = j
+					selected, tried = j, append(tried, j)
 					return g.reserveParked(tx, name, j, l, parks, ref)
 				}
 			}
@@ -386,7 +393,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			if err != nil {
 				return nil, err
 			}
-			selected = j
+			selected, tried = j, append(tried, j)
 			out, err := g.delivery(tx, j, name, l, p, nil)
 			if err == nil {
 				out.SetParkRoom(cellstate.Room(maxParked, l.Parked))
@@ -401,6 +408,12 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 		}
 		return v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build(), nil
 	})
+	if err != nil && len(tried) > 0 {
+		// The try that failed did not end the grant of an earlier one.
+		if _, e := g.releaseRequest(ctx, name, request); connect.CodeOf(e) == connect.CodeUnavailable {
+			return nil, e // The worker releases it.
+		}
+	}
 	// Skip idle shards on the next turn, without rewinding a concurrent poll.
 	if err == nil && assigned < 0 {
 		granted := out.GetGrant().GetGrantId() != ""
@@ -502,11 +515,8 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 func (g *gateway) issue(tx fdb.Transaction, name string, j int, l *lane, t grantToken, records []*v.ClusterRecord) *v.PullResponse {
 	l.Generation++
 	now := g.clockNow().UTC()
-	t.Source, t.Subscriber, t.Nonce, t.Shard, t.Generation = g.source, name, rand.Text(), j, l.Generation
+	t.Source, t.Subscriber, t.Nonce, t.Shard, t.Generation = g.source, name, cmp.Or(l.request, rand.Text()), j, l.Generation
 	l.Active = &grant{grantToken: t, Issued: now, Expires: now.Add(lease)}
-	if t.End > l.Delivered {
-		l.Delivered, l.DeliveredTo = t.End, t.Stop
-	}
 
 	tx.Set(g.key(j, "lane", name), encodeLane(*l))
 	out := v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}
@@ -524,10 +534,64 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 }
 
 func (g *gateway) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error) {
+	if r.GetGrantId() == "" {
+		return g.releaseRequest(ctx, r.GetSubscriber(), r.GetRequestId())
+	}
 	if err := g.changeGrant(ctx, r.GetSubscriber(), r.GetGrantId(), true); err != nil {
 		return nil, err
 	}
 	return &v.ReleaseGrantResponse{}, nil
+}
+
+// releaseRequest ends the grant of a pull whose answer was lost.
+func (g *gateway) releaseRequest(ctx context.Context, name, request string) (*v.ReleaseGrantResponse, error) {
+	if !valid(name) || !valid(request) {
+		return nil, invalid()
+	}
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ReleaseGrantResponse, error) {
+		running := g.checkRunning(tx, 0)
+		lanes := g.readLanes(tx.Snapshot(), name)
+		if e := cmp.Or(running(), g.audited(tx)); e != nil {
+			return nil, e
+		}
+		found := false
+		for j, raw := range lanes {
+			if l, err := readLane(raw.MustGet()); err != nil || !l.holds(request) {
+				continue // Another shard can have it, also when this one is damaged.
+			}
+			ended, err := g.endRequest(tx, j, name, request)
+			if err != nil {
+				return nil, err
+			}
+			found = found || ended
+		}
+		if found {
+			return &v.ReleaseGrantResponse{}, nil
+		}
+		return nil, connect.NewError(connect.CodeAborted, "stale grant")
+	})
+}
+
+func (l lane) holds(request string) bool {
+	return !l.Halted && l.Active != nil && l.Active.Nonce == request
+}
+
+// endRequest ends the grant of the request on the shard, if it has one. It
+// conflicts with other work on the lane only then. A snapshot is enough to tell:
+// before the client runs a transaction again whose commit is unknown, it waits
+// until that one can no longer commit.
+func (g *gateway) endRequest(tx fdb.Transaction, j int, name, request string) (bool, error) {
+	key := g.key(j, "lane", name)
+	if l, err := readLane(tx.Snapshot().Get(key).MustGet()); err != nil || !l.holds(request) {
+		return false, nil
+	}
+	l, err := readLane(tx.Get(key).MustGet())
+	if err != nil || !l.holds(request) {
+		return false, nil // Whoever pulls from the lane reports its damage.
+	}
+	l.Active = nil
+	tx.Set(key, encodeLane(l))
+	return true, nil
 }
 
 func (g *gateway) changeGrant(ctx context.Context, name, id string, release bool) error {
@@ -895,13 +959,6 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			l.ContractID = contract.ID
 			l.Unstarted = false
 			l.changed = true
-			if s.contract.GetVersion() != 0 {
-				// A lane that a registered group lost can have delivered every
-				// event.
-				if l.Delivered, l.DeliveredTo, err = g.lastEvent(tx.Snapshot(), j); err != nil {
-					return nil, err
-				}
-			}
 			if !r.GetFromNow() {
 				l.Start = startAfter(l.Position)
 				continue

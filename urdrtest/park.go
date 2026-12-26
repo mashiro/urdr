@@ -2,7 +2,6 @@ package urdrtest
 
 import (
 	"context"
-	"crypto/rand"
 	"strings"
 	"time"
 
@@ -31,7 +30,7 @@ func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
 
 // pullParked grants the events of a parked stream that is due, or nothing when
 // it is the turn of the shard or no stream is due after all.
-func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, shard bool) (*v.PullDeliveryResponse, error) {
+func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, shard bool, id string) (*v.PullDeliveryResponse, error) {
 	ref, ok := parks.Due(epoch, now)
 	if !ok {
 		l.RetryAt = parks.NextRetry(epoch, now)
@@ -58,7 +57,7 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoc
 		return nil, connect.NewError(connect.CodeDataLoss, "parked stream has no unread events")
 	}
 	l.shardTurn = true
-	l.active = &testGrant{id: rand.Text(), catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
+	l.active = &testGrant{id: id, catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
 	c.grants[l.active.id] = k
 	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref), l.Effects)
 	if err != nil {

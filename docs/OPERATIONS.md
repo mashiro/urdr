@@ -162,9 +162,7 @@ retentions decide the same requests:
 
 A client with a [fixed contract](API.md#sending-a-command-again) goes on giving
 its requests the retention that the contract names. To make their outcomes expire
-with the new retention, ask for a new contract and configure it. A destination of
-[OnSend](API.md#sends-without-a-record) needs the old one, because it must never
-forget an outcome.
+with the new retention, ask for a new contract and configure it.
 
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
@@ -320,7 +318,8 @@ another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
 committed. A process that stops during an attempt gives the command back at once.
-While a Cell server restarts, the process repeats the result of the attempt.
+While a Cell server restarts, the process repeats the result of the attempt. If the
+answer to its request for the attempt was lost, it gives the attempt back.
 After a crash, another process tries it when the lease of a minute is over.
 
 A deployment can change which streams a command is for. Either release then runs
@@ -419,9 +418,6 @@ stage as labels. IDs, positions and error texts are only in the status.
 
 How to read them:
 
-- A [fixed send](#reconciling-fixed-sends) has no record before it is sent.
-  The count excludes these sends. Check them with `ops.ReconcileFixedSends` on
-  the paused Action.
 - A tracked send that is on its way also counts as unknown. Alert on the duration and
   not on the count. `UNKNOWN_SINCE` is when the first send for the event began,
   so it can be older than the attempt that is open.
@@ -523,8 +519,9 @@ finish an outstanding batch and acknowledge it. A process that stops
 acknowledges the events that it has handled and gives the others back, so
 that another process has them at once. While a Cell server restarts, a process repeats
 the acknowledgement until the lease expires, or for three seconds once it stops.
-After a crash, or if the Cell does not answer in that time, an unacknowledged batch can be redelivered once
-its lease expires and delivery resumes. The same is so when a handler goes on for
+In the same way it gives back events that the Cell may have granted without an
+answer. After a crash, or if the Cell does not answer in that time, an
+unacknowledged batch can be redelivered once its lease expires and delivery resumes. The same is so when a handler goes on for
 longer than the lease after the stop. Deduplicate by event position. Starting the subscriber
 again leaves its checkpoint and pause flag intact.
 
@@ -537,7 +534,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 50. On
+checks. Use a fresh FoundationDB domain and source for layout 52. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1325,8 +1322,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 44 requires a
-new database. FoundationDB layout 50 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 46 requires a
+new database. FoundationDB layout 52 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1353,10 +1350,9 @@ applies, because it would leave the rows of the View. Use
   that one of its events scheduled, holds the decision back until it ended. The
   log names it. Cancel it, or give up on it if its firing is committed. To let it
   run, abort. `Stream.Delete` refuses such a stream too.
-- An `Action` with [fixed sends](#reconciling-fixed-sends) that was given an event
-  of the stream holds the decision back until it passes the event or its sends
-  are recorded, also as an ignored subscriber and also when it got the event during
-  the operation. Reconcile them, or abort.
+- A send without a recorded outcome for an event of the stream holds the decision
+  back, also one of an ignored subscriber. [Reconcile it](#reconcile-a-send-of-a-paused-action),
+  or abort.
 - A View that no running App has any more still takes part, because its tables can
   hold the stream. Run an App that has it and its `OnErase`.
 - If the application's database has lost the generation that the Cell serves, the
@@ -1438,7 +1434,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 44 and refuses a database of any other schema
+This version needs schema 46 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1597,7 +1593,7 @@ remove an entry. If it is lost, keep a restored database isolated.
 
 | Ledger | Isolated database | What happens |
 | --- | --- | --- |
-| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. Its scheduled commands and unresolved sends in the backup end, because they had ended before the erasure. Its fixed sends are not checked again for the same reason. |
+| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. Its scheduled commands and unresolved sends in the backup end, because they had ended before the erasure. |
 | `aborted` | anything but decided | The stream is open. |
 | `preparing` | decided, or aborting | The ledger gets that result, and the database follows. |
 | `preparing` | anything else | Nobody knows. `Inspect` reports a problem and `Resume` refuses. |
@@ -2153,75 +2149,6 @@ Keep requests, Step results, decisions and verdicts private. Include the ledger
 in your retention and erasure plan. A deleted event cannot become runnable by
 importing a Step. If the backup contradicts the original contract, RestoreWork
 fails. Restore another backup or keep the storage isolated.
-
-### Reconciling fixed sends
-
-A handler of `OnSend` records nothing before it sends, so `urdr pending-sends`
-does not list its sends. Any delivered event that the Action has not passed can
-have been sent. A skip or deletion of such an event fails with "its fixed sends
-are not settled". Usually the Action only has to handle the event. If it cannot,
-let the application run this:
-
-```go
-if err := ops.Pause(ctx, payments); err != nil {
-    return err
-}
-open, err := ops.ReconcileFixedSends(ctx, payments)
-```
-
-The call fails with `FailedPrecondition` while a worker still has a grant. Try
-again after its lease of ten seconds. It makes the commands of each delivered
-event again, looks each one up at its destination and records the decisions. It
-sends and passes nothing. Each recorded event appears in the operator requests
-as "Reconciled sends".
-
-`open` lists the events with a send that has no known decision. A lookup that
-finds nothing does not show that the command was never sent, because it can
-still arrive. Resume the Action, so that it sends the command again, or repeat
-the call later. After a decision for every send, a pause must end before a
-skip, as for any other failure.
-
-An event whose `Send` always fails has no complete set of decisions. Neither an
-operator nor `WithGiveUpAfter` can skip it, even if nothing was ever sent. Deploy
-a corrected `Send` that makes the same sends for the events it already handled.
-
-A parked stream counts with all its events up to the checkpoint, also those that
-no worker has got. A deletion checks at most 1024 delivered events of a stream
-and refuses more. If an operator cleared a lane in the database, the next start
-takes every event of the shard for delivered.
-
-The records contain the requests. They and the marks of complete events are not
-collected, and the deletion of a stream does not erase them.
-
-If a handover moved the handler, the new owner reconciles the events, also those
-that only the former owner was given. A handover that ends the handler waits
-until the former release has passed them. If that one cannot, reconcile and skip
-them there, or abort the operation.
-
-After a restore from a backup, every event that the restore kept and the Action
-has not passed counts as delivered, because the workers of the lost time can
-have got it. Reconcile the sends in this order:
-
-1. Restore the recorded work of the Action [from its
-   ledger](#restore-action-work-from-a-ledger), if it has one, and resume the
-   storage. All Actions stay paused.
-2. Deploy the Action with the same handlers and destinations as before, and
-   call `ops.ReconcileFixedSends`. It records the decisions that the destinations
-   have.
-3. Resume the Action. An event with all decisions goes on with the original
-   effect keys. Any other event from before the restore is not sent again. Its
-   handler looks the command up at each retry, so a command that arrives late
-   still settles it.
-
-A command that was never sent before the restore has no decision either, and
-nothing in the Cell tells the two apart. Such an event stays open until its
-destination has decided the command. The default retries park its stream. Settle
-it with the owner of the destination.
-
-A lookup covers only the events that the restored log has. Use the evidence for
-the questions `recovery.Sends` and `recovery.Decisions` for commands of events
-that the restore removed, for Actions and destinations that were registered
-after the backup, and for an Action that you register again with `FromNow`.
 
 ### A stalled destination
 

@@ -71,16 +71,6 @@ type Group interface {
 	SetHandlerVersion(ctx context.Context, n int) error
 	RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error
 	RecordWork(ctx context.Context, ledger recovery.WorkLedger) error
-	ReconcileFixedSends(ctx context.Context) ([]UnresolvedSend, error)
-}
-
-// UnresolvedSend is a delivered event with sends that have no known decision.
-type UnresolvedSend struct {
-	Position     string
-	Type, ID     string
-	Version      uint64
-	ProcessingID string
-	Err          error
 }
 
 // Stream has the operations of a Stream. O is urdr.DeleteOption.

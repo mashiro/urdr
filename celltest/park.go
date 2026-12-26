@@ -792,7 +792,35 @@ func checkRelease(t *testing.T, c urdr.Cell) {
 		_, err := c.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build())
 		return err
 	}
-	for _, parked := range []bool{false, true} {
+	// lose is a pull whose answer does not arrive. Only its own ID ends the grant.
+	lose := func(request string) {
+		t.Helper()
+		var d *v.PullDeliveryResponse
+		for deadline := time.Now().Add(10 * time.Second); len(d.GetGrant().GetRecords()) == 0; time.Sleep(5 * time.Millisecond) {
+			var err error
+			if d, err = c.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 1, RequestId: request}.Build()); err != nil || time.Now().After(deadline) {
+				t.Fatalf("pull = %v, %v", d, err)
+			}
+		}
+		end := func(request string) error {
+			_, err := c.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: p.sub, RequestId: request}.Build())
+			return err
+		}
+		if err := end("another"); connect.CodeOf(err) != connect.CodeAborted {
+			t.Fatalf("another request released the grant: %v", err)
+		}
+		if err := end(request); err != nil {
+			t.Fatal(err)
+		}
+		if err := end(request); connect.CodeOf(err) != connect.CodeAborted {
+			t.Fatalf("a second release = %v", err)
+		}
+		if connect.CodeOf(p.ack(d, v.AckRequest_builder{})) != connect.CodeAborted {
+			t.Fatal("accepted the grant of a released request")
+		}
+	}
+	for i, parked := range []bool{false, true} {
+		lose(fmt.Sprint("lost-", i))
 		d := p.granted(1, "a1 a2")
 		if err := release(d); err != nil {
 			t.Fatal(err)

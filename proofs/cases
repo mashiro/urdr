@@ -160,6 +160,10 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
+ErasedSends-ignore resolved
+ErasedSends-late closed
+ErasedSends-normal 11 resolved closed
+ErasedSends-race resolved
 ErasureCopies-last whole
 ErasureCopies-none whole
 ErasureCopies-normal 714 whole fits
@@ -206,27 +210,6 @@ Erasures-open drained
 Erasures-replay hidden
 Erasures-retired able
 Erasures-undrained drained
-FixedSends-absent faithful
-FixedSends-again repeated
-FixedSends-bound covered
-FixedSends-busy stopped
-FixedSends-decide resolved
-FixedSends-delete resolved
-FixedSends-forget preserved
-FixedSends-late resolved
-FixedSends-move fixed
-FixedSends-normal 63838 covered resolved faithful bounded stopped fixed preserved handled once repeated
-FixedSends-park covered
-FixedSends-partial covered
-FixedSends-range bounded
-FixedSends-release covered
-FixedSends-replace faithful
-FixedSends-resend once
-FixedSends-retire resolved
-FixedSends-rollback covered
-FixedSends-shrink covered
-FixedSends-skip resolved
-FixedSends-unpark handled
 FormerSends-drop settled
 FormerSends-finished finished
 FormerSends-guess honest
@@ -336,6 +319,14 @@ LoadAudit-epoch original
 LoadAudit-normal 50 original separate independent once matched decided caught
 LoadAudit-open decided
 LoadAudit-retry separate
+LostLeases-again free
+LostLeases-any apart
+LostLeases-forget free
+LostLeases-late late
+LostLeases-normal 19992 free apart ended late repeated
+LostLeases-repeated repeated
+LostLeases-revive ended
+LostLeases-share apart
 MovedCommand-back back
 MovedCommand-blind ended
 MovedCommand-normal 723 once own ended open back
@@ -458,9 +449,9 @@ RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved
 RunningOperations-repeat reserved
 RunningOperations-stage dated
-SendProbe-failure answered
-SendProbe-normal 7 answered needed
-SendProbe-repeat needed
+SendLookups-failure answered
+SendLookups-normal 7 answered needed
+SendLookups-repeat needed
 SkipCounts-kind counted
 SkipCounts-normal 384 counted
 SkipCounts-parked counted

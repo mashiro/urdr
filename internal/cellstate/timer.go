@@ -2,6 +2,7 @@ package cellstate
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -45,6 +47,8 @@ type Timer struct {
 	Schedule *store.Scheduled `json:",omitempty"`
 	// Ledger is the one that has the operation of the schedule.
 	Ledger string `json:",omitempty"`
+	// Attempt is the ID that the process of the last attempt of a firing gave it.
+	Attempt string `json:",omitempty"`
 }
 
 // Booking is what became of one operation. It stays, so that the ID of a
@@ -641,6 +645,13 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		return nil, nil, err
 	}
 	var changes []change
+	// The process repeats a claim whose answer was lost. It gets no more time.
+	if t := state.firing.value; f.GetAttemptId() != "" && t.Attempt == f.GetAttemptId() {
+		if t.Epoch != tx.Epoch || !tx.Now.Before(t.Schedule.Next) {
+			return nil, nil, timerChanged()
+		}
+		return v.ChangeTimerResponse_builder{FiringVersion: uint64(state.firing.version)}.Build(), nil, nil
+	}
 	lease := tx.Now.Add(FiringLease).Truncate(time.Microsecond)
 	if f.GetVersion() == 0 {
 		if !state.waits(f.GetOperationId()) || state.firing.found() {
@@ -679,6 +690,7 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		state.firing.value.Ledger = tx.known(state.firing.value, state.origin())
 		state.firing.value.Schedule.Next = lease
 	}
+	state.firing.value.Attempt = f.GetAttemptId()
 	if err := tx.tries(state.firing.value.Schedule, f.GetTargets()); err != nil {
 		return nil, nil, err
 	}
@@ -724,6 +736,7 @@ func (tx TimerTx) settle(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespon
 	changes := []change{Delete(dueKey(t.Epoch, state.firing.key, t.Schedule.Next), Any)}
 	t.Schedule.Next = f.GetRetryAt().AsTime().Truncate(time.Microsecond)
 	t.Schedule.Attempts++
+	state.firing.value.Attempt = ""
 	changes = append(changes, state.firing.put(), putDue(state.firing.key, t))
 	return v.ChangeTimerResponse_builder{FiringVersion: state.firing.written()}.Build(), changes, nil
 }
@@ -1182,7 +1195,7 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 		r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
 		return c.ChangeTimer(ctx, r.Build())
 	}
-	f := v.TimerFiring_builder{OperationId: sc.Key}
+	f := v.TimerFiring_builder{OperationId: sc.Key, AttemptId: rand.Text()}
 	for _, ref := range targets {
 		f.Targets = append(f.Targets, v.StreamName_builder{Type: ref.Type, Id: ref.ID}.Build())
 	}
@@ -1191,7 +1204,25 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	}
 	settle, settled := Settling(ctx)
 	defer settled()
-	res, err := change(settle, v.ChangeTimerRequest_builder{Claim: f.Build()})
+	claim := func(ctx context.Context) (*v.ChangeTimerResponse, error) {
+		return change(ctx, v.ChangeTimerRequest_builder{Claim: f.Build()})
+	}
+	res, err := claim(settle)
+	if connect.CodeOf(err) == connect.CodeUnavailable && w.Retries != nil {
+		// The Cell may have given the attempt all the same. Give it back, because too
+		// little of its lease can be left to run the command.
+		back := proto.CloneOf(f.Build())
+		w.Retries.Go(ctx, FiringLease, func(ctx context.Context) error {
+			res, err := claim(ctx)
+			if err != nil {
+				return err
+			}
+			back.SetVersion(res.GetFiringVersion())
+			back.SetRetryAt(timestamppb.Now())
+			_, err = change(ctx, v.ChangeTimerRequest_builder{Settle: back})
+			return err
+		})
+	}
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return false, nil
 	}
