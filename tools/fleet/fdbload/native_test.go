@@ -209,8 +209,9 @@ func runNative(t *testing.T, claimants int) {
 	}
 	answered = audit.Confirmed
 	// Simulate a lost answer in the preceding window. Select an operation
-	// with no replay, so only its saved decision can resolve it.
-	tag, err := db.Exec(ctx, "UPDATE attempts SET position='', version=0, response='unanswered',failure='lost answer' WHERE attempt=(SELECT min(attempt) FROM attempts WHERE stage='C' AND NOT skipped GROUP BY command HAVING count(*)=1 LIMIT 1)")
+	// with no replay, so only its saved decision can resolve it. The replay at
+	// the end of stage C can be of an operation from an earlier stage.
+	tag, err := db.Exec(ctx, "UPDATE attempts SET position='', version=0, response='unanswered',failure='lost answer' WHERE attempt=(SELECT min(attempt) FROM attempts WHERE NOT skipped GROUP BY command HAVING count(*)=1 AND min(stage)='C' LIMIT 1)")
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatal(tag, err)
 	}

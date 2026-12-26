@@ -1242,8 +1242,11 @@ func TestARefusedReleaseRecordsNoRule(t *testing.T) {
 type intruder struct {
 	urdr.Cell
 	send func(n int)
-	n    int
-	sent sync.WaitGroup
+	// apart is set when the other command is of another process. It never waits
+	// for this one, so it always ends first.
+	apart bool
+	n     int
+	sent  sync.WaitGroup
 }
 
 func (c *intruder) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
@@ -1254,9 +1257,13 @@ func (c *intruder) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (
 			defer close(done)
 			c.send(n)
 		})
+		var waits <-chan time.Time
+		if !c.apart {
+			waits = time.After(30 * time.Millisecond)
+		}
 		select {
 		case <-done:
-		case <-time.After(30 * time.Millisecond):
+		case <-waits:
 		}
 	}
 	return c.Cell.CommitAtomic(ctx, r)
@@ -1313,7 +1320,7 @@ func TestAnotherProcessIsFaster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
-				in := new(intruder)
+				in := &intruder{apart: true}
 				start := func(cell urdr.Cell, opts ...urdr.Option) *urdr.Command[Account, *testv1.OpenRequest] {
 					accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(cell, opts...), "account")
 					rows := urdr.RowsBy(emptyAccounts(accounts), (*testv1.OpenRequest).GetEmail)
