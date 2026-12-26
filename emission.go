@@ -64,6 +64,9 @@ func (a *App) declared() (*v.EmissionContract, error) {
 	for _, declare := range a.emits {
 		c.SetTypes(append(c.GetTypes(), declare()))
 	}
+	for _, l := range a.lists {
+		c.SetLists(append(c.GetLists(), v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version()}.Build()))
+	}
 	for _, r := range a.reactors {
 		if !r.required {
 			continue
@@ -89,7 +92,10 @@ type emissionView struct {
 	permits  map[string]*v.EmissionPermit
 	// refused tells why this release cannot write a stream type.
 	refused map[string]error
-	read    time.Time
+	// unsettled has the stream types of which the Cell keeps other lists than
+	// this release makes.
+	unsettled map[string]bool
+	read      time.Time
 }
 
 // emissionKnown keeps the last view. A stale one is never wrong for long,
@@ -143,7 +149,8 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 		}
 	}
 	view := &emissionView{version: state.GetVersion(), contract: contract, declared: declared,
-		permits: emission.Permits(epoch, state, declared), refused: refused, read: time.Now()}
+		permits: emission.Permits(epoch, state, declared), refused: refused,
+		unsettled: emission.OtherLists(contract, declared), read: time.Now()}
 	a.emitted.latest.Store(view)
 	return view, nil
 }
@@ -160,12 +167,8 @@ func (e *emissionView) missing() error {
 	return errors.Join(errs...)
 }
 
-// CheckEmission returns what this release cannot do under the emission contract
-// of the Cell, or nil. The commands of a stream type that it names fail with
-// Unavailable, and its reactors do not take the events of a stream type that is
-// upcast in another way. BeginEmissionChange makes the contract follow this
-// release. Run it before a rollout to stop one that needs an operation.
-func (a *App) CheckEmission(ctx context.Context) error {
+// CheckEmission implements operator.App.
+func (a appOperator) CheckEmission(ctx context.Context) error {
 	view, err := a.readEmission(ctx, a.emitted.latest.Load())
 	if err != nil {
 		return undecided(err)
@@ -184,7 +187,7 @@ func (a *App) extendEmission(ctx context.Context) error {
 		return err
 	}
 	if err := view.missing(); err != nil {
-		slog.WarnContext(ctx, "urdr: this release needs a change of the emission contract; see App.BeginEmissionChange", "err", err)
+		slog.WarnContext(ctx, "urdr: this release needs a change of the emission contract; see ops.BeginEmissionChange", "err", err)
 	}
 	return nil
 }
@@ -266,6 +269,7 @@ func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDeci
 		if view, err = a.emissionNow(ctx); err != nil {
 			return none, err
 		}
+		a.useLists(ctx, view)
 		for _, d := range decisions {
 			d.SetEmission(view.permits[d.GetStreamType()])
 		}
@@ -300,7 +304,7 @@ func (e *emissionView) because(err error, decisions []*v.CommitDecisionRequest) 
 // permitWork returns the contract to pull work under. It is an error to pull
 // while this release upcasts an event in another way than the contract says:
 // the work belongs to workers of the release that does.
-func (r *Reactor) permitWork(ctx context.Context) (*emissionView, *v.EmissionPermit, error) {
+func (r *reactor) permitWork(ctx context.Context) (*emissionView, *v.EmissionPermit, error) {
 	a := r.app
 	view, err := a.emissionNow(ctx)
 	if err != nil {
@@ -359,9 +363,9 @@ func WithCaseChange[E, From, To proto.Message](from func(E) From, to func(E) To)
 // WithRequiredProcessing makes the required handlers of a View or an Action part of the
 // emission contract: the Cell stores an event of their cases only while they
 // are registered, so that no release can leave the work out. The obligation
-// stays when a later release has no such handler, until BeginEmissionChange
-// ends it with WithEndedProcessing.
+// stays when a later release has no such handler, until ops.BeginEmissionChange
+// ends it with ops.WithEndedProcessing.
 //
 // A handler that is new for a stream type with events needs an operation too.
 // Until then, no event of a case that the Cell has not stored before is stored.
-func WithRequiredProcessing() ReactorOption { return func(r *Reactor) { r.required = true } }
+func WithRequiredProcessing() GroupOption { return func(r *reactor) { r.required = true } }

@@ -17,6 +17,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
+	"github.com/mashiro/urdr/ops"
 	pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
@@ -130,7 +131,7 @@ func (p *process) run(t *testing.T) {
 	if err := p.app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.view.Resume(t.Context()); err != nil {
+	if err := ops.Resume(t.Context(), p.view); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, p.app)

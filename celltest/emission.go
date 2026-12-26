@@ -24,20 +24,31 @@ import (
 // the transaction that commits, whatever the client believes.
 func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 	for name, check := range map[string]func(*testing.T, *emissionCell){
-		"permit":        checkEmissionPermit,
-		"replay":        checkEmissionReplay,
-		"extend":        checkEmissionExtend,
-		"required":      checkEmissionRequired,
-		"parked":        checkEmissionParked,
-		"owner-record":  checkEmissionOwnerRecord,
-		"owner-state":   checkEmissionOwnerState,
-		"slow-writer":   checkEmissionSlowWriter,
-		"stages":        checkEmissionStages,
-		"conversion":    checkEmissionConversion,
-		"pull":          checkEmissionPull,
-		"claims":        checkEmissionClaims,
-		"claims-abort":  checkEmissionClaimConflict,
-		"claims-delete": checkEmissionClaimDeleted,
+		"permit":         checkEmissionPermit,
+		"replay":         checkEmissionReplay,
+		"extend":         checkEmissionExtend,
+		"required":       checkEmissionRequired,
+		"parked":         checkEmissionParked,
+		"owner-record":   checkEmissionOwnerRecord,
+		"owner-state":    checkEmissionOwnerState,
+		"slow-writer":    checkEmissionSlowWriter,
+		"stages":         checkEmissionStages,
+		"conversion":     checkEmissionConversion,
+		"pull":           checkEmissionPull,
+		"claims":         checkEmissionClaims,
+		"claims-abort":   checkEmissionClaimConflict,
+		"claims-delete":  checkEmissionClaimDeleted,
+		"rows":           checkRows,
+		"rows-pages":     checkRowPages,
+		"rows-order":     checkRowOrder,
+		"rows-versions":  checkRowVersions,
+		"rows-operation": checkRowOperation,
+		"rows-many":      checkManyOutdated,
+		"rows-waiting":   checkRowsBesideWaiting,
+		"rows-behind":    checkRowsBehind,
+		"rows-check":     checkRowsOfOtherCode,
+		"rows-unused":    checkUnusedRows,
+		"rows-race":      checkRowRace,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := open(t)
@@ -178,7 +189,7 @@ func (e *emissionCell) commit(d *v.CommitDecisionRequest) error {
 	return err
 }
 
-// shipping registers a reactor whose one handler, named after it, takes the cases.
+// shipping registers a group whose one handler, named after it, takes the cases.
 func (e *emissionCell) shipping(name string, cases ...string) *v.RequiredProcessing {
 	e.t.Helper()
 	group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
@@ -247,7 +258,7 @@ func checkEmissionPermit(t *testing.T, e *emissionCell) {
 	for what, data := range map[string][]byte{
 		"a number":           protowire.AppendVarint(tag(protowire.VarintType), 7),
 		"a fixed number":     protowire.AppendFixed64(tag(protowire.Fixed64Type), 7),
-		"a group":            protowire.AppendGroup(tag(protowire.StartGroupType), protowire.Number(placed), nil),
+		"a relay":            protowire.AppendGroup(tag(protowire.StartGroupType), protowire.Number(placed), nil),
 		"a cut-off message":  append(tag(protowire.BytesType), 7),
 		"another case too":   append(event(placed).GetData(), event(paid).GetData()...),
 		"no case":            {},
@@ -523,9 +534,9 @@ func checkEmissionOwnerState(t *testing.T, e *emissionCell) {
 	_, err := e.PauseSubscriber(t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "paused", Paused: true, Actor: "operator"}.Build())
 	e.must(err)
 	e.want("an owner that is paused before its start", needs("paused"), says("has not started"))
-	_, err = e.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "reactor"}.Build())
+	_, err = e.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "relay"}.Build())
 	e.must(err)
-	e.want("an owner that is a Reactor", needs("reactor"), says(`"reactor" is a Reactor`))
+	e.want("an owner that is a Relay", needs("relay"), says(`"relay" is a Relay`))
 	e.shipping("another", "placed")
 	e.want("an owner with another contract", needs("another"), says("under a contract that the Cell does not have"))
 }

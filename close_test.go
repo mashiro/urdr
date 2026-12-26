@@ -36,13 +36,13 @@ func (c closer) Close() error {
 	return c.err
 }
 
-// observed returns a connected App with one reactor, which counts the
+// observed returns a connected App with one group, which counts the
 // handlers running.
-func observed(t *testing.T, opts ...urdr.Option) (*urdr.App, *urdr.Reactor) {
+func observed(t *testing.T, opts ...urdr.Option) (*urdr.App, *urdr.View) {
 	t.Helper()
 	app := urdr.New(urdrtest.NewCluster(), opts...)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-	r := urdr.NewReactor(app, "titles")
+	r := urdr.NewView(app, "titles")
 	urdr.Observe(r, stream, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
 	return app, r
 }
@@ -187,7 +187,7 @@ func TestCloseStopsServe(t *testing.T) {
 	}
 }
 
-// After Close the App no longer reports its reactors' progress.
+// After Close the App no longer reports its groups' progress.
 func TestCloseStopsStatusMetrics(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

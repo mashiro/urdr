@@ -10,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -25,17 +26,17 @@ func (c *beforeAck) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, e
 	return c.Cell.Ack(ctx, r)
 }
 
-func crashCellApp(c urdr.Cell, path string) (*fixture, *urdr.Reactor) {
+func crashCellApp(c urdr.Cell, path string) (*fixture, *urdr.Action) {
 	f := accountFixture(nil, nil, urdr.New(c))
-	mailer := urdr.NewReactor(f.app, "mailer")
-	urdr.React(mailer, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	mailer := urdr.NewAction(f.app, "mailer")
+	reacting.OnEvery(mailer, f.accounts, "mailer", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.ID != "a" {
 			return nil
 		}
-		if err := urdr.Step(ctx, r, "mail", func(context.Context) error { return mail(path, r.Position) }); err != nil {
+		if err := urdr.Step(ctx, r.A, "mail", func(context.Context) error { return mail(path, r.Position) }); err != nil {
 			return err
 		}
-		return f.deposit.Schedule(ctx, r, "bonus", time.Now(), depositReq("b", 1))
+		return f.deposit.Schedule(ctx, r.A, "bonus", time.Now(), depositReq("b", 1))
 	})
 	return f, mailer
 }

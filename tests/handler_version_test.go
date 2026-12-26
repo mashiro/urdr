@@ -11,18 +11,23 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// release starts a process of the application whose "mailer" reactor has the
-// given options, reacting to deposits with fn; without fn it takes no deposit.
-func release(t *testing.T, f *fixture, fn func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error, opts ...urdr.ReactorOption) (*urdr.App, *urdr.Reactor) {
+// release starts a process of the application whose "mailer" relay has the given
+// options and publishes the accounts to b. Without b it publishes no stream.
+func release(t *testing.T, f *fixture, b publish.Publisher, opts ...urdr.GroupOption) (*urdr.App, *urdr.Relay) {
 	t.Helper()
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	mailer := urdr.NewReactor(app, "mailer", opts...)
-	if fn != nil {
-		urdr.React(mailer, accounts, fn)
+	var mailer *urdr.Relay
+	if b == nil {
+		mailer = reacting.NewRelay(app, "mailer", opts...)
+	} else {
+		mailer = urdr.NewRelay(app, "mailer", b, opts...)
+		urdr.Publish(mailer, accounts)
 	}
 	if err := app.Migrate(awaitCtx(t)); err != nil {
 		t.Fatal(err)
@@ -30,20 +35,25 @@ func release(t *testing.T, f *fixture, fn func(context.Context, urdr.Reaction[*t
 	return app, mailer
 }
 
-// While an old release that has no handler for an event still runs, the new
-// release reacts to every event stored after it migrated.
+// publisherFunc publishes with a function.
+type publisherFunc func(context.Context, []publish.Message) error
+
+func (f publisherFunc) Publish(ctx context.Context, m []publish.Message) error { return f(ctx, m) }
+
+// While an old release that does not publish a stream still runs, the new
+// release publishes every event stored after it migrated.
 func TestAnOlderHandlerVersionPassesNoEvents(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
 	old, _ := release(t, f, nil, urdr.WithHandlerVersion(1))
 	// The witness shares the old process, not the version.
-	seen := urdr.NewReactor(old, "witness")
+	seen := reacting.NewRelay(old, "witness")
 	run(t, old)
 
-	var got reacted
-	next, _ := release(t, f, got.react, urdr.WithHandlerVersion(2))
-	// The new release writes before it reacts, as a server does on startup.
+	var got broker
+	next, _ := release(t, f, &got, urdr.WithHandlerVersion(2))
+	// The new release writes before it publishes, as a server does on startup.
 	// The old process is polling all the while.
 	var want []string
 	for i := range int64(20) {
@@ -55,20 +65,20 @@ func TestAnOlderHandlerVersionPassesNoEvents(t *testing.T) {
 	}
 	run(t, next)
 	urdrtest.Settle(t, next)
-	keys := got.to()
+	keys := ids(got.messages())
 	slices.Sort(keys)
 	slices.Sort(want)
 	if !slices.Equal(keys, want) {
-		t.Errorf("the new release reacted to %d of %d events", len(keys), len(want))
+		t.Errorf("the new release published %d of %d events", len(keys), len(want))
 	}
 	if p := reactor(t, next, "mailer"); p.HandlerVersion != 2 {
 		t.Errorf("handler version = %d, want 2", p.HandlerVersion)
 	}
 }
 
-// A handler of the old release that finishes after the handover neither
+// A publisher of the old release that finishes after the change neither
 // passes its event nor gives up on it.
-func TestAnEventHeldAcrossAHandoverIsReactedToAgain(t *testing.T) {
+func TestAnEventHeldAcrossAVersionIsPublishedAgain(t *testing.T) {
 	t.Parallel()
 	for name, result := range map[string]error{"done": nil, "skipped": urdr.Skip(connect.NewError(connect.CodeInternal, "give up"))} {
 		t.Run(name, func(t *testing.T) {
@@ -77,30 +87,30 @@ func TestAnEventHeldAcrossAHandoverIsReactedToAgain(t *testing.T) {
 			f.migrate(t)
 			entered, finish := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			old, _ := release(t, f, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+			old, _ := release(t, f, publisherFunc(func(context.Context, []publish.Message) error {
 				once.Do(func() { close(entered) })
 				<-finish
 				return result
-			}, urdr.WithHandlerVersion(1))
+			}), urdr.WithHandlerVersion(1))
 			run(t, old)
 			res := deposits(t, f, 1)
 			<-entered
 
-			var got reacted
-			next, mailer := release(t, f, got.react, urdr.WithHandlerVersion(2))
+			var got broker
+			next, mailer := release(t, f, &got, urdr.WithHandlerVersion(2))
 			close(finish)
 			run(t, next)
 			if err := mailer.Await(awaitCtx(t), res.Token); err != nil {
 				t.Fatal(err)
 			}
-			if keys := got.to(); !slices.Equal(keys, []string{endOf(t, res.Token)}) {
-				t.Errorf("the new release reacted to %v, want %s", keys, endOf(t, res.Token))
+			if keys := ids(got.messages()); !slices.Equal(keys, []string{endOf(t, res.Token)}) {
+				t.Errorf("the new release published %v, want %s", keys, endOf(t, res.Token))
 			}
 		})
 	}
 }
 
-// Events wait after a rollback until an operator returns the reactor to the
+// Events wait after a rollback until an operator returns the relay to the
 // older release.
 func TestARollbackNeedsTheOlderHandlerVersionSet(t *testing.T) {
 	t.Parallel()
@@ -109,8 +119,8 @@ func TestARollbackNeedsTheOlderHandlerVersionSet(t *testing.T) {
 	f.migrate(t)
 	release(t, f, nil, urdr.WithHandlerVersion(2))
 
-	var got reacted
-	old, mailer := release(t, f, got.react)
+	var got broker
+	old, mailer := release(t, f, &got)
 	run(t, old)
 	res := deposits(t, f, 1)
 	admin := operatorClient(t, old)
@@ -128,8 +138,8 @@ func TestARollbackNeedsTheOlderHandlerVersionSet(t *testing.T) {
 	if err := mailer.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	if keys := got.to(); !slices.Equal(keys, []string{endOf(t, res.Token)}) {
-		t.Errorf("reacted to %v, want %s", keys, endOf(t, res.Token))
+	if keys := ids(got.messages()); !slices.Equal(keys, []string{endOf(t, res.Token)}) {
+		t.Errorf("published %v, want %s", keys, endOf(t, res.Token))
 	}
 	list, err := admin.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "mailer"}.Build())
 	if err != nil {

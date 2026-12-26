@@ -24,6 +24,8 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -151,11 +153,11 @@ func TestACommandIsTracedInsideTheRequest(t *testing.T) {
 func TestAReactionContinuesTheTraceOfTheCommandThatCausedIt(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(tr.app, "bonus"), tr.accounts, "bonus", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		_, _, err := tr.deposit.Send(ctx, r, depositReq(r.ID, 100))
+		_, _, err := tr.deposit.Send(ctx, r.A, "deposit", depositReq(r.ID, 100))
 		return err
 	})
 	tr.migrate(t)
@@ -179,11 +181,11 @@ func TestAReactionContinuesTheTraceOfTheCommandThatCausedIt(t *testing.T) {
 func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.React(urdr.NewReactor(tr.app, "later"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(tr.app, "later"), tr.accounts, "later", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		return tr.deposit.Schedule(ctx, r, "now/"+r.ID, time.Now(), depositReq(r.ID, 1))
+		return tr.deposit.Schedule(ctx, r.A, "now/"+r.ID, time.Now(), depositReq(r.ID, 1))
 	})
 	tr.migrate(t)
 	run(t, tr.app)
@@ -236,12 +238,12 @@ func TestWhatAScheduledCommandLogsIsInItsTrace(t *testing.T) {
 		log.SetFlags(flags)
 	}()
 	slog.SetDefault(slog.New(rejected))
-	urdr.React(urdr.NewReactor(tr.app, "later"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(tr.app, "later"), tr.accounts, "later", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
 		// Deposit refuses an amount that is not positive.
-		return tr.deposit.Schedule(ctx, r, "now/"+r.ID, time.Now(), depositReq(r.ID, 0))
+		return tr.deposit.Schedule(ctx, r.A, "now/"+r.ID, time.Now(), depositReq(r.ID, 0))
 	})
 	tr.migrate(t)
 	run(t, tr.app)
@@ -359,7 +361,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 func TestHowFarObserversAreIsAMetric(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.Observe(urdr.NewReactor(tr.app, "stuck"), tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewView(tr.app, "stuck"), tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
 		return errors.New("stuck")
 	})
 	tr.migrate(t)
@@ -494,7 +496,7 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 	}
 }
 
-// A reactor and a background observer pass events of stream types they
+// A group and a background observer pass events of stream types they
 // have no handler for: no span, not counted as applied.
 func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	t.Parallel()
@@ -505,13 +507,13 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	})
 	var reacted, projected []string
 	var mu sync.Mutex
-	urdr.React(urdr.NewReactor(tr.app, "mailer"), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(tr.app, "mailer"), tr.accounts, "mailer", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		reacted = append(reacted, r.Position)
 		return nil
 	})
-	urdr.Observe(urdr.NewReactor(tr.app, "seen"), tr.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewView(tr.app, "seen"), tr.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Position)
@@ -569,23 +571,23 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 			}
 		}
 	}
-	s, err := tr.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, tr.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range s.Reactors {
+	for _, r := range s.Groups {
 		if r.Behind != 0 {
-			t.Errorf("reactor %s is %d events behind", r.Name, r.Behind)
+			t.Errorf("group %s is %d events behind", r.Name, r.Behind)
 		}
 	}
 }
 
-// A reaction's span names the event's case and reactor, and metrics report
-// the reactor by name.
+// A reaction's span names the event's case and group, and metrics report
+// the group by name.
 func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.React(urdr.NewReactor(tr.app, "mailer", urdr.WithWorkers(2)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(tr.app, "mailer", urdr.WithWorkers(2)), tr.accounts, "mailer", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		return nil
 	})
 	tr.migrate(t)
@@ -644,9 +646,9 @@ func TestSkippedEventsAreCounted(t *testing.T) {
 	ctx := awaitCtx(t)
 	tr := newTraced(t)
 	for name, err := range map[string]error{"decides": urdr.Skip(errors.New("not mine")), "expires": errors.New("down")} {
-		urdr.React(urdr.NewReactor(tr.app, name, urdr.WithGiveUpAfter(time.Millisecond)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		reacting.OnEvery(urdr.NewAction(tr.app, name, urdr.WithGiveUpAfter(time.Millisecond)), tr.accounts, name, func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 			return err
-		})
+		}, urdr.WithOptionalProcessing())
 	}
 	tr.migrate(t)
 	if _, err := tr.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
@@ -672,7 +674,7 @@ func TestSkippedEventsAreCounted(t *testing.T) {
 	}
 	// A crash or a lost grant can count an event again.
 	if len(got) != 2 || got["decides"] < 1 || got["expires"] < 1 {
-		t.Errorf("counted %v, want the event for each reactor", got)
+		t.Errorf("counted %v, want the event for each group", got)
 	}
 }
 

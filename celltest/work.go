@@ -11,7 +11,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 )
 
-// checkDelivered changes the steps of a Reactor under its grant. One
+// checkDelivered changes the steps of a relay under its grant. One
 // transaction has to compare the grant and write the step.
 func checkDelivered(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()

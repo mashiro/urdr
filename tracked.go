@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/operator"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -199,6 +200,7 @@ type ViewEvidence struct {
 // AppliedQuery read that evidence.
 type TrackedView[Tx any] struct {
 	group
+	viewAccess[Tx]
 	db          ViewStore[Tx]
 	skips       recovery.SkipLedger
 	name        string
@@ -242,7 +244,7 @@ type pending[Tx any] struct {
 // View that the Cell accepts is the public one, which AppliedQuery reads. The
 // name of the group in the Cell, in metrics and in the console is
 // "name@generation".
-func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx], opts ...ReactorOption) *TrackedView[Tx] {
+func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx], opts ...GroupOption) *TrackedView[Tx] {
 	if db == nil {
 		panic("urdr: a tracked View needs the application's database")
 	}
@@ -253,6 +255,7 @@ func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx],
 	}
 	t := &TrackedView[Tx]{db: db, name: name, generation: generation, projections: map[string]projection[Tx]{}}
 	t.group = addGroup(app, name+"@"+generation, true, opts)
+	t.viewAccess = func() operator.View[Tx] { return viewOperator[Tx]{t} }
 	if t.r.required {
 		// Its contract in the Cell holds an ID that only the application's
 		// database gives out, so the emission contract cannot name it.
@@ -516,7 +519,7 @@ func (t *TrackedView[Tx]) owns(stored ViewGeneration) error {
 	case stored.Source != want.Source:
 		return cellstate.Refused("the application's database holds %s of another Cell: use the database of this one or a new generation", t.r.name)
 	case stored.Epoch != want.Epoch:
-		return cellatomic.ViewRestored(cellstate.Refused("the application's database holds %s from before the Cell was restored: rebuild the View as a new generation (TrackedView.BeginRebuild)", t.r.name))
+		return cellatomic.ViewRestored(cellstate.Refused("the application's database holds %s from before the Cell was restored: rebuild the View as a new generation (ops.BeginRebuild)", t.r.name))
 	case stored != want:
 		return cellstate.Refused("the application's database holds %s with other handlers, event cases, conversions, revision or order: use a new generation", t.r.name)
 	}

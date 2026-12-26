@@ -15,6 +15,8 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -139,13 +141,13 @@ func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
 		t.Errorf("the opening's metadata is %v, want its command and actor", first.GetMetadata())
 	}
 
-	// A relay is listed among the reactors.
-	st, err := f.app.Status(ctx)
+	// A relay is listed among the groups.
+	st, err := ops.ReadStatus(ctx, f.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Reactors) != 1 || st.Reactors[0].Name != "broker" || st.Reactors[0].TotalEvents != 2 {
-		t.Errorf("the status lists the reactors %+v, want the relay at 2 total events", st.Reactors)
+	if len(st.Groups) != 1 || st.Groups[0].Name != "broker" || st.Groups[0].TotalEvents != 2 {
+		t.Errorf("the status lists the groups %+v, want the relay at 2 total events", st.Groups)
 	}
 }
 
@@ -423,10 +425,10 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	// The relay comes to fail on the refused event itself, not on the
 	// first of the batch it was in.
 	eventually(t, "the relay fails on the refused event", func() bool {
-		st, err := f.app.Status(ctx)
-		return err == nil && st.Reactors[0].Failing == unlucky && st.Reactors[0].TotalEvents == uint64(len(tokens))
+		st, err := ops.ReadStatus(ctx, f.app)
+		return err == nil && st.Groups[0].Failing == unlucky && st.Groups[0].TotalEvents == uint64(len(tokens))
 	})
-	if err := relay.SkipFailed(ctx, ""); err != nil {
+	if err := ops.SkipFailed(ctx, relay, ""); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
@@ -453,8 +455,8 @@ func TestRunWithoutARelayPublishesNothing(t *testing.T) {
 	b := &broker{}
 	relay := urdr.NewRelay(f.app, "broker", b)
 	urdr.Publish(relay, f.accounts)
-	counter := urdr.NewReactor(f.app, "counter")
-	urdr.React(counter, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
+	counter := urdr.NewAction(f.app, "counter")
+	reacting.OnEvery(counter, f.accounts, "counter", func(context.Context, reacting.Event[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t)
 	urdrtest.Run(t, f.app, urdr.Except(relay))
 
@@ -462,7 +464,7 @@ func TestRunWithoutARelayPublishesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
+	eventually(t, "the group passes the deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
 	if got := b.messages(); len(got) != 0 {
 		t.Errorf("the broker took %v, want nothing from a process that does not run the relay", ids(got))
 	}
@@ -476,7 +478,7 @@ func TestRegisteringARelayWrongPanics(t *testing.T) {
 	for name, register := range map[string]func(){
 		"a nil Publisher":      func() { urdr.NewRelay(f.app, "other", nil) },
 		"a stream type twice":  func() { urdr.Publish(relay, urdr.Expose(f.accounts, publicAccount)) },
-		"a reactor's name":     func() { urdr.NewReactor(f.app, "broker") },
+		"a group's name":       func() { urdr.NewAction(f.app, "broker") },
 		"a partition's marker": func() { urdr.NewRelay(f.app, "a#b", &broker{}) },
 	} {
 		func() {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -250,9 +251,9 @@ func BenchmarkRead(b *testing.B) {
 // own write does: the latency from a command to its read model.
 func BenchmarkExecuteAndAwait(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
-		var ledger *urdr.Reactor
+		var ledger *urdr.View
 		bn := newBench(b, newDB(b)(), func(bn *bench) {
-			ledger = urdr.NewReactor(bn.app, "ledger")
+			ledger = urdr.NewView(bn.app, "ledger")
 			urdr.ObserveBatch(ledger, bn.accounts, checkPositions)
 		})
 		urdrtest.Run(b, bn.app)
@@ -323,7 +324,7 @@ func BenchmarkCatchUp(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		b.Run("observe-batch", func(b *testing.B) {
 			app, accounts, token := catchUp(b, newDB)
-			ledger := urdr.NewReactor(app, "ledger")
+			ledger := urdr.NewView(app, "ledger")
 			urdr.ObserveBatch(ledger, accounts, checkPositions)
 			b.StopTimer()
 			if err := app.Migrate(b.Context()); err != nil {
@@ -343,7 +344,7 @@ func BenchmarkCatchUp(b *testing.B) {
 				b.Fatal(err)
 			}
 		})
-		reactor := func(opts ...urdr.ReactorOption) func(b *testing.B) {
+		reactor := func(opts ...urdr.GroupOption) func(b *testing.B) {
 			return func(b *testing.B) {
 				app, accounts, _ := catchUp(b, newDB)
 				done := reactions(b, app, accounts, nil, opts...)
@@ -357,8 +358,8 @@ func BenchmarkCatchUp(b *testing.B) {
 			app, accounts, _ := catchUp(b, newDB)
 			mirrors := urdr.NewStream[Account, *testv1.AccountEvent](app, "mirror")
 			mirror := urdr.NewCommand(mirrors, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-			done := reactions(b, app, accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-				_, rejected, err := mirror.Send(ctx, r, depositReq(r.ID, 1))
+			done := reactions(b, app, accounts, func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
+				_, rejected, err := mirror.Send(ctx, r.A, "mirror", depositReq(r.ID, 1))
 				if rejected != nil {
 					return rejected
 				}
@@ -370,14 +371,14 @@ func BenchmarkCatchUp(b *testing.B) {
 	})
 }
 
-// reactions signals when the reactor has handled b.N events.
+// reactions signals when the group has handled b.N events.
 func reactions(b *testing.B, app *urdr.App, accounts *urdr.Stream[Account, *testv1.AccountEvent],
-	react func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error, opts ...urdr.ReactorOption) <-chan struct{} {
+	react func(context.Context, reacting.Event[*testv1.AccountEvent]) error, opts ...urdr.GroupOption) <-chan struct{} {
 	b.Helper()
 	done := make(chan struct{})
 	var n atomic.Int64
-	r := urdr.NewReactor(app, "bench", opts...)
-	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+	r := urdr.NewAction(app, "bench", opts...)
+	reacting.OnEvery(r, accounts, "bench", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if react != nil {
 			if err := react(ctx, re); err != nil {
 				return err
@@ -396,7 +397,7 @@ func reactions(b *testing.B, app *urdr.App, accounts *urdr.Stream[Account, *test
 const waitFor = 5 * time.Minute
 
 // await waits until the observer has applied all events named in token.
-func await(b *testing.B, p *urdr.Reactor, token string) {
+func await(b *testing.B, p *urdr.View, token string) {
 	b.Helper()
 	ctx, cancel := context.WithTimeout(b.Context(), waitFor)
 	defer cancel()

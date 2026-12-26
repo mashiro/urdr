@@ -293,7 +293,7 @@ func TestAGatewayThatHasTheCommandToo(t *testing.T) {
 	backend.migrate(t)
 	gateway.migrate(t)
 	behind := path(t, "http", backend, serveOpen(backend.open))
-	forward := testv1.ForwardAccountServiceOpen(behind.commands, urdr.AllowEveryone)
+	forward := testv1.ForwardAccountServiceOpen(behind.commands, allowAny)
 	front := dial(t, gateway.app.Handler(urdr.ServeCommands(forward), urdrtestv1connect.ServeAccountService(&commandServer{open: urdr.Forward(behind.open)})))
 	client := testv1.NewAccountServiceOpenClient(front.commands)
 	saved := prepareOpen(t, front, "a")
@@ -340,7 +340,7 @@ func TestOnlyACommandWithACheckIsServed(t *testing.T) {
 		"another RPC":                         func() { urdr.ServeCommand(urdrtestv1connect.AccountServiceDepositProcedure, f.open, open) },
 		"no RPC":                              func() { urdr.ServeCommand("/none", f.open, open) },
 		"a gateway without a check":           func() { testv1.ForwardAccountServiceOpen(commands, nil) },
-		"a gateway to nowhere":                func() { testv1.ForwardAccountServiceOpen(nil, urdr.AllowEveryone) },
+		"a gateway to nowhere":                func() { testv1.ForwardAccountServiceOpen(nil, allowAny) },
 	} {
 		if !refused(make) {
 			t.Errorf("%s is served", name)

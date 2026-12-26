@@ -10,7 +10,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -98,14 +100,14 @@ func TestAPreparedRequestIsForExecute(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t)
 	sent := make(chan [3]error, 1)
-	urdr.React(urdr.NewReactor(f.app, "sender"), f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "sender"), f.accounts, "sender", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		saved, err := f.withdraw.Prepare(ctx, withdrawReq("other", 1))
 		if err != nil {
 			return err
 		}
-		_, _, sendErr := f.withdraw.Send(ctx, r, saved)
+		_, _, sendErr := f.withdraw.Send(ctx, r.A, "withdraw", saved)
 		_, scheduleErr := scheduleNew(ctx, f.withdraw, "timer", time.Now(), saved)
-		sent <- [3]error{sendErr, f.withdraw.Schedule(ctx, r, "timer", r.RecordedAt, saved), scheduleErr}
+		sent <- [3]error{sendErr, f.withdraw.Schedule(ctx, r.A, "timer", r.RecordedAt, saved), scheduleErr}
 		return nil
 	})
 	f.migrate(t)
@@ -122,7 +124,7 @@ func TestAPreparedRequestIsForExecute(t *testing.T) {
 }
 
 // TestADeliveredCommandKeepsItsTargets loses the response of a transfer that
-// an observer sends. Then the destination has other target rules for a while.
+// an Action sends. Then the destination has other target rules for a while.
 func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -149,15 +151,16 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 		return res, err
 	}, commands))
 	refused := make(chan error, 2)
-	urdr.Observe(urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)), source.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
-		_, rejected, err := remote.SendDelivery(ctx, d, "move", transferReq("a", "b", 3))
-		if rejected != nil {
-			t.Errorf("rejected with %v", rejected)
+	reacting.OnEvery(urdr.NewAction(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)), source.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		d, err := remote.Send(ctx, re.A, "move", transferReq("a", "b", 3))
+		if d.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
+			t.Errorf("rejected with %v", d)
 		}
 		if err != nil && urdr.ReasonOf(err) != "" {
 			// The refusal is no proof that the first attempt was not decided, so
 			// the second must not be prepared for the new rules.
 			if refused <- err; len(refused) == 2 {
+				commands.deploy(urdr.NewCommandService(first.rpcs...))
 				stage.Store(2)
 			}
 		}

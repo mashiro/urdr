@@ -19,10 +19,10 @@ func TestDeleteWaitsForAnotherAppsReactor(t *testing.T) {
 	ctx := awaitCtx(t)
 	a := newFixture(t)
 	b := a.anotherProcess()
-	local := urdr.NewReactor(a.app, "local")
+	local := urdr.NewView(a.app, "local")
 	urdr.Observe(local, a.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	a.migrate(t)
-	remote := urdr.NewReactor(b.app, "remote")
+	remote := urdr.NewView(b.app, "remote")
 	var seen atomic.Bool
 	urdr.Observe(remote, b.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
 		seen.Store(true)
@@ -52,7 +52,7 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.accounts.SnapshotEvery(1, "account-v1")
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 

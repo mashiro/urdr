@@ -16,7 +16,7 @@ type LedgerIdentity func(context.Context) (string, error)
 // LedgerProbe asks the ledgers of one process. One on a filesystem that hangs
 // ignores the context, so at most one question to each is open at a time.
 type LedgerProbe struct {
-	// Work returns the work ledger that this process uses for a reactor, or nil.
+	// Work returns the work ledger that this process uses for a group, or nil.
 	Work func(reactor string) LedgerIdentity
 	// Skips returns the ledger of Action skips or View omissions.
 	Skips func(reactor string) LedgerIdentity
@@ -86,13 +86,13 @@ func (p *LedgerProbe) ask(ctx context.Context, name string, ask LedgerIdentity) 
 	}
 }
 
-// timerRecorder is a Cell of urdr.RecordTimers.
+// timerRecorder is a Cell of ops.RecordTimers.
 type timerRecorder interface {
 	TimerLedger(context.Context) (string, error)
 }
 
 // Read returns the ledgers that the Cell requires for its timers and for the
-// reactors.
+// groups.
 func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Cell, reactors []string) ([]*v.LedgerStatus, error) {
 	var out []*v.LedgerStatus
 	timers, err := p.timers(ctx, c)

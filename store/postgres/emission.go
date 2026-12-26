@@ -354,14 +354,16 @@ func (t *emissionTx) Cut(names []string) ([]string, error) {
 			seqs[j] = int64(key.seq)
 		}
 	}
-	return ends, t.limit(names, "($2::int8[])[shard+1]", seqs)
+	return ends, t.limit(names, "($2::int8[])[g.shard+1]", seqs)
 }
 
 func (t *emissionTx) Open(names []string) error { return t.limit(names, "NULL") }
 
+// limit names a lane by its key. A worker that changes the lane meanwhile gives
+// it another ctid, and an update by that would leave it out.
 func (t *emissionTx) limit(names []string, value string, args ...any) error {
 	_, err := t.tx.Exec(t.ctx, `UPDATE urdr_grants g SET limit_seq=`+value+`
- FROM (SELECT ctid FROM urdr_grants WHERE name=ANY($1) ORDER BY name,shard FOR UPDATE) l WHERE g.ctid=l.ctid`, append([]any{names}, args...)...)
+ FROM (SELECT name,shard FROM urdr_grants WHERE name=ANY($1) ORDER BY name,shard FOR UPDATE) l WHERE g.name=l.name AND g.shard=l.shard`, append([]any{names}, args...)...)
 	return err
 }
 
@@ -473,6 +475,9 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	state := streamClosed
 	if m == emission.Erased {
 		state = streamErasing
+		if _, err := t.tx.Exec(t.ctx, "DELETE FROM urdr_rows WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID); err != nil {
+			return err
+		}
 	}
 	_, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_deleted(shard,stream_type,stream_id,state) VALUES($1,$2,$3,$4)
  ON CONFLICT(shard,stream_type,stream_id) DO UPDATE SET state=excluded.state,deleted_at=excluded.deleted_at WHERE urdr_deleted.state<>'deleted'`, shard, ref.Type, ref.ID, state)

@@ -98,7 +98,7 @@ func WithReadOnly() Option {
 // Connect for the application registered in the Cell. It reports the
 // status, reads the events of every stream type recorded (as stored, since
 // upcasting is the application's code) and the scheduled commands, pauses
-// and resumes reactors, sets their handler versions, skips failures and
+// and resumes groups, sets their handler versions, skips failures and
 // cancels scheduled commands. It serves the web console at "/"
 // (ConsoleHandler). The Cell must be migrated by the application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a

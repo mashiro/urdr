@@ -53,7 +53,7 @@
 //   - New<Service><RPC>Client, when the request has a command id: the client
 //     of the RPC that can safely send a request again (urdr.CommandClient). It
 //     takes the client of the server's urdr.v1.CommandService;
-//   - New<Service><RPC>Remote, for the same RPCs: the command as a reactor of
+//   - New<Service><RPC>Remote, for the same RPCs: the command as an Action of
 //     another application sends it (urdr.RemoteCommand);
 //   - Serve<Service><RPC>, for the same RPCs: lets a server's CommandService
 //     serve the RPC (urdr.ServeCommands), and Forward<Service><RPC>, the same
@@ -72,7 +72,10 @@
 // Go package gets none, as Go adds methods only in a type's own package. It
 // writes code for the Opaque API: pass it default_api_level=API_OPAQUE too. For every service, with commands or not, it writes
 // Serve<Service>(implementation) in the service's Connect package
-// (<package>connect, as protoc-gen-connect-go names it), for App.Serve.
+// (<package>connect, as protoc-gen-connect-go names it), for App.Serve. When
+// Bind<Service>Commands is there and a command has an id, it also writes
+// Serve<Service>WithResend, which does what ServeCommands and each
+// Serve<Service><RPC> do together.
 //
 // A query RPC is marked too. Its request marks the stream whose state
 // answers it, or the string field holding the command token to wait for:
@@ -91,13 +94,26 @@
 //	  string after = 2 [(urdr.v1.after) = true];
 //	}
 //
-// A token marked (urdr.v1.after) waits until a group or reactor has passed the
+// A token marked (urdr.v1.after) waits until a View or an Action has passed the
 // command's events, and one marked (urdr.v1.applied) until a tracked View has
 // the evidence that it applied them.
 //
+// A query that reads a page of a list marks the rows in its response, and the
+// value to find them by, if any, in its request:
+//
+//	message ListOrdersRequest {
+//	  string email = 1 [(urdr.v1.by) = true];
+//	  int32 page_size = 2;
+//	  string page_token = 3;
+//	}
+//	message ListOrdersResponse {
+//	  repeated Order orders = 1 [(urdr.v1.rows) = true];
+//	  string next_page_token = 2;
+//	}
+//
 // For each, it writes New<Service><RPC>Query (urdr.StateQuery, setting the
 // response's version field when it has one, urdr.AwaitQuery or
-// urdr.AppliedQuery), and for the service <Service>Queries, a struct of handlers whose methods serve
+// urdr.AppliedQuery, or the Page of a urdr.List or urdr.Index), and for the service <Service>Queries, a struct of handlers whose methods serve
 // the query RPCs, with Bind<Service>Queries filling it.
 //
 // Use it with buf as a local plugin, next to protoc-gen-go:
@@ -238,10 +254,10 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 			return nil, fmt.Errorf("%s: %s is the version of a stream that %s says is new, and a new one has none",
 				m.Desc.FullName(), c.expected.Desc.FullName(), c.streamID.Desc.Name())
 		}
-		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
+		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_By); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
+		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token, urdrv1.E_Rows); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if err := c.readResponse(); err != nil {
@@ -298,7 +314,10 @@ func onlyField(msg *protogen.Message, typ proto.Message) (bool, error) {
 // and perhaps its ids.
 func (c *command) readResponse() error {
 	msg := c.method.Output
-	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied); err != nil {
+	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_By); err != nil {
+		return err
+	}
+	if err := onlyFor(msg, "a query's response", urdrv1.E_Rows); err != nil {
 		return err
 	}
 	var err error
@@ -361,11 +380,15 @@ type query struct {
 	// its state; after the request's token field, for a query that waits.
 	streamID, after *protogen.Field
 	// applied is whether the token waits for a tracked View's evidence, and
-	// not for a reactor to pass.
+	// not for a View to pass.
 	applied bool
 	// version is the response's field for the stream's version, if it has
 	// one.
 	version *protogen.Field
+	// rows is the response's field for the rows of a list, and by the request's
+	// for the value to find them by, if it has one. The others make the page.
+	rows, by                  *protogen.Field
+	pageToken, size, nextPage *protogen.Field
 }
 
 func queriesOf(s *protogen.Service) ([]query, error) {
@@ -381,6 +404,16 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 			return nil, fmt.Errorf("%s: a query is a unary RPC", m.Desc.FullName())
 		}
 		q := query{service: s, method: m}
+		if slices.ContainsFunc(m.Output.Fields, func(f *protogen.Field) bool { return marked(f.Desc, urdrv1.E_Rows) }) {
+			if err := q.readList(); err != nil {
+				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+			}
+			queries = append(queries, q)
+			continue
+		}
+		if err := onlyFor(m.Input, "a query whose response marks (urdr.v1.rows)", urdrv1.E_By); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
 		streams, err := streamsOf(m.Input)
 		if err != nil {
 			return nil, fmt.Errorf("%s: (urdr.v1.stream): %w", m.Desc.FullName(), err)
@@ -396,13 +429,13 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		if err := onlyFor(m.Input, "a command's request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
+		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token, urdrv1.E_Rows); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if err := onlyFor(m.Output, "a command", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_Token); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
+		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_By); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if answered, err := streamsOf(m.Output); err != nil || len(answered) != 0 {
@@ -421,7 +454,7 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 			}
 		case q.after == nil:
-			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)", m.Desc.FullName())
+			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied), or its response the rows of a list (urdr.v1.rows)", m.Desc.FullName())
 		default:
 			if err := onlyFor(m.Output, "a query on a stream", urdrv1.E_Version); err != nil {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
@@ -430,6 +463,70 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		queries = append(queries, q)
 	}
 	return queries, nil
+}
+
+// readList finds the fields of a query that reads a page of a list. It refuses
+// all others, which nothing would read or set.
+func (q *query) readList() error {
+	in, out := q.method.Input, q.method.Output
+	for _, f := range in.Fields {
+		switch name := f.Desc.Name(); {
+		case marked(f.Desc, urdrv1.E_By):
+			if q.by != nil {
+				return fmt.Errorf("%s marks two fields %s: an index has one value", in.Desc.FullName(), markName(urdrv1.E_By))
+			}
+			if f.Desc.IsList() || f.Desc.IsMap() || f.Enum == nil && goKinds[f.Desc.Kind()] == "" {
+				return fmt.Errorf("%s: rows are found by a string, a bool, an integer or an enum", f.Desc.FullName())
+			}
+			q.by = f
+		case name == "page_size" && plain(f, protoreflect.Int32Kind):
+			q.size = f
+		case name == "page_token" && plain(f, protoreflect.StringKind):
+			q.pageToken = f
+		default:
+			return fmt.Errorf("%s: the request for a page of a list has page_size (int32), page_token (string) and at most one field %s", f.Desc.FullName(), markName(urdrv1.E_By))
+		}
+	}
+	for _, f := range out.Fields {
+		switch {
+		case marked(f.Desc, urdrv1.E_Rows):
+			if q.rows != nil {
+				return fmt.Errorf("%s marks two fields %s", out.Desc.FullName(), markName(urdrv1.E_Rows))
+			}
+			if !f.Desc.IsList() || f.Message == nil {
+				return fmt.Errorf("%s: the rows of a list are a repeated message", f.Desc.FullName())
+			}
+			q.rows = f
+		case f.Desc.Name() == "next_page_token" && plain(f, protoreflect.StringKind):
+			q.nextPage = f
+		default:
+			return fmt.Errorf("%s: a page of a list has its rows and next_page_token (string)", f.Desc.FullName())
+		}
+	}
+	if q.size == nil || q.pageToken == nil || q.nextPage == nil {
+		return fmt.Errorf("a query with %s needs page_size and page_token in the request and next_page_token in the response", markName(urdrv1.E_Rows))
+	}
+	for _, f := range slices.Concat(in.Fields, out.Fields) {
+		if proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream) || slices.ContainsFunc(fieldMarks, func(mark *protoimpl.ExtensionInfo) bool {
+			return mark != urdrv1.E_Rows && mark != urdrv1.E_By && marked(f.Desc, mark)
+		}) {
+			return fmt.Errorf("%s has a mark that a query with %s does not take", f.Desc.FullName(), markName(urdrv1.E_Rows))
+		}
+	}
+	return nil
+}
+
+// goKinds are the Go types of the kinds of a urdr.ListValue but enums.
+var goKinds = map[protoreflect.Kind]string{
+	protoreflect.StringKind: "string", protoreflect.BoolKind: "bool",
+	protoreflect.Int32Kind: "int32", protoreflect.Sint32Kind: "int32", protoreflect.Sfixed32Kind: "int32",
+	protoreflect.Int64Kind: "int64", protoreflect.Sint64Kind: "int64", protoreflect.Sfixed64Kind: "int64",
+	protoreflect.Uint32Kind: "uint32", protoreflect.Fixed32Kind: "uint32",
+	protoreflect.Uint64Kind: "uint64", protoreflect.Fixed64Kind: "uint64",
+}
+
+func plain(f *protogen.Field, kind protoreflect.Kind) bool {
+	return f.Desc.Kind() == kind && !f.Desc.IsList()
 }
 
 // tokenField returns the field for the token that a query waits for, or nil,
@@ -465,6 +562,7 @@ func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*p
 // fieldMarks are the field options that are plain marks.
 var fieldMarks = []*protoimpl.ExtensionInfo{
 	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_Version, urdrv1.E_Token,
+	urdrv1.E_Rows, urdrv1.E_By,
 }
 
 // markName is a field option as a proto writes it, e.g. (urdr.v1.after).
@@ -620,12 +718,8 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 		commands []command
 		queries  []query
 	}
-	// urdr's own services are served by urdr (ServeEvents, AdminServer),
-	// whose package the Connect package would import back.
-	if len(file.Services) > 0 && file.Desc.Package() != "urdr.v1" {
-		genServe(gen, file)
-	}
 	var services []service
+	resendable := map[*protogen.Service][]command{}
 	for _, s := range file.Services {
 		if err := checkMarkedRPCs(s); err != nil {
 			return err
@@ -645,6 +739,14 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 			return err
 		}
 		services = append(services, service{s, commands, queries})
+		if bindable(commands) {
+			resendable[s] = withID(commands)
+		}
+	}
+	// urdr's own services are served by urdr (ServeEvents, AdminServer),
+	// whose package the Connect package would import back.
+	if len(file.Services) > 0 && file.Desc.Package() != "urdr.v1" {
+		genServe(gen, file, resendable)
 	}
 	if err := checkMarkedMessages(gen, file); err != nil {
 		return err
@@ -853,8 +955,9 @@ func genUnion(g *protogen.GeneratedFile, file *protogen.File, u *protogen.Messag
 
 // genServe writes Serve<Service> for each service, beside the service's
 // Connect code (protoc-gen-connect-go's <package>connect package), whose
-// Register function it calls.
-func genServe(gen *protogen.Plugin, file *protogen.File) {
+// Register function it calls. A service with resendable commands also gets
+// Serve<Service>WithResend.
+func genServe(gen *protogen.Plugin, file *protogen.File, resendable map[*protogen.Service][]command) {
 	pkg := string(file.GoPackageName) + "connect"
 	dir, base := path.Split(file.GeneratedFilenamePrefix)
 	g := gen.NewGeneratedFile(path.Join(dir, pkg, base+".urdr.go"), protogen.GoImportPath(path.Join(string(file.GoImportPath), pkg)))
@@ -871,7 +974,50 @@ func genServe(gen *protogen.Plugin, file *protogen.File) {
 		g.P("return ", urdrPkg.Ident("Service"), "(Register", handler, ", svc)")
 		g.P("}")
 		g.P()
+		if commands := resendable[s]; len(commands) > 0 {
+			genServeWithResend(g, s, commands)
+		}
 	}
+}
+
+// genServeWithResend writes Serve<Service>WithResend. It asks the
+// implementation for its own methods, which may add to the embedded ones.
+func genServeWithResend(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
+	var types, methods []string
+	for _, c := range commands {
+		types = append(types, c.handlerType(g))
+		methods = append(methods, "svc."+c.method.GoName)
+	}
+	rpcs := s.GoName + "CommandRPCs"
+	g.P("// Serve", s.GoName, "WithResend is Serve", s.GoName, " that also lets the generated clients")
+	g.P("// send a command again after they lost the response (urdr.ServeCommands). The")
+	g.P("// implementation embeds ", s.GoName, "Commands from Bind", s.GoName, "Commands. Every command")
+	g.P("// with a command id needs urdr.WithAuthorization, or this panics: requests")
+	g.P("// arrive on the path of urdr's CommandService, so a check of the path in HTTP")
+	g.P("// middleware does not protect them.")
+	g.P("func Serve", s.GoName, "WithResend(svc interface {")
+	g.P(s.GoName, "Handler")
+	g.P(rpcs, "(", strings.Join(types, ", "), ") []", urdrPkg.Ident("CommandRPC"))
+	g.P("}) ", urdrPkg.Ident("HandlerOption"), " {")
+	g.P("return ", urdrPkg.Ident("Service"), "[", s.GoName, "Handler](Register", s.GoName, "Handler, svc, svc.", rpcs, "(", strings.Join(methods, ", "), ")...)")
+	g.P("}")
+	g.P()
+}
+
+// handlerType is the Go type that serves the command's RPC.
+func (c command) handlerType(g *protogen.GeneratedFile) string {
+	return g.QualifiedGoIdent(urdrPkg.Ident("Handler")) + "[*" + g.QualifiedGoIdent(c.method.Input.GoIdent) + ", *" + g.QualifiedGoIdent(c.method.Output.GoIdent) + "]"
+}
+
+// bindable is whether Bind<Service>Commands can serve all the commands, as
+// each has a Respond<Service><RPC>.
+func bindable(commands []command) bool {
+	return !slices.ContainsFunc(commands, func(c command) bool { return c.version == nil || c.token == nil })
+}
+
+// withID returns the commands that a client can send again.
+func withID(commands []command) []command {
+	return slices.DeleteFunc(slices.Clone(commands), func(c command) bool { return c.commandID == nil })
 }
 
 func genCommand(g *protogen.GeneratedFile, c command) {
@@ -1065,11 +1211,39 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 	g.P("type ", name, " struct {")
 	for _, c := range commands {
 		m := c.method
-		g.P(m.GoName, "Handler ", urdrPkg.Ident("Handler"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "]")
+		g.P(m.GoName, "Handler ", c.handlerType(g))
+	}
+	resendable := withID(commands)
+	resend := bindable(commands) && len(resendable) > 0
+	var params, args []string
+	for _, c := range resendable {
+		param := lowerInitial(c.method.GoName) + "Handler"
+		params = append(params, param+" "+c.handlerType(g))
+		args = append(args, param)
+	}
+	rpcs := g.QualifiedGoIdent(urdrPkg.Ident("CommandRPC"))
+	if resend {
+		g.P()
+		g.P("// commandRPCs is set by Bind", name, ".")
+		g.P("commandRPCs func(", strings.Join(params, ", "), ") []", rpcs)
 	}
 	g.P("}")
 	g.P()
-	genBind(g, s, commands)
+	if bindable(commands) {
+		genBind(g, s, commands, params)
+	}
+	if resend {
+		g.P("// ", s.GoName, "CommandRPCs returns the RPCs for urdr.ServeCommands, served by the")
+		g.P("// handlers. Serve", s.GoName, "WithResend calls it with the methods of the service's")
+		g.P("// implementation. It panics without Bind", name, ".")
+		g.P("func (c ", name, ") ", s.GoName, "CommandRPCs(", strings.Join(params, ", "), ") []", rpcs, " {")
+		g.P("if c.commandRPCs == nil {")
+		g.P(`panic("urdr: `, name, ` does not come from Bind`, name, `")`)
+		g.P("}")
+		g.P("return c.commandRPCs(", strings.Join(args, ", "), ")")
+		g.P("}")
+		g.P()
+	}
 	for _, c := range commands {
 		m := c.method
 		g.P("// ", m.GoName, " serves the ", m.GoName, " RPC.")
@@ -1081,13 +1255,9 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 }
 
 // genBind writes Bind<Service>Commands, serving every command RPC with
-// Respond<Service><RPC>, when each has one.
-func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
-	for _, c := range commands {
-		if c.version == nil || c.token == nil {
-			return
-		}
-	}
+// Respond<Service><RPC>. handlers are the parameters of commandRPCs, for the
+// commands with an id.
+func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command, handlers []string) {
 	name := s.GoName + "Commands"
 	var types, params, fields []string
 	for i, c := range commands {
@@ -1111,6 +1281,17 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 	for _, f := range fields {
 		g.P(f)
 	}
+	if len(handlers) > 0 {
+		rpcs := g.QualifiedGoIdent(urdrPkg.Ident("CommandRPC"))
+		g.P("commandRPCs: func(", strings.Join(handlers, ", "), ") []", rpcs, " {")
+		g.P("return []", rpcs, "{")
+		for _, c := range withID(commands) {
+			param := lowerInitial(c.method.GoName)
+			g.P("Serve", s.GoName, c.method.GoName, "(", param, "Command, ", param, "Handler),")
+		}
+		g.P("}")
+		g.P("},")
+	}
 	g.P("}")
 	g.P("}")
 	g.P()
@@ -1130,6 +1311,42 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
 	handler := q.handler(g)
 	name := "New" + q.service.GoName + m.GoName + "Query"
+	if q.rows != nil {
+		row := "*" + g.QualifiedGoIdent(q.rows.Message.GoIdent)
+		list, value := g.QualifiedGoIdent(urdrPkg.Ident("List"))+"["+row+"]", ""
+		if q.by == nil {
+			g.P("// ", name, " answers ", m.GoName, " with a page of a list")
+			g.P("// (urdr.List.Page).")
+		} else {
+			getter, _ := q.by.MethodName("Get")
+			typ := goKinds[q.by.Desc.Kind()]
+			if q.by.Enum != nil {
+				typ = g.QualifiedGoIdent(q.by.Enum.GoIdent)
+			}
+			list = g.QualifiedGoIdent(urdrPkg.Ident("Index")) + "[" + row + ", " + typ + "]"
+			value = "q." + getter + "(), "
+			g.P("// ", name, " answers ", m.GoName, " with a page of the rows")
+			g.P("// that have the request's ", q.by.Desc.Name(), " (urdr.Index.Page).")
+		}
+		token, _ := q.pageToken.MethodName("Get")
+		size, _ := q.size.MethodName("Get")
+		g.P("func ", name, "(urdrList *", list, ", urdrOptions ...", urdrPkg.Ident("PageOption"), ") ", handler, " {")
+		g.P("return func(ctx ", contextPkg.Ident("Context"), ", q *", req, ") (*", resp, ", error) {")
+		g.P("page, err := urdrList.Page(ctx, ", value, "q.", token, "(), q.", size, "(), urdrOptions...)")
+		g.P("if err != nil {")
+		g.P("return nil, err")
+		g.P("}")
+		rows, _ := q.rows.MethodName("Set")
+		next, _ := q.nextPage.MethodName("Set")
+		g.P("r := new(", resp, ")")
+		g.P("r.", rows, "(page.Items)")
+		g.P("r.", next, "(page.Next)")
+		g.P("return r, nil")
+		g.P("}")
+		g.P("}")
+		g.P()
+		return
+	}
 	if q.applied {
 		getter, _ := q.after.MethodName("Get")
 		g.P("// ", name, " answers ", m.GoName, " from the public generation of a tracked")
@@ -1144,7 +1361,7 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	}
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
-		g.P("// ", name, " answers ", m.GoName, " after the group or reactor")
+		g.P("// ", name, " answers ", m.GoName, " after the View or Action")
 		g.P("// has reached the command token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
 		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
 		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
@@ -1266,7 +1483,7 @@ func genRemote(g *protogen.GeneratedFile, c command) {
 	g.P("}")
 	g.P()
 	name = "New" + rpc + "Remote"
-	g.P("// ", name, " sends this command from a reactor with durable retries.")
+	g.P("// ", name, " sends this command from an Action with durable retries.")
 	g.P("// commands is as for New", rpc, "Client.")
 	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
 	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")

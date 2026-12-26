@@ -13,12 +13,14 @@ import (
 
 	"connectrpc.com/connect/v2"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -50,18 +52,18 @@ func (r *receipts) got() []string {
 	return slices.Clone(r.ids)
 }
 
-// stepsRecorded returns the names of the steps recorded for the reactor,
-// in order.
-func stepsRecorded(t *testing.T, c urdr.Cell, reactor string) []string {
+// stepsRecorded returns the names of the steps recorded for a processing ID, in
+// order.
+func stepsRecorded(t *testing.T, c urdr.Cell, id string) []string {
 	t.Helper()
 	var names []string
 	for j := range c.Shards() {
-		err := cellstate.Walk(t.Context(), c, j, "step/"+cellstate.Component(reactor)+"/", func(row *v.StateEntry) error {
-			var st store.Step
-			if err := cellstate.Decode(row, &st); err != nil {
+		err := cellstate.Walk(t.Context(), c, j, cellstate.ActionStepRoot(id), func(row *v.StateEntry) error {
+			st := new(v.ActionStep)
+			if err := proto.Unmarshal(row.GetValue(), st); err != nil {
 				return err
 			}
-			names = append(names, st.Name)
+			names = append(names, st.GetName())
 			return nil
 		})
 		if err != nil {
@@ -87,8 +89,8 @@ func TestARetriedReactionGoesOnAfterTheStepsDone(t *testing.T) {
 	var pay payments
 	var got receipts
 	var mails atomic.Int32
-	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			receipt, err := urdr.StepResult(ctx, r, "charge", pay.charge)
 			if err != nil {
 				return err
@@ -104,7 +106,7 @@ func TestARetriedReactionGoesOnAfterTheStepsDone(t *testing.T) {
 				return err
 			}
 			// A command after the steps, which uses the first one's result.
-			_, _, err = f.deposit.Send(ctx, r, depositReq(r.ID, int64(len(receipt.GetId()))))
+			_, _, err = f.deposit.Send(ctx, r, "deposit", depositReq(r.ID, int64(len(receipt.GetId()))))
 			return err
 		})
 	f.migrate(t)
@@ -126,7 +128,7 @@ func TestARetriedReactionGoesOnAfterTheStepsDone(t *testing.T) {
 	if got := f.balance(t, "1"); got != int64(len("receipt-1")) {
 		t.Errorf("balance = %d, want the one deposit of %d", got, len("receipt-1"))
 	}
-	waitForStepCleanup(t, f.cell, "billing")
+	waitForStepCleanup(t, f.cell, "billing/opened")
 }
 
 func TestAStepsNameIsOneStepOfTheReaction(t *testing.T) {
@@ -135,8 +137,8 @@ func TestAStepsNameIsOneStepOfTheReaction(t *testing.T) {
 	var pay payments
 	var got receipts
 	var failed atomic.Bool
-	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			// A loop names its steps; a name called again is the same step.
 			for _, name := range []string{"charge/a", "charge/b", "charge/a"} {
 				receipt, err := urdr.StepResult(ctx, r, name, pay.charge)
@@ -172,8 +174,8 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 	var pay payments
 	var got receipts
 	charged := make(chan struct{})
-	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			receipt, err := urdr.StepResult(ctx, r, "charge", pay.charge)
 			if err != nil {
 				return err
@@ -194,19 +196,19 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 	<-charged
 	stop()
 	if passed(t, f.cell, "billing", res.Token) {
-		t.Fatal("the reactor passed an event whose reaction did not end")
+		t.Fatal("the group passed an event whose reaction did not end")
 	}
-	if left := stepsRecorded(t, f.cell, "billing"); !slices.Equal(left, []string{"charge"}) {
+	if left := stepsRecorded(t, f.cell, "billing/opened"); !slices.Equal(left, []string{"charge"}) {
 		t.Fatalf("the steps recorded = %q, want the charge, recorded when it was done", left)
 	}
 
-	// The reactor in a new process, with multiple workers: the step is the
-	// reactor's, whatever its workers.
+	// The group in a new process, with multiple workers: the step is the
+	// group's, whatever its workers.
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var again payments
-	urdr.ReactTo(urdr.NewReactor(app, "billing", urdr.WithWorkers(3)), accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(app, "billing", urdr.WithWorkers(3)), accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			receipt, err := urdr.StepResult(ctx, r, "charge", again.charge)
 			if err != nil {
 				return err
@@ -222,7 +224,7 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 	if want := []string{"receipt-1", "receipt-1"}; !slices.Equal(got.got(), want) {
 		t.Errorf("the receipts = %q, want the first process's in both: %q", got.got(), want)
 	}
-	waitForStepCleanup(t, f.cell, "billing")
+	waitForStepCleanup(t, f.cell, "billing/opened")
 }
 
 func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
@@ -231,9 +233,9 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 	f := newFixture(t)
 	var pay payments
 	var calls atomic.Int32
-	billing := urdr.NewReactor(f.app, "billing")
-	urdr.ReactTo(billing, f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	billing := urdr.NewAction(f.app, "billing")
+	urdr.On(billing, f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			if calls.Add(1) == 1 {
 				if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
 					return err
@@ -254,9 +256,9 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 	}
 	eventually(t, "the reaction fails on the step", func() bool {
 		err := billing.Err()
-		return err != nil && strings.Contains(err.Error(), `step "charge" is recorded with a urdrtest.v1.Receipt, not a urdrtest.v1.OpenResponse`)
+		return err != nil && strings.Contains(err.Error(), "different result type")
 	})
-	if left := stepsRecorded(t, f.cell, "billing"); !slices.Equal(left, []string{"charge"}) {
+	if left := stepsRecorded(t, f.cell, "billing/opened"); !slices.Equal(left, []string{"charge"}) {
 		t.Errorf("the steps recorded = %q, want the charge kept", left)
 	}
 }
@@ -266,12 +268,12 @@ func TestAStepsFunctionSendsNoCommand(t *testing.T) {
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	r := urdr.NewReactor(app, "billing")
+	r := urdr.NewAction(app, "billing")
 	var errs []error
-	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		return urdr.Step(ctx, re, "deposit", func(ctx context.Context) error {
-			_, _, err := deposit.Send(ctx, re, depositReq(re.ID, 1))
-			errs = append(errs, err, deposit.Schedule(ctx, re, "fee", feeDue, depositReq(re.ID, 1)), deposit.Cancel(ctx, re, "fee"))
+	reacting.OnEvery(r, accounts, "billing", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		return urdr.Step(ctx, re.A, "deposit", func(ctx context.Context) error {
+			_, _, err := deposit.Send(ctx, re.A, "deposit", depositReq(re.ID, 1))
+			errs = append(errs, err, deposit.Schedule(ctx, re.A, "fee", feeDue, depositReq(re.ID, 1)), deposit.Cancel(ctx, re.A, "fee"))
 			return errors.Join(errs...)
 		})
 	})
@@ -286,15 +288,15 @@ func TestAStepsFunctionSendsNoCommand(t *testing.T) {
 	}
 }
 
-// newBilling is a reactor that charges an opened account and then
+// newBilling is a group that charges an opened account and then
 // deposits a bonus named after the receipt, on an App with no store, for
 // urdrtest.React.
-func newBilling(pay *payments) (*urdr.Reactor, *urdr.Stream[Account, *testv1.AccountEvent]) {
+func newBilling(pay *payments) (*urdr.Action, *urdr.Stream[Account, *testv1.AccountEvent]) {
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	r := urdr.NewReactor(app, "billing")
-	urdr.ReactTo(r, accounts, (*testv1.AccountEvent).GetOpened, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	r := urdr.NewAction(app, "billing")
+	urdr.On(r, accounts, (*testv1.AccountEvent).GetOpened, "billing/opened", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Opened) error {
 		receipt, err := urdr.StepResult(ctx, re, "charge", pay.charge)
 		if err != nil {
 			return err
@@ -306,7 +308,7 @@ func newBilling(pay *payments) (*urdr.Reactor, *urdr.Stream[Account, *testv1.Acc
 		if _, err := urdr.StepResult(ctx, re, "charge", pay.charge); err != nil {
 			return err
 		}
-		_, _, err = deposit.Send(ctx, re, withID(depositReq(re.ID, 100), receipt.GetId()))
+		_, _, err = deposit.Send(ctx, re, "deposit", withID(depositReq(re.ID, 100), receipt.GetId()))
 		return err
 	})
 	return r, accounts
@@ -349,7 +351,7 @@ func TestReactReturnsTheStepsGivenAsRecorded(t *testing.T) {
 		"no result":      urdrtest.Recorded("charge"),
 	} {
 		got = urdrtest.React(t, r, accounts, accountEvent("1", opened), opt)
-		if got.Err == nil || !strings.Contains(got.Err.Error(), `step "charge" is recorded with`) || len(got.Steps) != 0 {
+		if got.Err == nil || !strings.Contains(got.Err.Error(), `step "charge" was recorded with`) || len(got.Steps) != 0 {
 			t.Errorf("with %s recorded, the reaction = %v, having run %q; want the step's error and none run", name, got.Err, got.Steps)
 		}
 	}
@@ -362,9 +364,9 @@ func TestAStepNeedsAName(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	r := urdr.NewReactor(app, "billing")
-	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		return urdr.Step(ctx, re, "", func(context.Context) error {
+	r := urdr.NewAction(app, "billing")
+	reacting.OnEvery(r, accounts, "billing", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		return urdr.Step(ctx, re.A, "", func(context.Context) error {
 			t.Error("a step with no name ran")
 			return nil
 		})
@@ -378,13 +380,13 @@ func TestAStepsNameFitsEveryAdapter(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	r := urdr.NewReactor(app, "billing")
-	name := strings.Repeat("é", store.MaxStepName)
-	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		if err := urdr.Step(ctx, re, name, func(context.Context) error { return nil }); err != nil {
+	r := urdr.NewAction(app, "billing")
+	name := strings.Repeat("é", 256)
+	reacting.OnEvery(r, accounts, "billing", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		if err := urdr.Step(ctx, re.A, name, func(context.Context) error { return nil }); err != nil {
 			return err
 		}
-		return urdr.Step(ctx, re, name+"é", func(context.Context) error {
+		return urdr.Step(ctx, re.A, name+"é", func(context.Context) error {
 			t.Error("a step with too long a name ran")
 			return nil
 		})
@@ -400,8 +402,8 @@ func TestStepsOfOneReactionRunAtOnce(t *testing.T) {
 	f := newFixture(t)
 	var pay payments
 	var failed atomic.Bool
-	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			var wg sync.WaitGroup
 			errs := make([]error, 8)
 			for i := range errs {
@@ -429,18 +431,13 @@ func TestStepsOfOneReactionRunAtOnce(t *testing.T) {
 	}
 }
 
-func TestACauseNoReactorMadePanics(t *testing.T) {
+func TestAStepNeedsTheContextOfAHandler(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]urdr.Cause{"nil": nil, "a zero Reaction": urdr.Reaction[*testv1.AccountEvent]{}} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Error("Step with the Cause did not panic")
-				}
-			}()
-			_ = urdr.Step(t.Context(), c, "mail", func(context.Context) error { return nil })
-		})
-	}
+	err := urdr.Step(t.Context(), urdr.ActionContext{}, "mail", func(context.Context) error {
+		t.Error("the step ran")
+		return nil
+	})
+	wantCode(t, err, connect.CodeFailedPrecondition)
 }
 
 func TestAStepIsTracedInsideItsReaction(t *testing.T) {
@@ -448,8 +445,8 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	tr := newTraced(t)
 	var pay payments
 	var failed atomic.Bool
-	urdr.ReactTo(urdr.NewReactor(tr.app, "billing"), tr.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(tr.app, "billing"), tr.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
 				return err
 			}
@@ -460,8 +457,8 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 				return nil
 			})
 		})
-	// A reactor that calls no step, beside it.
-	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
+	// A group that calls no step, beside it.
+	reacting.OnEvery(urdr.NewAction(tr.app, "bonus"), tr.accounts, "bonus", func(context.Context, reacting.Event[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
 	_, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com"))
@@ -480,14 +477,14 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 	steps := func(reaction sdktrace.ReadOnlySpan, name string) []step {
 		var out []step
-		// The span is named for the reactor, and the step's name is an
+		// The span is named for the group, and the step's name is an
 		// attribute.
 		for _, s := range tr.named("urdr.step billing") {
 			if s.Parent().SpanID() != reaction.SpanContext().SpanID() || attr(s, "urdr.step").AsString() != name {
 				continue
 			}
 			if attr(s, "urdr.reactor").AsString() != "billing" {
-				t.Errorf("urdr.step billing has the attributes %v, want its reactor", s.Attributes())
+				t.Errorf("urdr.step billing has the attributes %v, want its group", s.Attributes())
 			}
 			out = append(out, step{attr(s, "urdr.outcome").AsString(), s.Status().Description != ""})
 		}
@@ -503,27 +500,28 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	check("the first try's mail", steps(reactions[0], "mail"), step{"ran", true})
 	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false})
 	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false})
-	waitForStepCleanup(t, tr.cell, "billing")
+	waitForStepCleanup(t, tr.cell, "billing/opened")
 }
 
-func TestAStepCalledWhileItRunsWaitsForIt(t *testing.T) {
+// A step that is called while it runs fails and does not run its function
+// again. Once the first call is over, the next one gets its result, or tries
+// again after a failure.
+func TestAStepCalledWhileItRunsFails(t *testing.T) {
 	t.Parallel()
-	// Two reactors need more connections than the default pool has.
-	f := newFixtureOn(t, partitioned)
-	type outcome struct {
-		first, ended, waited, after error
-		runs                        int32
-	}
-	// react has the reactor call its step from two goroutines at once,
-	// the first one's function failing when fails says so, and passes
-	// what each call returned to out.
-	react := func(name string, fails bool, out chan<- outcome) {
-		var runs atomic.Int32
-		urdr.ReactTo(urdr.NewReactor(f.app, name), f.accounts, (*testv1.AccountEvent).GetOpened,
-			func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
-				started, release := make(chan struct{}), make(chan struct{})
-				fn := func(context.Context) error {
-					if runs.Add(1) > 1 {
+	for name, fails := range map[string]bool{"done": false, "failed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			type outcome struct {
+				first, during, after error
+				runs                 int32
+			}
+			out := make(chan outcome, 1)
+			urdr.On(urdr.NewAction(f.app, "mailer"), f.accounts, (*testv1.AccountEvent).GetOpened, "mail", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+				var o outcome
+				started, release, first := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				mail := func(context.Context) error {
+					if atomic.AddInt32(&o.runs, 1) > 1 {
 						return nil
 					}
 					close(started)
@@ -533,84 +531,44 @@ func TestAStepCalledWhileItRunsWaitsForIt(t *testing.T) {
 					}
 					return nil
 				}
-				first := make(chan error, 1)
-				go func() { first <- urdr.Step(ctx, r, "mail", fn) }()
+				go func() { first <- urdr.Step(ctx, a, "mail", mail) }()
 				<-started
-				// A call whose context ends while it waits returns without
-				// running the function: here it has ended already, and the
-				// first call still runs.
-				ended, cancel := context.WithCancel(ctx)
-				cancel()
-				var o outcome
-				o.ended = urdr.Step(ended, r, "mail", fn)
-				// The third call waits: the first is released only once it
-				// is waiting, which it is when it asks for its context's
-				// Done.
-				waiting := &doneSignal{Context: ctx, called: make(chan struct{})}
-				waited := make(chan error, 1)
-				go func() { waited <- urdr.Step(waiting, r, "mail", fn) }()
-				<-waiting.called
+				o.during = urdr.Step(ctx, a, "mail", mail)
 				close(release)
-				o.first, o.waited = <-first, <-waited
-				o.after = urdr.Step(ctx, r, "mail", fn)
-				o.runs = runs.Load()
+				o.first = <-first
+				o.after = urdr.Step(ctx, a, "mail", mail)
 				out <- o
 				return nil
 			})
-	}
-	mailed, faxed := make(chan outcome, 1), make(chan outcome, 1)
-	react("mailer", false, mailed)
-	react("faxer", true, faxed)
-	f.migrate(t)
-	urdrtest.Run(t, f.app)
-	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, f.app)
-
-	o := <-mailed
-	if !errors.Is(o.ended, context.Canceled) {
-		t.Errorf("a call whose context ended while the step ran = %v, want context.Canceled", o.ended)
-	}
-	if o.first != nil || o.waited != nil || o.after != nil || o.runs != 1 {
-		t.Errorf("the calls = %v, %v, %v with %d runs; want the function run once, by the first", o.first, o.waited, o.after, o.runs)
-	}
-	o = <-faxed
-	if !errors.Is(o.ended, context.Canceled) {
-		t.Errorf("a call whose context ended while the step ran = %v, want context.Canceled", o.ended)
-	}
-	if o.first == nil || o.waited != nil || o.after != nil || o.runs != 2 {
-		t.Errorf("the calls = %v, %v, %v with %d runs; want the first to fail and the next to run the function again", o.first, o.waited, o.after, o.runs)
+			f.migrate(t)
+			urdrtest.Run(t, f.app)
+			if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+				t.Fatal(err)
+			}
+			urdrtest.Settle(t, f.app)
+			o := <-out
+			wantCode(t, o.during, connect.CodeAborted)
+			runs := int32(1)
+			if fails {
+				runs = 2
+			}
+			if (o.first != nil) != fails || o.after != nil || o.runs != runs {
+				t.Errorf("the calls = %v and %v with %d runs, want %d", o.first, o.after, o.runs, runs)
+			}
+		})
 	}
 }
 
-// doneSignal is a context that tells, by closing called, when a call
-// first asks for its Done: a step's call does once it waits for another.
-type doneSignal struct {
-	context.Context
-	once   sync.Once
-	called chan struct{}
-}
-
-func (d *doneSignal) Done() <-chan struct{} {
-	d.once.Do(func() { close(d.called) })
-	return d.Context.Done()
-}
-
-// A step called with its own name inside its function, which would wait
-// for itself, fails as FailedPrecondition instead, without running the
-// function again; another step inside it runs.
-func TestAStepInsideItselfFails(t *testing.T) {
+// The function of a step runs no other step. A replay would not run it.
+func TestAStepInsideAStepFails(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var inner, other error
-	var runs atomic.Int32
-	urdr.ReactTo(urdr.NewReactor(f.app, "mailer"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
-			return urdr.Step(ctx, r, "mail", func(ctx context.Context) error {
-				runs.Add(1)
-				inner = urdr.Step(ctx, r, "mail", func(context.Context) error { return nil })
-				other = urdr.Step(ctx, r, "fax", func(context.Context) error { return nil })
+	urdr.On(urdr.NewAction(f.app, "mailer"), f.accounts, (*testv1.AccountEvent).GetOpened, "mail",
+		func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+			return urdr.Step(ctx, a, "mail", func(ctx context.Context) error {
+				inner = urdr.Step(ctx, a, "mail", func(context.Context) error { return nil })
+				other = urdr.Step(ctx, a, "fax", func(context.Context) error { return nil })
 				return nil
 			})
 		})
@@ -620,15 +578,11 @@ func TestAStepInsideItselfFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	if connect.CodeOf(inner) != connect.CodeFailedPrecondition {
-		t.Errorf("a step inside itself = %v, want FailedPrecondition", inner)
-	}
-	if other != nil || runs.Load() != 1 {
-		t.Errorf("another step inside it = %v with the outer one run %d times, want nil and once", other, runs.Load())
-	}
+	wantCode(t, inner, connect.CodeFailedPrecondition)
+	wantCode(t, other, connect.CodeFailedPrecondition)
 }
 
-// The steps of a skipped event are removed once the reactor has passed it, like
+// The steps of a skipped event are removed once the group has passed it, like
 // those of a handled one, whoever gave up on it.
 func TestASkippedEventLosesItsSteps(t *testing.T) {
 	t.Parallel()
@@ -638,13 +592,13 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 			ctx := awaitCtx(t)
 			f := newFixture(t)
 			var pay payments
-			var opts []urdr.ReactorOption
+			var opts []urdr.GroupOption
 			if how == "WithGiveUpAfter" {
 				opts = append(opts, urdr.WithGiveUpAfter(time.Millisecond))
 			}
-			billing := urdr.NewReactor(f.app, "billing", opts...)
-			urdr.ReactTo(billing, f.accounts, (*testv1.AccountEvent).GetOpened,
-				func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+			billing := urdr.NewAction(f.app, "billing", opts...)
+			urdr.On(billing, f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+				func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 					if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
 						return err
 					}
@@ -652,7 +606,7 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 						return urdr.Skip(errors.New("the ledger refuses it"))
 					}
 					return errors.New("the ledger is down")
-				})
+				}, urdr.WithOptionalProcessing())
 			f.migrate(t)
 			urdrtest.Run(t, f.app)
 			res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
@@ -661,15 +615,15 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 			}
 			if how == "SkipFailed" {
 				key := endOf(t, res.Token)
-				eventually(t, "the reactor fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == key })
-				if err := billing.SkipFailed(ctx, key); err != nil {
+				eventually(t, "the group fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == key })
+				if err := ops.SkipFailed(ctx, billing, key); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if err := billing.Await(ctx, res.Token); err != nil {
 				t.Fatal(err)
 			}
-			waitForStepCleanup(t, f.cell, "billing")
+			waitForStepCleanup(t, f.cell, "billing/opened")
 			if n := pay.charges.Load(); n != 1 {
 				t.Errorf("the account was charged %d times, want once", n)
 			}
@@ -685,8 +639,8 @@ func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 	var pay payments
 	var failed atomic.Bool
 	due := time.Now().Add(time.Hour)
-	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
 				return err
 			}
@@ -711,10 +665,10 @@ func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 	if timers != 1 {
 		t.Errorf("%d commands scheduled, want the reaction's timer", timers)
 	}
-	waitForStepCleanup(t, f.cell, "billing")
+	waitForStepCleanup(t, f.cell, "billing/opened")
 }
 
-// Send, Schedule and Cancel fail in a step's function as the reactor
+// Send, Schedule and Cancel fail in a step's function as the group
 // runs it, not only in urdrtest.React: FailedPrecondition, which fails
 // the reaction, so that it is retried.
 func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
@@ -722,13 +676,13 @@ func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
 	f := newFixture(t)
 	var errs []error
 	var tries atomic.Int32
-	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			return urdr.Step(ctx, r, "deposit", func(ctx context.Context) error {
 				if tries.Add(1) > 1 {
 					return nil
 				}
-				_, _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 1))
+				_, _, err := f.deposit.Send(ctx, r, "deposit", depositReq(r.ID, 1))
 				errs = append(errs, err, f.deposit.Schedule(ctx, r, "fee", time.Now().Add(time.Hour), depositReq(r.ID, 1)), f.deposit.Cancel(ctx, r, "fee"))
 				return errors.Join(errs...)
 			})
@@ -766,17 +720,17 @@ func TestActionUsesFirstStepResult(t *testing.T) {
 	var mails atomic.Int32
 	for _, id := range []string{"invoice", "notify"} {
 		urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, id, func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
-			receipt, err := urdr.ActionStepResult(ctx, a, "charge", pay.charge)
+			receipt, err := urdr.StepResult(ctx, a, "charge", pay.charge)
 			if err != nil {
 				return err
 			}
 			got.add(receipt)
-			receipt, err = urdr.ActionStepResult(ctx, a, "charge", pay.charge, urdr.WithStepItem(""))
+			receipt, err = urdr.StepResult(ctx, a, "charge", pay.charge, urdr.WithStepItem(""))
 			if err != nil {
 				return err
 			}
 			got.add(receipt)
-			if err := urdr.ActionStep(ctx, a, "mail", func(context.Context) error { mails.Add(1); return nil }); err != nil {
+			if err := urdr.Step(ctx, a, "mail", func(context.Context) error { mails.Add(1); return nil }); err != nil {
 				return err
 			}
 			if id == "notify" && tries.Add(1) == 1 {

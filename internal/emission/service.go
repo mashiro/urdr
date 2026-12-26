@@ -69,6 +69,17 @@ type Tx interface {
 	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
+	// StoreRows replaces the row of each stream unless a newer one is there. The
+	// row is not outdated any more if the stream has its version. If it has a
+	// later one, fill records that the row is outdated. Storage that detects
+	// conflicts can leave the row outdated instead of waiting for a moment without
+	// commands. A deleted stream has no row, also before its events are gone. The
+	// rows have the name of the stored list, and the streams are in the order of
+	// their IDs.
+	StoreRows(streamType string, rows []*v.StreamRow, fill bool) error
+	// Differ returns the streams that have the version and another row, which is
+	// not outdated. It reads everything at one moment.
+	Differ(streamType string, rows []*v.StreamRow) ([]string, error)
 	Lanes
 	Streams
 }
@@ -87,6 +98,8 @@ type Store interface {
 	Sweep(ctx context.Context, ref store.StreamRef) error
 	// DropClaims removes a page of the claims in a stored namespace.
 	DropClaims(ctx context.Context, namespace string) (more bool, err error)
+	// DropRows removes a page of a stored list.
+	DropRows(ctx context.Context, list string) (more bool, err error)
 	// Identity returns the source and its epoch.
 	Identity() (source, epoch string)
 }
@@ -138,6 +151,16 @@ func current(get Get) (*v.EmissionState, *v.EmissionContract, error) {
 	}
 	contract, err := readContract(get, state.GetContractId())
 	return state, contract, err
+}
+
+// stopped is current without writers. Every change locks the state first and
+// then stops the writers, so that no two of them wait for each other.
+func stopped(tx Tx) (*v.EmissionState, *v.EmissionContract, error) {
+	state, active, err := current(tx.Get)
+	if err != nil {
+		return nil, nil, err
+	}
+	return state, active, tx.Stop()
 }
 
 func first() *v.EmissionState { return v.EmissionState_builder{Version: FirstVersion}.Build() }
@@ -246,10 +269,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 		var installed bool
 		err = s.store.Update(ctx, func(tx Tx) error {
 			installed = false
-			if err := tx.Stop(); err != nil {
-				return err
-			}
-			state, active, err := current(tx.Get)
+			state, active, err := stopped(tx)
 			if err != nil {
 				return err
 			}
@@ -259,6 +279,9 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			}
 			if got, _, err := ContractID(next); err != nil || got != id {
 				return err // Something changed since. Store another contract first.
+			}
+			if err := retire(tx, active, next); err != nil {
+				return err
 			}
 			state = proto.CloneOf(state)
 			state.SetVersion(state.GetVersion() + 1)
@@ -279,14 +302,26 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 	if err != nil {
 		return nil, err
 	}
-	next, err := extension(active, declared, remembered(tx))
-	if err != nil || proto.Equal(next, active) {
-		return active, err
+	has := remembered(tx)
+	next, err := extension(active, declared, has)
+	if err != nil {
+		return nil, err
 	}
-	if state.GetOperationId() != "" {
+	waits := state.GetOperationId() != "" && !proto.Equal(next, active)
+	if waits {
+		next = proto.CloneOf(active)
+	}
+	// Lists have nothing to do with an operation.
+	if err := addLists(next, declared, has); err != nil {
+		return nil, err
+	}
+	switch {
+	case !proto.Equal(next, active):
+		return next, checkOwners(tx, active, next)
+	case waits:
 		return nil, closed("the emission contract")
 	}
-	return next, checkOwners(tx, active, next)
+	return active, nil
 }
 
 // owned leaves out the stream types with required processing that nobody owns
@@ -322,6 +357,7 @@ func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, er
 			out.SetRequired(append(out.GetRequired(), r))
 		}
 	}
+	out.SetLists(declared.GetLists())
 	return out, nil
 }
 
@@ -432,7 +468,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 		}
 		err = s.store.Update(ctx, func(tx Tx) error {
 			op = nil
-			if err := tx.Stop(); err != nil {
+			if _, _, err := stopped(tx); err != nil {
 				return err
 			}
 			known, state, p, err := begin(tx, id, declared, r)
@@ -528,6 +564,9 @@ func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionCha
 	for _, m := range moves {
 		p.groups = append(p.groups, v.GroupMove_builder{Change: m.change, FromContractId: cellstate.ContractID(m.from)}.Build())
 	}
+	// Lists can change while the operation runs. It takes them over at the end.
+	p.contract.SetLists(nil)
+	p.contract.SetListNumber(0)
 	contract, _, err := ContractID(p.contract)
 	if err != nil {
 		return nil, nil, nil, err
@@ -691,7 +730,13 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
 				return err
 			}
-			next.SetContractId(op.GetContractId())
+			contract.SetLists(active.GetLists())
+			contract.SetListNumber(active.GetListNumber())
+			id, err := keep(tx, contract)
+			if err != nil {
+				return err
+			}
+			next.SetContractId(id)
 			for _, ns := range op.GetNamespaces() {
 				drop = append(drop, cellatomic.StoredNamespace(ns, generationOf(active, ns)))
 			}

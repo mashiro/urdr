@@ -173,7 +173,7 @@ func CheckDelete(tx Tx, ref store.StreamRef) error {
 		}
 	}
 	if all.GetRecordedOutside() {
-		return conflict("the erasures of this Cell are recorded in a ledger: use BeginErasure, or a restore would bring the stream %s back", ref)
+		return conflict("the erasures of this Cell are recorded in a ledger: use ops.BeginErasure, or a restore would bring the stream %s back", ref)
 	}
 	if command, err := timed(tx, ref); err != nil {
 		return err
@@ -185,7 +185,7 @@ func CheckDelete(tx Tx, ref store.StreamRef) error {
 		return err
 	}
 	if len(views) > 0 {
-		return conflict("the tracked View %q applies events of the stream %s: use BeginErasure to erase them there too", views[0].GetView(), ref)
+		return conflict("the tracked View %q applies events of the stream %s: use ops.BeginErasure to erase them there too", views[0].GetView(), ref)
 	}
 	return nil
 }

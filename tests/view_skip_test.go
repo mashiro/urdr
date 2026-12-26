@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -66,12 +67,12 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 			d := &lostSkipReply{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
 			d.losePrepare.Store(true)
 			d.loseFinish.Store(true)
-			if err := p.view.AllowOmissions(t.Context(), d); err != nil {
+			if err := ops.AllowOmissions(t.Context(), p.view, d); err != nil {
 				t.Fatal(err)
 			}
 			p.migrated(t)
-			st, err := p.app.Status(ctx)
-			if err != nil || len(st.Ledgers) != 1 || st.Ledgers[0].Kind != urdr.LedgerSkips || st.Ledgers[0].State != urdr.LedgerReady {
+			st, err := ops.ReadStatus(ctx, p.app)
+			if err != nil || len(st.Ledgers) != 1 || st.Ledgers[0].Kind != ops.LedgerSkips || st.Ledgers[0].State != ops.LedgerReady {
 				t.Fatalf("View skip ledger: %+v, %v", st.Ledgers, err)
 			}
 			first := p.put(t, "a", 5)
@@ -82,7 +83,7 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 				f, err := p.cell.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "ledger@v1"}.Build())
 				return err == nil && f.GetFailure().GetPosition() == pos
 			})
-			skip := func(id string) (urdr.ViewResult, error) { return p.view.SkipFailed(ctx, pos, id, "operator") }
+			skip := func(id string) (urdr.ViewResult, error) { return ops.OmitFailed(ctx, p.view, pos, id, "operator") }
 			// The directory changes after registration, just before writing.
 			d.replacement = recovery.SkipDirectory(t.TempDir())
 			if _, err := d.replacement.Identity(ctx); err != nil {
@@ -108,13 +109,13 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := process(b, open(), "v1", nil, urdr.WithMaxParked(park))
-			if err := next.view.AllowOmissions(t.Context(), d); err != nil {
+			if err := ops.AllowOmissions(t.Context(), next.view, d); err != nil {
 				t.Fatal(err)
 			}
 			next.migrated(t)
 			urdrtest.Run(t, next.app)
 			for range 2 {
-				result, err := next.view.SkipFailed(ctx, pos, "op", "operator")
+				result, err := ops.OmitFailed(ctx, next.view, pos, "op", "operator")
 				if err != nil || result != urdr.ViewOmitted {
 					t.Fatal(result, err)
 				}
@@ -156,7 +157,7 @@ func TestOperatorRecoversAnAppliedUpdate(t *testing.T) {
 			return applyTo("v1")(ctx, tx, events)
 		}, urdr.WithMaxRetries(0))
 		dir := recovery.SkipDirectory(t.TempDir())
-		if err := p.view.AllowOmissions(t.Context(), dir); err != nil {
+		if err := ops.AllowOmissions(t.Context(), p.view, dir); err != nil {
 			t.Fatal(err)
 		}
 		p.migrated(t)
@@ -168,10 +169,10 @@ func TestOperatorRecoversAnAppliedUpdate(t *testing.T) {
 			return err == nil && f.GetFailure().GetPosition() == pos
 		})
 		b.lost.Store(true)
-		if _, err := p.view.SkipFailed(ctx, pos, "recover", "operator"); !errors.Is(err, errLostSkip) {
+		if _, err := ops.OmitFailed(ctx, p.view, pos, "recover", "operator"); !errors.Is(err, errLostSkip) {
 			t.Fatal(err)
 		}
-		if result, err := p.view.SkipFailed(ctx, pos, "recover", "operator"); err != nil || result != urdr.ViewApplied {
+		if result, err := ops.OmitFailed(ctx, p.view, pos, "recover", "operator"); err != nil || result != urdr.ViewApplied {
 			t.Fatal(result, err)
 		}
 		if err := p.view.Await(ctx, token); err != nil {
@@ -220,7 +221,7 @@ func TestAnOmissionRevokesTheOutstandingRetry(t *testing.T) {
 		})
 		d := &lostSkipReply{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
 		d.losePrepare.Store(true)
-		if err := p.view.AllowOmissions(t.Context(), d); err != nil {
+		if err := ops.AllowOmissions(t.Context(), p.view, d); err != nil {
 			t.Fatal(err)
 		}
 		p.migrated(t)
@@ -233,7 +234,7 @@ func TestAnOmissionRevokesTheOutstandingRetry(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		pos := endOf(t, token)
-		if _, err := p.view.SkipFailed(ctx, pos, "op", "operator"); !errors.Is(err, errLostSkip) {
+		if _, err := ops.OmitFailed(ctx, p.view, pos, "op", "operator"); !errors.Is(err, errLostSkip) {
 			t.Fatal(err)
 		}
 		grant := retry.GetGrant().GetGrantId()
@@ -241,7 +242,7 @@ func TestAnOmissionRevokesTheOutstandingRetry(t *testing.T) {
 		wantCode(t, err, connect.CodeAborted)
 		_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "ledger@v1", GrantId: grant}.Build())
 		wantCode(t, err, connect.CodeAborted)
-		if result, err := p.view.SkipFailed(ctx, pos, "op", "operator"); err != nil || result != urdr.ViewOmitted {
+		if result, err := ops.OmitFailed(ctx, p.view, pos, "op", "operator"); err != nil || result != urdr.ViewOmitted {
 			t.Fatal(result, err)
 		}
 		close(held.release)
@@ -266,7 +267,7 @@ func TestNoOmissionsWhileBuilding(t *testing.T) {
 	})
 	d := &lostSkipReply{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
 	d.losePrepare.Store(true)
-	if err := candidate.view.AllowOmissions(t.Context(), d); err != nil {
+	if err := ops.AllowOmissions(t.Context(), candidate.view, d); err != nil {
 		t.Fatal(err)
 	}
 	candidate.migrated(t)
@@ -275,7 +276,7 @@ func TestNoOmissionsWhileBuilding(t *testing.T) {
 		f, err := candidate.cell.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "ledger@v2"}.Build())
 		return err == nil && f.GetFailure().GetPosition() == pos
 	})
-	_, err := candidate.view.SkipFailed(ctx, pos, "op", "operator")
+	_, err := ops.OmitFailed(ctx, candidate.view, pos, "op", "operator")
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !d.losePrepare.Load() {
 		t.Fatalf("private generation reserved an omission: %v", err)
 	}
@@ -293,7 +294,7 @@ func TestConflictingLedgerEntryLeavesTheFailureAvailable(t *testing.T) {
 	if err := d.PrepareSkip(ctx, skipLedgerID(t, d), unrelated); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.view.AllowOmissions(t.Context(), d); err != nil {
+	if err := ops.AllowOmissions(t.Context(), p.view, d); err != nil {
 		t.Fatal(err)
 	}
 	p.migrated(t)
@@ -304,12 +305,12 @@ func TestConflictingLedgerEntryLeavesTheFailureAvailable(t *testing.T) {
 		return err == nil && f.GetFailure().GetPosition() == pos
 	})
 	for range 2 {
-		if _, err := p.view.SkipFailed(ctx, pos, "used", "operator"); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		if _, err := ops.OmitFailed(ctx, p.view, pos, "used", "operator"); connect.CodeOf(err) != connect.CodeAlreadyExists {
 			t.Fatal(err)
 		}
 	}
 	checkOmissions(t, p.cell, "", false)
-	if result, err := p.view.SkipFailed(ctx, pos, "fresh", "operator"); err != nil || result != urdr.ViewOmitted {
+	if result, err := ops.OmitFailed(ctx, p.view, pos, "fresh", "operator"); err != nil || result != urdr.ViewOmitted {
 		t.Fatal(result, err)
 	}
 }
@@ -333,7 +334,7 @@ func TestAnActionWaitingForAnUpdatePreventsOmission(t *testing.T) {
 		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error {
 			return errors.New("poison")
 		}, urdr.WithMaxRetries(0))
-		if err := p.view.AllowOmissions(t.Context(), recovery.SkipDirectory(t.TempDir())); err != nil {
+		if err := ops.AllowOmissions(t.Context(), p.view, recovery.SkipDirectory(t.TempDir())); err != nil {
 			t.Fatal(err)
 		}
 		a := urdr.NewAction(p.app, "notices", urdr.WithMaxParked(2))
@@ -346,7 +347,7 @@ func TestAnActionWaitingForAnUpdatePreventsOmission(t *testing.T) {
 			w := parked(t, c, "notices")
 			return err == nil && f.GetFailure().GetPosition() == pos && len(w) == 1 && w[0].GetWaiting()
 		})
-		if _, err := p.view.SkipFailed(ctx, pos, "blocked", "operator"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, err := ops.OmitFailed(ctx, p.view, pos, "blocked", "operator"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("omission despite pending Action: %v", err)
 		}
 		checkOmissions(t, c, "", false)
@@ -376,12 +377,12 @@ func TestInterruptedOmissionRelease(t *testing.T) {
 		ctx := awaitCtx(t)
 		c := &interruptedRelease{Cell: cell}
 		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error { return errors.New("poison") }, urdr.WithMaxRetries(0))
-		if err := p.view.AllowOmissions(t.Context(), recovery.SkipDirectory(t.TempDir())); err != nil {
+		if err := ops.AllowOmissions(t.Context(), p.view, recovery.SkipDirectory(t.TempDir())); err != nil {
 			t.Fatal(err)
 		}
 		p.migrated(t)
 		pos := endOf(t, p.put(t, "a", 5))
-		skip := func(op string) (urdr.ViewResult, error) { return p.view.SkipFailed(ctx, pos, op, "actor") }
+		skip := func(op string) (urdr.ViewResult, error) { return ops.OmitFailed(ctx, p.view, pos, op, "actor") }
 		// No failure yet. Drop the cancellation request before it reaches the Cell.
 		c.stop.Store(true)
 		if _, err := skip("early"); !errors.Is(err, errLostSkip) {

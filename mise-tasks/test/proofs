@@ -35,6 +35,8 @@ while IFS= read -r ref; do
 done <<< "$refs"
 if [[ $missing -ne 0 ]]; then exit 1; fi
 
+if [[ $# -eq 0 ]]; then node --test cache.test.mjs; fi
+
 out=$(mktemp -d "${TMPDIR:-/tmp}/urdr-proofs-XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 export QUINT_HOME="$out"

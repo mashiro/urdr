@@ -11,10 +11,8 @@ import (
 	"github.com/mashiro/urdr/recovery"
 )
 
-// AllowOmissions opts this generation into operator skips. Call it before
-// starting the View, with a ledger outside both backup sets. The contract
-// holds its identity, so later generations must use the same ledger.
-func (t *TrackedView[Tx]) AllowOmissions(ctx context.Context, ledger recovery.SkipLedger) error {
+// AllowOmissions implements operator.View.
+func (t viewOperator[Tx]) AllowOmissions(ctx context.Context, ledger recovery.SkipLedger) error {
 	t.r.app.register("allowing omissions for " + t.r.name)
 	if _, ok := t.db.(ViewOmissionStore[Tx]); !ok || ledger == nil || t.skips != nil {
 		panic("urdr: allowing omissions requires a ViewOmissionStore and one skip ledger")
@@ -26,11 +24,13 @@ func (t *TrackedView[Tx]) AllowOmissions(ctx context.Context, ledger recovery.Sk
 	return nil
 }
 
-// SkipFailed resolves the failed event at position. Authenticate the operator
-// before calling. Pass a fresh operation ID and the actor's identity, and
-// preserve both for every retry, even if an answer is lost.
-// ViewApplied means the ordinary update committed first.
-func (t *TrackedView[Tx]) SkipFailed(ctx context.Context, position, operation, actor string) (ViewResult, error) {
+// OmitFailed implements operator.View.
+func (t viewOperator[Tx]) OmitFailed(ctx context.Context, position, operation, actor string) (int, error) {
+	result, err := t.omitFailed(ctx, position, operation, actor)
+	return int(result), err
+}
+
+func (t *TrackedView[Tx]) omitFailed(ctx context.Context, position, operation, actor string) (ViewResult, error) {
 	g := t.bound.Load()
 	if t.skips == nil || g == nil {
 		return 0, connect.NewError(connect.CodeFailedPrecondition, "the View must be started with omissions enabled")

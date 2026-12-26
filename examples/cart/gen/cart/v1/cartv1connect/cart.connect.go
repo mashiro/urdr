@@ -116,7 +116,7 @@ type CartServiceClient interface {
 	// this one itself, unmarked: a cart without events counts 0, where a query
 	// on a stream answers NotFound.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
-	// Counts units of a SKU across carts, from an index that a reactor keeps
+	// Counts units of a SKU across carts, from an index that a View keeps
 	// and that may be behind. It can wait for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
 	// Lists the carts holding items, a page at a time, in cart ID order. This
@@ -147,7 +147,7 @@ type CartServiceHandler interface {
 	// this one itself, unmarked: a cart without events counts 0, where a query
 	// on a stream answers NotFound.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
-	// Counts units of a SKU across carts, from an index that a reactor keeps
+	// Counts units of a SKU across carts, from an index that a View keeps
 	// and that may be behind. It can wait for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
 	// Lists the carts holding items, a page at a time, in cart ID order. This

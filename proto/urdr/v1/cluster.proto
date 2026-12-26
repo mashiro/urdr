@@ -962,11 +962,15 @@ service CellAtomicService {
   rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
   // SweepUnique removes at most one page of invalidated claims.
   rpc SweepUnique(SweepUniqueRequest) returns (SweepUniqueResponse);
+  // ListRows returns a page of a list in the order of their sort values and stream
+  // IDs. It has every command that returned before the call.
+  rpc ListRows(ListRowsRequest) returns (ListRowsResponse);
 }
 
 message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;
   repeated UniqueChange uniques = 2;
+  repeated RowChange rows = 3;
 }
 message UniqueChange {
   uint32 stream_index = 1;
@@ -1001,6 +1005,57 @@ message LookupUniqueRequest {
 message LookupUniqueResponse {
   string stream_type = 1;
   string stream_id = 2;
+}
+
+message ListRowsRequest {
+  string list = 1;
+  // Unavailable for a version that the contract does not have, or whose rows of
+  // the stored events are not all there yet.
+  string version = 2;
+  // The index and the value to find.
+  string index = 3;
+  string value = 4;
+  // The last row of the page before, unset for the first page.
+  RowPlace after = 5;
+  // From the last row to the first.
+  bool descending = 6;
+  // At most 1000. Zero means 100.
+  int32 limit = 7;
+  // Asks only for the outdated streams with a later ID, without rows.
+  string outdated_after = 8;
+  // The rows are wanted as they are, also when more of them are outdated than a
+  // response can tell. A caller that has stored the outdated ones up to
+  // last_outdated gets every command that returned before it began.
+  bool settled = 9;
+}
+message RowPlace {
+  string sort = 1;
+  string stream_id = 2;
+}
+message ListRowsResponse {
+  repeated ListedRow rows = 1;
+  // Whether there are rows after the last one. A page can end early because of
+  // its size.
+  bool more = 2;
+  // The streams whose rows are outdated, in the list as a whole and at the same
+  // moment as the rows. The caller makes their rows from this version of the
+  // stream and leaves out the ones in rows.
+  repeated OutdatedRow outdated = 3;
+  // There are more of them. rows is empty then, unless the request is settled:
+  // store the ones in outdated (StoreRows) and go on after the last one.
+  bool more_outdated = 4;
+  // The highest ID of an outdated stream.
+  string last_outdated = 5;
+}
+message OutdatedRow {
+  string stream_id = 1;
+  // 0 for a stream without events, such as a deleted one.
+  uint64 version = 2;
+}
+message ListedRow {
+  string stream_id = 1;
+  string sort = 2;
+  bytes data = 3;
 }
 
 message SweepUniqueRequest {

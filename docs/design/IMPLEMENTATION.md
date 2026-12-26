@@ -111,7 +111,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   protects the source event from Ack and deletion until resolution.
   [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
-  [Action steps](../../action_step.go) preserve a typed choice under the
+  [Action steps](../../step.go) preserve a typed choice under the
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   [Fixed sends](../../fixed_send.go) write nothing before a send. Each lane
   keeps the end of its grants, and [settlements](../../internal/cellstate/fixed.go)

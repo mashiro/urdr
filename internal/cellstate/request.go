@@ -34,7 +34,7 @@ const (
 	RequestGiveUpFiring RequestKind = "give_up_firing"
 	// RequestRebook ends an operation from before a restore.
 	RequestRebook RequestKind = "rebook"
-	// RequestHandlerVersion moves a reactor to another handler version.
+	// RequestHandlerVersion moves a group to another handler version.
 	RequestHandlerVersion RequestKind = "handler_version"
 	// RequestReconcileFixedSends records what destinations decided.
 	RequestReconcileFixedSends RequestKind = "reconcile_fixed_sends"

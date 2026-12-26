@@ -17,79 +17,12 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func (c *cause) readSteps(ctx context.Context) ([]store.Step, error) {
-	var steps []store.Step
-	prefix := cellstate.StepPrefix(c.reactor, c.eventRecord.Position)
-	err := cellstate.Walk(ctx, c.app.cell, c.eventRecord.Shard, prefix, func(e *v.StateEntry) error {
-		var st store.Step
-		if err := cellstate.Decode(e, &st); err != nil {
-			return err
-		}
-		steps = append(steps, st)
-		return nil
-	})
-	return steps, undecided(err)
-}
-
-// recordCellStep records a step under the grant that delivered the event. The
-// Cell refuses it once another worker may have the event.
-func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, error) {
-	grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
-	if grant == nil {
-		return st, connect.NewError(connect.CodeFailedPrecondition, "a step needs the delivery of its event")
-	}
-	cell, pos := c.app.cell, c.eventRecord.Position
-	key := cellstate.StepPrefix(c.reactor, pos) + cellstate.Component(st.Name)
-	r := v.ApplyDeliveryRequest_builder{SourceEpoch: grant.epoch, Subscriber: c.reactor, Position: pos, Changes: []*v.StateChange{cellstate.Put(key, st, 0)}}.Build()
-	for {
-		r.SetGrantId(grant.id())
-		_, err := cell.ApplyDelivery(ctx, r)
-		if connect.CodeOf(err) != connect.CodeAborted {
-			return st, undecided(err)
-		}
-		var first store.Step
-		n, err := cellstate.Get(ctx, cell, c.eventRecord.Shard, key, &first)
-		if err != nil || n != 0 {
-			return first, undecided(err)
-		}
-	}
-}
-
-// recoverSteps finishes cleanup interrupted between a successful Ack and
-// ForgetSteps. A shard whose lane is damaged keeps its steps for the operator.
-func (r *Reactor) recoverSteps(ctx context.Context) error {
-	cell := r.app.stateIn(ctx)
-	var damaged error
-	for j := range cell.Shards() {
-		err := cellstate.Walk(ctx, cell, j, cellstate.StepRoot(r.name), func(e *v.StateEntry) error {
-			pos := cellstate.StepPosition(e.GetKey())
-			ack, err := cell.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: r.name, Position: pos}.Build())
-			if err != nil || !ack.GetPassed() {
-				return err
-			}
-			err = cellstate.Apply(ctx, cell, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
-			if connect.CodeOf(err) == connect.CodeAborted {
-				// Another worker already cleaned this version.
-				return nil
-			}
-			return err
-		})
-		if connect.CodeOf(err) == connect.CodeDataLoss {
-			damaged = errors.Join(damaged, fmt.Errorf("shard %d: %w", j, err))
-		} else if err != nil {
-			return errors.Join(damaged, err)
-		}
-	}
-	return damaged
-}
-
-func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, error) {
-	c, err := r.react(ctx, rec, nil, nil)
+func (r *reactor) applyCell(ctx context.Context, rec store.Record) (*cause, error) {
+	c, err := r.react(ctx, rec, nil)
 	if err != nil {
 		return nil, err
 	}
 	if err := c.storeTimers(ctx); err != nil {
-		c.keep(ctx)
 		return nil, undecided(err)
 	}
 	return c, nil
@@ -98,7 +31,7 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 // cellBatch runs the handlers on one grant and collects what its
 // acknowledgement reports.
 type cellBatch struct {
-	r       *Reactor
+	r       *reactor
 	shard   int
 	records []store.Record
 	// room is how many streams the grant may still park.
@@ -108,14 +41,11 @@ type cellBatch struct {
 	generation uint64
 	cutoff     time.Time
 	halfway    time.Time
-	// forget holds the positions of the events whose steps go after the
-	// acknowledgement: handled ones with steps, and skipped ones.
-	forget  []string
-	parked  map[store.StreamRef]bool
-	park    []*v.ParkedEvent
-	blocked *v.ParkedEvent
-	errs    []eventErr
-	revoked bool
+	parked     map[store.StreamRef]bool
+	park       []*v.ParkedEvent
+	blocked    *v.ParkedEvent
+	errs       []eventErr
+	revoked    bool
 	// skips counts the events that a handler or WithGiveUpAfter skipped.
 	skips int
 }
@@ -126,7 +56,6 @@ type cellProgress struct {
 	revoked bool
 	outage  error
 	through string
-	forget  []string
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
 	errs    []eventErr
@@ -143,7 +72,7 @@ type eventErr struct {
 // deliverCell handles each event of a grant once. A failure parks its stream
 // and the other streams go on. When no more streams may be parked, the grant
 // ends before the failed event and the shard waits.
-func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) (cellProgress, error) {
+func (r *reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) (cellProgress, error) {
 	b := cellBatch{r: r, shard: records[0].Shard, records: records, room: int(delivery.GetParkRoom()), parked: map[store.StreamRef]bool{}, failure: delivery.GetFailure(), generation: delivery.GetGeneration()}
 	budget := remoteGrantMaxDuration
 	if age := delivery.GetGrant().GetMaxAgeMillis(); age > 0 && age < budget.Milliseconds() {
@@ -174,7 +103,7 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	if err != nil {
 		return cellProgress{}, err
 	}
-	done := cellProgress{outage: deferred, forget: b.forget, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
+	done := cellProgress{outage: deferred, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
 	at := func(pos string) int {
 		return slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position == pos })
 	}
@@ -186,7 +115,6 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 			}
 			done.through = rec.Position
 		}
-		done.forget = slices.DeleteFunc(done.forget, func(pos string) bool { return at(pos) > at(done.through) })
 	}
 	for _, i := range delivery.GetSkipped() {
 		if n == len(active) || int(i) <= at(done.through) {
@@ -205,7 +133,6 @@ func (b *cellBatch) active(delivery *v.PullDeliveryResponse) ([]store.Record, er
 	active := make([]store.Record, 0, len(b.records))
 	for i, rec := range b.records {
 		if len(skipped) > 0 && skipped[0] == uint32(i) {
-			b.forget = append(b.forget, rec.Position)
 			skipped = skipped[1:]
 		} else {
 			active = append(active, rec)
@@ -319,9 +246,6 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		if c.skipped != "" {
 			b.skips++
 		}
-		if c.stepped() {
-			b.forget = append(b.forget, rec.Position)
-		}
 	}
 	if split {
 		b.r.split.Delete(b.shard)
@@ -351,7 +275,6 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 				b.revoked = true
 				return true, nil
 			}
-			b.forget = append(b.forget, pos)
 			b.skips++
 			return false, nil
 		}
@@ -391,7 +314,7 @@ func (b *cellBatch) giveUp(ctx context.Context, rec store.Record) (bool, error) 
 	return err == nil, err
 }
 
-func (r *Reactor) skipCell(ctx context.Context, pos string) error {
+func (r *reactor) skipCell(ctx context.Context, pos string) error {
 	err := r.requestSkip(ctx, v.SkipFailureRequest_builder{Subscriber: r.name, Position: pos, Actor: ActorFrom(ctx)}.Build())
 	return undecided(err)
 }

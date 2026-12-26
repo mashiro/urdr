@@ -97,7 +97,7 @@ func WithClaimVersion(version string) ClaimOption {
 // has one function for each namespace.
 //
 // When stream has events, a new namespace, another version (WithClaimVersion)
-// or another version of Upcast takes effect by BeginEmissionChange, which runs
+// or another version of Upcast takes effect by ops.BeginEmissionChange, which runs
 // fn on the stored events and rebuilds the claims.
 func ClaimUnique[S State[S, E], E proto.Message](
 	u *Unique,

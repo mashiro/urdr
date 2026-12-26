@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -63,9 +64,9 @@ func TestReplaceAction(t *testing.T) {
 		eventually(t, "the new release stands by", func() bool { return latter.Err() != nil })
 		wantCode(t, next.app.Migrate(ctx), connect.CodeFailedPrecondition)
 
-		changeEmission(t, next.app, "two", urdr.WithReplace(latter))
+		changeEmission(t, next.app, "two", ops.WithReplace(latter))
 		deposit(t, old.fixture, "b", 1)
-		if err := errors.Join(oldMoney(ctx, "c"), next.app.Migrate(ctx), next.app.CheckEmission(ctx)); err != nil {
+		if err := errors.Join(oldMoney(ctx, "c"), next.app.Migrate(ctx), ops.CheckEmission(ctx, next.app)); err != nil {
 			t.Fatal(err)
 		}
 		urdrtest.Settle(t, next.app)
@@ -76,7 +77,7 @@ func TestReplaceAction(t *testing.T) {
 		}
 
 		// Back to the first release. Its own code does the operation.
-		changeEmission(t, old.app, "back", urdr.WithReplace(former))
+		changeEmission(t, old.app, "back", ops.WithReplace(former))
 		wantCode(t, oldMoney(ctx, "d"), connect.CodeUnavailable)
 		wantCode(t, money(ctx, "d"), connect.CodeUnavailable)
 		deposit(t, next.fixture, "d", 1)
@@ -85,7 +86,7 @@ func TestReplaceAction(t *testing.T) {
 		next.wantNotes(t, "deposit b", "money c")
 
 		// And forward again, without a new process.
-		changeEmission(t, next.app, "again", urdr.WithReplace(latter))
+		changeEmission(t, next.app, "again", ops.WithReplace(latter))
 		if err := oldMoney(ctx, "e"); err != nil {
 			t.Fatal(err)
 		}
@@ -122,10 +123,10 @@ func TestSplitAction(t *testing.T) {
 		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
 		run(t, next.app)
 		ctx := urdr.WithActor(awaitCtx(t), "user:42")
-		if _, err := next.app.BeginEmissionChange(ctx, "split", urdr.WithSplit(ledger, mail)); connect.CodeOf(err) != connect.CodeUnavailable {
+		if _, err := ops.BeginEmissionChange(ctx, next.app, "split", ops.WithSplit(ledger, mail)); connect.CodeOf(err) != connect.CodeUnavailable {
 			t.Fatal(err)
 		}
-		change, err := next.app.BeginEmissionChange(ctx, "split", urdr.WithSplit(ledger, mail))
+		change, err := ops.BeginEmissionChange(ctx, next.app, "split", ops.WithSplit(ledger, mail))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +183,7 @@ func TestReplaceWaitsForTheWorker(t *testing.T) {
 		}
 		slow := func(id string) {
 			t.Helper()
-			change, err := next.app.BeginEmissionChange(ctx, id, urdr.WithReplace(now))
+			change, err := ops.BeginEmissionChange(ctx, next.app, id, ops.WithReplace(now))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,14 +198,14 @@ func TestReplaceWaitsForTheWorker(t *testing.T) {
 		wait("a")
 		slow("aborted")
 		deposit(t, old.fixture, "b", 1) // Emission goes on.
-		if err := old.app.AbortEmissionChange(ctx, "aborted"); err != nil {
+		if err := ops.AbortEmissionChange(ctx, old.app, "aborted"); err != nil {
 			t.Fatal(err)
 		}
 		release <- struct{}{}
 		wait("b")
 		slow("two")
 		release <- struct{}{}
-		changeEmission(t, next.app, "two", urdr.WithReplace(now))
+		changeEmission(t, next.app, "two", ops.WithReplace(now))
 		deposit(t, old.fixture, "c", 1)
 		urdrtest.Settle(t, next.app)
 		old.wantNotes(t, "a", "b")
@@ -223,19 +224,18 @@ func TestReplaceRefusals(t *testing.T) {
 		old.migrate(t)
 		less := urdr.NewAction(next.app, "accounts")
 		urdr.On(less, next.accounts, (*testv1.AccountEvent).GetDeposited, "deposits", noting[*testv1.Deposited](next, "deposit"))
-		_, err := next.app.BeginEmissionChange(ctx, "less", urdr.WithReplace(less))
+		_, err := ops.BeginEmissionChange(ctx, next.app, "less", ops.WithReplace(less))
 		wantCode(t, err, connect.CodeFailedPrecondition)
 		if !strings.Contains(fmt.Sprint(err), "WithEndedProcessing") {
 			t.Fatal(err)
 		}
-		_, err = next.app.BeginEmissionChange(ctx, "other", urdr.WithReplace(g))
+		_, err = ops.BeginEmissionChange(ctx, next.app, "other", ops.WithReplace(g))
 		wantCode(t, err, connect.CodeInvalidArgument)
-		changeEmission(t, next.app, "ended", urdr.WithReplace(less), urdr.WithEndedProcessing("accounts", "receipts", "account"))
+		changeEmission(t, next.app, "ended", ops.WithReplace(less), ops.WithEndedProcessing("accounts", "receipts", "account"))
 
 		for what, misuse := range map[string]func(){
-			"a reactor":  func() { urdr.WithReplace(urdr.NewReactor(next.app, "reactor")) },
-			"nothing":    func() { urdr.WithReplace(nil) },
-			"no new one": func() { urdr.WithSplit(less) },
+			"nothing":    func() { ops.WithReplace[*urdr.Action](nil) },
+			"no new one": func() { ops.WithSplit(less) },
 		} {
 			func() {
 				defer func() {
@@ -262,7 +262,7 @@ func TestSplitMeetsATakenName(t *testing.T) {
 		mail, ledger := urdr.NewAction(next.app, "mail"), urdr.NewAction(next.app, "accounts")
 		urdr.On(mail, next.accounts, (*testv1.AccountEvent).GetDeposited, "mail", noting[*testv1.Deposited](next, "mail"))
 		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
-		change, err := next.app.BeginEmissionChange(ctx, "split", urdr.WithSplit(ledger, mail))
+		change, err := ops.BeginEmissionChange(ctx, next.app, "split", ops.WithSplit(ledger, mail))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,7 +286,7 @@ func TestSplitMeetsATakenName(t *testing.T) {
 func TestReplaceView(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		old, next := open(nil), open(nil)
-		amounts := func(r *deployment, opts ...urdr.ReactorOption) *urdr.View {
+		amounts := func(r *deployment, opts ...urdr.GroupOption) *urdr.View {
 			g := urdr.NewView(r.app, "amounts", opts...)
 			urdr.Observe(g, r.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 				r.note(fmt.Sprint(d.Event.GetDeposited().GetAmount()))
@@ -301,7 +301,7 @@ func TestReplaceView(t *testing.T) {
 		run(t, next.app)
 		deposit(t, old.fixture, "a", 1)
 		urdrtest.Settle(t, old.app)
-		changeEmission(t, next.app, "two", urdr.WithReplace(now))
+		changeEmission(t, next.app, "two", ops.WithReplace(now))
 		deposit(t, old.fixture, "a", 2)
 		urdrtest.Settle(t, next.app)
 		old.wantNotes(t, "1")
@@ -317,53 +317,6 @@ func (c *forgetfulCell) FreezeGroups(ctx context.Context, r *v.FreezeGroupsReque
 func (c *forgetfulCell) MoveGroups(ctx context.Context, r *v.MoveGroupsRequest) (*v.MoveGroupsResponse, error) {
 	out, err := c.Cell.MoveGroups(ctx, r)
 	return forget(c, out, err)
-}
-
-// A reactor's worker loses its grant to another handler version while its
-// handler runs. It can neither record its step nor set its timer any more.
-func TestLateReactorChangesNothing(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		old, next := open(nil), open(nil)
-		started, release, result := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-		late := urdr.NewReactor(old.app, "reminder")
-		urdr.React(late, old.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-			close(started)
-			<-release
-			// The context of the reaction has ended by now, and its deadline is no
-			// part of what keeps it from the Cell.
-			ctx = context.WithoutCancel(ctx)
-			err := urdr.Step(ctx, r, "mail", func(context.Context) error { return nil })
-			result <- errors.Join(err, old.deposit.Schedule(ctx, r, "remind", time.Now().Add(time.Hour), depositReq("a", 7)))
-			return nil
-		})
-		old.migrate(t)
-		stop := run(t, old.app)
-		deposit(t, old.fixture, "a", 1)
-		select {
-		case <-started:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-
-		steps := 0
-		now := urdr.NewReactor(next.app, "reminder", urdr.WithHandlerVersion(2))
-		urdr.React(now, next.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-			return urdr.Step(ctx, r, "mail", func(context.Context) error { steps++; return nil })
-		})
-		next.migrate(t)
-		close(release)
-		wantCode(t, <-result, connect.CodeFailedPrecondition)
-		stop()
-		if got := timers(t, next.cell); len(got) != 0 {
-			t.Fatal("the late worker has set", got)
-		}
-		run(t, next.app)
-		urdrtest.Settle(t, next.app)
-		if steps != 1 {
-			t.Fatal("the step of the late worker counts:", steps)
-		}
-	})
 }
 
 // keepingCell loses the cleanup of steps, as a process that ends after an
@@ -392,7 +345,7 @@ func TestReplaceCollectsSteps(t *testing.T) {
 			r := open(func(inner urdr.Cell) urdr.Cell { c.Cell = inner; return c })
 			g := urdr.NewAction(r.app, "accounts", urdr.WithHandlerVersion(version))
 			urdr.On(g, r.accounts, (*testv1.AccountEvent).GetDeposited, "deposits", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
-				return urdr.ActionStep(ctx, a, "mail", func(context.Context) error { r.note(a.ID); return nil })
+				return urdr.Step(ctx, a, "mail", func(context.Context) error { r.note(a.ID); return nil })
 			})
 			return r, c, g
 		}
@@ -419,7 +372,7 @@ func TestReplaceCollectsSteps(t *testing.T) {
 			t.Fatal("the former owner left", n, "steps")
 		}
 		nextCell.keep.Store(false)
-		changeEmission(t, next.app, "two", urdr.WithReplace(latter))
+		changeEmission(t, next.app, "two", ops.WithReplace(latter))
 		eventually(t, "the new owner removes the step", gone)
 
 		nextCell.keep.Store(true)
@@ -430,7 +383,7 @@ func TestReplaceCollectsSteps(t *testing.T) {
 			t.Fatal("the new owner left", n, "steps")
 		}
 		oldCell.keep.Store(false)
-		changeEmission(t, old.app, "back", urdr.WithReplace(former))
+		changeEmission(t, old.app, "back", ops.WithReplace(former))
 		eventually(t, "the former owner removes the step", gone)
 	})
 }

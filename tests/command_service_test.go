@@ -2,9 +2,11 @@ package urdr_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -517,26 +520,11 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 	},
 	"Send": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
 		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
-		return senderEvents(t, until, func(source *fixture, r *urdr.Reactor) {
-			urdr.React(r, source.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-				_, rejected, err := remote.Send(ctx, re, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
-				if rejected != nil {
-					t.Errorf("rejected with %v", rejected)
-				}
-				if err != nil {
-					failed(err)
-				}
-				return err
-			})
-		})
-	},
-	"SendDelivery": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
-		return senderEvents(t, until, func(source *fixture, r *urdr.Reactor) {
-			urdr.Observe(r, source.accounts, func(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
-				_, rejected, err := remote.SendDelivery(ctx, e, "move", transferReq("a", "b", e.Event.GetDeposited().GetAmount()))
-				if rejected != nil {
-					t.Errorf("rejected with %v", rejected)
+		return senderEvents(t, until, func(source *fixture, r *urdr.Action) {
+			reacting.OnEvery(r, source.accounts, "r", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+				d, err := remote.Send(ctx, re.A, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
+				if d.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
+					t.Errorf("rejected with %v", d)
 				}
 				if err != nil {
 					failed(err)
@@ -547,11 +535,11 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 	},
 }
 
-// senderEvents runs an application whose reactor sends, and returns what
+// senderEvents runs an application whose Action sends, and returns what
 // stores an event for it and waits until it is sent.
-func senderEvents(t *testing.T, until []func(), register func(*fixture, *urdr.Reactor)) func(string, int64) {
+func senderEvents(t *testing.T, until []func(), register func(*fixture, *urdr.Action)) func(string, int64) {
 	source := newFixture(t)
-	register(source, urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)))
+	register(source, urdr.NewAction(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)))
 	source.migrate(t)
 	urdrtest.Run(t, source.app)
 	return func(event string, amount int64) {
@@ -674,5 +662,73 @@ func TestAnotherSourceStopsTheApp(t *testing.T) {
 	}
 	if _, err := f.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
 		t.Error(err)
+	}
+}
+
+// boundServer serves the generated account commands and handles deposits itself.
+type boundServer struct {
+	testv1.AccountServiceCommands
+	testv1.AccountServiceQueries
+	deposits atomic.Int32
+}
+
+func (s *boundServer) Deposit(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	s.deposits.Add(1)
+	return s.AccountServiceCommands.Deposit(ctx, r)
+}
+
+// TestAServiceWithResendRunsItsOwnMethods sends prepared requests to a server
+// that names no RPC. One is for the embedded method and one for its own.
+func TestAServiceWithResendRunsItsOwnMethods(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	server := &boundServer{AccountServiceCommands: testv1.BindAccountServiceCommands(f.open, f.deposit, f.withdraw, newTransfer(f))}
+	f.migrate(t)
+	remote := dial(t, f.app.Handler(urdrtestv1connect.ServeAccountServiceWithResend(server)))
+	if _, err := testv1.NewAccountServiceOpenClient(remote.commands).Execute(ctx, prepareOpen(t, remote, "a")); err != nil {
+		t.Fatal(err)
+	}
+	deposit := testv1.NewAccountServiceDepositClient(remote.commands)
+	saved, err := deposit.Prepare(ctx, depositReq("a", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := server.deposits.Load(); n != 0 {
+		t.Errorf("preparing ran the server's method %d times", n)
+	}
+	for range 2 {
+		if _, err := deposit.Execute(ctx, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := server.deposits.Load(); n != 2 {
+		t.Errorf("the server's method ran %d times for two attempts", n)
+	}
+	if got := f.balance(t, "a"); got != 5 {
+		t.Errorf("balance = %d, want one deposit of 5", got)
+	}
+}
+
+// TestAServiceWithResendRefusesUncheckedCommands must not tell callers what
+// was decided when a command has no authorization, or when Bind did not make
+// the commands.
+func TestAServiceWithResendRefusesUncheckedCommands(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other := testv1.NewAccountStream[Account](urdr.New(urdrtest.NewCluster()))
+	unchecked := testv1.NewAccountServiceOpenCommand(other, Account.OpenAccount)
+	for reason, server := range map[string]*boundServer{
+		"needs WithAuthorization": {AccountServiceCommands: testv1.BindAccountServiceCommands(unchecked, f.deposit, f.withdraw, newTransfer(f))},
+		"does not come from Bind": {},
+	} {
+		func() {
+			defer func() {
+				if got := fmt.Sprint(recover()); !strings.Contains(got, reason) {
+					t.Errorf("serving panics with %q, want %q", got, reason)
+				}
+			}()
+			urdrtestv1connect.ServeAccountServiceWithResend(server)
+		}()
 	}
 }

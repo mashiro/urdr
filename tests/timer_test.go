@@ -15,6 +15,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -58,13 +59,13 @@ func amount(t *testing.T, sc store.Scheduled) int64 {
 
 // reminder sets a timer named after the account on a deposit, to deposit
 // the amount again in an hour, and cancels it on a withdrawal.
-func reminder(f *fixture, r *urdr.Reactor) {
-	urdr.React(r, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+func reminder(f *fixture, r *urdr.Action, id string) {
+	reacting.OnEvery(r, f.accounts, id, func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		switch re.Event.WhichEvent() {
 		case testv1.AccountEvent_Deposited_case:
-			return f.deposit.Schedule(ctx, re, "remind/"+re.ID, time.Now().Add(time.Hour), depositReq(re.ID, re.Event.GetDeposited().GetAmount()))
+			return f.deposit.Schedule(ctx, re.A, "remind/"+re.ID, time.Now().Add(time.Hour), depositReq(re.ID, re.Event.GetDeposited().GetAmount()))
 		case testv1.AccountEvent_Withdrawn_case:
-			return f.deposit.Cancel(ctx, re, "remind/"+re.ID)
+			return f.deposit.Cancel(ctx, re.A, "remind/"+re.ID)
 		case testv1.AccountEvent_Opened_case, testv1.AccountEvent_MoneyIn_case:
 		}
 		return nil
@@ -77,8 +78,8 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	r := urdr.NewReactor(f.app, "reminder")
-	reminder(f, r)
+	r := urdr.NewAction(f.app, "reminder")
+	reminder(f, r, "reminder")
 	f.migrate(t)
 	run(t, f.app)
 	st := f.another()
@@ -90,7 +91,7 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 		t.Fatalf("timers = %+v, want %s depositing 5", timers(t, st), remindA)
 	}
 	second := depositsToA(t, f, 7)
-	eventually(t, "the reactor passes the second deposit", func() bool { return passed(t, f.cell, "reminder", second.Token) })
+	eventually(t, "the group passes the second deposit", func() bool { return passed(t, f.cell, "reminder", second.Token) })
 	got := timers(t, st)
 	if len(got) != 1 || amount(t, got[remindA]) != 7 || got[remindA].Key == set.Key {
 		t.Fatalf("timers = %+v, want %s replaced by one depositing 7 under another command id", got, remindA)
@@ -102,17 +103,17 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the withdrawal", func() bool { return passed(t, f.cell, "reminder", res.Token) })
+	eventually(t, "the group passes the withdrawal", func() bool { return passed(t, f.cell, "reminder", res.Token) })
 	if got := timers(t, st); len(got) != 0 {
 		t.Errorf("timers = %+v, want the timer canceled", got)
 	}
-	// Canceling a timer that is not set is not an error: the reactor goes
+	// Canceling a timer that is not set is not an error: the group goes
 	// on.
 	res, err = f.withdraw.Execute(ctx, withdrawReq("a", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the second withdrawal", func() bool { return passed(t, f.cell, "reminder", res.Token) })
+	eventually(t, "the group passes the second withdrawal", func() bool { return passed(t, f.cell, "reminder", res.Token) })
 	if err := r.Err(); err != nil {
 		t.Errorf("Err() = %v, want nil", err)
 	}
@@ -135,8 +136,8 @@ func depositsToA(t *testing.T, f *fixture, amounts ...int64) urdr.Result[Account
 func TestTheLastTimerChangeInAReactionWins(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	r := urdr.NewReactor(f.app, "changes")
-	urdr.ReactTo(r, f.accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Deposited) error {
+	r := urdr.NewAction(f.app, "changes")
+	urdr.On(r, f.accounts, (*testv1.AccountEvent).GetDeposited, "changes", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Deposited) error {
 		later := time.Now().Add(time.Hour)
 		return errors.Join(
 			// Set, then canceled.
@@ -154,7 +155,7 @@ func TestTheLastTimerChangeInAReactionWins(t *testing.T) {
 	run(t, f.app)
 
 	res := depositsToA(t, f, 1)
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "changes", res.Token) })
+	eventually(t, "the group passes the deposit", func() bool { return passed(t, f.cell, "changes", res.Token) })
 	got := timers(t, f.another())
 	const prefix = "changes/urdrtest.v1.DepositRequest/"
 	if len(got) != 2 || amount(t, got[prefix+"set"]) != 2 || amount(t, got[prefix+"twice"]) != 4 {
@@ -165,12 +166,12 @@ func TestTheLastTimerChangeInAReactionWins(t *testing.T) {
 func TestTimersAreTheReactorsOwnAndTheirCommands(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	reminder(f, urdr.NewReactor(f.app, "reminder"))
-	// Another reactor sets a timer with the same id, and one with the
+	reminder(f, urdr.NewAction(f.app, "reminder"), "reminder")
+	// Another group sets a timer with the same id, and one with the
 	// same id for another command, and keeps both when reminder cancels
 	// its own.
-	other := urdr.NewReactor(f.app, "other")
-	urdr.ReactTo(other, f.accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], _ *testv1.Deposited) error {
+	other := urdr.NewAction(f.app, "other")
+	urdr.On(other, f.accounts, (*testv1.AccountEvent).GetDeposited, "other", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Deposited) error {
 		later := time.Now().Add(time.Hour)
 		return errors.Join(
 			f.deposit.Schedule(ctx, re, "remind/"+re.ID, later, depositReq(re.ID, 1)),
@@ -185,32 +186,32 @@ func TestTimersAreTheReactorsOwnAndTheirCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "both reactors pass the withdrawal", func() bool {
+	eventually(t, "both groups pass the withdrawal", func() bool {
 		return passed(t, f.cell, "reminder", res.Token) && passed(t, f.cell, "other", res.Token)
 	})
 	got := timers(t, f.another())
 	_, deposit := got["other/urdrtest.v1.DepositRequest/remind/a"]
 	_, withdraw := got["other/urdrtest.v1.WithdrawRequest/remind/a"]
 	if len(got) != 2 || !deposit || !withdraw {
-		t.Errorf("timers = %+v, want only the other reactor's two", got)
+		t.Errorf("timers = %+v, want only the other group's two", got)
 	}
 }
 
-// A reactor's timers are named by the reactor, not its partitions: one set
-// before the reactor is partitioned is replaced and canceled after.
+// A group's timers are named by the group, not its partitions: one set
+// before the group is partitioned is replaced and canceled after.
 func TestATimerKeepsItsIDAcrossPartitions(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	reminder(f, urdr.NewReactor(f.app, "reminder"))
+	reminder(f, urdr.NewAction(f.app, "reminder"), "reminder")
 	f.migrate(t)
 	stop := runContext(ctx, t, f.app)
 	res := depositsToA(t, f, 5)
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "reminder", res.Token) })
+	eventually(t, "the group passes the deposit", func() bool { return passed(t, f.cell, "reminder", res.Token) })
 	stop()
 
 	g := anotherProcess(f)
-	reminder(g, urdr.NewReactor(g.app, "reminder", urdr.WithWorkers(3)))
+	reminder(g, urdr.NewAction(g.app, "reminder", urdr.WithWorkers(3)), "reminder")
 	run(t, g.app)
 	st := f.another()
 	depositsToA(t, g, 7)
@@ -244,8 +245,8 @@ func anotherProcess(f *fixture) *fixture {
 func TestATimerIsSetAgainByALaterEvent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	bonus := urdr.NewReactor(f.app, "bonus")
-	urdr.ReactTo(bonus, f.accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+	bonus := urdr.NewAction(f.app, "bonus")
+	urdr.On(bonus, f.accounts, (*testv1.AccountEvent).GetDeposited, "bonus/deposited", func(ctx context.Context, re urdr.ActionContext, d *testv1.Deposited) error {
 		switch d.GetAmount() {
 		case 10:
 			return f.deposit.Schedule(ctx, re, "bonus/"+re.ID, time.Now(), depositReq(re.ID, 1))
@@ -280,10 +281,10 @@ func TestATimerNeedsAnID(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	errs := make(chan error, 2)
-	r := urdr.NewReactor(f.app, "unnamed")
-	urdr.React(r, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		errs <- f.deposit.Schedule(ctx, re, "", time.Now(), depositReq(re.ID, 1))
-		errs <- f.deposit.Cancel(ctx, re, "")
+	r := urdr.NewAction(f.app, "timers")
+	reacting.OnEvery(r, f.accounts, "timers", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		errs <- f.deposit.Schedule(ctx, re.A, "", time.Now(), depositReq(re.ID, 1))
+		errs <- f.deposit.Cancel(ctx, re.A, "")
 		return nil
 	})
 	f.migrate(t)
@@ -294,13 +295,13 @@ func TestATimerNeedsAnID(t *testing.T) {
 	}
 }
 
-func TestAdminServiceListsAReactorsTimers(t *testing.T) {
+func TestAdminServiceListsTheTimersOfAnAction(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	reminder(f, urdr.NewReactor(f.app, "reminder"))
+	reminder(f, urdr.NewAction(f.app, "reminder"), "reminder")
 	// A name with what timer names escape, which begins as the other's.
-	reminder(f, urdr.NewReactor(f.app, "reminder/x%"))
+	reminder(f, urdr.NewAction(f.app, "reminder/x%"), "reminder/x%")
 	f.migrate(t)
 	run(t, f.app)
 	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
@@ -312,30 +313,30 @@ func TestAdminServiceListsAReactorsTimers(t *testing.T) {
 	depositsToA(t, f, 5)
 	eventually(t, "the timers are set", func() bool { return scheduled(t, f) == 3 })
 
-	list := func(reactor string) []string {
+	list := func(id string) []string {
 		t.Helper()
-		res, err := client.ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{Reactor: reactor}.Build())
+		res, err := client.ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{ProcessingId: id}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out []string
 		for _, c := range res.GetCommands() {
-			out = append(out, c.GetReactor()+" "+c.GetTimerId())
+			out = append(out, c.GetProcessingId()+" "+c.GetTimerId())
 		}
 		slices.Sort(out)
 		return out
 	}
 	for _, tc := range []struct {
-		reactor string
-		want    []string
+		id   string
+		want []string
 	}{
 		{"", []string{" bonus-1", "reminder remind/a", "reminder/x% remind/a"}},
 		{"reminder", []string{"reminder remind/a"}},
 		{"reminder/x%", []string{"reminder/x% remind/a"}},
 		{"remind", nil},
 	} {
-		if got := list(tc.reactor); !slices.Equal(got, tc.want) {
-			t.Errorf("reactor %q: timers %q, want %q", tc.reactor, got, tc.want)
+		if got := list(tc.id); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: timers %q, want %q", tc.id, got, tc.want)
 		}
 	}
 }

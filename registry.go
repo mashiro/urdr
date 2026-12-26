@@ -143,7 +143,7 @@ func fileSet(file protoreflect.FileDescriptor) *descriptorpb.FileDescriptorSet {
 }
 
 // registryEntries are what the App registered, and the handlers of the
-// reactors c runs, as Run records them.
+// groups c runs, as Run records them.
 func (a *App) registryEntries(c *runConfig) []store.RegistryEntry {
 	app := a.application()
 	var entries []store.RegistryEntry
@@ -188,7 +188,7 @@ func registryPrefix(kind store.Kind, name string) string {
 // every adminsvc.RecordEvery until ctx ends, so that what no process runs
 // any more falls behind and is forgotten. It retries while the database
 // fails (it may not be migrated yet). Each time it warns of other releases
-// that run the same reactors with other handlers.
+// that run the same groups with other handlers.
 func (a *App) record(ctx context.Context, c *runConfig) {
 	entries := a.registryEntries(c)
 	warned := map[string]bool{}

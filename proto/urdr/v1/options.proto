@@ -18,7 +18,8 @@ extend google.protobuf.MethodOptions {
   // Marks an RPC as a command. Its request marks one stream, or two.
   bool command = 369840;
   // Marks an RPC as a query. Its request marks the stream whose state
-  // answers it, or the token to await before the application's tables do.
+  // answers it, or the token to await before the application's tables do, or
+  // its response marks the rows of a list.
   bool query = 369841;
 }
 
@@ -60,8 +61,16 @@ extend google.protobuf.FieldOptions {
   // In a query's request without a stream, marks the string field that holds
   // the token of the command whose events a tracked View must have applied
   // (urdr.AppliedQuery). It is another promise than after's, which only waits
-  // until a reactor has passed the events.
+  // until a View or an Action has passed the events.
   bool applied = 369850;
+  // In a query's response, marks the repeated field for the rows of a list
+  // (urdr.NewList), whose message is the row. The query answers a page, so the
+  // request has the fields page_size (int32) and page_token (string), and the
+  // response has next_page_token (string). They have no others, except for by.
+  bool rows = 369851;
+  // In the request of a query with rows, marks the field that holds the value to
+  // find them by (urdr.By). Without one the query reads the whole list.
+  bool by = 369852;
 }
 
 // How protoc-gen-urdr writes an event union.

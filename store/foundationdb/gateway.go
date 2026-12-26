@@ -550,10 +550,15 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 }
 
 func (g *gateway) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	return g.commitOne(ctx, r, nil)
+}
+
+// commitOne stores a decision and its rows in a transaction of its own.
+func (g *gateway) commitOne(ctx context.Context, r *v.CommitDecisionRequest, rows []*v.RowChange) (*v.CommitDecisionResponse, error) {
 	if err := g.validateDecision(r); err != nil {
 		return nil, err
 	}
-	return g.commitStamped(ctx, r)
+	return g.commitStamped(ctx, r, rows)
 }
 
 func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.Type, ref.ID) }

@@ -17,6 +17,8 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -63,7 +65,7 @@ type stuckReactor struct {
 	seen  []string
 }
 
-func (s *stuckReactor) react(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+func (s *stuckReactor) react(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 	if r.ID == "stuck" && s.stuck.Load() {
 		s.tries.Add(1)
 		return errors.New("the mail server rejects it")
@@ -100,10 +102,10 @@ func TestTheErrorOfASkippedEventIsBounded(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithGiveUpAfter(time.Millisecond))
-	urdr.React(mail, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	mail := urdr.NewAction(f.app, "mail", urdr.WithGiveUpAfter(time.Millisecond))
+	reacting.OnEvery(mail, f.accounts, "mail", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		return errors.New("never\xff" + strings.Repeat("x", 5000))
-	})
+	}, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
@@ -125,8 +127,8 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	f := newFixture(t)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
-	mail := urdr.NewReactor(f.app, "mail")
-	urdr.React(mail, f.accounts, s.react)
+	mail := urdr.NewAction(f.app, "mail")
+	reacting.OnEvery(mail, f.accounts, "mail", s.react, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 
@@ -138,7 +140,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
-	wantCode(t, mail.SkipFailed(ctx, nextPosition(t, endOf(t, stuck.Token))), connect.CodeFailedPrecondition)
+	wantCode(t, ops.SkipFailed(ctx, mail, nextPosition(t, endOf(t, stuck.Token))), connect.CodeFailedPrecondition)
 	at, err := store.ParsePosition(endOf(t, stuck.Token))
 	if err != nil {
 		t.Fatal(err)
@@ -146,9 +148,9 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	foreign, earlier := at, at
 	foreign.Source, earlier.Epoch = "foreign", "earlier"
 	for _, bad := range []string{at.Key, foreign.String(), earlier.String(), stuck.Token} {
-		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
+		wantCode(t, ops.SkipFailed(ctx, mail, bad), connect.CodeInvalidArgument)
 	}
-	if err := mail.SkipFailed(ctx, endOf(t, stuck.Token)); err != nil {
+	if err := ops.SkipFailed(ctx, mail, endOf(t, stuck.Token)); err != nil {
 		t.Fatal(err)
 	}
 	// It goes on at once, without waiting out its backoff.
@@ -157,7 +159,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != endOf(t, stuck.Token) || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
-	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
+	wantCode(t, ops.SkipFailed(ctx, mail, ""), connect.CodeFailedPrecondition)
 }
 
 func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
@@ -166,8 +168,8 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	ctx := awaitCtx(t)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithGiveUpAfter(300*time.Millisecond))
-	urdr.React(mail, f.accounts, s.react)
+	mail := urdr.NewAction(f.app, "mail", urdr.WithGiveUpAfter(300*time.Millisecond))
+	reacting.OnEvery(mail, f.accounts, "mail", s.react, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 
@@ -204,14 +206,14 @@ func TestAFailingReactionBacksOffWhileOtherCommandsCommit(t *testing.T) {
 	f := newFixture(t)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
-	urdr.React(urdr.NewReactor(f.app, "mail"), f.accounts, s.react)
+	reacting.OnEvery(urdr.NewAction(f.app, "mail"), f.accounts, "mail", s.react, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 
 	if _, err := f.deposit.Execute(ctx, depositReq("stuck", 1)); err != nil {
 		t.Fatal(err)
 	}
-	// Commits elsewhere wake the reactor (on SQLite, any commit does), but
+	// Commits elsewhere wake the group (on SQLite, any commit does), but
 	// do not cut its backoff short: tries at 0, 0.1, 0.3, 0.7 and 1.5 s.
 	deadline := time.Now().Add(2 * time.Second)
 	for i := 0; time.Now().Before(deadline); i++ {
@@ -245,7 +247,7 @@ func TestAFailingReactionBacksOffWhenItsFailureCannotBeRecorded(t *testing.T) {
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
-	urdr.React(urdr.NewReactor(app, "mail"), accounts, s.react)
+	reacting.OnEvery(urdr.NewAction(app, "mail"), accounts, "mail", s.react, urdr.WithOptionalProcessing())
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -266,8 +268,8 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	f := newFixtureOn(t, partitioned)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithWorkers(2))
-	urdr.React(mail, f.accounts, s.react)
+	mail := urdr.NewAction(f.app, "mail", urdr.WithWorkers(2))
+	reacting.OnEvery(mail, f.accounts, "mail", s.react, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 	client := adminClient(t, f)
@@ -299,7 +301,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	s.stuck.Store(false)
 	eventually(t, "the stream's next event is reacted to", func() bool { return s.reacted("stuck") })
 	if rs := skips(t, f.cell, "mail"); len(rs) != 1 || rs[0].Position != endOf(t, stuck.Token) {
-		t.Errorf("skipped = %+v; want the stuck event under the reactor's name", rs)
+		t.Errorf("skipped = %+v; want the stuck event under the group's name", rs)
 	}
 	_, err = client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName()}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)

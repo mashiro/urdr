@@ -10,6 +10,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -139,9 +140,9 @@ func TestReactAuthorizesWithTheStreamID(t *testing.T) {
 			id = urdr.StreamID(ctx)
 			return nil
 		}))
-	r := urdr.NewReactor(app, "opener")
-	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		return open.SendAccepted(ctx, re, &testv1.OpenRequest{})
+	r := urdr.NewAction(app, "opener")
+	reacting.OnEvery(r, accounts, "opener", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		return open.SendAccepted(ctx, re.A, "open", &testv1.OpenRequest{})
 	})
 	if got := urdrtest.React(t, r, accounts, accountEvent("1", opened)); got.Err != nil {
 		t.Fatal(got.Err)

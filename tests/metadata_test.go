@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 )
 
 // seen collects the metadata of the events an transaction callback applies.
@@ -35,15 +36,15 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := &seen{meta: map[uint64]urdr.Metadata{}}
-	urdr.Observe(urdr.NewReactor(f.app, "metadata"), f.accounts, s.project)
-	bonus := urdr.NewReactor(f.app, "bonus")
-	urdr.React(bonus, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewView(f.app, "metadata"), f.accounts, s.project)
+	bonus := urdr.NewAction(f.app, "bonus")
+	reacting.OnEvery(bonus, f.accounts, "bonus", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
-			if _, _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 100)); err != nil {
+			if _, _, err := f.deposit.Send(ctx, r.A, "deposit", depositReq(r.ID, 100)); err != nil {
 				return err
 			}
-			return f.withdraw.Schedule(ctx, r, "now/"+r.ID, time.Now(), withdrawReq(r.ID, 1))
+			return f.withdraw.Schedule(ctx, r.A, "now/"+r.ID, time.Now(), withdrawReq(r.ID, 1))
 		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
 			testv1.AccountEvent_MoneyIn_case:
 		}
@@ -91,7 +92,7 @@ func TestARequestsRunIsItsCorrelationByDefault(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := &seen{meta: map[uint64]urdr.Metadata{}}
-	urdr.Observe(urdr.NewReactor(f.app, "metadata"), f.accounts, s.project)
+	urdr.Observe(urdr.NewView(f.app, "metadata"), f.accounts, s.project)
 	f.migrate(t)
 
 	if _, err := f.deposit.Execute(context.Background(), depositReq("1", 1)); err != nil {

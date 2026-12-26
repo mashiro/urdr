@@ -15,6 +15,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/subscriber"
 	"github.com/mashiro/urdr/urdrtest"
@@ -249,8 +250,8 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatalf("epochs of %q", all)
 			}
 			paused := []interface {
+				ops.Group
 				Await(context.Context, string) error
-				Resume(context.Context) error
 			}{after.view, after.relay, after.copies}
 			for _, s := range paused {
 				short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -264,7 +265,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatalf("paused subscribers got %d events", n)
 			}
 			for _, s := range paused {
-				if err := s.Resume(ctx); err != nil {
+				if err := ops.Resume(ctx, s); err != nil {
 					t.Fatal(err)
 				}
 				if err := s.Await(ctx, res.Token); err != nil {

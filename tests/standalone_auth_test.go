@@ -51,7 +51,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := f.unluckyLedger(t)
+	ledger := f.skippableLedger(t)
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
 	if err != nil {

@@ -26,6 +26,7 @@ type auditFlight struct {
 type packet struct {
 	ctxs      []context.Context
 	requests  []*v.CommitDecisionRequest
+	rows      [][]*v.RowChange
 	responses []*v.CommitDecisionResponse
 	errors    []error
 	done      chan struct{}
@@ -61,11 +62,16 @@ func (g *gateway) client() *client {
 
 // CommitDecision keeps admitted requests alive until the shared call returns.
 func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if r.GetEphemeralOutcome() || c.outcomeRetention > 0 {
 		c.maybePurgeOutcomes()
+	}
+	return c.commit(ctx, r, nil)
+}
+
+// commit puts a decision and its rows in the next packet.
+func (c *client) commit(ctx context.Context, r *v.CommitDecisionRequest, rows []*v.RowChange) (*v.CommitDecisionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	queued := time.Now()
 	c.mu.Lock()
@@ -87,6 +93,7 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 	i := len(p.requests)
 	p.ctxs = append(p.ctxs, ctx)
 	p.requests = append(p.requests, r)
+	p.rows = append(p.rows, rows)
 	full := len(p.requests) == 8
 	if full {
 		p.timer.Stop()
@@ -118,7 +125,7 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 func (c *client) send(p *packet) {
 	defer close(p.done)
 	p.sent = time.Now()
-	p.responses, p.errors = c.commitPacketWithContexts(p.ctxs, p.requests, &p.tx)
+	p.responses, p.errors = c.commitPacketWithContexts(p.ctxs, p.requests, p.rows, &p.tx)
 }
 
 func (c *client) maybePurgeOutcomes() {

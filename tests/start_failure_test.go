@@ -13,6 +13,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 )
 
 // startGate lets a test answer the registrations of some subscribers. While the
@@ -78,7 +79,7 @@ var (
 )
 
 // wantErrs checks how often Err shows each failure.
-func wantErrs(t *testing.T, when string, r *urdr.Reactor, want map[error]int) {
+func wantErrs(t *testing.T, when string, r interface{ Err() error }, want map[error]int) {
 	t.Helper()
 	shown := ""
 	if err := r.Err(); err != nil {
@@ -109,7 +110,7 @@ func TestErrShowsEachReasonOnce(t *testing.T) {
 	g, f := newStartGate(t)
 	var repaired atomic.Bool
 	failed := make(chan struct{}, 1)
-	bad, late := urdr.NewReactor(f.app, "bad"), urdr.NewReactor(f.app, "late")
+	bad, late := urdr.NewView(f.app, "bad"), urdr.NewView(f.app, "late")
 	urdr.Observe(bad, f.accounts, func(context.Context, accountDelivery) error {
 		if repaired.Load() {
 			return nil
@@ -183,11 +184,8 @@ func TestErrKeepsAFailureThatWasNotTriedAgain(t *testing.T) {
 	t.Parallel()
 	g, f := newStartGate(t)
 	// Each round registers a handler version again.
-	first := urdr.NewReactor(f.app, "first", urdr.WithHandlerVersion(1))
-	second := urdr.NewReactor(f.app, "second", urdr.WithHandlerVersion(1))
-	for _, r := range []*urdr.Reactor{first, second} {
-		urdr.Observe(r, f.accounts, func(context.Context, accountDelivery) error { return nil })
-	}
+	first := reacting.NewRelay(f.app, "first", urdr.WithHandlerVersion(1))
+	second := reacting.NewRelay(f.app, "second", urdr.WithHandlerVersion(1))
 	away := map[error]int{errStartAway: 1}
 	g.hold("first", "second")
 	run(t, f.app)
@@ -219,24 +217,21 @@ func TestErrKeepsAFailureThatWasNotTriedAgain(t *testing.T) {
 }
 
 // Migrate reports the failure that ends the round. Run also reports the
-// earlier wait for a missing copy source on the reactor that needs it.
+// earlier wait for a missing copy source on the relay that needs it.
 func TestErrKeepsTheWaitForASource(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		opts []urdr.ReactorOption
+		opts []urdr.GroupOption
 	}{
-		{"during copy", []urdr.ReactorOption{urdr.WithStart(urdr.FromReactor("another"))}},
+		{"during copy", []urdr.GroupOption{urdr.WithStart(urdr.FromRelay("another"))}},
 		{"after copy", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g, f := newStartGate(t)
 			depositTo(t, f, "1", 5)
-			moved := urdr.NewReactor(f.app, "moved", urdr.WithStart(urdr.FromReactor("elsewhere")))
-			other := urdr.NewReactor(f.app, "other", tc.opts...)
-			for _, r := range []*urdr.Reactor{moved, other} {
-				urdr.Observe(r, f.accounts, func(context.Context, accountDelivery) error { return nil })
-			}
+			moved := reacting.NewRelay(f.app, "moved", urdr.WithStart(urdr.FromRelay("elsewhere")))
+			other := reacting.NewRelay(f.app, "other", tc.opts...)
 			g.hold("moved", "other")
 			ctx := awaitCtx(t)
 			migrated := make(chan error, 1)
@@ -263,17 +258,15 @@ func TestErrKeepsTheWaitForASource(t *testing.T) {
 	}
 }
 
-// A reactor gets its position before it gets its version. A failure of the
-// first step is over once that step is done, also if another reactor then ends
+// A relay gets its position before it gets its version. A failure of the
+// first step is over once that step is done, also if another relay then ends
 // the round.
 func TestErrForgetsAFailureOnceThePositionIsCopied(t *testing.T) {
 	t.Parallel()
 	g, f := newStartGate(t)
-	other, source := urdr.NewReactor(f.app, "other"), urdr.NewReactor(f.app, "source")
-	moved := urdr.NewReactor(f.app, "moved", urdr.WithHandlerVersion(1), urdr.WithStart(urdr.FromReactor("source")))
-	for _, r := range []*urdr.Reactor{other, source, moved} {
-		urdr.Observe(r, f.accounts, func(context.Context, accountDelivery) error { return nil })
-	}
+	reacting.NewRelay(f.app, "other")
+	reacting.NewRelay(f.app, "source")
+	moved := reacting.NewRelay(f.app, "moved", urdr.WithHandlerVersion(1), urdr.WithStart(urdr.FromRelay("source")))
 	g.hold("other", "moved")
 	run(t, f.app)
 	g.next(t, "moved")(errStartAway)
@@ -307,7 +300,7 @@ func (h logHook) Handle(_ context.Context, r slog.Record) error {
 // It replaces the log of the process, so it does not run beside other tests.
 func TestErrShowsARefusalOnceWhenItIsLogged(t *testing.T) {
 	g, f := newStartGate(t)
-	bad := urdr.NewReactor(f.app, "bad")
+	bad := urdr.NewView(f.app, "bad")
 	urdr.Observe(bad, f.accounts, func(context.Context, accountDelivery) error { return nil })
 	logged := make(chan struct{}, 1)
 	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
@@ -318,7 +311,7 @@ func TestErrShowsARefusalOnceWhenItIsLogged(t *testing.T) {
 		log.SetFlags(flags)
 	})
 	slog.SetDefault(slog.New(logHook{func(r slog.Record) {
-		if strings.Contains(r.Message, "not running a reactor") {
+		if strings.Contains(r.Message, "not running a group") {
 			wantErrs(t, "when the refusal is logged", bad, map[error]int{errStartRefused: 1})
 			select {
 			case logged <- struct{}{}:

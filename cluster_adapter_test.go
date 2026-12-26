@@ -122,7 +122,7 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 				stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: tc.records}
 				app := urdr.New(stub)
 				stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-				r := urdr.NewReactor(app, "batch")
+				r := urdr.NewView(app, "batch")
 				var calls atomic.Int32
 				urdr.ObserveBatch(r, stream, func(_ context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 					calls.Add(1)
@@ -151,7 +151,7 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 					t.Error("the failure was not reported")
 				}
 				if r.Err() == nil {
-					t.Error("reactor Err() is nil after ObserveBatch failure, want error")
+					t.Error("group Err() is nil after ObserveBatch failure, want error")
 				}
 			})
 		})
@@ -163,7 +163,7 @@ func TestRemoteObserveTracksErrorAndClearsOnRecovery(t *testing.T) {
 		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "one")}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		r := urdr.NewReactor(app, "single")
+		r := urdr.NewView(app, "single")
 		var fail atomic.Bool
 		var calls atomic.Int32
 		fail.Store(true)
@@ -218,7 +218,7 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{bad}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		r := urdr.NewReactor(app, "decode")
+		r := urdr.NewView(app, "decode")
 		urdr.ObserveBatch(r, stream, func(_ context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 			return nil
 		})
@@ -288,7 +288,7 @@ func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "slow")}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		r := urdr.NewReactor(app, "slow-sub")
+		r := urdr.NewView(app, "slow-sub")
 		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 			select {
 			case <-time.After(9 * time.Second):
@@ -324,7 +324,7 @@ func TestRemoteObserverCancelsBatchWhenRenewalAborts(t *testing.T) {
 		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "aborted")}, abortRenew: true}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		r := urdr.NewReactor(app, "abort-sub")
+		r := urdr.NewView(app, "abort-sub")
 		var canceled atomic.Bool
 		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 			select {
@@ -679,7 +679,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 			}
 			app := urdr.New(stub)
 			stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-			r := urdr.NewReactor(app, "retry-sub")
+			r := urdr.NewView(app, "retry-sub")
 			urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 				select {
 				case <-time.After(11 * time.Second):
@@ -715,7 +715,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 			}
 			app := urdr.New(stub)
 			stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-			r := urdr.NewReactor(app, "deadline-sub")
+			r := urdr.NewView(app, "deadline-sub")
 			var canceledAt atomic.Int64
 			start := time.Now()
 			urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
@@ -751,7 +751,7 @@ func TestRemoteObserverStopsAtMaxGrantDuration(t *testing.T) {
 		}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		r := urdr.NewReactor(app, "hung-sub")
+		r := urdr.NewView(app, "hung-sub")
 		var canceled atomic.Bool
 		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 			<-ctx.Done()

@@ -24,6 +24,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -442,10 +443,10 @@ func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
 	})
 }
 
-// TestAFixedRemoteContractSurvivesAStop stops the source with nothing recorded
-// after the destination took the request, and restores the destination to a
-// state without it. With a contract in its configuration, the source must not
-// send the command as a new one.
+// TestAFixedRemoteContractSurvivesAStop stops the source before it got the reply
+// of a destination that took the request, and restores the destination to a
+// state without it. The source must not send the command as a new one, nor ask
+// for a contract.
 func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -462,46 +463,43 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	var sent atomic.Pointer[testv1.DepositRequest]
 	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		sent.Store(r)
-		return sending[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, nil, commands)(ctx, r)
+		res, err := sending[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, nil, commands)(ctx, r)
+		if err == nil {
+			err = errNoResponse
+		}
+		return res, err
 	}, commands), urdr.WithRemoteContract(contract))
 	delivered := make(chan struct{})
-	urdr.React(urdr.NewReactor(source.app, "sender"), source.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		if err := remote.SendAccepted(ctx, re, "copy", depositReq("x", 1)); err != nil {
-			return err
+	reacting.OnEvery(urdr.NewAction(source.app, "sender"), source.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		if err := remote.SendAccepted(ctx, re.A, "copy", depositReq("x", 1)); err == nil {
+			t.Error("a send without a response succeeded")
 		}
 		close(delivered)
 		<-ctx.Done()
 		return ctx.Err()
 	})
 	stopAfterDelivery(t, source, delivered)
-	clearSteps(t, source.cell)
 	cell.forget = sent.Load().GetCommandId()
 	cell.restore("restored")
 
 	next := newFixtureFor(source.db, source.another)
 	refused := make(chan error, 1)
-	urdr.React(urdr.NewReactor(next.app, "sender"), next.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		_, _, err := remote.Send(ctx, re, "copy", depositReq("x", 1))
-		refused <- err
-		return skipped(err)
+	reacting.OnEvery(urdr.NewAction(next.app, "sender"), next.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
+		_, err := remote.Send(ctx, re.A, "copy", depositReq("x", 1))
+		select {
+		case refused <- err:
+		default:
+		}
+		return err
 	})
 	urdrtest.Run(t, next.app)
 	wantReason(t, <-refused, urdr.ReasonOutcomeUnknown)
-	urdrtest.Settle(t, next.app)
 	if n := countEvents(t, base.cell); n != 1 {
 		t.Errorf("the destination has %d events, want 1", n)
 	}
 	if n := commands.prepared.Load(); n != 0 {
 		t.Errorf("the destination was asked for its contract %d times", n)
 	}
-}
-
-// skipped gives up on an event that could not be sent.
-func skipped(err error) error {
-	if err == nil {
-		return nil
-	}
-	return urdr.Skip(err)
 }
 
 // TestAScheduleKeepsItsStreamsWithoutNamedRules schedules commands whose
@@ -514,8 +512,8 @@ func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
 		later := urdr.NewCommand(f.accounts, stream, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 			return urdr.Events(testv1.Deposited_builder{Amount: 7}.AccountEvent()), nil
 		})
-		urdr.ReactTo(urdr.NewReactor(f.app, "timer", urdr.WithMaxBackoff(20*time.Millisecond)), f.accounts, (*testv1.AccountEvent).GetOpened,
-			func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+		urdr.On(urdr.NewAction(f.app, "timer", urdr.WithMaxBackoff(20*time.Millisecond)), f.accounts, (*testv1.AccountEvent).GetOpened, "timer/opened",
+			func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 				return later.Schedule(ctx, r, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "timer"}.Build())
 			})
 		return later
@@ -550,7 +548,7 @@ func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
 	eventually(t, "the function of the schedule runs it", func() bool { return f.balance(t, "request") == 7 })
 }
 
-// TestAReactionSchedulesWithoutNamedRules runs one to its end. Its reactor must
+// TestAReactionSchedulesWithoutNamedRules runs one to its end. Its group must
 // not get stuck on what no retry can change.
 func TestAReactionSchedulesWithoutNamedRules(t *testing.T) {
 	t.Parallel()
@@ -559,8 +557,8 @@ func TestAReactionSchedulesWithoutNamedRules(t *testing.T) {
 	later := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 		return urdr.Events(testv1.Deposited_builder{Amount: 7}.AccountEvent()), nil
 	})
-	urdr.ReactTo(urdr.NewReactor(f.app, "timer"), f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+	urdr.On(urdr.NewAction(f.app, "timer"), f.accounts, (*testv1.AccountEvent).GetOpened, "timer/opened",
+		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
 			return later.Schedule(ctx, r, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "late"}.Build())
 		})
 	f.migrate(t)
@@ -596,39 +594,4 @@ func TestAnUndecidedRequestIsDecidedOnceItsTimeIsNear(t *testing.T) {
 		}
 		wantEvents(t, f, 1, "the decision")
 	})
-}
-
-// TestAnEventFromBeforeTheRetentionIsNotSent lets a new reactor get to an event
-// that is older than its destination's retention. No record says whether an
-// earlier process sent it, so nothing is run, and an operator can tell why.
-func TestAnEventFromBeforeTheRetentionIsNotSent(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	source, destination := newFixture(t), newRetainingFixture(t, time.Hour)
-	destination.migrate(t)
-	remote := testv1.NewAccountServiceDepositRemote(depositCommands(destination), urdr.WithRemoteRetention(50*time.Millisecond))
-	source.migrate(t)
-	if _, err := source.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	next := newFixtureFor(source.db, source.another)
-	refused := make(chan error, 2)
-	urdr.React(urdr.NewReactor(next.app, "reaction"), next.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		_, _, err := remote.Send(ctx, re, "copy", depositReq("x", 1))
-		refused <- err
-		return skipped(err)
-	})
-	urdr.Observe(urdr.NewReactor(next.app, "observer"), next.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
-		_, _, err := remote.SendDelivery(ctx, d, "copy", depositReq("x", 1))
-		refused <- err
-		return skipped(err)
-	})
-	next.migrate(t)
-	urdrtest.Run(t, next.app)
-	urdrtest.Settle(t, next.app)
-	for range 2 {
-		wantReason(t, <-refused, urdr.ReasonResendUndecided)
-	}
-	wantEvents(t, destination, 0, "an old event")
 }

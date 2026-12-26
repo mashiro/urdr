@@ -5,10 +5,24 @@ package shopv1connect
 
 import (
 	urdr "github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/examples/orders/gen/shop/v1"
 )
 
 // ServeOrderService serves OrderService with the implementation, for urdr's
 // App.Serve and App.Handler, or its admin server.
 func ServeOrderService(svc OrderServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterOrderServiceHandler, svc)
+}
+
+// ServeOrderServiceWithResend is ServeOrderService that also lets the generated clients
+// send a command again after they lost the response (urdr.ServeCommands). The
+// implementation embeds OrderServiceCommands from BindOrderServiceCommands. Every command
+// with a command id needs urdr.WithAuthorization, or this panics: requests
+// arrive on the path of urdr's CommandService, so a check of the path in HTTP
+// middleware does not protect them.
+func ServeOrderServiceWithResend(svc interface {
+	OrderServiceHandler
+	OrderServiceCommandRPCs(urdr.Handler[*v1.PlaceOrderRequest, *v1.PlaceOrderResponse], urdr.Handler[*v1.ConfirmOrderRequest, *v1.ConfirmOrderResponse], urdr.Handler[*v1.CancelOrderRequest, *v1.CancelOrderResponse]) []urdr.CommandRPC
+}) urdr.HandlerOption {
+	return urdr.Service[OrderServiceHandler](RegisterOrderServiceHandler, svc, svc.OrderServiceCommandRPCs(svc.PlaceOrder, svc.ConfirmOrder, svc.CancelOrder)...)
 }

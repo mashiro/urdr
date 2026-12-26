@@ -43,7 +43,7 @@ func (g Granted) skipped(pos string) error {
 }
 
 // handler returns the handler of an Action that takes the event. It is nil for
-// a reactor, which has no contract.
+// a relay, which has no contract.
 func (g Granted) handler(processingID string) (*v.GroupHandler, error) {
 	if g.Event == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "the triggering event was deleted")

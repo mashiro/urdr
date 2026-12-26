@@ -75,7 +75,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 	if _, err = cmd.Execute(ctx, withID(depositReq("11", 8), "one")); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal(err)
 	}
-	r := urdr.NewReactor(app, "audit")
+	r := urdr.NewView(app, "audit")
 	seen := make(chan string, 4)
 	urdr.Observe(r, accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error { seen <- d.Position; return nil })
 	run, stop := context.WithCancel(ctx)
@@ -170,7 +170,7 @@ func TestRemoteMetadataPropagation(t *testing.T) {
 		t.Helper()
 		client := connectedApp(t, srv)
 		stream := urdr.NewStream[Account, *testv1.AccountEvent](client, "account")
-		r := urdr.NewReactor(client, subName)
+		r := urdr.NewView(client, subName)
 		gotCh := make(chan urdr.Delivery[*testv1.AccountEvent], 1)
 		urdr.Observe(r, stream, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 			select {

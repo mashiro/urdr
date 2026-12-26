@@ -132,6 +132,7 @@ func normalize(c *v.EmissionContract) {
 			cmp.Compare(a.GetStreamType(), b.GetStreamType()), cmp.Compare(a.GetSinceOperation(), b.GetSinceOperation()),
 			cmp.Compare(a.GetUntilOperation(), b.GetUntilOperation()), cmp.Compare(a.GetContractId(), b.GetContractId()))
 	})
+	slices.SortFunc(c.GetLists(), compareLists)
 	slices.SortFunc(c.GetGenerations(), func(a, b *v.ClaimGeneration) int { return cmp.Compare(a.GetNamespace(), b.GetNamespace()) })
 }
 
@@ -159,6 +160,9 @@ func Normalize(declared *v.EmissionContract) (*v.EmissionContract, error) {
 		if err := checkType(t); err != nil {
 			return nil, err
 		}
+	}
+	if err := checkLists(c); err != nil {
+		return nil, err
 	}
 	for i, r := range c.GetRequired() {
 		if i > 0 && sameWork(c.GetRequired()[i-1], r) {

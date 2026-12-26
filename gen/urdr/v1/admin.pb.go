@@ -27,9 +27,9 @@ type RequestKind int32
 
 const (
 	RequestKind_REQUEST_KIND_UNSPECIFIED RequestKind = 0
-	// ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
+	// ResumeReactor, or ops.Resume, of a paused reactor.
 	RequestKind_REQUEST_KIND_RESUME RequestKind = 1
-	// SkipFailedEvent, or urdr.Reactor.SkipFailed.
+	// SkipFailedEvent, or ops.SkipFailed.
 	RequestKind_REQUEST_KIND_SKIP_FAILED RequestKind = 2
 	// CancelScheduledCommand; its name is the command's key.
 	RequestKind_REQUEST_KIND_UNSCHEDULE RequestKind = 3
@@ -37,26 +37,26 @@ const (
 	RequestKind_REQUEST_KIND_GIVE_UP_FIRING RequestKind = 7
 	// RebookScheduledCommand; its name is the key of the held command.
 	RequestKind_REQUEST_KIND_REBOOK RequestKind = 8
-	// PauseReactor, or urdr.Reactor.Pause.
+	// PauseReactor, or ops.Pause.
 	RequestKind_REQUEST_KIND_PAUSE RequestKind = 4
-	// SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
+	// SetReactorHandlerVersion, or ops.SetHandlerVersion.
 	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
 	// Recovery of a View update that committed before an operator omission.
 	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
-	// urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+	// ops.ReconcileSend; its name is the Action's.
 	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 9
-	// urdr.Action.ReconcileFixedSends recorded what destinations decided about
+	// ops.ReconcileFixedSends recorded what destinations decided about
 	// an event.
 	RequestKind_REQUEST_KIND_RECONCILE_FIXED_SENDS RequestKind = 80
-	// A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+	// A change of the emission contract (ops.BeginEmissionChange). It has an
 	// entry for each stage that it reached, like the next two.
 	RequestKind_REQUEST_KIND_EMISSION_CHANGE RequestKind = 90
-	// A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+	// A change with ops.WithReplace or ops.WithSplit. Each group that it changes
 	// and each one that splits off has an entry.
 	RequestKind_REQUEST_KIND_GROUP_HANDOVER RequestKind = 91
-	// urdr.TrackedView.BeginSwitch or BeginRebuild.
+	// ops.BeginSwitch or BeginRebuild.
 	RequestKind_REQUEST_KIND_VIEW_SWITCH RequestKind = 92
-	// urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+	// ops.BeginErasure; its name is the stream, as in "account-42".
 	RequestKind_REQUEST_KIND_STREAM_ERASURE RequestKind = 93
 )
 
@@ -190,9 +190,9 @@ type LedgerStatus_Kind int32
 
 const (
 	LedgerStatus_KIND_UNSPECIFIED LedgerStatus_Kind = 0
-	// Scheduled commands (urdr.RecordTimers).
+	// Scheduled commands (ops.RecordTimers).
 	LedgerStatus_KIND_TIMERS LedgerStatus_Kind = 1
-	// Step results and tracked sends (urdr.Action.RecordWork).
+	// Step results and tracked sends (ops.RecordWork).
 	LedgerStatus_KIND_WORK LedgerStatus_Kind = 2
 	// Action skips and tracked View omissions.
 	LedgerStatus_KIND_SKIPS LedgerStatus_Kind = 3
@@ -366,7 +366,7 @@ const (
 	// A change of the emission contract that also gives groups to other
 	// contracts or owners.
 	RunningOperation_KIND_GROUP_HANDOVER RunningOperation_Kind = 4
-	// The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+	// The erasure of a stream (ops.BeginErasure). ListRunningErasures
 	// also has the Views that take part.
 	RunningOperation_KIND_STREAM_ERASURE RunningOperation_Kind = 5
 )

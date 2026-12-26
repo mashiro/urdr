@@ -109,8 +109,12 @@ func newAdminConfig(opts []AdminOption) serveConfig {
 // implementation, e.g.
 //
 //	urdr.Service(cartv1connect.RegisterCartServiceHandler, server)
-func Service[H any](register func(*connect.Server, H), impl H) HandlerOption {
+//
+// resend are RPCs of the service whose requests a client can send again, as
+// ServeCommands serves them.
+func Service[H any](register func(*connect.Server, H), impl H, resend ...CommandRPC) HandlerOption {
 	return func(c *serveConfig) {
+		c.commands = append(c.commands, resend...)
 		c.register = append(c.register, func(_ *App, s *connect.Server) { register(s, impl) })
 	}
 }
@@ -124,7 +128,7 @@ func ServeEvents(streams ...Exposed) HandlerOption {
 	}
 }
 
-// AdminServer makes Serve serve the operations on reactors
+// AdminServer makes Serve serve the operations on Views, Actions and relays
 // (AdminService) on a second address, apart from the application's
 // services, with what the options name beside it: AdminStreams, AllowHosts,
 // and HandlerOptions (services, interceptors, plain HTTP handlers).
@@ -587,7 +591,7 @@ func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error
 	}()
 
 	// Run outlives ctx until the requests in flight are done, since they
-	// may await reactors.
+	// may await Views and Actions.
 	runCtx, stopRun := context.WithCancel(context.WithoutCancel(ctx))
 	ran := make(chan struct{})
 	go func() {

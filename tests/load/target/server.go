@@ -32,7 +32,7 @@ func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, repor
  CREATE TABLE IF NOT EXISTS totals (sku text PRIMARY KEY,items bigint NOT NULL)`); err != nil {
 		return nil, nil, err
 	}
-	totals := urdr.NewReactor(app, "sku_index", urdr.WithWorkers(32))
+	totals := urdr.NewView(app, "sku_index", urdr.WithWorkers(32))
 	reportWriter := coalesce.New(5*time.Second, coalesce.Limits{
 		Writers: reportWriters, MaxConns: reports.Stat().MaxConns(),
 	}, srv.writeReports)

@@ -15,7 +15,7 @@ import (
 // error contract. Connect otherwise hides remote verdicts returned by handlers.
 // HTTP headers and trailers are not forwarded. Local errors and causes are
 // preserved; Forward adds neither retries nor durable delivery. Use
-// RemoteCommand.Send for commands sent by reactors. A decision in the peer's
+// RemoteCommand.Send for commands sent by Actions. A decision in the peer's
 // error is passed on only if it is of the forwarded request.
 func Forward[C, R proto.Message](call func(context.Context, C) (R, error)) Handler[C, R] {
 	if call == nil {

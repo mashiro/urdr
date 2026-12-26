@@ -24,6 +24,9 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/gauges"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
+	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -47,7 +50,7 @@ func TestFixedGroupRegistration(t *testing.T) {
 		"duplicate ID":     func() { urdr.On(action, s, (*task.TaskEvent).GetCreated, "mail", fn) },
 		"empty ID":         func() { urdr.On(action, s, (*task.TaskEvent).GetCreated, "", fn) },
 		"invalid case":     func() { urdr.On(action, s, func(*task.TaskEvent) *task.Created { return nil }, "bad", fn) },
-		"copy":             func() { urdr.NewView(a, "copy", urdr.WithStart(urdr.FromReactor("list"))) },
+		"copy":             func() { urdr.NewView(a, "copy", urdr.WithStart(urdr.FromRelay("list"))) },
 		"give up":          func() { urdr.NewView(a, "cannot-give-up", urdr.WithGiveUpAfter(time.Minute)) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -179,7 +182,7 @@ func taskApp(cell urdr.Cell) (*urdr.App, *taskStream) {
 	return app, urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 }
 
-func observeNothing(target urdr.Observer, s *taskStream) {
+func observeNothing(target *urdr.View, s *taskStream) {
 	urdr.Observe(target, s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
 }
 
@@ -205,29 +208,25 @@ func wantRefused(t *testing.T, what string, err error, texts ...string) {
 	}
 }
 
-// A Reactor under the name of a fixed group stops alone, with the reactors
+// A Relay under the name of a fixed group stops alone, with the relays
 // that would take its place from it.
-func TestRunIsolatesReactorNamedLikeAGroup(t *testing.T) {
+func TestRunIsolatesRelayNamedLikeAGroup(t *testing.T) {
 	cells(t, func(t *testing.T, cell urdr.Cell) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		old, s := taskApp(cell)
 		observeNothing(urdr.NewView(old, "x"), s)
-		observeNothing(urdr.NewReactor(old, "running", urdr.WithStart(urdr.FromReactor("x"))), s)
+		reacting.NewRelay(old, "running", urdr.WithStart(urdr.FromRelay("x")))
 		if err := old.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
 		app, s := taskApp(cell)
-		x := urdr.NewReactor(app, "x")
-		observeNothing(x, s)
+		x := reacting.NewRelay(app, "x")
 		// It has a position of its own and needs its source no more.
-		running := urdr.NewReactor(app, "running", urdr.WithStart(urdr.FromReactor("x")))
-		observeNothing(running, s)
-		// The View's position says nothing about what this Reactor "x" did.
-		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("x")))
-		observeNothing(heir, s)
-		third := urdr.NewReactor(app, "third", urdr.WithStart(urdr.FromReactor("heir")))
-		observeNothing(third, s)
+		running := reacting.NewRelay(app, "running", urdr.WithStart(urdr.FromRelay("x")))
+		// The View's position says nothing about what this Relay "x" did.
+		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("x")))
+		third := reacting.NewRelay(app, "third", urdr.WithStart(urdr.FromRelay("heir")))
 		healthy := urdr.NewView(app, "healthy")
 		observeNothing(healthy, s)
 		token := createTask(t, s)
@@ -239,7 +238,7 @@ func TestRunIsolatesReactorNamedLikeAGroup(t *testing.T) {
 			t.Fatal("the healthy View does not run:", err)
 		}
 		if err := running.Await(ctx, token); err != nil {
-			t.Fatal("the reactor that had started does not run:", err)
+			t.Fatal("the relay that had started does not run:", err)
 		}
 		wantRefused(t, "x", x.Err(), `"x"`, "View")
 		wantRefused(t, "heir", heir.Err(), `"x"`)
@@ -268,8 +267,7 @@ func TestRunRefusesACopyOfARefusedGroup(t *testing.T) {
 		}
 		app, s := taskApp(cell)
 		thief := notify(app, s, "thief")
-		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("thief")))
-		observeNothing(heir, s)
+		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("thief")))
 		healthy := urdr.NewView(app, "healthy")
 		observeNothing(healthy, s)
 		token := createTask(t, s)
@@ -283,7 +281,7 @@ func TestRunRefusesACopyOfARefusedGroup(t *testing.T) {
 }
 
 // A source that another process has yet to start is worth waiting for.
-func TestRunWaitsForASourceBesideARefusedReactor(t *testing.T) {
+func TestRunWaitsForASourceBesideARefusedRelay(t *testing.T) {
 	cells(t, func(t *testing.T, cell urdr.Cell) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -293,19 +291,17 @@ func TestRunWaitsForASourceBesideARefusedReactor(t *testing.T) {
 			t.Fatal(err)
 		}
 		app, s := taskApp(cell)
-		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("late")))
-		observeNothing(heir, s)
-		x := urdr.NewReactor(app, "x")
-		observeNothing(x, s)
+		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("late")))
+		x := reacting.NewRelay(app, "x")
 		token := createTask(t, s)
 		urdrtest.Run(t, app)
-		other, s := taskApp(cell)
-		observeNothing(urdr.NewReactor(other, "late"), s)
+		other, _ := taskApp(cell)
+		reacting.NewRelay(other, "late")
 		if err := other.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := heir.Await(ctx, token); err != nil {
-			t.Fatal("the reactor gave up on its source:", err, heir.Err())
+			t.Fatal("the relay gave up on its source:", err, heir.Err())
 		}
 		wantRefused(t, "x", x.Err(), `"x"`)
 	})
@@ -335,7 +331,7 @@ func TestContractMismatchNamesTheDifference(t *testing.T) {
 			"Action": func(a *urdr.App, s *taskStream) {
 				urdr.On(urdr.NewAction(a, "list"), s, (*task.TaskEvent).GetCreated, "list", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
 			},
-			"Reactor": func(a *urdr.App, s *taskStream) { observeNothing(urdr.NewReactor(a, "list"), s) },
+			"Relay": func(a *urdr.App, _ *taskStream) { reacting.NewRelay(a, "list") },
 		} {
 			app, s := taskApp(cell)
 			register(app, s)
@@ -456,20 +452,18 @@ func TestRunPlacesTheOthersWhileOneWaits(t *testing.T) {
 		defer cancel()
 		c := startRecorder{cell, make(chan string, 64)}
 		app, s := taskApp(c)
-		reactor := func(name, from string, opts ...urdr.ReactorOption) *urdr.Reactor {
+		relay := func(name, from string, opts ...urdr.GroupOption) *urdr.Relay {
 			if from != "" {
-				opts = append(opts, urdr.WithStart(urdr.FromReactor(from)))
+				opts = append(opts, urdr.WithStart(urdr.FromRelay(from)))
 			}
-			r := urdr.NewReactor(app, name, opts...)
-			observeNothing(r, s)
-			return r
+			return reacting.NewRelay(app, name, opts...)
 		}
 		version := urdr.WithHandlerVersion(2)
-		reactor("elsewhere", "")
+		relay("elsewhere", "")
 		list := urdr.NewView(app, "list")
 		observeNothing(list, s)
-		a, heir := reactor("a", "", version), reactor("heir", "a", version)
-		late, end := reactor("late", "elsewhere", version), reactor("end", "late")
+		a, heir := relay("a", "", version), relay("heir", "a", version)
+		late, end := relay("late", "elsewhere", version), relay("end", "late")
 		token := createTask(t, s)
 		urdrtest.Run(t, app, urdr.Only(list, a, heir, late, end))
 		c.want(t, "a", "heir", "late failed", "end failed", "list")
@@ -486,7 +480,7 @@ func TestRunPlacesTheOthersWhileOneWaits(t *testing.T) {
 			}
 		}
 		c.want(t, "end", "a@2", "heir@2", "late@2")
-		for _, r := range []*urdr.Reactor{a, heir, late, end} {
+		for _, r := range []*urdr.Relay{a, heir, late, end} {
 			if err := r.Await(ctx, token); err != nil {
 				t.Error(err)
 			}
@@ -498,9 +492,9 @@ func TestRunPlacesTheOthersWhileOneWaits(t *testing.T) {
 		// Migrate has nothing to wait for and asks once, or twice for a version.
 		next, s := taskApp(c)
 		observeNothing(urdr.NewView(next, "list"), s)
-		observeNothing(urdr.NewReactor(next, "elsewhere"), s)
-		observeNothing(urdr.NewReactor(next, "late", version, urdr.WithStart(urdr.FromReactor("elsewhere"))), s)
-		observeNothing(urdr.NewReactor(next, "alone", version), s)
+		reacting.NewRelay(next, "elsewhere")
+		reacting.NewRelay(next, "late", version, urdr.WithStart(urdr.FromRelay("elsewhere")))
+		reacting.NewRelay(next, "alone", version)
 		if err := next.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -514,9 +508,9 @@ func TestMigratePlacesTheOthersWhileOneWaits(t *testing.T) {
 	cells(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := t.Context()
 		migrate := func(name, from string) error {
-			app, s := taskApp(cell)
-			observeNothing(urdr.NewReactor(app, name), s)
-			observeNothing(urdr.NewReactor(app, "from-"+from, urdr.WithStart(urdr.FromReactor(from))), s)
+			app, _ := taskApp(cell)
+			reacting.NewRelay(app, name)
+			reacting.NewRelay(app, "from-"+from, urdr.WithStart(urdr.FromRelay(from)))
 			return app.Migrate(ctx)
 		}
 		app, s := taskApp(cell)
@@ -560,6 +554,11 @@ func (c *clearedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest
 	return d, nil
 }
 
+// publisher calls a function for each batch.
+type publisher func()
+
+func (p publisher) Publish(context.Context, []publish.Message) error { p(); return nil }
+
 // logged counts the lines that a slog.TextHandler writes.
 type logged struct{ lines atomic.Int64 }
 
@@ -585,11 +584,9 @@ func TestClearedLaneDoesNotDelayOtherShards(t *testing.T) {
 				return nil
 			})
 		},
-		"reactor": func(app *urdr.App, s *taskStream, got func()) {
-			urdr.Observe(urdr.NewReactor(app, "list", urdr.WithWorkers(1)), s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error {
-				got()
-				return nil
-			})
+		"relay": func(app *urdr.App, s *taskStream, got func()) {
+			relay := urdr.NewRelay(app, "list", publisher(got), urdr.WithWorkers(1))
+			urdr.Publish(relay, s)
 		},
 	} {
 		t.Run(kind, func(t *testing.T) {
@@ -651,16 +648,14 @@ func (c *pullCounter) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest
 
 // The former release asks once a second whether the group returned to it, after
 // an operator started another handler version or a change gave the group away.
-func TestSupersededReactorAsksOnceASecond(t *testing.T) {
+func TestSupersededReleaseAsksOnceASecond(t *testing.T) {
 	for name, tc := range map[string]struct {
 		group func(app *urdr.App, s *taskStream, version int) urdr.Follower
 		take  func(ctx context.Context, app *urdr.App, group urdr.Follower) error
 	}{
 		"handler version": {
-			group: func(app *urdr.App, s *taskStream, version int) urdr.Follower {
-				r := urdr.NewReactor(app, "mail", urdr.WithWorkers(1), urdr.WithHandlerVersion(version))
-				observeNothing(r, s)
-				return r
+			group: func(app *urdr.App, _ *taskStream, version int) urdr.Follower {
+				return reacting.NewRelay(app, "mail", urdr.WithWorkers(1), urdr.WithHandlerVersion(version))
 			},
 			take: func(ctx context.Context, app *urdr.App, _ urdr.Follower) error { return app.Migrate(ctx) },
 		},
@@ -671,7 +666,7 @@ func TestSupersededReactorAsksOnceASecond(t *testing.T) {
 				return g
 			},
 			take: func(ctx context.Context, app *urdr.App, group urdr.Follower) error {
-				change, err := app.BeginEmissionChange(ctx, "take", urdr.WithReplace(group))
+				change, err := ops.BeginEmissionChange(ctx, app, "take", ops.WithReplace(group.(*urdr.Action)))
 				if err != nil {
 					return err
 				}

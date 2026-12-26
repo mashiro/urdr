@@ -261,6 +261,27 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+ListReads-again ends
+ListReads-cleared exact
+ListReads-current returned
+ListReads-early returned
+ListReads-normal 16070 exact returned ends
+ListReads-regress exact
+ListVersions-apart moment
+ListVersions-blind exact
+ListVersions-cleared exact
+ListVersions-dropped exact
+ListVersions-normal 100243 exact moment
+ListVersions-reused exact
+ListVersions-unfilled exact
+ListVersions-unmarked exact
+Lists-gone exact
+Lists-late exact
+Lists-leak exact
+Lists-normal 22700 exact whole once
+Lists-offset whole
+Lists-stale exact
+Lists-unsorted whole
 LoadAudit-cart independent
 LoadAudit-checkpoint caught
 LoadAudit-count matched

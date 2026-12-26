@@ -1,13 +1,10 @@
 // Command orders serves OrderService. Set DATABASE_URL, a postgres:// URL, for
-// the events (urdr.Run) and ORDERS_DATABASE_URL for the order list. They can
-// name different servers.
+// the events and the list (urdr.Run).
 package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"os"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/orders"
@@ -23,11 +20,5 @@ func (logMail) Deliver(ctx context.Context, key, orderID, email string) error {
 }
 
 func main() {
-	db, err := orders.OpenDB(context.Background(), os.Getenv("ORDERS_DATABASE_URL"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "ORDERS_DATABASE_URL:", err)
-		os.Exit(1)
-	}
-	defer db.Close()
-	urdr.Run(urdr.Config{Open: postgres.Open, App: orders.App(db, logMail{})})
+	urdr.Run(urdr.Config{Open: postgres.Open, App: orders.App(logMail{})})
 }

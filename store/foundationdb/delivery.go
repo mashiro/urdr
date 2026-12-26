@@ -240,7 +240,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 		var damaged error
 		// Neither must a lane that an operator cleared.
 		unplaced := false
-		// Only a registration starts the lanes of a group and those of a reactor
+		// Only a registration starts the lanes of a group and those of a relay
 		// with a version.
 		registered := r.GetContractId() != "" || version != 0
 		// When the first lane was ready last time, avoid sending reads to
@@ -291,7 +291,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			current := tx.Get(key)
 			permit := tx.Get(g.controlKey(j))
 			var limit fdb.FutureByteSlice
-			if r.GetContractId() != "" { // No switch limits a reactor.
+			if r.GetContractId() != "" { // No switch limits a relay.
 				limit = tx.Get(g.limitKey(j, name))
 			}
 			var rows fdb.RangeResult

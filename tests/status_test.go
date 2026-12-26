@@ -10,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/ops"
 )
 
 func adminClient(t *testing.T, f *fixture) urdrv1connect.AdminServiceClient {
@@ -27,11 +28,11 @@ func TestStatusReportsHowFarReactorsAre(t *testing.T) {
 
 	deposits(t, f, 1, 13, 2)
 	// Not running yet: everything is behind.
-	s, err := f.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, f.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Reactors) != 1 || s.Reactors[0].Behind != 3 || s.Reactors[0].Lag <= 0 {
+	if len(s.Groups) != 1 || s.Groups[0].Behind != 3 || s.Groups[0].Lag <= 0 {
 		t.Fatalf("status = %+v, want the ledger 3 events behind", s)
 	}
 	if err := f.app.Check(ctx); err != nil {
@@ -41,13 +42,13 @@ func TestStatusReportsHowFarReactorsAre(t *testing.T) {
 	run(t, f.app)
 	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
 	if err := f.app.Check(ctx); err != nil {
-		t.Errorf("retrying reactor blocked commands: %v", err)
+		t.Errorf("retrying group blocked commands: %v", err)
 	}
-	s, err = f.app.Status(ctx)
+	s, err = ops.ReadStatus(ctx, f.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := s.Reactors[0]; (p.Behind < 2 || p.Behind > 3) || p.Err == nil {
+	if p := s.Groups[0]; (p.Behind < 2 || p.Behind > 3) || p.Err == nil {
 		t.Errorf("progress = %+v, want the failing event and its suffix still pending", p)
 	}
 }
@@ -56,7 +57,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := f.unluckyLedger(t)
+	ledger := f.skippableLedger(t)
 	run(t, f.app)
 	client := adminClient(t, f)
 

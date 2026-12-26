@@ -18,18 +18,18 @@ import (
 //
 // Name every generation that this release may meet: view and more are of one
 // View and in one database. While another one is public, the events wait. A
-// switch of the View (TrackedView.BeginSwitch) holds back the commands that
+// switch of the View (ops.BeginSwitch) holds back the commands that
 // store such events.
 //
 // A waiting event gives back its grant, and with it the worker and the
 // connection. Its stream is parked, and the event is checked again within two
 // seconds. That is no failure: WithMaxRetries does not count it, and Err does not
-// report it. Reactor.Parked and the console show it as waiting. An event that the
+// report it. ops.ListParked and the console show it as waiting. An event that the
 // View omitted, or whose evidence it lost, does fail.
 //
 // Registration fails unless the View applies every event of the handler, from the
 // first one that the Action gets on. The Cell keeps the condition with the
-// contract of the Action. WithReplace can add one later, for new events only.
+// contract of the Action. ops.WithReplace can add one later, for new events only.
 func WithPublicView[Tx any](view *TrackedView[Tx], more ...*TrackedView[Tx]) ActionOption {
 	return waitFor(true, view, more)
 }
@@ -192,7 +192,7 @@ const maxLook = 5 * time.Second
 
 // unmetWaits checks the Views of all events of a grant before any handler runs,
 // with one snapshot for each View.
-func (r *Reactor) unmetWaits(ctx context.Context, records []store.Record) map[string][]unmet {
+func (r *reactor) unmetWaits(ctx context.Context, records []store.Record) map[string][]unmet {
 	if len(r.waits) == 0 {
 		return nil
 	}
@@ -228,7 +228,7 @@ func (r *Reactor) unmetWaits(ctx context.Context, records []store.Record) map[st
 
 // settle returns nil if the event at the position no longer waits. Otherwise it
 // tells an event that goes on waiting from one that never stops, which fails.
-func (r *Reactor) settle(ctx context.Context, position string, views []unmet) (waiting bool, err error) {
+func (r *reactor) settle(ctx context.Context, position string, views []unmet) (waiting bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, maxLook)
 	defer cancel()
 	for _, u := range views {
@@ -255,7 +255,7 @@ func (r *Reactor) settle(ctx context.Context, position string, views []unmet) (w
 
 // allPassed tells whether every subscriber has passed the event. One that has
 // not started or cannot be asked has not.
-func (r *Reactor) allPassed(ctx context.Context, subscribers []string, position string) bool {
+func (r *reactor) allPassed(ctx context.Context, subscribers []string, position string) bool {
 	for _, name := range subscribers {
 		out, err := r.app.cell.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: name, Position: position}.Build())
 		if err != nil || !out.GetPassed() {
@@ -267,7 +267,7 @@ func (r *Reactor) allPassed(ctx context.Context, subscribers []string, position 
 
 // addWaits registers the Views that a handler of an Action waits for, in the
 // handler's contract too.
-func (r *Reactor) addWaits(typ string, waits []viewWait, takes func(store.Record) bool) {
+func (r *reactor) addWaits(typ string, waits []viewWait, takes func(store.Record) bool) {
 	if len(waits) == 0 {
 		return
 	}

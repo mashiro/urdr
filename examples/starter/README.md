@@ -13,7 +13,7 @@ before making the service public.
 - `.env`: those variables for running locally, without secrets. Put your
   own in `.env.local`, which Git ignores and which wins.
 
-This starter opens a PostgreSQL Cell for its commands, recorded reaction
+This starter opens a PostgreSQL Cell for its commands, background work
 and admin server. To switch to FoundationDB, change the opener and
 [set DATABASE_URL](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-by-import).
 Both support the same handlers. To use a storage server, pass the Cell
@@ -42,7 +42,7 @@ golangci-lint run
 
 `.golangci.yml` turns on the `exhaustive` linter: a `switch` over a
 stream's events must name each of them, so that an event added to the
-proto shows every `Apply` and reaction that has to handle it.
+proto shows every `Apply` and handler that has to handle it.
 
 `third_party/proto` holds the protos that `proto/` imports (urdr's options
 and protovalidate's rules). Commit it, and write it again with
@@ -69,13 +69,13 @@ curl -H 'Content-Type: application/json' \
 is at http://127.0.0.1:9090/. A web front end on another origin is let in
 with `CORS_ORIGINS=http://localhost:5173`.
 
-The example reads up to 100 task IDs individually and omits missing tasks.
-It folds history on demand for `ListTasks`. For larger workloads, maintain an
-application index with `urdr.ObserveBatch` and query it directly.
+`ListTasks` answers from a `urdr.List`: the database has a row for each task and
+changes it together with the task's events. When `Row` or `Apply` gives something else
+for the same events, pass `urdr.WithListVersion("2")` to `urdr.NewList`. The
+rows are then made again when the new release starts.
 
 ## Scaling storage
 
 This starter uses one event database. Multiple servers can share it.
 Keep the generated single-stream commands and state query. Supply stable
-task IDs on retryable creates. Replace the list scan with a shared index
-maintained by an observer and use an observer for completion notices.
+task IDs on retryable creates.

@@ -2,6 +2,8 @@ package urdr
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"sync"
 
 	"connectrpc.com/connect/v2"
@@ -11,6 +13,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
+	"github.com/mashiro/urdr/internal/operator"
 )
 
 type deliveryGrantKey struct{}
@@ -18,7 +21,7 @@ type deliveryGrantKey struct{}
 // deliveryGrant is the current grant of the delivery that a handler runs in.
 // The Cell checks it with what the handler records.
 type deliveryGrant struct {
-	owner             *Reactor
+	owner             *reactor
 	cell              Cell
 	subscriber, epoch string
 	id                func() string
@@ -81,19 +84,19 @@ func (s *actionSends) close(err error) error {
 	return nil
 }
 
-// SendAction records a prepared request under a.Effect(name) before sending it.
+// Send records a prepared request under a.Effect(name) before sending it.
 // It returns the destination's decision, including a recorded rejection. On
 // error, return the error from the Action so a later delivery can reconcile
 // that same request. Only use a destination that enforces the prepared
 // command's identity and deadline. Keep its logical name and authorization
 // scope fixed for the lifetime of this processing ID.
-func (c *RemoteCommand[C, R]) SendAction(ctx context.Context, a ActionContext, name string, req C) (*v.Decision, error) {
+func (c *RemoteCommand[C, R]) Send(ctx context.Context, a ActionContext, name string, req C) (*v.Decision, error) {
 	return c.sendEffect(ctx, a, name, nil, req)
 }
 
-// SendActionItem is SendAction under a.ItemEffect(name, item). An empty item
+// SendItem is Send under a.ItemEffect(name, item). An empty item
 // and a send without an item have different keys.
-func (c *RemoteCommand[C, R]) SendActionItem(ctx context.Context, a ActionContext, name, item string, req C) (*v.Decision, error) {
+func (c *RemoteCommand[C, R]) SendItem(ctx context.Context, a ActionContext, name, item string, req C) (*v.Decision, error) {
 	return c.sendEffect(ctx, a, name, &item, req)
 }
 
@@ -142,10 +145,13 @@ func invalidPrepared() error {
 }
 
 func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, name string, item *string, req C) (result *v.Decision, err error) {
+	if a.c != nil && a.c.effects != nil {
+		return c.testSend(ctx, a, name, item, req)
+	}
 	if a.sends == nil || ctx.Value(deliveryGrantKey{}) != a.sends.grant {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
 	}
-	if err := outsideSteps(ctx, "SendAction"); err != nil {
+	if err := outsideSteps(ctx, "RemoteCommand.Send"); err != nil {
 		return nil, err
 	}
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
@@ -234,18 +240,11 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		}
 	}
 	if d == nil {
-		res, err := c.client.Execute(ctx, request)
+		d, err = c.execute(ctx, name, request)
 		if err != nil {
-			var found bool
-			d, found = decision.Of(err)
-			if !found {
-				return nil, err
-			}
-		} else {
-			d = decision.In(res)
+			return nil, err
 		}
-	}
-	if !decision.Matches(d, send.GetResend()) {
+	} else if !decision.Matches(d, send.GetResend()) {
 		return nil, connect.NewError(connect.CodeUnknown, "the effect has no confirmed outcome")
 	}
 	confirmed, err := g.record(ctx, send, rec.GetAttempt(), d)
@@ -255,24 +254,70 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	return confirmed.GetRecord().GetDecision(), nil
 }
 
-// ReconcileSend records what the destination decided about a send that
-// ListPendingSends returned, for an operator. Pause the Action first, or leave
-// it paused after a restore. A freeze for handover also stops new grants.
-// Wait until the workers have returned their grants.
-// Authenticate the operator before calling, and name them with WithActor.
-//
-// It asks the destination of c, which must be the RemoteCommand that the Action
-// sends with. A destination without a decision is an error, and the send stays
-// unresolved: a delayed request can still arrive. ReconcileSend never sends the
-// command, acknowledges the event or replaces a recorded decision. Once the
-// Action is resumed, its handler gets the decision from SendAction. A repeated
-// call returns the recorded decision. WithDecisionArchive permits a lookup
-// of an archived decision if the destination has forgotten its copy.
-func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send *v.PendingSend) (*v.Decision, error) {
-	if a.r.name != send.GetSubscriber() || c.name != send.GetDestination() {
+// testSend sends without a record, in a test without a Cell (urdrtest.React).
+func (c *RemoteCommand[C, R]) testSend(ctx context.Context, a ActionContext, name string, item *string, req C) (_ *v.Decision, err error) {
+	if err := outsideSteps(ctx, "RemoteCommand.Send"); err != nil {
+		return nil, err
+	}
+	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name or command")
+	}
+	plain := proto.CloneOf(req)
+	decision.ClearResend(plain)
+	id := a.effectKey(name, item)
+	if err := a.sends.begin(id); err != nil {
+		return nil, err
+	}
+	defer func() { a.sends.finish(id, err) }()
+	c.client.setCommandID(plain, id)
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	request, err := c.client.Prepare(ctx, plain)
+	if err != nil {
+		return nil, err
+	}
+	return c.execute(ctx, name, request)
+}
+
+// execute asks the destination to run the request, and returns its decision.
+func (c *RemoteCommand[C, R]) execute(ctx context.Context, name string, request C) (*v.Decision, error) {
+	res, err := c.client.Execute(ctx, request)
+	d, decided := decision.Of(err)
+	switch {
+	case decided:
+		// The Decision does not have the reason, and only this answer has it.
+		slog.InfoContext(ctx, "urdr: a destination rejected a send", "destination", c.name, "effect", name, "err", err)
+	case err != nil:
+		return nil, err
+	default:
+		d = decision.In(res)
+	}
+	if !decision.Matches(d, decision.Resend(request)) {
+		return nil, connect.NewError(connect.CodeUnknown, "the effect has no confirmed outcome")
+	}
+	return d, nil
+}
+
+// SendAccepted is Send for a handler that expects the destination to accept the
+// request. It returns a rejection as an error, on which the event waits for an
+// operator or an optional handler skips it, as for Command.SendAccepted. The
+// error does not have the reason, because the recorded Decision has none: the
+// destination knows it, and the log of the worker that got the answer.
+func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, a ActionContext, name string, req C) error {
+	d, err := c.Send(ctx, a, name, req)
+	if err == nil && d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
+		return Skip(fmt.Errorf("urdr: %s effect %s was rejected", c.name, name))
+	}
+	return err
+}
+
+// ReconcileSend implements operator.Remote.
+func (c remoteOperator[C, R]) ReconcileSend(ctx context.Context, action operator.Group, send *v.PendingSend) (*v.Decision, error) {
+	r := action.(*reactor)
+	if r.name != send.GetSubscriber() || c.name != send.GetDestination() {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "this is a send of %q to %q", send.GetSubscriber(), send.GetDestination())
 	}
-	cell := a.r.app.cell
+	cell := r.app.cell
 	epoch := cell.Epoch()
 	j, err := cell.ShardOf(send.GetPosition())
 	if err != nil {
@@ -280,7 +325,7 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	}
 	key := cellstate.EffectPrefix + send.GetKey()
 	// A pause and a handover freeze each advance the generation.
-	state, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}, Subscriber: a.r.name}.Build())
+	state, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}, Subscriber: r.name}.Build())
 	if err != nil {
 		return nil, undecided(err)
 	}
@@ -297,15 +342,15 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	}
 	// A standby release can have the same name but a different work ledger.
 	// Check ownership after reading the generation that fences reconciliation.
-	groups, err := cellstate.Contracts(ctx, cell, []string{a.r.name})
+	groups, err := cellstate.Contracts(ctx, cell, []string{r.name})
 	if err != nil {
 		return nil, err
 	}
-	if groups[0] == nil || cellstate.ContractID(groups[0]) != cellstate.ContractID(a.r.contract) {
+	if groups[0] == nil || cellstate.ContractID(groups[0]) != cellstate.ContractID(r.contract) {
 		return nil, cellstate.ProtectedGroup()
 	}
 	if record.HasDecision() {
-		if err := a.r.saveWork(ctx, key, nil, record); err != nil {
+		if err := r.saveWork(ctx, key, nil, record); err != nil {
 			return nil, err
 		}
 		return record.GetDecision(), nil
@@ -318,7 +363,7 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 		return nil, err
 	}
 	out, err := cell.ReconcileEffect(ctx, v.ReconcileEffectRequest_builder{
-		Subscriber: a.r.name, SourceEpoch: epoch, Generation: state.GetGeneration(),
+		Subscriber: r.name, SourceEpoch: epoch, Generation: state.GetGeneration(),
 		Send: saved, Attempt: record.GetAttempt(), Decision: d, Actor: ActorFrom(ctx),
 	}.Build())
 	if err != nil {
@@ -327,7 +372,7 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	if got := out.GetRecord(); !proto.Equal(got.GetSend(), saved) || !proto.Equal(got.GetDecision(), d) {
 		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
 	}
-	if err := a.r.saveWork(ctx, key, nil, out.GetRecord()); err != nil {
+	if err := r.saveWork(ctx, key, nil, out.GetRecord()); err != nil {
 		return nil, err
 	}
 	return d, nil

@@ -10,6 +10,8 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 )
 
 // partitioned sizes a test's pool for Run with multiple shard worker groups,
@@ -20,10 +22,10 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithWorkers(4))
+	mail := urdr.NewAction(f.app, "mail", urdr.WithWorkers(4))
 	var mu sync.Mutex
 	seen := map[string][]int64{}
-	urdr.React(mail, f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(mail, f.accounts, "mail", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.ID == "stuck" {
 			return errors.New("this one's mail server is down")
 		}
@@ -61,12 +63,12 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 		}
 	}
 	mu.Unlock()
-	s, err := f.app.Status(ctx)
+	s, err := ops.ReadStatus(ctx, f.app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Reactors) != 1 || s.Reactors[0].Name != "mail" || s.Reactors[0].Err == nil {
-		t.Errorf("reactors = %+v, want mail retrying", s.Reactors)
+	if len(s.Groups) != 1 || s.Groups[0].Name != "mail" || s.Groups[0].Err == nil {
+		t.Errorf("groups = %+v, want mail retrying", s.Groups)
 	}
 }
 
@@ -76,30 +78,30 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	f := newFixtureOn(t, partitioned)
 	var mu sync.Mutex
 	count := 0
-	react := func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	react := func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		count++
 		return nil
 	}
-	urdr.React(urdr.NewReactor(f.app, "mail", urdr.WithWorkers(1)), f.accounts, react)
+	reacting.OnEvery(urdr.NewAction(f.app, "mail", urdr.WithWorkers(1)), f.accounts, "mail", react)
 	f.migrate(t)
 	stop := runContext(ctx, t, f.app)
 	last := deposits(t, f, 1, 2, 3)
-	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.cell, "mail", last.Token) })
+	eventually(t, "the group passes the deposits", func() bool { return passed(t, f.cell, "mail", last.Token) })
 	stop()
 
-	// The same reactor with 3 worker groups, in a new process.
+	// The same group with 3 worker groups, in a new process.
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	urdr.React(urdr.NewReactor(app, "mail", urdr.WithWorkers(3)), accounts, react)
+	reacting.OnEvery(urdr.NewAction(app, "mail", urdr.WithWorkers(3)), accounts, "mail", react)
 	run(t, app)
 	res, err := deposit.Execute(ctx, depositReq("1", 4))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the new deposit", func() bool {
+	eventually(t, "the group passes the new deposit", func() bool {
 		return passed(t, f.cell, "mail", res.Token)
 	})
 	mu.Lock()
@@ -109,7 +111,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	}
 }
 
-// Changing worker counts back and forth goes on from where the reactor is,
+// Changing worker counts back and forth goes on from where the group is,
 // never reacting to already-passed events again.
 func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 	t.Parallel()
@@ -122,8 +124,8 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-		mail := urdr.NewReactor(app, "mail", urdr.WithWorkers(n))
-		urdr.React(mail, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		mail := urdr.NewAction(app, "mail", urdr.WithWorkers(n))
+		reacting.OnEvery(mail, accounts, "mail", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 			mu.Lock()
 			defer mu.Unlock()
 			count++
@@ -135,7 +137,7 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "the reactor passes the deposit", func() bool {
+		eventually(t, "the group passes the deposit", func() bool {
 			return passed(t, f.cell, "mail", res.Token)
 		})
 	}
@@ -163,7 +165,7 @@ func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 		var count atomic.Int64
-		urdr.React(urdr.NewReactor(app, "mail", urdr.WithWorkers(n)), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		reacting.OnEvery(urdr.NewAction(app, "mail", urdr.WithWorkers(n)), accounts, "mail", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 			count.Add(1)
 			return nil
 		})
@@ -183,7 +185,7 @@ func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the new deposit", func() bool { return passed(t, f.cell, "mail", res.Token) })
+	eventually(t, "the group passes the new deposit", func() bool { return passed(t, f.cell, "mail", res.Token) })
 	if got := old.Load() + added.Load(); got < 3 {
 		t.Errorf("total reactions = %d, want at least 3", got)
 	}

@@ -40,6 +40,7 @@ func runErasures(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"readers":      checkErasureReaders,
 		"race":         checkErasureRace,
 		"timers":       checkErasureTimers,
+		"rows":         checkErasureRows,
 		"reactions":    checkErasureReactions,
 		"timer_race":   checkErasureTimerRace,
 	} {
@@ -180,6 +181,28 @@ func (e *erasureCell) wantGone(id string, positions ...string) {
 		e.want("an event of the erased stream", err, code(connect.CodeNotFound))
 	}
 	e.want("a command on "+id, e.commit(e.order(orders(), id, 0, placed)), cellatomic.IsDeleted)
+}
+
+// checkErasureRows erases a stream that a list has. Its row goes with the
+// decision, and none that somebody has made before gets in after it.
+func checkErasureRows(t *testing.T, e *erasureCell) {
+	e.extend(listed("1"))
+	e.must(e.put("a", 0, orderRow(0, "x@a", "a/1")))
+	e.must(e.put("b", 0, orderRow(0, "x@a", "b/1")))
+	e.must(e.placeAs(listed(), "c", 0))
+	e.mustBeginErasure("one", "a")
+	e.mustBeginErasure("two", "c")
+	e.wantList("1", []string{"a/1", "b/1"}, "c=1")
+	e.must(e.decide("one"))
+	e.must(e.decide("two"))
+	e.wantList("1", []string{"b/1"}, "c=0")
+	if _, err := e.storeRows("1", nil, "a=1", "b=1", "c=1"); err != nil {
+		t.Fatal(err)
+	}
+	e.wantList("1", []string{"b/1"})
+	e.must(e.finish("one"))
+	e.must(e.finish("two"))
+	e.wantList("1", []string{"b/1"})
 }
 
 func checkErasureTargets(t *testing.T, e *erasureCell) {
@@ -418,7 +441,7 @@ func checkErasureRegistration(_ *testing.T, e *erasureCell) {
 		e.want("another View "+when, e.start("other@v1", generation("three", "placed"), false), emission.IsClosed)
 		e.want("an Action "+when, e.start("mail", waiter("mail", false, "placed"), false), emission.IsClosed)
 		_, err := e.StartSubscriber(e.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "plain"}.Build())
-		e.want("a reactor "+when, err, emission.IsClosed)
+		e.want("a group "+when, err, emission.IsClosed)
 		e.must(e.start("list@v1", generation("one", "placed"), false))
 	}
 	during("before the decision")

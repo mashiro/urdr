@@ -18,7 +18,7 @@ func TestLateJoiningObserverReceivesWorkAndLeavingReassignsIt(t *testing.T) {
 	makeApp := func(counter *atomic.Int64) *urdr.App {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-		p := urdr.NewReactor(app, "distributed")
+		p := urdr.NewView(app, "distributed")
 		urdr.Observe(p, accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { counter.Add(1); return nil })
 		if err := app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)

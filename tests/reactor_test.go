@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -31,7 +32,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// passed reports whether the reactor has passed every shard/seq
+// passed reports whether the group has passed every shard/seq
 // named in token.
 func passed(t *testing.T, c urdr.Cell, name, token string) bool {
 	t.Helper()
@@ -52,12 +53,12 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	bonus := urdr.NewReactor(f.app, "bonus")
+	bonus := urdr.NewAction(f.app, "bonus")
 	var calls atomic.Int32
-	urdr.React(bonus, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(bonus, f.accounts, "bonus", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
-			if _, _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 100)); err != nil {
+			if _, _, err := f.deposit.Send(ctx, r.A, "deposit", depositReq(r.ID, 100)); err != nil {
 				return err
 			}
 			if calls.Add(1) == 1 {
@@ -75,7 +76,7 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.cell, "bonus", res.Token) })
+	eventually(t, "the group passes the opening", func() bool { return passed(t, f.cell, "bonus", res.Token) })
 	if got := calls.Load(); got != 2 {
 		t.Errorf("calls = %d, want 2", got)
 	}
@@ -83,15 +84,15 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 		t.Errorf("balance = %d, want one bonus of 100", got)
 	}
 	// The error is cleared just after the position is stored.
-	eventually(t, "the reactor clears its error", func() bool { return bonus.Err() == nil })
+	eventually(t, "the group clears its error", func() bool { return bonus.Err() == nil })
 }
 
 func TestReactorReportsTheErrorItRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	stuck := urdr.NewReactor(f.app, "stuck")
-	urdr.React(stuck, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	stuck := urdr.NewAction(f.app, "stuck")
+	reacting.OnEvery(stuck, f.accounts, "stuck", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		return errors.New("mail server down")
 	})
 	f.migrate(t)
@@ -100,22 +101,22 @@ func TestReactorReportsTheErrorItRetries(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor reports its error", func() bool { return stuck.Err() != nil })
+	eventually(t, "the group reports its error", func() bool { return stuck.Err() != nil })
 }
 
 func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	skipper := urdr.NewReactor(f.app, "skipper")
+	skipper := urdr.NewAction(f.app, "skipper")
 	var seen atomic.Int64
-	urdr.React(skipper, f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(skipper, f.accounts, "skipper", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.GetDeposited().GetAmount() == 13 {
 			return urdr.Skip(errors.New("unlucky"))
 		}
 		seen.Add(r.Event.GetDeposited().GetAmount())
 		return nil
-	})
+	}, urdr.WithOptionalProcessing())
 	f.migrate(t)
 	run(t, f.app)
 
@@ -127,7 +128,7 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 		}
 		last = res
 	}
-	eventually(t, "the reactor passes the last event", func() bool { return passed(t, f.cell, "skipper", last.Token) })
+	eventually(t, "the group passes the last event", func() bool { return passed(t, f.cell, "skipper", last.Token) })
 	if got := seen.Load(); got != 3 {
 		t.Errorf("seen = %d, want 1 + 2", got)
 	}
@@ -142,12 +143,12 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	const delay = 300 * time.Millisecond
-	timer := urdr.NewReactor(f.app, "welcome")
+	timer := urdr.NewAction(f.app, "welcome")
 	var calls atomic.Int32
-	urdr.React(timer, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(timer, f.accounts, "late_withdrawal", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
-			if err := f.deposit.Schedule(ctx, r, "welcome/"+r.ID, r.RecordedAt.Add(delay), depositReq(r.ID, 1)); err != nil {
+			if err := f.deposit.Schedule(ctx, r.A, "welcome/"+r.ID, r.RecordedAt.Add(delay), depositReq(r.ID, 1)); err != nil {
 				return err
 			}
 			// The schedule rolls back with the failed reaction.
@@ -194,13 +195,13 @@ func TestAReactionMovesOnWhenTheCommandItSendsIsRejected(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	r := urdr.NewReactor(f.app, "overdraw")
+	r := urdr.NewAction(f.app, "overdraw")
 	var rejections atomic.Int32
-	urdr.React(r, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(r, f.accounts, "two", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		_, rejected, err := f.withdraw.Send(ctx, re, withdrawReq(re.ID, 100))
+		_, rejected, err := f.withdraw.Send(ctx, re.A, "withdraw", withdrawReq(re.ID, 100))
 		if err != nil {
 			return err
 		}
@@ -216,7 +217,7 @@ func TestAReactionMovesOnWhenTheCommandItSendsIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.cell, "overdraw", res.Token) })
+	eventually(t, "the group passes the opening", func() bool { return passed(t, f.cell, "overdraw", res.Token) })
 	if got := rejections.Load(); got != 1 {
 		t.Errorf("rejections = %d, want 1", got)
 	}
@@ -226,17 +227,17 @@ func TestAClientCannotTakeTheIDOfACommandAReactionSends(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	bonus := urdr.NewReactor(f.app, "bonus")
-	urdr.React(bonus, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+	bonus := urdr.NewAction(f.app, "bonus")
+	reacting.OnEvery(bonus, f.accounts, "bonus", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		_, _, err := f.deposit.Send(ctx, re, depositReq(re.ID, 100))
+		_, _, err := f.deposit.Send(ctx, re.A, "deposit", depositReq(re.ID, 100))
 		return err
 	})
 	f.migrate(t)
 
-	// Before the reactor runs, a client uses the id the reaction would get.
+	// Before the group runs, a client uses the id the reaction would get.
 	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
@@ -254,12 +255,12 @@ func TestASkipLeavesTheOtherHandlersOfTheEventRunning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	r := urdr.NewReactor(f.app, "two")
+	r := urdr.NewAction(f.app, "two")
 	var second atomic.Int32
-	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(r, f.accounts, "one", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		return urdr.Skip(errors.New("not mine"))
-	})
-	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	}, urdr.WithOptionalProcessing())
+	reacting.OnEvery(r, f.accounts, "two", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		second.Add(1)
 		return nil
 	})
@@ -270,7 +271,7 @@ func TestASkipLeavesTheOtherHandlersOfTheEventRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "two", res.Token) })
+	eventually(t, "the group passes the deposit", func() bool { return passed(t, f.cell, "two", res.Token) })
 	if second.Load() != 1 {
 		t.Errorf("the second handler ran %d times, want 1", second.Load())
 	}
@@ -280,12 +281,12 @@ func TestAScheduledCommandThatIsRejectedIsCleared(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	timer := urdr.NewReactor(f.app, "late_withdrawal")
-	urdr.React(timer, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+	timer := urdr.NewAction(f.app, "late_withdrawal")
+	reacting.OnEvery(timer, f.accounts, "late_withdrawal", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		return f.withdraw.Schedule(ctx, re, "late/"+re.ID, re.RecordedAt, withdrawReq(re.ID, 100))
+		return f.withdraw.Schedule(ctx, re.A, "late/"+re.ID, re.RecordedAt, withdrawReq(re.ID, 100))
 	})
 	f.migrate(t)
 	run(t, f.app)
@@ -304,7 +305,7 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	var first atomic.Int32
-	urdr.React(urdr.NewReactor(f.app, "counter"), f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "counter"), f.accounts, "counter", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		first.Add(1)
 		return nil
 	})
@@ -320,7 +321,7 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var second atomic.Int32
-	urdr.React(urdr.NewReactor(app, "counter"), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(app, "counter"), accounts, "counter", func(context.Context, reacting.Event[*testv1.AccountEvent]) error {
 		second.Add(1)
 		return nil
 	})
@@ -345,12 +346,12 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 	f := newFixture(t)
 	release := make(chan struct{})
 	var started atomic.Bool
-	slow := urdr.NewReactor(f.app, "slow")
-	urdr.React(slow, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	slow := urdr.NewAction(f.app, "slow")
+	reacting.OnEvery(slow, f.accounts, "slow", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		if err := f.deposit.Schedule(ctx, r, "later/"+r.ID, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
+		if err := f.deposit.Schedule(ctx, r.A, "later/"+r.ID, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
 			return err
 		}
 		started.Store(true)
@@ -360,7 +361,7 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 		}
 		return nil
 	})
-	ledger := urdr.NewReactor(f.app, "ledger")
+	ledger := urdr.NewView(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
@@ -385,10 +386,10 @@ func TestReactToHandlesOnlyItsEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	deposits := urdr.NewReactor(f.app, "deposits")
+	deposits := urdr.NewAction(f.app, "deposits")
 	var got atomic.Int64
-	urdr.ReactTo(deposits, f.accounts, (*testv1.AccountEvent).GetDeposited,
-		func(_ context.Context, _ urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+	urdr.On(deposits, f.accounts, (*testv1.AccountEvent).GetDeposited, "deposits/deposited",
+		func(_ context.Context, _ urdr.ActionContext, d *testv1.Deposited) error {
 			got.Add(d.GetAmount())
 			return nil
 		})
@@ -417,7 +418,7 @@ func TestAFailedGrantAcknowledgesEarlierReactions(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	f.migrate(t)
-	// Stored before the reactor runs, so that it reads them in one batch.
+	// Stored before the group runs, so that it reads them in one batch.
 	var last string
 	for i := range 5 {
 		res, err := f.deposit.Execute(ctx, depositReq("1", int64(i+1)))
@@ -428,7 +429,7 @@ func TestAFailedGrantAcknowledgesEarlierReactions(t *testing.T) {
 	}
 	var mu sync.Mutex
 	calls := map[int64]int{}
-	urdr.React(urdr.NewReactor(f.app, "counter"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "counter"), f.accounts, "counter", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		amount := r.Event.GetDeposited().GetAmount()
 		mu.Lock()
 		defer mu.Unlock()
@@ -439,7 +440,7 @@ func TestAFailedGrantAcknowledgesEarlierReactions(t *testing.T) {
 		return nil
 	})
 	run(t, f.app)
-	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.cell, "counter", last) })
+	eventually(t, "the group passes the deposits", func() bool { return passed(t, f.cell, "counter", last) })
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[int64]int{1: 1, 2: 1, 3: 1, 4: 2, 5: 1}
@@ -453,7 +454,7 @@ func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	f.migrate(t)
-	// Stored before the reactor runs, so that it reads them in one batch.
+	// Stored before the group runs, so that it reads them in one batch.
 	written := map[int64]string{}
 	for i := range 5 {
 		res, err := f.deposit.Execute(ctx, depositReq("1", int64(i+1)))
@@ -466,7 +467,7 @@ func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	calls := map[int64]int{}
-	urdr.React(urdr.NewReactor(f.app, "counter"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+	reacting.OnEvery(urdr.NewAction(f.app, "counter"), f.accounts, "counter", func(_ context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		amount := r.Event.GetDeposited().GetAmount()
 		mu.Lock()
 		defer mu.Unlock()

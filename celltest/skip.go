@@ -122,7 +122,7 @@ func checkSkipsAhead(t *testing.T, c urdr.Cell) {
 	skip(p.at[b][0])
 	skip(p.at[a][0])
 
-	// A reactor that takes over keeps both skips.
+	// A relay that takes over keeps both skips.
 	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "heir", FromSubscriber: new(p.sub)}.Build()); err != nil {
 		t.Fatal(err)
 	}

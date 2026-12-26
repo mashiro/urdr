@@ -19,6 +19,8 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -376,13 +378,13 @@ func FuzzDelivery(f *testing.F) {
 		cell := urdrtest.NewCluster()
 		seen := &deliveries{rand: rand.New(rand.NewPCG(seed, 3)), done: map[eventKey]bool{}}
 		var processes []*cartProcess
-		var reactors []*urdr.Reactor
+		var reactors []*urdr.Action
 		for i := range 2 {
 			c := &lossyCell{Cell: cell, percent: 5, rand: rand.New(rand.NewPCG(seed, uint64(1+i)))}
 			p := openCarts(c, 0, false)
-			reactor := urdr.NewReactor(p.app, "mailer", urdr.WithWorkers(1+i))
-			urdr.React(reactor, p.carts, func(ctx context.Context, e urdr.Reaction[*load.CartEvent]) error {
-				if err := urdr.Step(ctx, e, "effect", func(context.Context) error { return nil }); err != nil {
+			reactor := urdr.NewAction(p.app, "mailer", urdr.WithWorkers(1+i))
+			reacting.OnEvery(reactor, p.carts, "mailer", func(ctx context.Context, e reacting.Event[*load.CartEvent]) error {
+				if err := urdr.Step(ctx, e.A, "effect", func(context.Context) error { return nil }); err != nil {
 					return err
 				}
 				var err error
@@ -412,9 +414,9 @@ func FuzzDelivery(f *testing.F) {
 			// A repeated pause or resume is refused, and either can be lost.
 			switch r.IntN(6) {
 			case 0:
-				_ = reactors[0].Pause(ctx)
+				_ = ops.Pause(ctx, reactors[0])
 			case 1:
-				_ = reactors[1].Resume(ctx)
+				_ = ops.Resume(ctx, reactors[1])
 			}
 			time.Sleep(time.Duration(r.IntN(3000)) * time.Millisecond)
 		}
@@ -426,7 +428,7 @@ func FuzzDelivery(f *testing.F) {
 			return ps[0]
 		}
 		for progress().Paused {
-			_ = reactors[0].Resume(ctx)
+			_ = ops.Resume(ctx, reactors[0])
 		}
 		time.Sleep(20 * time.Minute)
 		if p := progress(); p.Behind != 0 {

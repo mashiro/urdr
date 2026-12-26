@@ -3,6 +3,7 @@ package emission
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -96,6 +97,10 @@ type Definition struct {
 	namespaces map[string]bool
 	closed     map[string]bool
 	generation map[string]uint64
+	// lists has the versions that the Cell keeps for each stream type, and
+	// listsID identifies them.
+	lists   map[string][]*v.ListVersion
+	listsID map[string]string
 }
 
 type typeRules struct {
@@ -154,6 +159,7 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 	for _, g := range contract.GetGenerations() {
 		d.generation[g.GetNamespace()] = g.GetGeneration()
 	}
+	d.lists, d.listsID = byType(contract.GetLists())
 	return d
 }
 
@@ -234,17 +240,20 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 	return nil
 }
 
-// Stored returns the request with the namespaces of the active generations.
-func (d *Definition) Stored(r *v.CommitAtomicRequest) *v.CommitAtomicRequest {
-	if !slices.ContainsFunc(r.GetUniques(), func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
-		return r
+// Stored returns the request with the namespaces of the active generations and
+// where the rows are, without the lists that the contract does not have. The
+// caller records the outdated ones in the same transaction.
+func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, []Outdated) {
+	uniques := r.GetUniques()
+	if slices.ContainsFunc(uniques, func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
+		uniques = make([]*v.UniqueChange, len(uniques))
+		for i, u := range r.GetUniques() {
+			uniques[i] = proto.CloneOf(u)
+			uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
+		}
 	}
-	uniques := make([]*v.UniqueChange, len(r.GetUniques()))
-	for i, u := range r.GetUniques() {
-		uniques[i] = proto.CloneOf(u)
-		uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
-	}
-	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques}.Build()
+	rows, outdated := d.Rows(r.GetDecisions(), r.GetRows())
+	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build(), outdated
 }
 
 // LookupNamespace returns where to look up a value of the namespace.
@@ -258,8 +267,9 @@ func (d *Definition) LookupNamespace(namespace string) (string, error) {
 // Permits returns what an App sends with its writes of each stream type.
 func Permits(epoch string, state *v.EmissionState, declared *v.EmissionContract) map[string]*v.EmissionPermit {
 	permits := map[string]*v.EmissionPermit{}
+	_, lists := byType(declared.GetLists())
 	for _, t := range declared.GetTypes() {
-		permits[t.GetStreamType()] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t)}.Build()
+		permits[t.GetStreamType()] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t), Lists: lists[t.GetStreamType()]}.Build()
 	}
 	return permits
 }
@@ -364,6 +374,11 @@ func Missing(active, declared *v.EmissionContract) []string {
 			if !slices.ContainsFunc(a.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
 				out = append(out, "the event case "+c.GetName()+" of "+t.GetStreamType())
 			}
+		}
+	}
+	for _, l := range declared.GetLists() {
+		if find(active, l.GetStreamType()) != nil && findList(active.GetLists(), l) == nil {
+			out = append(out, "the list "+l.GetList()+" in the version "+strconv.Quote(l.GetVersion()))
 		}
 	}
 	for _, r := range declared.GetRequired() {

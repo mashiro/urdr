@@ -208,6 +208,7 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		head := g.streamKey("head", ref)
 		stored := tx.Get(head)
 		claims := tx.GetRange(tupleChildren(g.streamKey("owner", ref)), fdb.RangeOptions{Limit: 1})
+		rows := tx.GetRange(tupleChildren(g.streamKey("row-of", ref)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 		if err := running(); err != nil {
 			return nil, err
 		}
@@ -227,6 +228,9 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		}
 		if n > 0 && len(claims.GetSliceOrPanic()) > 0 {
 			g.releaseClaims(tx, ref)
+		}
+		if err := g.clearRows(tx, ref, rows.GetSliceOrPanic()); err != nil {
+			return nil, err
 		}
 		if err := tx.AddWriteConflictKey(g.markChanged(ref)); err != nil {
 			return nil, err
@@ -421,8 +425,8 @@ func (g *gateway) sweepEvents(tx fdb.Transaction, j int, d *deletion, n uint64) 
 }
 
 // sweepSteps erases the steps of deleted events, page by page, and reports
-// whether it saw the last one. A step key contains its reactor and position,
-// so this visits all steps on the shard. Reactors record steps of other
+// whether it saw the last one. A step key contains its group and position,
+// so this visits all steps on the shard. Groups record steps of other
 // streams all the time, so a page must not conflict with them.
 func (g *gateway) sweepSteps(tx fdb.Transaction, j int, d *deletion) (bool, error) {
 	prefix := g.key(j, "state", "step/")

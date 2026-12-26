@@ -93,11 +93,10 @@ type TaskServiceClient interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists tasks, a page at a time, in task ID order. This RPC and the next
-	// read many tasks, so the application writes them itself, unmarked: a
-	// query reads one stream or waits for a reactor.
+	// Lists tasks, a page at a time, in task ID order: current as GetTask is.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
-	// Reads tasks by ID, omitting missing tasks.
+	// Reads tasks by ID, omitting missing tasks. A query reads one stream or a
+	// list, so the application writes this one itself, unmarked.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
 }
 
@@ -117,11 +116,10 @@ type TaskServiceHandler interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists tasks, a page at a time, in task ID order. This RPC and the next
-	// read many tasks, so the application writes them itself, unmarked: a
-	// query reads one stream or waits for a reactor.
+	// Lists tasks, a page at a time, in task ID order: current as GetTask is.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
-	// Reads tasks by ID, omitting missing tasks.
+	// Reads tasks by ID, omitting missing tasks. A query reads one stream or a
+	// list, so the application writes this one itself, unmarked.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
 }
 

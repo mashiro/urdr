@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -31,7 +32,7 @@ func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
 		}
 	}
 	bare := urdrtest.NewCluster()
-	f := newFixtureFor(nil, func() urdr.Cell { return urdr.RecordTimers(bare, recovery.TimerDirectory(timers)) })
+	f := newFixtureFor(nil, func() urdr.Cell { return ops.RecordTimers(bare, recovery.TimerDirectory(timers)) })
 	dir := recovery.SkipDirectory(t.TempDir())
 	skipID, err := dir.Identity(ctx)
 	if err != nil {
@@ -39,20 +40,20 @@ func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
 	}
 	for _, name := range []string{"mail", "payments"} {
 		a := urdr.NewAction(f.app, name)
-		if err := a.RecordWork(ctx, recovery.WorkDirectory(work)); err != nil {
+		if err := ops.RecordWork(ctx, a, recovery.WorkDirectory(work)); err != nil {
 			t.Fatal(err)
 		}
 		if name == "mail" {
-			if err := a.RecordSkips(ctx, dir); err != nil {
+			if err := ops.RecordSkips(ctx, a, dir); err != nil {
 				t.Fatal(err)
 			}
 		}
 		urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, name, func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil })
 	}
-	skipState := urdr.LedgerReady
-	see := func(when string, timers, work urdr.LedgerState) (ids [2]string) {
+	skipState := ops.LedgerReady
+	see := func(when string, timers, work ops.LedgerState) (ids [2]string) {
 		t.Helper()
-		st, err := f.app.Status(ctx)
+		st, err := ops.ReadStatus(ctx, f.app)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,10 +61,10 @@ func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
 			t.Fatalf("%s: %+v", when, st.Ledgers)
 		}
 		ids = [2]string{st.Ledgers[0].ID, st.Ledgers[1].ID}
-		want := []urdr.Ledger{
-			{Kind: urdr.LedgerTimers, State: timers, ID: ids[0]},
-			{Kind: urdr.LedgerWork, State: work, ID: ids[1], Reactors: []string{"mail", "payments"}},
-			{Kind: urdr.LedgerSkips, State: skipState, ID: skipID, Reactors: []string{"mail"}},
+		want := []ops.Ledger{
+			{Kind: ops.LedgerTimers, State: timers, ID: ids[0]},
+			{Kind: ops.LedgerWork, State: work, ID: ids[1], Groups: []string{"mail", "payments"}},
+			{Kind: ops.LedgerSkips, State: skipState, ID: skipID, Groups: []string{"mail"}},
 		}
 		if !reflect.DeepEqual(st.Ledgers, want) {
 			t.Fatalf("%s: %+v, want %+v", when, st.Ledgers, want)
@@ -71,7 +72,7 @@ func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
 		return ids
 	}
 	f.migrate(t)
-	ids := see("after Migrate", urdr.LedgerReady, urdr.LedgerReady)
+	ids := see("after Migrate", ops.LedgerReady, ops.LedgerReady)
 
 	// An interrupted Migrate leaves the last shard without the mark.
 	last := bare.Shards() - 1
@@ -82,7 +83,7 @@ func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
 	if err := cellstate.Apply(ctx, bare, last, cellstate.Put(cellstate.TimerLedgerKey, cellstate.TimerLedgerMark{}, cellstate.Any)); err != nil {
 		t.Fatal(err)
 	}
-	see("with one shard missing", urdr.LedgerPartial, urdr.LedgerReady)
+	see("with one shard missing", ops.LedgerPartial, ops.LedgerReady)
 	f.migrate(t)
 
 	stop := run(t, f.app)
@@ -95,24 +96,24 @@ func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
 	if err := os.Rename(string(dir), string(dir)+"-away"); err != nil {
 		t.Fatal(err)
 	}
-	skipState = urdr.LedgerUnavailable
+	skipState = ops.LedgerUnavailable
 	for _, dir := range []string{timers, work} {
 		if err := os.Rename(dir, dir+"-away"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	see("with the directories away", urdr.LedgerUnavailable, urdr.LedgerUnavailable)
+	see("with the directories away", ops.LedgerUnavailable, ops.LedgerUnavailable)
 	if err := os.Mkdir(string(dir), 0700); err != nil {
 		t.Fatal(err)
 	}
-	skipState = urdr.LedgerOther
+	skipState = ops.LedgerOther
 	if err := os.Mkdir(timers, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(work+"-away", work); err != nil {
 		t.Fatal(err)
 	}
-	if again := see("with an empty directory", urdr.LedgerOther, urdr.LedgerReady); again != ids {
+	if again := see("with an empty directory", ops.LedgerOther, ops.LedgerReady); again != ids {
 		t.Fatalf("the Cell requires %q, before %q", again, ids)
 	}
 

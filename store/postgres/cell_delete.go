@@ -96,7 +96,7 @@ func (c *cell) checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStrea
 	return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: unpark}.Build())
 }
 
-// deleteSteps considers uncollected effects even for retired reactors.
+// deleteSteps considers uncollected effects even for retired groups.
 // Decode their positions in Go so SQL never has to parse scoped tokens.
 func (c *cell) deleteSteps(ctx context.Context, tx pgx.Tx, ref store.StreamRef, j int16) error {
 	after := ""

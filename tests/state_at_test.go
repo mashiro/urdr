@@ -41,7 +41,7 @@ func coldAccount(t *testing.T, n int, every uint64) (*fixture, *countedHistory) 
 	return other, cell
 }
 
-// A reactor that catches up on a long stream asks for the state at one version
+// A group that catches up on a long stream asks for the state at one version
 // after another. The stream's snapshot is of a later version then.
 func TestStateAtReadsEachEventOnce(t *testing.T) {
 	t.Parallel()
@@ -63,7 +63,7 @@ func TestStateAtReadsEachEventOnce(t *testing.T) {
 	}
 }
 
-// The same holds when the reactor handles only some of the events.
+// The same holds when the group handles only some of the events.
 func TestStateAtSkipsVersions(t *testing.T) {
 	t.Parallel()
 	const n = 40
@@ -79,7 +79,7 @@ func TestStateAtSkipsVersions(t *testing.T) {
 	}
 }
 
-// A reactor that follows a stream in a process without its commands does not
+// A group that follows a stream in a process without its commands does not
 // keep all of its events.
 func TestStateAtKeepsTheStateOfALongStream(t *testing.T) {
 	t.Parallel()

@@ -43,7 +43,7 @@ type Server struct {
 	// these options. Do not put an AdminServer in Services as well.
 	Admin []AdminOption
 	// AfterMigrate, if not nil, runs each time the process starts, after
-	// migration and before reactors and requests, e.g. to restore an index
+	// migration and before background work and requests, e.g. to restore an index
 	// kept in memory. An error stops startup.
 	AfterMigrate func(context.Context) error
 }
@@ -55,7 +55,7 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 // function needs: it prints an error to stderr and exits with status 1. To
 // handle signals and errors yourself, call RunContext; to control each step,
 // call New, App.Migrate and App.Serve. It is not App.Run, which runs only an
-// App's reactors, relays and scheduled commands, and serves nothing.
+// App's Views, Actions, relays and scheduled commands, and serves nothing.
 //
 // It reads these environment variables. Those that are not set it takes from
 // the files .env.local and .env in the working directory, if they exist, the
@@ -148,6 +148,11 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 		if err := server.AfterMigrate(ctx); err != nil {
 			return err
 		}
+	}
+	if wrong, err := app.prepareLists(ctx); err != nil {
+		return err
+	} else if wrong != nil {
+		slog.ErrorContext(ctx, "urdr: a list cannot be used as it is", "err", wrong)
 	}
 	slog.InfoContext(ctx, "serving", "addr", env.addr)
 	return app.Serve(ctx, env.addr, serve...)

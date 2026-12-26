@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 	"google.golang.org/protobuf/proto"
@@ -50,7 +51,7 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	failed := make(chan error, 1)
 	first := urdr.NewAction(src.app, "payments")
 	urdr.On(first, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		failed <- err
 		<-ctx.Done()
 		return ctx.Err()
@@ -83,11 +84,11 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	second := urdr.NewAction(again.app, "payments")
 	urdr.On(second, again.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		remote := trackedDeposit(calls)
-		if _, err := remote.SendAction(ctx, a, "credit", depositReq("changed", e.GetAmount())); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, err := remote.Send(ctx, a, "credit", depositReq("changed", e.GetAmount())); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			return errors.New("another target was not refused")
 		}
 		for range 2 {
-			d, err := remote.SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+			d, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 			if err != nil {
 				return err
 			}
@@ -139,7 +140,7 @@ func TestActionRetriesALostStartBeforeAcknowledging(t *testing.T) {
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		n := deliveries.Add(1)
-		d, err := remote.SendActionItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
+		d, err := remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
 		// Lose first the start reply, then the destination reply. Returning nil
 		// by mistake must not advance past an unresolved send.
 		if n <= 2 {
@@ -180,7 +181,7 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 		for range 2 {
-			d, err := remote.SendAction(ctx, a, "credit", depositReq("target", -1))
+			d, err := remote.Send(ctx, a, "credit", depositReq("target", -1))
 			if err != nil {
 				return err
 			}
@@ -188,7 +189,7 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 				t.Errorf("unexpected rejection %v", d)
 			}
 		}
-		d, err := remote.SendActionItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
+		d, err := remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
 		if err != nil {
 			return err
 		}
@@ -237,7 +238,7 @@ func payingAction(t *testing.T, src *fixture, commands urdrv1connect.CommandServ
 
 func payOnDeposit(src *fixture, action *urdr.Action, commands urdrv1connect.CommandServiceClient, answers chan<- error, leave <-chan struct{}) {
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		d, err := trackedDeposit(commands).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		d, err := trackedDeposit(commands).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		if err == nil && d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
 			err = errors.New("not accepted")
 		}
@@ -288,18 +289,18 @@ func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
 		t.Fatalf("the first send: %v", err)
 	}
 	bank, send := trackedDeposit(calls), onlyPendingSend(t, src.app)
-	ops := urdr.WithActor(ctx, "ops")
-	if _, err := bank.ReconcileSend(ops, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	operator := urdr.WithActor(ctx, "ops")
+	if _, err := ops.ReconcileSend(operator, bank, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("a send of a running Action: %v", err)
 	}
-	if err := action.Pause(ops); err != nil {
+	if err := ops.Pause(operator, action); err != nil {
 		t.Fatal(err)
 	}
 	other := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("other", urdrtestv1connect.AccountServiceDepositProcedure, calls, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
 	before := calls.lookups.Load()
 	for what, refused := range map[string]func() (*v.Decision, error){
-		"another destination": func() (*v.Decision, error) { return other.ReconcileSend(ops, action, send) },
-		"another Action":      func() (*v.Decision, error) { return bank.ReconcileSend(ops, receipts, send) },
+		"another destination": func() (*v.Decision, error) { return ops.ReconcileSend(operator, other, action, send) },
+		"another Action":      func() (*v.Decision, error) { return ops.ReconcileSend(operator, bank, receipts, send) },
 	} {
 		if d, err := refused(); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Errorf("%s: %v, %v", what, d, err)
@@ -308,20 +309,20 @@ func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
 	if got := calls.lookups.Load(); got != before {
 		t.Errorf("%d lookups for sends of somebody else", got-before)
 	}
-	if _, err := bank.ReconcileSend(ops, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err := ops.ReconcileSend(operator, bank, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("a send whose handler still runs: %v", err)
 	}
 	close(leave)
 	var d *v.Decision
 	eventually(t, "the send is reconciled", func() bool {
-		d, err = bank.ReconcileSend(ops, action, send)
+		d, err = ops.ReconcileSend(operator, bank, action, send)
 		return err == nil
 	})
 	if d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED || d.GetCommandId() != send.GetKey() {
 		t.Fatalf("reconciled %v", d)
 	}
 	before = calls.lookups.Load()
-	if again, err := bank.ReconcileSend(ops, action, send); err != nil || !proto.Equal(again, d) || calls.lookups.Load() != before {
+	if again, err := ops.ReconcileSend(operator, bank, action, send); err != nil || !proto.Equal(again, d) || calls.lookups.Load() != before {
 		t.Errorf("a retry: %v, %v", again, err)
 	}
 	requests, err := operatorClient(t, src.app).ListRequests(ctx, v.ListRequestsRequest_builder{Name: "payments"}.Build())
@@ -332,7 +333,7 @@ func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
 		t.Errorf("logged %v", r)
 	}
 
-	if err := action.Resume(ops); err != nil {
+	if err := ops.Resume(operator, action); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(answer(ctx, answers), action.Await(ctx, cmd.Token)); err != nil {
@@ -385,7 +386,7 @@ func TestReconcileArchivedDecision(t *testing.T) {
 	leave := make(chan struct{})
 	ledger := recovery.WorkDirectory(t.TempDir())
 	a := urdr.NewAction(src.app, "payments")
-	if err := a.RecordWork(ctx, ledger); err != nil {
+	if err := ops.RecordWork(ctx, a, ledger); err != nil {
 		t.Fatal(err)
 	}
 	payOnDeposit(src, a, bank, answers, leave)
@@ -396,8 +397,8 @@ func TestReconcileArchivedDecision(t *testing.T) {
 	}
 	run(t, src.app)
 	wantCode(t, answer(ctx, answers), connect.CodeUnavailable)
-	ops := urdr.WithActor(ctx, "ops")
-	if err := a.Pause(ops); err != nil {
+	operator := urdr.WithActor(ctx, "ops")
+	if err := ops.Pause(operator, a); err != nil {
 		t.Fatal(err)
 	}
 	send := onlyPendingSend(t, src.app)
@@ -412,18 +413,18 @@ func TestReconcileArchivedDecision(t *testing.T) {
 	}
 	c := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("bank", urdrtestv1connect.AccountServiceDepositProcedure, bank, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithDecisionArchive(lookup))
 	standby := urdr.NewAction(newFixtureFor(src.db, src.another).app, "payments")
-	if _, err := c.ReconcileSend(ops, standby, send); connect.CodeOf(err) != connect.CodeFailedPrecondition || queries != 0 {
+	if _, err := ops.ReconcileSend(operator, c, standby, send); connect.CodeOf(err) != connect.CodeFailedPrecondition || queries != 0 {
 		t.Fatal("standby lookup", err, queries)
 	}
-	if _, err := c.ReconcileSend(ctx, a, send); err == nil || queries != 0 {
+	if _, err := ops.ReconcileSend(ctx, c, a, send); err == nil || queries != 0 {
 		t.Fatal("anonymous lookup", err, queries)
 	}
-	if _, err := c.ReconcileSend(ops, a, send); err == nil {
+	if _, err := ops.ReconcileSend(operator, c, a, send); err == nil {
 		t.Fatal("absence of evidence resolved the send")
 	}
 	proof = proto.CloneOf(bank.decision)
 	proof.SetInputDigest([]byte("another command"))
-	if _, err := c.ReconcileSend(ops, a, send); err == nil {
+	if _, err := ops.ReconcileSend(operator, c, a, send); err == nil {
 		t.Fatal("used a decision on a different input")
 	}
 	// A recovery lookup must never seal a decision the Cell cannot import.
@@ -433,24 +434,24 @@ func TestReconcileArchivedDecision(t *testing.T) {
 	}
 	proof = proto.CloneOf(bank.decision)
 	proof.SetStreamId(strings.Repeat("a", 1<<20))
-	if _, err := c.ConfirmWork(ops, ledger, row.Source, row.Key); connect.CodeOf(err) != connect.CodeResourceExhausted {
+	if _, err := ops.ConfirmWork(operator, c, ledger, row.Source, row.Key); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("oversized evidence: %v", err)
 	}
 	proof = bank.decision
-	if got, err := c.ConfirmWork(ops, ledger, row.Source, row.Key); err != nil || !proto.Equal(got, proof) {
+	if got, err := ops.ConfirmWork(operator, c, ledger, row.Source, row.Key); err != nil || !proto.Equal(got, proof) {
 		t.Fatal("confirming the archived decision", err)
 	}
 	close(leave)
 	var d *v.Decision
 	eventually(t, "the worker releases its grant", func() bool {
-		d, err = c.ReconcileSend(ops, a, send)
+		d, err = ops.ReconcileSend(operator, c, a, send)
 		return err == nil
 	})
 	if !proto.Equal(d, proof) || queries < 3 {
 		t.Fatalf("archived decision: %v, queries: %d", d, queries)
 	}
 	before := queries
-	if err := a.Resume(ops); err != nil {
+	if err := ops.Resume(operator, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(answer(ctx, answers), a.Await(ctx, cmd.Token)); err != nil || bank.sends != 1 || queries != before {
@@ -475,18 +476,18 @@ func TestReconcilingAnUndecidedSendLeavesItOpen(t *testing.T) {
 	if err := answer(ctx, answers); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("the first send: %v", err)
 	}
-	if err := action.Pause(ctx); err != nil {
+	if err := ops.Pause(ctx, action); err != nil {
 		t.Fatal(err)
 	}
 	close(leave)
 	send := onlyPendingSend(t, src.app)
-	if d, err := trackedDeposit(calls).ReconcileSend(ctx, action, send); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition || calls.lookups.Load() != 1 {
+	if d, err := ops.ReconcileSend(ctx, trackedDeposit(calls), action, send); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition || calls.lookups.Load() != 1 {
 		t.Fatalf("an undecided send: %v, %v after %d lookups", d, err, calls.lookups.Load())
 	}
 	if again := onlyPendingSend(t, src.app); again.GetAttempt() != 1 || calls.calls.Load() != 1 {
 		t.Fatalf("after the refusal: %v, %d executions", again, calls.calls.Load()-1)
 	}
-	if err := action.Resume(ctx); err != nil {
+	if err := ops.Resume(ctx, action); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(answer(ctx, answers), action.Await(ctx, cmd.Token)); err != nil {
@@ -517,11 +518,11 @@ func TestAnOperatorReconcilesASendFromBeforeARestore(t *testing.T) {
 		after := r.reopen()
 		action := payingAction(t, after, calls, answers, nil)
 		send := onlyPendingSend(t, after.app)
-		d, err := trackedDeposit(calls).ReconcileSend(ctx, action, send)
+		d, err := ops.ReconcileSend(ctx, trackedDeposit(calls), action, send)
 		if err != nil || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
 			t.Fatalf("reconciled %v, %v", d, err)
 		}
-		if err := action.Resume(ctx); err != nil {
+		if err := ops.Resume(ctx, action); err != nil {
 			t.Fatal(err)
 		}
 		run(t, after.app)

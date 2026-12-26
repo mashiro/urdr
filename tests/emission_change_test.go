@@ -19,6 +19,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/emission"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -113,7 +114,7 @@ func TestDeletingAStreamBetweenPagesOfClaims(t *testing.T) {
 					owners := next.parts()
 					change := func(ctx context.Context, r *deployment) error {
 						for {
-							op, err := r.app.BeginEmissionChange(ctx, "parts")
+							op, err := ops.BeginEmissionChange(ctx, r.app, "parts")
 							if err == nil {
 								return op.Complete(ctx)
 							}
@@ -176,7 +177,7 @@ func TestRebuildNeedsEveryStreamTypeOfTheNamespace(t *testing.T) {
 
 		next := open(nil)
 		next.parts(urdr.WithClaimVersion("2"))
-		_, err := next.app.BeginEmissionChange(ctx, "2")
+		_, err := ops.BeginEmissionChange(ctx, next.app, "2")
 		wantCode(t, err, connect.CodeFailedPrecondition)
 		if !strings.Contains(err.Error(), `"other"`) {
 			t.Error("the error does not name the stream type:", err)
@@ -234,7 +235,7 @@ func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
 
 		next := open(nil)
 		next.emails()
-		_, err := next.app.BeginEmissionChange(ctx, "emails")
+		_, err := ops.BeginEmissionChange(ctx, next.app, "emails")
 		wantCode(t, err, connect.CodeFailedPrecondition)
 		if !strings.Contains(err.Error(), `"email_changed"`) {
 			t.Error("the error does not name the case:", err)
@@ -268,7 +269,7 @@ func TestRebuildFindsAnUnknownStoredCase(t *testing.T) {
 			}
 		}
 		for _, id := range []string{"body", "case", "name"} {
-			change, err := next.app.BeginEmissionChange(ctx, id)
+			change, err := ops.BeginEmissionChange(ctx, next.app, id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -353,7 +354,7 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 			t.Fatal(err)
 		}
 		next := release(true)
-		change, err := next.app.BeginEmissionChange(ctx, "v1")
+		change, err := ops.BeginEmissionChange(ctx, next.app, "v1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +370,7 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 			t.Fatal("the handler was done during the change:", got)
 		}
 
-		if err := next.app.AbortEmissionChange(ctx, "v1"); err != nil {
+		if err := ops.AbortEmissionChange(ctx, next.app, "v1"); err != nil {
 			t.Fatal(err)
 		}
 		urdrtest.Settle(t, old.app)
@@ -475,7 +476,7 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 					next.onMoney()
 					next.accounts.Upcast("v1", centsInPlace)
 					next.emails() // Its claims are rebuilt before the wait.
-					change, err := next.app.BeginEmissionChange(ctx, "v1")
+					change, err := ops.BeginEmissionChange(ctx, next.app, "v1")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -496,7 +497,7 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 					if strings.Contains(err.Error(), former) {
 						t.Errorf("%q says why a step waited that is done", err)
 					}
-					if err := old.app.AbortEmissionChange(ctx, "v1"); err != nil {
+					if err := ops.AbortEmissionChange(ctx, old.app, "v1"); err != nil {
 						t.Error("the change has ended:", err)
 					}
 				})

@@ -12,14 +12,8 @@ import (
 	"github.com/mashiro/urdr/recovery"
 )
 
-// RecordWork preserves the choices and tracked sends of this Action outside
-// the backup. Register the same ledger on every owner before startup. An Action
-// that has started without a ledger gets one with WithReplace, which waits until
-// its tracked sends have an outcome. Its earlier work is not copied, except a
-// decision or Step that a later delivery reads again. Take a new backup after
-// the change: an older one does not name the ledger.
-func (a *Action) RecordWork(ctx context.Context, ledger recovery.WorkLedger) error {
-	r := a.r
+// RecordWork implements operator.Group.
+func (r *reactor) RecordWork(ctx context.Context, ledger recovery.WorkLedger) error {
 	r.app.register("recording work for " + r.name)
 	if ledger == nil || r.workLedger != nil {
 		panic("urdr: RecordWork needs one ledger per Action")
@@ -38,7 +32,7 @@ func (a *Action) RecordWork(ctx context.Context, ledger recovery.WorkLedger) err
 
 // saveWork copies what the Cell holds now. A decision stands without the start
 // of its attempt, which the ledger can have missed.
-func (r *Reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, record *v.EffectRecord) error {
+func (r *reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, record *v.EffectRecord) error {
 	if r == nil || r.workLedger == nil {
 		return nil
 	}
@@ -46,10 +40,8 @@ func (r *Reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, 
 	return r.workLedger.RecordWork(ctx, w)
 }
 
-// ConfirmWork looks up the final attempt in a fenced work ledger during
-// recovery. It never executes a command. If the destination cannot confirm
-// its decision, the ledger stays open and RestoreWork refuses to proceed.
-func (c *RemoteCommand[C, R]) ConfirmWork(ctx context.Context, ledger recovery.WorkLedger, source, key string) (*v.Decision, error) {
+// ConfirmWork implements operator.Remote.
+func (c remoteOperator[C, R]) ConfirmWork(ctx context.Context, ledger recovery.WorkLedger, source, key string) (*v.Decision, error) {
 	last, err := recovery.FindWork(ctx, ledger, source, key)
 	if err != nil {
 		return nil, err

@@ -52,7 +52,8 @@ func (c *cell) append(ctx context.Context, req *v.CommitAtomicRequest, a appendR
 			}
 			return refusal
 		}
-		a.Uniques, a.Emission = uniqueOps(d.Stored(req)), d.Version()
+		stored, outdated := d.Stored(req)
+		a.Uniques, a.Rows, a.Outdated, a.Emission = uniqueOps(stored), stored, outdated, d.Version()
 		var err error
 		records, err = c.db.AppendBatch(ctx, a)
 		return err

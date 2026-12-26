@@ -44,7 +44,7 @@ func NewTaskServiceCreateTaskClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*CreateTaskRequest, *CreateTaskResponse]("/tasks.v1.TaskService/CreateTask", commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId)
 }
 
-// NewTaskServiceCreateTaskRemote sends this command from a reactor with durable retries.
+// NewTaskServiceCreateTaskRemote sends this command from an Action with durable retries.
 // commands is as for NewTaskServiceCreateTaskClient.
 func NewTaskServiceCreateTaskRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateTaskRequest, *CreateTaskResponse] {
 	return urdr.NewRemoteCommand[*CreateTaskRequest, *CreateTaskResponse]("tasks.v1.TaskService.CreateTask", "/tasks.v1.TaskService/CreateTask", commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId, opts...)
@@ -96,7 +96,7 @@ func NewTaskServiceRenameTaskClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*RenameTaskRequest, *RenameTaskResponse]("/tasks.v1.TaskService/RenameTask", commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId)
 }
 
-// NewTaskServiceRenameTaskRemote sends this command from a reactor with durable retries.
+// NewTaskServiceRenameTaskRemote sends this command from an Action with durable retries.
 // commands is as for NewTaskServiceRenameTaskClient.
 func NewTaskServiceRenameTaskRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RenameTaskRequest, *RenameTaskResponse] {
 	return urdr.NewRemoteCommand[*RenameTaskRequest, *RenameTaskResponse]("tasks.v1.TaskService.RenameTask", "/tasks.v1.TaskService/RenameTask", commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId, opts...)
@@ -148,7 +148,7 @@ func NewTaskServiceCompleteTaskClient(commands urdrv1connect.CommandServiceClien
 	return urdr.NewCommandClient[*CompleteTaskRequest, *CompleteTaskResponse]("/tasks.v1.TaskService/CompleteTask", commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId)
 }
 
-// NewTaskServiceCompleteTaskRemote sends this command from a reactor with durable retries.
+// NewTaskServiceCompleteTaskRemote sends this command from an Action with durable retries.
 // commands is as for NewTaskServiceCompleteTaskClient.
 func NewTaskServiceCompleteTaskRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse] {
 	return urdr.NewRemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse]("tasks.v1.TaskService.CompleteTask", "/tasks.v1.TaskService/CompleteTask", commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId, opts...)
@@ -175,6 +175,9 @@ type TaskServiceCommands struct {
 	CreateTaskHandler   urdr.Handler[*CreateTaskRequest, *CreateTaskResponse]
 	RenameTaskHandler   urdr.Handler[*RenameTaskRequest, *RenameTaskResponse]
 	CompleteTaskHandler urdr.Handler[*CompleteTaskRequest, *CompleteTaskResponse]
+
+	// commandRPCs is set by BindTaskServiceCommands.
+	commandRPCs func(createTaskHandler urdr.Handler[*CreateTaskRequest, *CreateTaskResponse], renameTaskHandler urdr.Handler[*RenameTaskRequest, *RenameTaskResponse], completeTaskHandler urdr.Handler[*CompleteTaskRequest, *CompleteTaskResponse]) []urdr.CommandRPC
 }
 
 // BindTaskServiceCommands serves the command RPCs of TaskService with the commands,
@@ -184,7 +187,24 @@ func BindTaskServiceCommands[s1, s2, s3 any](createTaskCommand *urdr.Command[s1,
 		CreateTaskHandler:   RespondTaskServiceCreateTask(createTaskCommand),
 		RenameTaskHandler:   RespondTaskServiceRenameTask(renameTaskCommand),
 		CompleteTaskHandler: RespondTaskServiceCompleteTask(completeTaskCommand),
+		commandRPCs: func(createTaskHandler urdr.Handler[*CreateTaskRequest, *CreateTaskResponse], renameTaskHandler urdr.Handler[*RenameTaskRequest, *RenameTaskResponse], completeTaskHandler urdr.Handler[*CompleteTaskRequest, *CompleteTaskResponse]) []urdr.CommandRPC {
+			return []urdr.CommandRPC{
+				ServeTaskServiceCreateTask(createTaskCommand, createTaskHandler),
+				ServeTaskServiceRenameTask(renameTaskCommand, renameTaskHandler),
+				ServeTaskServiceCompleteTask(completeTaskCommand, completeTaskHandler),
+			}
+		},
 	}
+}
+
+// TaskServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
+// handlers. ServeTaskServiceWithResend calls it with the methods of the service's
+// implementation. It panics without BindTaskServiceCommands.
+func (c TaskServiceCommands) TaskServiceCommandRPCs(createTaskHandler urdr.Handler[*CreateTaskRequest, *CreateTaskResponse], renameTaskHandler urdr.Handler[*RenameTaskRequest, *RenameTaskResponse], completeTaskHandler urdr.Handler[*CompleteTaskRequest, *CompleteTaskResponse]) []urdr.CommandRPC {
+	if c.commandRPCs == nil {
+		panic("urdr: TaskServiceCommands does not come from BindTaskServiceCommands")
+	}
+	return c.commandRPCs(createTaskHandler, renameTaskHandler, completeTaskHandler)
 }
 
 // CreateTask serves the CreateTask RPC.
@@ -208,23 +228,45 @@ func NewTaskServiceGetTaskQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetTaskRequest).GetTaskId, urdrRead, urdr.WithResponseVersion((*GetTaskResponse).SetVersion))
 }
 
+// NewTaskServiceListTasksQuery answers ListTasks with a page of a list
+// (urdr.List.Page).
+func NewTaskServiceListTasksQuery(urdrList *urdr.List[*Task], urdrOptions ...urdr.PageOption) urdr.Handler[*ListTasksRequest, *ListTasksResponse] {
+	return func(ctx context.Context, q *ListTasksRequest) (*ListTasksResponse, error) {
+		page, err := urdrList.Page(ctx, q.GetPageToken(), q.GetPageSize(), urdrOptions...)
+		if err != nil {
+			return nil, err
+		}
+		r := new(ListTasksResponse)
+		r.SetTasks(page.Items)
+		r.SetNextPageToken(page.Next)
+		return r, nil
+	}
+}
+
 // TaskServiceQueries serves the query RPCs of TaskService marked (urdr.v1.query) with
 // their handlers (from New<Service><RPC>Query). Embed it in the service's
 // implementation, which adds the other RPCs.
 type TaskServiceQueries struct {
-	GetTaskHandler urdr.Handler[*GetTaskRequest, *GetTaskResponse]
+	GetTaskHandler   urdr.Handler[*GetTaskRequest, *GetTaskResponse]
+	ListTasksHandler urdr.Handler[*ListTasksRequest, *ListTasksResponse]
 }
 
 // BindTaskServiceQueries serves the query RPCs of TaskService with the queries.
-func BindTaskServiceQueries(getTaskQuery urdr.Handler[*GetTaskRequest, *GetTaskResponse]) TaskServiceQueries {
+func BindTaskServiceQueries(getTaskQuery urdr.Handler[*GetTaskRequest, *GetTaskResponse], listTasksQuery urdr.Handler[*ListTasksRequest, *ListTasksResponse]) TaskServiceQueries {
 	return TaskServiceQueries{
-		GetTaskHandler: getTaskQuery,
+		GetTaskHandler:   getTaskQuery,
+		ListTasksHandler: listTasksQuery,
 	}
 }
 
 // GetTask serves the GetTask RPC.
 func (q TaskServiceQueries) GetTask(ctx context.Context, req *GetTaskRequest) (*GetTaskResponse, error) {
 	return q.GetTaskHandler(ctx, req)
+}
+
+// ListTasks serves the ListTasks RPC.
+func (q TaskServiceQueries) ListTasks(ctx context.Context, req *ListTasksRequest) (*ListTasksResponse, error) {
+	return q.ListTasksHandler(ctx, req)
 }
 
 // TaskEvent wraps the event in a TaskEvent.

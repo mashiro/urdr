@@ -10,6 +10,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -119,7 +120,7 @@ func TestARunLeavesTheScheduleThatReplacedItAlone(t *testing.T) {
 	}
 }
 
-// A reactor's timer replaced or canceled while its command runs: the firing is
+// A group's timer replaced or canceled while its command runs: the firing is
 // committed, so the command is tried until it runs, and it leaves the new
 // command alone.
 func TestATimersRunLeavesWhatReplacedOrCanceledItAlone(t *testing.T) {
@@ -142,18 +143,18 @@ func TestATimersRunLeavesWhatReplacedOrCanceledItAlone(t *testing.T) {
 			later := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 			// A deposit on account t sets the timer to deposit on account 1 at once; a
 			// withdrawal moves it an hour later, or cancels it.
-			urdr.React(urdr.NewReactor(f.app, "bonus"), f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+			reacting.OnEvery(urdr.NewAction(f.app, "bonus"), f.accounts, "bonus", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 				if re.ID != "t" {
 					return nil
 				}
 				switch re.Event.WhichEvent() {
 				case testv1.AccountEvent_Deposited_case:
-					return h.cmd.Schedule(ctx, re, "bonus", time.Now(), limitedReq("1", 5))
+					return h.cmd.Schedule(ctx, re.A, "bonus", time.Now(), limitedReq("1", 5))
 				case testv1.AccountEvent_Withdrawn_case:
 					if c.cancel {
-						return h.cmd.Cancel(ctx, re, "bonus")
+						return h.cmd.Cancel(ctx, re.A, "bonus")
 					}
-					return h.cmd.Schedule(ctx, re, "bonus", later, limitedReq("1", 7))
+					return h.cmd.Schedule(ctx, re.A, "bonus", later, limitedReq("1", 7))
 				case testv1.AccountEvent_Opened_case, testv1.AccountEvent_MoneyIn_case:
 				}
 				return nil
@@ -168,7 +169,7 @@ func TestATimersRunLeavesWhatReplacedOrCanceledItAlone(t *testing.T) {
 			if _, err := f.withdraw.Execute(ctx, withdrawReq("t", 1)); err != nil {
 				t.Fatal(err)
 			}
-			eventually(t, "the reactor reacts to the withdrawal", func() bool {
+			eventually(t, "the group reacts to the withdrawal", func() bool {
 				sc, ok := timers(t, f.another())[bonusTimer]
 				if c.cancel {
 					return !ok

@@ -15,60 +15,33 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// TimerCause is the event for which Schedule and Cancel change a timer: the
-// Reaction of a Reactor's handler or the ActionContext of an Action's.
-type TimerCause interface{ timerScope() timerScope }
-
-// timerScope tells whose timers a handler changes, and for which event.
-type timerScope struct {
-	c            *cause
-	owner        store.TimerOwner
-	processingID string
-}
-
-func (r Reaction[E]) timerScope() timerScope {
-	s := timerScope{c: r.c}
-	if r.c != nil {
-		s.owner = store.TimerOwner{Kind: store.TimerOfReactor, Name: r.c.reactor}
-	}
-	return s
-}
-
-func (a ActionContext) timerScope() timerScope {
-	return timerScope{c: a.c, owner: store.TimerOwner{Kind: store.TimerOfAction, Name: a.timerOwner}, processingID: a.processingID}
-}
-
-// timer returns the scope of a call of Schedule or Cancel, and its timer.
-func (c *Command[S, C]) timer(ctx context.Context, cause TimerCause, id, what string) (timerScope, store.TimerName, error) {
-	var s timerScope
-	if cause != nil {
-		s = cause.timerScope()
-	}
-	if s.c == nil {
-		panic("urdr: the TimerCause is not one that a Reactor or an Action passed to its handler (urdrtest.React runs a handler in a test)")
+// timer checks a call of Schedule or Cancel, and returns its timer.
+func (c *Command[S, C]) timer(ctx context.Context, a ActionContext, id, what string) (store.TimerName, error) {
+	if a.c == nil {
+		panic("urdr: a timer needs the ActionContext of an Action's handler (urdrtest.React runs a handler in a test)")
 	}
 	if err := outsideSteps(ctx, what); err != nil {
-		return s, store.TimerName{}, err
+		return store.TimerName{}, err
 	}
 	if id == "" {
-		return s, store.TimerName{}, connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
+		return store.TimerName{}, connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
 	}
-	return s, store.TimerName{Kind: s.owner.Kind, Owner: s.owner.Name, Command: c.name, ID: id}, nil
+	return store.TimerName{Kind: store.TimerOfAction, Owner: a.timerOwner, Command: c.name, ID: id}, nil
 }
 
 // declare keeps the last change that the handlers of the event make to a timer.
-func (s timerScope) declare(name store.TimerName, sc *v.ScheduledRequest) {
-	change := engine.TimerChange{Timer: name, ProcessingID: s.processingID, Schedule: sc}
-	if i := slices.IndexFunc(s.c.timers, func(t engine.TimerChange) bool { return t.Timer == name }); i >= 0 {
-		s.c.timers[i] = change
+func (a ActionContext) declare(name store.TimerName, sc *v.ScheduledRequest) {
+	change := engine.TimerChange{Timer: name, ProcessingID: a.processingID, Schedule: sc}
+	if i := slices.IndexFunc(a.c.timers, func(t engine.TimerChange) bool { return t.Timer == name }); i >= 0 {
+		a.c.timers[i] = change
 		return
 	}
-	s.c.timers = append(s.c.timers, change)
+	a.c.timers = append(a.c.timers, change)
 }
 
 // Schedule sets the timer named id to send cmd at the time at, replacing what
-// the timer was set to. A timer belongs to its Reactor, or to the processing ID
-// of its Action handler (WithTimersOf), and to this command. It is set once
+// the timer was set to. A timer belongs to the processing ID of its handler
+// (WithTimersOf) and to this command. It is set once
 // every handler of the event returned without an error, and the last change that
 // an event makes to a timer counts.
 //
@@ -89,30 +62,30 @@ func (s timerScope) declare(name store.TimerName, sc *v.ScheduledRequest) {
 // streams than when it was scheduled waits for a process that chooses them as
 // before (WithTargetRules). A command that names no stream id and has no
 // WithNewID is InvalidArgument at once.
-func (c *Command[S, C]) Schedule(ctx context.Context, cause TimerCause, id string, at time.Time, cmd C) error {
-	s, name, err := c.timer(ctx, cause, id, "Schedule")
+func (c *Command[S, C]) Schedule(ctx context.Context, a ActionContext, id string, at time.Time, cmd C) error {
+	name, err := c.timer(ctx, a, id, "Schedule")
 	if err != nil {
 		return err
 	}
-	operation := cellstate.TimerOperation(cellstate.NameMessage(name), s.c.eventRecord.Position)
-	sc, _, err := c.scheduled(ctx, operation, cmd, s.c.origin)
+	operation := cellstate.TimerOperation(cellstate.NameMessage(name), a.c.eventRecord.Position)
+	sc, _, err := c.scheduled(ctx, operation, cmd, a.c.origin)
 	if err != nil {
 		return err
 	}
 	sc.SetDue(timestamppb.New(at))
-	s.declare(name, sc)
+	a.declare(name, sc)
 	return nil
 }
 
 // Cancel cancels the timer that Schedule sets under id. It takes effect also
 // when an earlier event of the stream schedules the timer later. It does not
 // stop a command whose firing is committed.
-func (c *Command[S, C]) Cancel(ctx context.Context, cause TimerCause, id string) error {
-	s, name, err := c.timer(ctx, cause, id, "Cancel")
+func (c *Command[S, C]) Cancel(ctx context.Context, a ActionContext, id string) error {
+	name, err := c.timer(ctx, a, id, "Cancel")
 	if err != nil {
 		return err
 	}
-	s.declare(name, nil)
+	a.declare(name, nil)
 	return nil
 }
 

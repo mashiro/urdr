@@ -100,6 +100,7 @@ func (c *Cluster) sweep(ref store.StreamRef) {
 		c.stale = append(c.stale, groups)
 		delete(c.groups, ref)
 	}
+	c.dropRows(func(k rowKey) bool { return k.ref == ref })
 	delete(c.streams, ref)
 	c.deleted[ref] = true
 }

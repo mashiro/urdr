@@ -75,7 +75,7 @@ func StateQuery[S State[S, E], E, Q, R proto.Message](stream *Stream[S, E], id f
 	}
 }
 
-// AwaitQuery makes a query RPC that waits for a reactor:
+// AwaitQuery makes a query RPC that waits for a View or Action:
 // it waits until the awaiter has handled the command whose token after
 // returns (empty waits for nothing), then answers with query.
 func AwaitQuery[Q, R proto.Message](p Awaiter, after func(Q) string, query Handler[Q, R]) Handler[Q, R] {
@@ -160,25 +160,9 @@ func WithPageSize(size, most int32) PageOption {
 // removed between pages do not shift the pages after them.
 func Paginate[T, K any](ctx context.Context, token string, size int32, fetch func(ctx context.Context, after *K, limit int) ([]T, error), key func(T) K, opts ...PageOption) (Page[T], error) {
 	checkKey[K]()
-	o := pageOptions{size: 50, max: 1000}
-	for _, opt := range opts {
-		opt(&o)
-	}
-	switch {
-	case size < 0:
-		return Page[T]{}, connect.Errorf(connect.CodeInvalidArgument, "page size %d is negative", size)
-	case size == 0:
-		size = o.size
-	case size > o.max:
-		size = o.max
-	}
-	var after *K
-	if token != "" {
-		k, err := decodeToken[K](token)
-		if err != nil {
-			return Page[T]{}, connect.NewError(connect.CodeInvalidArgument, "invalid page token").WithCause(err)
-		}
-		after = &k
+	after, size, err := pageAfter[K](token, size, opts)
+	if err != nil {
+		return Page[T]{}, err
 	}
 	items, err := fetch(ctx, after, int(size)+1)
 	if err != nil {
@@ -192,6 +176,30 @@ func Paginate[T, K any](ctx context.Context, token string, size int32, fetch fun
 		}
 	}
 	return page, nil
+}
+
+// pageAfter returns the key that a page comes after and how many items it has.
+func pageAfter[K any](token string, size int32, opts []PageOption) (*K, int32, error) {
+	o := pageOptions{size: 50, max: 1000}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	switch {
+	case size < 0:
+		return nil, 0, connect.Errorf(connect.CodeInvalidArgument, "page size %d is negative", size)
+	case size == 0:
+		size = o.size
+	case size > o.max:
+		size = o.max
+	}
+	if token == "" {
+		return nil, size, nil
+	}
+	k, err := decodeToken[K](token)
+	if err != nil {
+		return nil, 0, connect.NewError(connect.CodeInvalidArgument, "invalid page token").WithCause(err)
+	}
+	return &k, size, nil
 }
 
 func encodeToken[K any](k K) (string, error) {
@@ -344,7 +352,7 @@ func validUTF8(v reflect.Value) bool {
 	return true
 }
 
-// Awaiter waits for a reactor to handle everything that a command wrote.
+// Awaiter waits for a group or relay to handle everything that a command wrote.
 type Awaiter interface {
 	Await(context.Context, string) error
 }

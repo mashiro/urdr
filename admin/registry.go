@@ -24,7 +24,7 @@ const alive = 2 * adminsvc.RecordEvery
 // the last recording of the name), so that while two versions run side by
 // side, as in a rolling deploy, it is usually the newer (a descriptor
 // first seen in an older release keeps its time), and after a rollback the
-// older once the newer stops. A stream type, reactor last
+// older once the newer stops. A stream type, group last
 // recorded more than adminsvc.ForgetAfter before the latest recording is
 // left out: no process runs it any more. While the application is down
 // nothing is recorded, so what it last ran stays.
