@@ -732,7 +732,10 @@ release wait in the same way before activation.
   is the same. The state comes from the stream, not from a read model.
 - **Action steps**. The key combines the event position, processing ID,
   step name and optional item. A live grant authorizes the first write.
-  Retries reuse that result and must ask for the same protobuf type.
+  Retries reuse that result and must ask for the same protobuf type. Asking for
+  another one fails and runs nothing. The event then waits for a release that asks
+  for the recorded type. These failures end no retries and do not count for giving
+  up on the event, whatever the handler returns.
   A worker cannot compute a missing result for an event from a past epoch.
   The owner can collect the result once it has passed the event.
   Concurrent attempts can run an effect twice, and the first recorded result

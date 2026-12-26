@@ -288,6 +288,9 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 		}
 		if a.sends != nil {
 			err = a.sends.close(err)
+			if err != nil && a.sends.unreadStep() {
+				re.c.unreadStep = true
+			}
 		}
 		return cmp.Or(err, skipped)
 	})

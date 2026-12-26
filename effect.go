@@ -83,6 +83,19 @@ func (s *actionSends) close(err error) error {
 	return nil
 }
 
+// unreadStep reports whether a step failed because another release recorded it
+// with another type, and the handler has not read it otherwise.
+func (s *actionSends) unreadStep() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, err := range s.pending {
+		if cellstate.IsStepType(err) {
+			return true
+		}
+	}
+	return false
+}
+
 // beginSend admits one send of an effect in a run of the handler. A second one
 // would silently get the decision about the first. Call done with the result,
 // and after an error the handler can send again.

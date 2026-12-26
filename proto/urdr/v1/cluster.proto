@@ -300,6 +300,10 @@ message ParkedEvent {
   // The handler did not run, because a View has not applied the event yet.
   // The error says for what it waits. It does not count as a failed attempt.
   bool waiting = 70;
+  // Another release recorded a step of the handler in a form that this one
+  // cannot read. The failure is not of the event, so it neither ends its retries
+  // (AckRequest.max_retries) nor counts for giving up on it.
+  bool unread_step = 71;
 }
 message AckResponse {}
 message PassedRequest {
@@ -420,6 +424,9 @@ message DeliveryFailure {
   // The event waits for a View, as ParkedEvent.waiting tells. ReadFailure
   // leaves such an event out.
   bool waiting = 70;
+  // Since when the failures count for giving up on the event. Zero while the
+  // last one does not (ParkedEvent.unread_step) and while the event waits.
+  int64 counted_micros = 71;
 }
 
 message ReadFailureRequest {

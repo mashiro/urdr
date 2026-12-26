@@ -256,7 +256,7 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 	}
 	eventually(t, "the reaction fails on the step", func() bool {
 		err := billing.Err()
-		return err != nil && strings.Contains(err.Error(), "different result type")
+		return err != nil && strings.Contains(err.Error(), `the step "charge" was recorded with a result of type "urdrtest.v1.Receipt"`)
 	})
 	if left := stepsRecorded(t, f.cell, "billing/opened"); !slices.Equal(left, []string{"charge"}) {
 		t.Errorf("the steps recorded = %q, want the charge kept", left)

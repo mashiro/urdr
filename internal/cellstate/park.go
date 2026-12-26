@@ -420,11 +420,16 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	}
 	f.Failures = 1
 	if same && old.Failures > 0 {
-		f.Since, f.Failures = old.Since, old.Failures+1
+		f.Since, f.Failures, f.Unread, f.Counted = old.Since, old.Failures+1, old.Unread, old.Counted
+	}
+	if p.GetUnreadStep() {
+		f.Unread, f.Counted = f.Failures, time.Time{}
+	} else if f.Unread > 0 && f.Counted.IsZero() {
+		f.Counted = s.Now
 	}
 	// PostgreSQL keeps the time of the lane in microseconds.
 	f.RetryAt = s.Now.Add(Backoff(f.Failures, time.Duration(s.Request.GetMaxBackoffMillis())*time.Millisecond)).Truncate(time.Microsecond)
-	f.Stopped = s.Request.HasMaxRetries() && f.Failures > int(s.Request.GetMaxRetries())
+	f.Stopped = s.Request.HasMaxRetries() && f.Failures-f.Unread > int(s.Request.GetMaxRetries())
 	return f, nil
 }
 

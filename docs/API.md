@@ -1151,7 +1151,8 @@ one. Do not use a loop index that may change on retry.
   different ones. The function can still run twice when the process stops
   before that write, so give external writes a key too. Keep sends, timers and
   other steps outside of the function. The recorded step must fit in 64 KiB. It
-  is removed once the event was passed.
+  is removed once the event was passed. The type of the result is stored with it.
+  See [Changing a step](#changing-a-step) before you change it.
 - **Commands.** `cmd.Send(ctx, a, effect, req)` returns
   `(result, rejected, err)`. The command ID derives from the event, the
   processing ID and the effect. An effect happens once for an event, also if you
@@ -1190,6 +1191,9 @@ one. Do not use a loop index that may change on retry.
   `WithMaxRetries(n)` leaves a parked stream to an operator after `n`
   failed retries. An event at which the shard itself waits is always
   retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
+- Both count from the start again after a failure in which the release could not
+  read a [step](#changing-a-step). `WithGiveUpAfter` also starts after a wait for a
+  View.
 - An event is work that has to be done, unless its handler has
   `urdr.WithOptionalProcessing()`. Such a handler can return `urdr.Skip(err)`
   for an event that can never succeed. The Action logs `err` and goes on as
@@ -1506,6 +1510,82 @@ their handler. The Action keeps its own name.
 
 This is only for a change of the name. To have a rejected command decided again,
 give the send a new effect name without `WithStoredEffect`.
+
+#### Changing a step
+
+A release can find a step that another one has recorded, before or after it: they
+run together during an update, and you can go back. So the message that
+`urdr.StepResult` records is a stored format, like an event. Keep its type **for
+good**, however much the handler changes. A message that you rename or move to
+another package has another type.
+
+- **The handler needs another message.** Go on recording the former one. Convert to
+  it in the function, and from it afterwards:
+
+  ```go
+  receipt, err := urdr.StepResult(ctx, a, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
+  	charge, err := payments.Charge(ctx, a.Effect("charge"), placed.GetTotal())
+  	return receiptOf(charge), err
+  })
+  if err != nil {
+  	return err
+  }
+  charge := chargeOf(receipt)
+  ```
+
+- **The handler needs one more field.** Add it to the same message, under the rules
+  for any protobuf message. A step of a former release has it empty. Decide what
+  that means: use a default, or ask the other system again with the same key.
+- **The handler needs the result no more.** Keep `urdr.StepResult` and ignore what
+  it returns. Do not change it to `urdr.Step`.
+- **The handler needs a result of an `urdr.Step`.** Keep the `Step`, which has left
+  no result. Get it with a `StepResult` of another name, from the other system with
+  the same idempotency key:
+
+  ```go
+  if err := urdr.Step(ctx, a, "charge", charge); err != nil {
+  	return err
+  }
+  receipt, err := urdr.StepResult(ctx, a, "receipt", func(ctx context.Context) (*paymentv1.Receipt, error) {
+  	return payments.Receipt(ctx, a.Effect("charge"))
+  })
+  ```
+
+If a release does change the type, `StepResult` fails for the events with a step of
+the other one. The error names the step and both types. Nothing runs again, and the
+event is not lost: it waits, whatever the handler returns and also with
+`WithGiveUpAfter` or `WithMaxRetries`. Only an operator can skip it. Go back, or
+deploy a release that keeps the recorded type, and the event goes on.
+
+The wrong release may have recorded steps in its own type. The release that
+replaces it must then read both. When `StepResult` fails with
+`FailedPrecondition`, call it again with the same name and the wrong type. Its
+function only returns the first error. It runs when no step is recorded, so the
+error was the one of the other system:
+
+```go
+receipt, err := urdr.StepResult(ctx, a, "charge", charge)
+if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+	var wrong *paymentv1.Charge
+	wrong, err = urdr.StepResult(ctx, a, "charge", func(context.Context) (*paymentv1.Charge, error) { return nil, err })
+	receipt = receiptOf(wrong)
+}
+if err != nil {
+	return err
+}
+```
+
+The type of a step is not part of the registration, so no start can refuse the
+change. Find it in the tests of the application. For each step that a former release
+records, run the handler on that record:
+
+```go
+got := urdrtest.React(t, fulfilment, orders, placed,
+	urdrtest.RecordedResult("charge", paymentv1.Receipt_builder{Id: "receipt-1"}.Build()))
+if got.Err != nil {
+	t.Fatal(got.Err) // Another type than the recorded one.
+}
+```
 
 ## 9. Telemetry, Status, and Administration
 
