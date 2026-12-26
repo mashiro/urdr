@@ -433,3 +433,46 @@ func TestTheOutcomesOfCommandsDoNotHoldUpThoseOfEffects(t *testing.T) {
 		t.Errorf("one cleanup left %d outcomes of commands and looked at the effect = %v, want %d and true", commands, looked, 5000-4096)
 	}
 }
+
+// Sends that wait for an owner which never comes, more than one cleanup looks at,
+// hold up neither the ones whose owner is there nor the other outcomes.
+func TestWaitingSendsHoldUpNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"known", "new"} {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO urdr_processors VALUES ('stuck', 'known'), ('free', 'new'), ('early', 'registered without lanes')`,
+		`INSERT INTO urdr_waiting_sends VALUES ('stuck', 'e', '{known}'), ('free', 'e', '{known}'), ('early', 'e', '{}'), ('nobody', 'e', '{}')`,
+		`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, waits)
+ SELECT 'c.' || id || n, 'e', 0, 1, id, true FROM unnest(ARRAY['stuck', 'early', 'nobody']) id, generate_series(1, 600) n UNION ALL SELECT 'c.free', 'e', 0, 1, 'free', true`,
+		`INSERT INTO urdr_commands (key, expires_at, event_shard, event_seq, processing_id) VALUES ('c.other', now() - interval '1 hour', 0, 1, 'gone')`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != 1 {
+		t.Fatalf("the purge looked at %d outcomes, %v, want only the other one", n, err)
+	}
+	var waits, groups int
+	var free, other bool
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE waits), bool_or(expires_at IS NOT NULL) FILTER (WHERE key='c.free'), bool_or(event_done) FILTER (WHERE key='c.other'),
+ (SELECT count(*) FROM urdr_waiting_sends) FROM urdr_commands`).Scan(&waits, &free, &other, &groups); err != nil {
+		t.Fatal(err)
+	}
+	if waits != 1800 || !free || !other || groups != 3 {
+		t.Errorf("%d sends of %d groups wait, the free one ends = %v, the other one was looked at = %v", waits, groups, free, other)
+	}
+}

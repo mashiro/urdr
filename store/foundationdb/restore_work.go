@@ -42,6 +42,17 @@ func (g *gateway) isolatedWork(tx fdb.ReadTransaction, owner func(string) (strin
 			return j, "", nil
 		}
 		return j, rec.GetStreamType(), nil
+	}, Holders: func(id string) ([]string, error) {
+		return g.holders(tx, id)()
+	}, Progress: func(name, pos string) (bool, bool, error) {
+		j, stamp, err := g.place(pos)
+		if err != nil {
+			return false, false, err
+		}
+		if !g.inCell(tx, name) {
+			return false, false, nil
+		}
+		return true, g.passed(tx, []visit{{name, eventPlace{j, stamp}}})[0], nil
 	}}
 }
 
@@ -118,7 +129,10 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			}
 		}
 		if change.Sent != nil {
-			if decided, err := g.begin(tx, change.Sent); err != nil || decided != nil {
+			if change.Waits {
+				tx.Set(g.waitKey(change.Sent.GetEffect().GetProcessingId(), g.log.Epoch()), encode(append([]string{}, change.Holders...)))
+			}
+			if decided, err := g.begin(tx, change.Sent, unixCeil(g.clockNow()), change.Waits); err != nil || decided != nil {
 				return nil, cmp.Or(err, cellstate.WorkConflict())
 			}
 		}

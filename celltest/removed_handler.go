@@ -96,7 +96,7 @@ func RunRemovedHandler(t *testing.T, open func(*testing.T) ExpiringCell) {
 // subscriber is left that asks for it.
 func checkLostSend(t *testing.T, c ExpiringCell, g *v.GroupContract) {
 	if c.Lose == nil {
-		return
+		t.Skip("the Cell collects nothing")
 	}
 	if err := c.Migrate(t.Context()); err != nil {
 		t.Fatal(err)

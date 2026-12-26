@@ -60,8 +60,18 @@ type WorkRepair struct {
 	Shard            int
 	Resolve          bool
 	// Sent is set if the backup does not have the send at all. Write it as when
-	// the send begins (Begins).
+	// the send begins (Begins), but with the current time as its end, so that the
+	// Cell removes it as soon as nobody asks for it any more. The retention is not
+	// known here.
 	Sent *v.CommitDecisionRequest
+	// Waits is set with Sent if the one that sent is not in the backup, or neither has
+	// the processing ID there nor has passed the event. It is then registered later,
+	// and can handle the event from the beginning. The end of Sent counts only once
+	// the processing ID has or had an owner with lanes that is not one of Holders.
+	Waits bool
+	// Holders are those with lanes in the backup that have the processing ID there, or
+	// had it (IsolatedWork.Holders).
+	Holders []string
 }
 
 // ResolvePending removes only the send that gained a decision.
@@ -83,6 +93,40 @@ type IsolatedWork struct {
 	// Event returns the shard and stream type of a retained event. One that
 	// was deleted in the backup has an empty stream type.
 	Event func(position string) (int, string, error)
+	// Holders returns the owner of a processing ID and each subscriber that had it
+	// until a release left its handler out. Progress tells whether a subscriber has
+	// lanes, and whether it will not get an event any more. Both are nil for a Cell
+	// that keeps every send.
+	Holders  func(processingID string) ([]string, error)
+	Progress func(subscriber, position string) (inCell, passed bool, err error)
+}
+
+// waits tells whether a subscriber that is registered later may ask for the send, and
+// returns the holders in the Cell. The one that sent goes on from its own lanes. So if
+// it has passed the event, or still holds the processing ID, the Cell knows how long
+// it needs the send. The progress of any other holder proves nothing, because one
+// whose handler was left out passes the event without reading the send.
+func (c IsolatedWork) waits(w recovery.ActionWork) (bool, []string, error) {
+	if c.Holders == nil {
+		return false, nil, nil
+	}
+	in, passed, err := c.Progress(w.Subscriber, w.Position())
+	if err != nil || in && passed {
+		return false, nil, err
+	}
+	names, err := c.Holders(w.Effect.GetSend().GetProcessingId())
+	if err != nil || in && slices.Contains(names, w.Subscriber) {
+		return false, nil, err
+	}
+	var holders []string
+	for _, name := range names {
+		if in, _, err := c.Progress(name, w.Position()); err != nil {
+			return false, nil, err
+		} else if in {
+			holders = append(holders, name)
+		}
+	}
+	return true, holders, nil
 }
 
 // workPlace is where the backup has room for an entry.
@@ -225,7 +269,7 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		}
 		message = step
 	} else {
-		if !record.HasDecision() || record.GetAttempt() >= math.MaxInt64 {
+		if !record.HasDecision() || record.GetAttempt() == 0 || record.GetAttempt() >= math.MaxInt64 {
 			return nil, WorkConflict()
 		}
 		record = DecideSend(record, record.GetDecision())
@@ -252,8 +296,11 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 			}
 			return change, nil
 		}
-		if prior == nil && record.GetAttempt() > 0 {
+		if prior == nil {
 			change.Sent = cellatomic.SentEffect(record.GetSend())
+			if change.Waits, change.Holders, err = c.waits(w); err != nil {
+				return nil, err
+			}
 		}
 		message = record
 		version = record.GetAttempt() + 1

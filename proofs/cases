@@ -445,6 +445,12 @@ Restore-normal 120310 unique stable covered truthful fair
 Restore-order stable
 Restore-reuse unique
 Restore-token truthful
+RestoredSends-always goes
+RestoredSends-behind once
+RestoredSends-gone gone
+RestoredSends-never once
+RestoredSends-normal 113 once goes gone
+RestoredSends-owner once
 RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved
 RunningOperations-repeat reserved

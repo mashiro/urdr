@@ -253,6 +253,26 @@ const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,event_s
  LEFT JOIN urdr_grants g ON g.name=p.subscriber AND g.shard=c.event_shard
  LEFT JOIN urdr_events e ON e.shard=c.event_shard AND e.seq=c.event_seq AND g.parked>0`
 
+// releasableSends are the ones that a restore put back for a subscriber which is
+// registered later, by processing ID and restore, once there is an owner with a lane
+// that the backup did not have. It counts also when its handler is gone again,
+// because the purge then still waits for it (expiredEffectsSQL).
+const releasableSends = `SELECT w.processing_id,w.epoch FROM urdr_waiting_sends w WHERE EXISTS (
+ SELECT FROM (SELECT processing_id,subscriber FROM urdr_processors UNION ALL SELECT processing_id,subscriber FROM urdr_former_processors) p
+ WHERE p.processing_id=w.processing_id AND p.subscriber<>ALL(w.holders) AND EXISTS (SELECT FROM urdr_grants WHERE name=p.subscriber))`
+
+// releaseSentSQL gives them an end, and they are then like any other effect. It
+// reads no send that still waits, so those delay nothing, however many there are.
+const releaseSentSQL = `WITH w AS MATERIALIZED (` + releasableSends + `)
+ UPDATE urdr_commands SET waits = false, expires_at = now() WHERE ctid = ANY(ARRAY(
+ SELECT c.ctid FROM w CROSS JOIN LATERAL (SELECT ctid FROM urdr_commands
+ WHERE waits AND processing_id=w.processing_id AND epoch=w.epoch LIMIT $1 FOR UPDATE SKIP LOCKED) c LIMIT $1))`
+
+// forgetWaitsSQL looks for one waiting send of each group. NOT EXISTS could become a
+// join that reads them all.
+const forgetWaitsSQL = `DELETE FROM urdr_waiting_sends s USING (` + releasableSends + `) w WHERE s.processing_id=w.processing_id AND s.epoch=w.epoch
+ AND (SELECT 1 FROM urdr_commands c WHERE c.waits AND c.processing_id=s.processing_id AND c.epoch=s.epoch LIMIT 1) IS NULL`
+
 // purgeEffects removes expired outcomes of effects whose events are done, with the
 // records of requests to other applications, and returns how many it looked at. An event can wait for longer than the
 // retention, because its stream is parked or its subscriber is paused. The
@@ -271,6 +291,14 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 	}
 	begin := "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT " + s.fenceSQL()
 	err = fenced(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
+		released, err := tx.Exec(ctx, releaseSentSQL, maxPurgedEffects)
+		if err != nil {
+			return err
+		}
+		n = int(released.RowsAffected())
+		if _, err := tx.Exec(ctx, forgetWaitsSQL); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, expiredEffectsSQL, maxPurgedEffects)
 		if err != nil {
 			return err
@@ -300,7 +328,7 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 			waits[e.key] = waits[e.key] || !e.passed || parked[e.parked].Unread(e.event.Build())
 			before[e.key] = e.seen
 		}
-		n = len(waits)
+		n = max(n, len(waits))
 		var done, seen, waiting []string
 		for key, wait := range waits {
 			switch {

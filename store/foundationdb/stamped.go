@@ -2,6 +2,7 @@ package foundationdb
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -1084,6 +1085,12 @@ var eventDone = []byte{1}
 // an event that it has passed, so a snapshot tells, and the workers never conflict
 // with this.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
+	released, failed := g.releaseSends(ctx, limit)
+	n, err := g.purgeExpired(ctx, limit)
+	return max(n, released), cmp.Or(err, failed)
+}
+
+func (g *gateway) purgeExpired(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
 	start := random.IntN(g.shards)
@@ -1166,23 +1173,29 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					}
 					tx.Clear(e.outKey)
 				}
-				for i, done := range g.effectsDone(tx.Snapshot(), effects) {
+				var done []*savedOutcome
+				var doneIDs []string
+				var over []entry
+				for i, passed := range g.effectsDone(tx.Snapshot(), effects) {
 					e := waiting[i]
 					switch {
-					case !done:
+					case !passed:
 						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
 					case !e.seen:
 						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectGrace(g.outcomeRetention)).Unix(), e.ref, e.commandID), eventDone)
 					default:
-						gone, err := g.clearSend(tx, effects[i], e.commandID)
-						if err != nil {
-							return nil, err
-						}
-						if !gone {
-							tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
-							continue
-						}
+						done, doneIDs, over = append(done, effects[i]), append(doneIDs, e.commandID), append(over, e)
+					}
+				}
+				cleared, err := g.clearSends(tx, done, doneIDs)
+				if err != nil {
+					return nil, err
+				}
+				for i, e := range over {
+					if cleared[i] {
 						tx.Clear(e.outKey)
+					} else {
+						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
 					}
 				}
 				n := len(rows)

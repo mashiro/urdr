@@ -28,10 +28,12 @@ type pgStorage struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
 	epochs recovery.EpochRegistry
+	// retention is that of the outcomes, or 0 to keep them.
+	retention time.Duration
 }
 
 func newPGStorage(t *testing.T, pool *pgxpool.Pool) pgStorage {
-	return pgStorage{t, pool, recovery.EpochDirectory(t.TempDir())}
+	return pgStorage{t: t, pool: pool, epochs: recovery.EpochDirectory(t.TempDir())}
 }
 
 // another returns a pool that its Cell or recovery.Storage can close.
@@ -50,7 +52,7 @@ func (s pgStorage) Open(ctx context.Context) (urdr.Cell, error) {
 	if err != nil {
 		return nil, err
 	}
-	return postgres.NewCell(ctx, pool, postgres.WithShards(8))
+	return postgres.NewCell(ctx, pool, postgres.WithShards(8), postgres.WithOutcomeRetention(s.retention))
 }
 
 func (s pgStorage) Recover(ctx context.Context) (recovery.Storage, error) {
@@ -63,7 +65,38 @@ func (s pgStorage) Recover(ctx context.Context) (recovery.Storage, error) {
 
 func (s pgStorage) Backup(t *testing.T) func() celltest.Storage {
 	restore := postgrestest.Backup(t, s.pool)
-	return func() celltest.Storage { return pgStorage{t, restore(), s.epochs} }
+	return func() celltest.Storage { return pgStorage{t, restore(), s.epochs, s.retention} }
+}
+
+// Expire leaves an outcome alone that has no end.
+func (s pgStorage) Expire() bool {
+	s.t.Helper()
+	if _, err := s.pool.Exec(s.t.Context(), `UPDATE urdr_commands SET expires_at = now() - interval '61 seconds' WHERE processing_id IS NOT NULL AND expires_at IS NOT NULL`); err != nil {
+		s.t.Fatal(err)
+	}
+	c, err := s.Open(s.t.Context())
+	if err == nil {
+		_, err = postgres.PurgeEffects(s.t.Context(), c)
+	}
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return true
+}
+
+func (s pgStorage) Lose(name string) {
+	s.t.Helper()
+	if _, err := s.pool.Exec(s.t.Context(), `DELETE FROM urdr_grants WHERE name = $1`, name); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func TestRestoredCollection(t *testing.T) {
+	celltest.RunRestoredCollection(t, func(t *testing.T, retention time.Duration) celltest.ExpiringStorage {
+		s := newPGStorage(t, postgrestest.Pool(t))
+		s.retention = retention
+		return s
+	})
 }
 
 func TestRestore(t *testing.T) {
@@ -429,7 +462,7 @@ func TestInspectFindsDamage(t *testing.T) {
 		"emission   ":  `UPDATE urdr_emission_records SET value='bad' WHERE key LIKE 'contract/%'`,
 	} {
 		t.Run(want, func(t *testing.T) {
-			copied := pgStorage{t, backup(), s.epochs}
+			copied := pgStorage{t, backup(), s.epochs, s.retention}
 			if _, err := copied.pool.Exec(ctx, damage); err != nil {
 				t.Fatal(err)
 			}

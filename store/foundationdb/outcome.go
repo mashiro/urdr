@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -98,8 +99,10 @@ func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, ver
 }
 
 // begin records that a send begins (cellstate.Begins). If a command was decided for
-// the effect, it returns that one, and the send must not happen.
-func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest) (*v.CommitAtomicResponse, error) {
+// the effect, it returns that one, and the send must not happen. The send has the
+// end in Unix seconds, or none for 0. waits is for one whose end counts only after
+// another owner has come (cellstate.WorkRepair).
+func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires int64, waits bool) (*v.CommitAtomicResponse, error) {
 	home := cellatomic.Home(r, store.StreamRef{})
 	key := g.streamKey("outcome", home, r.GetCommandId())
 	if raw := tx.Get(key).MustGet(); raw != nil {
@@ -109,18 +112,16 @@ func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest) (*v.Comm
 		}
 		return out, err
 	}
-	end, err := cellatomic.OutcomeExpiry(r, g.clockNow(), g.outcomeRetention)
-	if err != nil {
-		return nil, err
-	}
-	expires := unixCeil(end)
 	value, err := g.encodeEffect(r, [2]uint16{}, nil, expires, g.tokenExpiry(), nil)
 	if err != nil {
 		return nil, err
 	}
 	tx.Set(key, append(make([]byte, 12), value...))
-	if expires > 0 {
-		tx.Set(g.outcomeExpiryKey(g.shard(home), expires, home, r.GetCommandId()), nil)
+	switch j := g.shard(home); {
+	case waits:
+		tx.Set(g.key(j, "outcome_wait", r.GetEffect().GetProcessingId(), g.log.Epoch(), home.Type, home.ID, r.GetCommandId()), nil)
+	case expires > 0:
+		tx.Set(g.outcomeExpiryKey(j, expires, home, r.GetCommandId()), nil)
 	}
 	return nil, nil
 }
@@ -498,25 +499,37 @@ func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionReque
 	return cellatomic.ConfirmErased(r, refs, data)
 }
 
-// clearSend removes the record of a request to another application, if the effect o
-// was one. It reports false and leaves a record without a decision, and a damaged
-// one, which an operator needs.
-func (g *gateway) clearSend(tx fdb.Transaction, o *savedOutcome, commandID string) (bool, error) {
-	if len(o.decided) > 0 {
-		return true, nil
+// clearSends removes the records of requests to other applications that the
+// effects with these command IDs were, and reports for each effect whether it has
+// none now. It leaves a record without a decision, and a damaged one, which an
+// operator needs. It asks for all of them together.
+func (g *gateway) clearSends(tx fdb.Transaction, effects []*savedOutcome, commandIDs []string) ([]bool, error) {
+	stored := make([]fdb.FutureByteSlice, len(effects))
+	for i, o := range effects {
+		if len(o.decided) == 0 {
+			stored[i] = tx.Get(g.key(o.source.shard, "state", cellstate.SentRecordKey(commandIDs[i])))
+		}
 	}
-	key := cellstate.SentRecordKey(commandID)
-	entries, err := g.readState(tx, o.source.shard, []string{key})
-	if err != nil {
-		return false, err
+	cleared := make([]bool, len(effects))
+	for i, o := range effects {
+		if stored[i] == nil {
+			cleared[i] = true
+			continue
+		}
+		key := cellstate.SentRecordKey(commandIDs[i])
+		entry, err := g.stateEntry(tx, o.source.shard, key, stored[i].MustGet())
+		if err != nil {
+			continue
+		}
+		if record, err := cellstate.ReadEffect(entry); err != nil || record != nil && !record.HasDecision() {
+			continue
+		}
+		if err := g.writeState(tx, o.source.shard, key, entry, nil); err != nil {
+			return nil, err
+		}
+		cleared[i] = true
 	}
-	if entries[0].GetVersion() == 0 {
-		return true, nil
-	}
-	if record, err := cellstate.ReadEffect(entries[0]); err != nil || !record.HasDecision() {
-		return false, nil
-	}
-	return true, g.writeState(tx, o.source.shard, key, entries[0], nil)
+	return cleared, nil
 }
 
 // effectsDone reports for each effect whether nobody handles its event again. That
@@ -525,94 +538,227 @@ func (g *gateway) clearSend(tx fdb.Transaction, o *savedOutcome, commandID strin
 // trips however many effects there are, because the transaction must end in time.
 // An effect whose event or lane cannot be read is not done.
 func (g *gateway) effectsDone(tx fdb.ReadTransaction, effects []*savedOutcome) []bool {
-	owners, former := map[string]fdb.FutureByteSlice{}, map[string]fdb.RangeResult{}
+	reads := map[string]func() ([]string, error){}
 	for _, o := range effects {
-		if id := o.processingID; owners[id] == nil {
-			owners[id] = tx.Get(g.key(0, "processor", id))
-			former[id] = tx.GetRange(tupleChildren(g.key(0, "former", id)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+		if id := o.processingID; reads[id] == nil {
+			reads[id] = g.holders(tx, id)
 		}
 	}
 	holders := map[string][]string{}
 	started := map[string]fdb.FutureByteSlice{}
 	unreadable := map[string]bool{}
-	for id, owner := range owners {
-		if name := string(owner.MustGet()); name != "" {
-			holders[id] = append(holders[id], name)
-		}
-		for _, kv := range former[id].GetSliceOrPanic() {
-			key, err := tuple.Unpack(kv.Key[len(g.key(0, "former", id)):])
-			if err != nil || len(key) != 1 {
-				unreadable[id] = true
-			} else if name, ok := key[0].(string); ok {
-				holders[id] = append(holders[id], name)
-			} else {
-				unreadable[id] = true
-			}
-		}
-		for _, name := range holders[id] {
+	for id, read := range reads {
+		names, err := read()
+		holders[id], unreadable[id] = names, err != nil
+		for _, name := range names {
 			if started[name] == nil {
 				started[name] = tx.Get(g.key(0, "started", name))
 			}
 		}
 	}
-	// One entry is an effect and a subscriber.
-	type entry struct {
-		effect int
-		name   string
-		parked fdb.FutureByteSlice
-		event  fdb.FutureByteSlice
-		record *v.ClusterRecord
-	}
-	type laneOf struct {
-		name  string
-		shard int
-	}
-	reached := map[laneOf]func(tuple.Versionstamp) (lane, bool, error){}
 	done := make([]bool, len(effects))
-	var entries []*entry
+	var visits []visit
+	var of []int
 	for i, o := range effects {
 		done[i] = !unreadable[o.processingID]
 		for _, name := range holders[o.processingID] {
 			if started[name].MustGet() == nil && tx.Get(g.key(o.source.shard, "lane", name)).MustGet() == nil {
 				continue // It is no longer in the Cell, and will not ask.
 			}
-			entries = append(entries, &entry{effect: i, name: name})
-			if at := (laneOf{name, o.source.shard}); reached[at] == nil {
-				reached[at] = g.reachLane(tx, at.shard, at.name)
-			}
+			visits, of = append(visits, visit{name, o.source}), append(of, i)
 		}
 	}
-	// An event at or before the checkpoint can belong to a parked stream.
-	for _, e := range entries {
-		at := effects[e.effect].source
-		l, passed, err := reached[laneOf{e.name, at.shard}](at.stamp)
-		if err != nil || !passed {
-			done[e.effect] = false
-		} else if l.Parked > 0 {
-			e.event = tx.Get(g.key(at.shard, "log", at.stamp))
-		}
-	}
-	for _, e := range entries {
-		if e.event == nil {
-			continue
-		}
-		at, rec := effects[e.effect].source, new(v.ClusterRecord)
-		row := fdb.KeyValue{Key: g.key(at.shard, "log", at.stamp), Value: e.event.MustGet()}
-		if _, err := g.decodeLogRow(at.shard, g.key(at.shard, "log"), row, rec); err != nil {
-			done[e.effect] = false
-		} else if rec.HasEvent() {
-			e.record, e.parked = rec, tx.Get(g.key(at.shard, "state", cellstate.ParkedKey(e.name, streamRef(rec))))
-		}
-	}
-	for _, e := range entries {
-		if e.parked == nil {
-			continue
-		}
-		if unread, err := g.unread(tx, effects[e.effect].source.shard, e.name, e.record, e.parked.MustGet()); err != nil || unread {
-			done[e.effect] = false
+	for i, passed := range g.passed(tx, visits) {
+		if !passed {
+			done[of[i]] = false
 		}
 	}
 	return done
+}
+
+// holders reads the subscriber that has a processing ID, and each that had it until
+// a release left its handler out.
+func (g *gateway) holders(tx fdb.ReadTransaction, id string) func() ([]string, error) {
+	owner := tx.Get(g.key(0, "processor", id))
+	former := tx.GetRange(tupleChildren(g.key(0, "former", id)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+	return func() (names []string, err error) {
+		if name := string(owner.MustGet()); name != "" {
+			names = append(names, name)
+		}
+		for _, kv := range former.GetSliceOrPanic() {
+			key, e := tuple.Unpack(kv.Key[len(g.key(0, "former", id)):])
+			if e != nil || len(key) != 1 {
+				err = gap()
+			} else if name, ok := key[0].(string); ok {
+				names = append(names, name)
+			} else {
+				err = gap()
+			}
+		}
+		return names, err
+	}
+}
+
+// visit is an event on the way of a subscriber.
+type visit struct {
+	name string
+	at   eventPlace
+}
+
+// passed reports for each visit whether the subscriber will not get the event any
+// more. It has not passed an event that cannot be read, or one of a damaged lane.
+func (g *gateway) passed(tx fdb.ReadTransaction, visits []visit) []bool {
+	type laneOf struct {
+		name  string
+		shard int
+	}
+	reached := map[laneOf]func(tuple.Versionstamp) (lane, bool, error){}
+	for _, v := range visits {
+		if at := (laneOf{v.name, v.at.shard}); reached[at] == nil {
+			reached[at] = g.reachLane(tx, at.shard, at.name)
+		}
+	}
+	out := make([]bool, len(visits))
+	// An event at or before the checkpoint can belong to a parked stream.
+	events, parks := make([]fdb.FutureByteSlice, len(visits)), make([]fdb.FutureByteSlice, len(visits))
+	records := make([]*v.ClusterRecord, len(visits))
+	for i, v := range visits {
+		l, passed, err := reached[laneOf{v.name, v.at.shard}](v.at.stamp)
+		out[i] = err == nil && passed
+		if out[i] && l.Parked > 0 {
+			events[i] = tx.Get(g.key(v.at.shard, "log", v.at.stamp))
+		}
+	}
+	for i, at := range visits {
+		if events[i] == nil {
+			continue
+		}
+		rec := new(v.ClusterRecord)
+		row := fdb.KeyValue{Key: g.key(at.at.shard, "log", at.at.stamp), Value: events[i].MustGet()}
+		if _, err := g.decodeLogRow(at.at.shard, g.key(at.at.shard, "log"), row, rec); err != nil {
+			out[i] = false
+		} else if rec.HasEvent() {
+			records[i], parks[i] = rec, tx.Get(g.key(at.at.shard, "state", cellstate.ParkedKey(at.name, streamRef(rec))))
+		}
+	}
+	for i, at := range visits {
+		if parks[i] == nil {
+			continue
+		}
+		if unread, err := g.unread(tx, at.at.shard, at.name, records[i], parks[i].MustGet()); err != nil || unread {
+			out[i] = false
+		}
+	}
+	return out
+}
+
+// waitKey has the holders in the backup for the sends of one processing ID that one
+// restore put back (cellstate.WorkRepair). Those that wait are below waitingKey.
+func (g *gateway) waitKey(id, epoch string) fdb.Key { return g.key(0, "wait", id, epoch) }
+
+func (g *gateway) waitingKey(j int, id, epoch string, rest ...tuple.TupleElement) fdb.Key {
+	return g.key(j, "outcome_wait", append([]tuple.TupleElement{id, epoch}, rest...)...)
+}
+
+type waitGroup struct{ id, epoch string }
+
+// releasable returns the groups of sends whose processing ID has an owner with lanes
+// that the backup did not have. It counts also when its handler is gone again, because
+// the purge then still waits for it (effectsDone). This reads no send. Those of a
+// damaged group wait on.
+func (g *gateway) releasable(tx fdb.ReadTransaction) (out []waitGroup, err error) {
+	rows := tx.GetRange(tupleChildren(g.key(0, "wait")), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+	type group struct {
+		waitGroup
+		before []string
+		now    func() ([]string, error)
+	}
+	var groups []group
+	for _, kv := range rows {
+		var one group
+		key, err := tuple.Unpack(kv.Key)
+		if err != nil || len(key) != 5 || json.Unmarshal(kv.Value, &one.before) != nil {
+			continue
+		}
+		id, named := key[3].(string)
+		epoch, known := key[4].(string)
+		if named && known {
+			one.waitGroup, one.now = waitGroup{id, epoch}, g.holders(tx, id)
+			groups = append(groups, one)
+		}
+	}
+	for _, one := range groups {
+		names, err := one.now()
+		if err == nil && slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(one.before, name) && g.inCell(tx, name) }) {
+			out = append(out, one.waitGroup)
+		}
+	}
+	return out, nil
+}
+
+// inCell tells whether a subscriber has a lane, or had one that an operator cleared.
+func (g *gateway) inCell(tx fdb.ReadTransaction, name string) bool {
+	if tx.Get(g.key(0, "started", name)).MustGet() != nil {
+		return true
+	}
+	return slices.ContainsFunc(g.readLanes(tx, name), func(lane fdb.FutureByteSlice) bool { return lane.MustGet() != nil })
+}
+
+// releaseSends gives the releasable sends an end, and they are then like any other
+// effect, and returns how many it found. A positive limit bounds them. Those that
+// still wait delay nothing, however many there are.
+func (g *gateway) releaseSends(ctx context.Context, limit int) (n int, err error) {
+	groups, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]waitGroup, error) {
+		out, err := g.releasable(tx)
+		return &out, err
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, w := range *groups {
+		for j := 0; j < g.shards; {
+			batch := 256
+			if limit > 0 {
+				batch = min(batch, limit-n)
+			}
+			if batch == 0 {
+				return n, nil // The next purge goes on.
+			}
+			moved, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
+				running := g.checkRunning(tx, j)
+				prefix := g.waitingKey(j, w.id, w.epoch)
+				rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Limit: batch, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+				if err := running(); err != nil {
+					return nil, err
+				}
+				now := unixCeil(g.clockNow())
+				for _, kv := range rows {
+					tx.Clear(kv.Key)
+					rest, err := tuple.Unpack(kv.Key[len(prefix):])
+					if err != nil {
+						return nil, gap()
+					}
+					tx.Set(g.key(j, "outcome_exp", append(tuple.Tuple{now}, rest...)...), nil)
+				}
+				moved := len(rows)
+				return &moved, nil
+			})
+			if err != nil {
+				return n, err
+			}
+			if n += *moved; *moved < batch {
+				j++
+			}
+		}
+		if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+			running := g.checkRunning(tx, 0)
+			tx.Clear(g.waitKey(w.id, w.epoch))
+			return &struct{}{}, running()
+		}); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // unread reports whether the entry of a parked stream holds the event back.
