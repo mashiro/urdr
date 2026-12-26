@@ -1,6 +1,7 @@
 package urdr
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -149,7 +150,7 @@ func (g *deliveryGrant) record(ctx context.Context, send *v.EffectSend, after ui
 		return result, nil
 	}
 	r := result.GetRecord()
-	if !proto.Equal(r.GetSend(), send) || r.GetAttempt() == 0 ||
+	if !cellatomic.SameSend(r.GetSend(), send) || r.GetAttempt() == 0 ||
 		result.GetStarted() && (d != nil || r.HasDecision() || r.GetAttempt() != after+1) ||
 		d != nil && !proto.Equal(d, r.GetDecision()) || r.HasDecision() && !decision.Matches(r.GetDecision(), send.GetResend()) {
 		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
@@ -312,7 +313,7 @@ func (c *RemoteCommand[C, R]) prepare(ctx context.Context, send *v.EffectSend, p
 	return nil
 }
 
-// saved returns the request of a recorded send.
+// saved returns the request of a recorded send without a decision.
 func (c *RemoteCommand[C, R]) saved(send *v.EffectSend) (C, error) {
 	var command C
 	request := command.ProtoReflect().New().Interface().(C)
@@ -322,10 +323,11 @@ func (c *RemoteCommand[C, R]) saved(send *v.EffectSend) (C, error) {
 	return request, nil
 }
 
-// asked reports whether the recorded send is of the request.
+// asked reports whether the recorded send is of the request. The record of a
+// decided one has only the digest.
 func (c *RemoteCommand[C, R]) asked(send *v.EffectSend, plain C) bool {
-	request, err := c.saved(send)
-	return err == nil && sends(request, plain)
+	digest, err := decision.Digest(plain, c.client.setCommandID)
+	return err == nil && send.GetResend().GetOperation() == string(plain.ProtoReflect().Descriptor().FullName()) && bytes.Equal(digest, send.GetResend().GetInputDigest())
 }
 
 // remoteID is what a recorded send says about its destination.
@@ -602,7 +604,7 @@ func (c remoteOperator[C, R]) ReconcileSend(ctx context.Context, action operator
 	if err != nil {
 		return nil, undecided(err)
 	}
-	if got := out.GetRecord(); !proto.Equal(got.GetSend(), saved) || !proto.Equal(got.GetDecision(), d) {
+	if got := out.GetRecord(); !cellatomic.SameSend(got.GetSend(), saved) || !proto.Equal(got.GetDecision(), d) {
 		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
 	}
 	if err := r.saveWork(ctx, key, nil, out.GetRecord()); err != nil {

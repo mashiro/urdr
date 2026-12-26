@@ -25,6 +25,11 @@ func TestARemovedHandlerFindsWhatItSent(t *testing.T) {
 			if _, err := postgres.PurgeEffects(t.Context(), c); err != nil {
 				t.Fatal(err)
 			}
+		}, Lose: func(name string) {
+			t.Helper()
+			if _, err := pool.Exec(t.Context(), `DELETE FROM urdr_grants WHERE name = $1`, name); err != nil {
+				t.Fatal(err)
+			}
 		}}
 	})
 }

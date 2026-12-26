@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "47"
+const schemaVersion = "48"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -146,6 +146,9 @@ var schemaDDL = []string{
 	// the purge has seen that the event is done.
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS event_shard INT2, ADD COLUMN IF NOT EXISTS event_seq INT8, ADD COLUMN IF NOT EXISTS processing_id TEXT,
 	 ADD COLUMN IF NOT EXISTS event_done BOOLEAN NOT NULL DEFAULT false`,
+	// The key in urdr_cell_state of the record of a request to another
+	// application, which the purge removes with the row.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS send_key TEXT`,
 	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
 	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,

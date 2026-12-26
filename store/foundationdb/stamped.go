@@ -1174,6 +1174,14 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					case !e.seen:
 						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectGrace(g.outcomeRetention)).Unix(), e.ref, e.commandID), eventDone)
 					default:
+						gone, err := g.clearSend(tx, effects[i], e.commandID)
+						if err != nil {
+							return nil, err
+						}
+						if !gone {
+							tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
+							continue
+						}
 						tx.Clear(e.outKey)
 					}
 				}

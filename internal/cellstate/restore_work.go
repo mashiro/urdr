@@ -228,6 +228,7 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		if !record.HasDecision() || record.GetAttempt() >= math.MaxInt64 {
 			return nil, WorkConflict()
 		}
+		record = DecideSend(record, record.GetDecision())
 		prior, err := ReadEffect(old)
 		if err != nil {
 			return nil, err
@@ -238,7 +239,7 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		}
 		if prior != nil && !prior.HasDecision() {
 			var pending outstanding
-			if at.owner != w.Subscriber || ContractID(at.contract) != w.Contract || !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
+			if at.owner != w.Subscriber || ContractID(at.contract) != w.Contract || !cellatomic.SameSend(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
 				Decode(open, &pending) != nil || pending.Subscriber != w.Subscriber || pending.Attempt != prior.GetAttempt() {
 				return nil, WorkConflict()
 			}

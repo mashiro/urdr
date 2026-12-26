@@ -167,7 +167,8 @@ with the new retention, ask for a new contract and configure it.
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
 longer than callers repeat such commands. This includes a handler that calls
-`Execute` with a command ID of its own. A `Send` needs it only if you
+`Execute` with a command ID of its own. A `Send`, also of a `RemoteCommand`, needs
+it only if you
 [clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
 it start at the beginning.
 
@@ -538,7 +539,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 53. On
+checks. Use a fresh FoundationDB domain and source for layout 54. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1326,8 +1327,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 47 requires a
-new database. FoundationDB layout 53 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 48 requires a
+new database. FoundationDB layout 54 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1438,7 +1439,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 47 and refuses a database of any other schema
+This version needs schema 48 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1953,10 +1954,22 @@ client.
 `RemoteCommand.Send` and `SendItem` retain the prepared command, logical
 destination, effect key and attempt in the source Cell. The record is on
 the event's shard. It includes the request body and any item ID. It does
-not store the response body. These records currently have no automatic
-collection. Deleting a stream does not erase them. Restrict access to
-worker state and backups. Avoid this path for data that must disappear
-with a stream.
+not store the response body. Restrict access to worker state and backups.
+
+The request body goes from the Cell in the transaction that records the
+destination's decision. A record of a few hundred bytes remains, with the
+decision, the digest of the request and the item ID. With `WithOutcomeRetention`
+it goes once the retention is over and the event is done, like the outcome of a
+command that an Action sent. The event is done when every Action that has or had
+the handler has passed it, and its stream is not parked. Without a retention, the
+default, the record stays for good.
+
+An erasure or a deletion of the stream needs a decision about its sends first. So
+no request body remains in the Cell after it. The small record goes as described
+above. Do not put personal data in an item ID. Backups and a
+[work ledger](#restore-action-work-from-a-ledger) keep the bodies that they have.
+
+A record without a decision is never collected.
 
 After a lost reply, restart with the same processing ID and authorization
 scope. The worker asks for the recorded decision before

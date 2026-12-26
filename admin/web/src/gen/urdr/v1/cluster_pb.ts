@@ -2957,6 +2957,9 @@ export type EffectSend = Message<"urdr.v1.EffectSend"> & {
   procedure: string;
 
   /**
+   * Empty in the record of a send with a decision. The digest in resend still
+   * tells which request it was.
+   *
    * @generated from field: bytes request = 7;
    */
   request: Uint8Array;

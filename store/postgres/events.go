@@ -952,8 +952,10 @@ func outcomeArgs(o outcome) []any {
 }
 
 // insertOutcomeSQL begins a statement with the columns of outcomeArgs and the time.
-const insertOutcomeSQL = `INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, recorded_at)`
+const insertOutcomeSQL = `INSERT INTO urdr_commands (` + commandColumns + `, recorded_at)`
+
+const commandColumns = `key, stream_type, stream_id, second_type, second_id,
+ version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id`
 
 // queueOutcome queues the record of the outcome o of a command without
 // events at the transaction's time. It records nothing for a refused

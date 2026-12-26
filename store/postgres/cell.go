@@ -253,8 +253,8 @@ const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,event_s
  LEFT JOIN urdr_grants g ON g.name=p.subscriber AND g.shard=c.event_shard
  LEFT JOIN urdr_events e ON e.shard=c.event_shard AND e.seq=c.event_seq AND g.parked>0`
 
-// purgeEffects removes expired outcomes of effects whose events are done, and
-// returns how many it looked at. An event can wait for longer than the
+// purgeEffects removes expired outcomes of effects whose events are done, with the
+// records of requests to other applications, and returns how many it looked at. An event can wait for longer than the
 // retention, because its stream is parked or its subscriber is paused. The
 // Action then sends again, and must find what was decided.
 //
@@ -312,7 +312,14 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 				seen = append(seen, key)
 			}
 		}
+		open, err := undecidedSends(ctx, tx, done)
+		if err != nil {
+			return err
+		}
+		done = slices.DeleteFunc(done, func(key string) bool { return slices.Contains(open, key) })
+		waiting = append(waiting, open...)
 		batch := new(pgx.Batch)
+		batch.Queue(`DELETE FROM urdr_cell_state s USING urdr_commands c WHERE c.key = ANY($1::text[]) AND s.shard=c.event_shard AND s.key=c.send_key`, done)
 		batch.Queue(`DELETE FROM urdr_commands WHERE key = ANY($1::text[])`, done)
 		const later = `UPDATE urdr_commands SET event_done = $2, expires_at = now() + $3::interval WHERE key = ANY($1::text[])`
 		batch.Queue(later, seen, true, cellatomic.EffectGrace(s.retention))
@@ -320,6 +327,24 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 		return tx.SendBatch(ctx, batch).Close()
 	}))
 	return n, err
+}
+
+// undecidedSends returns the keys of the outcomes whose request to another
+// application has no decision, or a damaged record. An operator needs those.
+func undecidedSends(ctx context.Context, tx pgx.Tx, outcomes []string) (open []string, err error) {
+	rows, err := tx.Query(ctx, `SELECT c.key,s.key,s.version,s.value FROM urdr_commands c JOIN urdr_cell_state s ON s.shard=c.event_shard AND s.key=c.send_key WHERE c.key = ANY($1::text[])`, outcomes)
+	if err != nil {
+		return nil, err
+	}
+	var key string
+	var e v.StateEntry_builder
+	_, err = pgx.ForEachRow(rows, []any{&key, &e.Key, &e.Version, &e.Value}, func() error {
+		if record, err := cellstate.ReadEffect(e.Build()); err != nil || !record.HasDecision() {
+			open = append(open, key)
+		}
+		return nil
+	})
+	return open, err
 }
 
 // readParked returns the entries of parked streams by their keys. A key names the

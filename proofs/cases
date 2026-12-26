@@ -452,6 +452,13 @@ RunningOperations-stage dated
 SendLookups-failure answered
 SendLookups-normal 7 answered needed
 SendLookups-repeat needed
+SendRecords-early askable
+SendRecords-gone gone
+SendRecords-hasty once
+SendRecords-normal 12 askable once paired kept gone
+SendRecords-note paired
+SendRecords-open kept
+SendRecords-record paired
 SkipCounts-kind counted
 SkipCounts-normal 384 counted
 SkipCounts-parked counted

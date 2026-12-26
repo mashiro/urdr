@@ -15,7 +15,7 @@ import (
 )
 
 // OutstandingPrefix indexes only unresolved sends. The summary contains no
-// command payload. The decision and its request remain under EffectPrefix.
+// command payload. The record itself is under EffectPrefix.
 const OutstandingPrefix = "outstanding/"
 
 type outstanding struct {
@@ -41,6 +41,15 @@ func SendPosition(e *v.StateEntry) (string, error) {
 	var row outstanding
 	err := Decode(e, &row)
 	return row.Position, err
+}
+
+// ForgetSend removes an unresolved send whose event is gone, by its marker.
+func ForgetSend(e *v.StateEntry) ([]*v.StateChange, error) {
+	id, ok := markedSend(strings.TrimPrefix(e.GetKey(), OutstandingPrefix))
+	if !ok {
+		return nil, damagedEffects()
+	}
+	return []*v.StateChange{Delete(e.GetKey(), Any), Delete(EffectPrefix+id, Any)}, nil
 }
 
 // UndecidedSends returns the EffectKeys of the subscriber's sends for one event

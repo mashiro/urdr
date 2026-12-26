@@ -98,7 +98,9 @@ func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.Commit
 	key := decisionKey(cellatomic.Home(r, store.StreamRef{}), r.GetCommandId(), false)
 	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires), TokenExpires: commandtoken.Expiry(s.recordedNow(), s.tokenLifetime),
 		Source: &effectSource{Event: event, ProcessingID: r.GetEffect().GetProcessingId()}}
-	tag, err := tx.Exec(ctx, insertOutcomeSQL+` VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, now()) ON CONFLICT (key) DO NOTHING`, outcomeArgs(o)...)
+	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, recorded_at)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, now()) ON CONFLICT (key) DO NOTHING`,
+		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()))...)
 	if err != nil || tag.RowsAffected() == 1 {
 		return nil, err
 	}

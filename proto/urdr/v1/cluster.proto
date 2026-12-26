@@ -845,6 +845,8 @@ message EffectSend {
   optional bytes item = 4;
   string destination = 5;
   string procedure = 6;
+  // Empty in the record of a send with a decision. The digest in resend still
+  // tells which request it was.
   bytes request = 7;
   Resend resend = 8;
 }

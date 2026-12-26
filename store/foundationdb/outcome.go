@@ -498,6 +498,27 @@ func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionReque
 	return cellatomic.ConfirmErased(r, refs, data)
 }
 
+// clearSend removes the record of a request to another application, if the effect o
+// was one. It reports false and leaves a record without a decision, and a damaged
+// one, which an operator needs.
+func (g *gateway) clearSend(tx fdb.Transaction, o *savedOutcome, commandID string) (bool, error) {
+	if len(o.decided) > 0 {
+		return true, nil
+	}
+	key := cellstate.SentRecordKey(commandID)
+	entries, err := g.readState(tx, o.source.shard, []string{key})
+	if err != nil {
+		return false, err
+	}
+	if entries[0].GetVersion() == 0 {
+		return true, nil
+	}
+	if record, err := cellstate.ReadEffect(entries[0]); err != nil || !record.HasDecision() {
+		return false, nil
+	}
+	return true, g.writeState(tx, o.source.shard, key, entries[0], nil)
+}
+
 // effectsDone reports for each effect whether nobody handles its event again. That
 // is so once it is done for the subscriber that has the handler, and for each that
 // had it when a release left it out, because it can come back. It takes a few round
