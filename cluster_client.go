@@ -1258,9 +1258,9 @@ func (r *reactor) pull(ctx context.Context) error {
 	finalGrantID := grantID
 	grantMu.Unlock()
 	if progress.none {
-		_, err = c.ReleaseGrant(settle, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+		_, err = cellstate.EndLease(settle, remoteGrantLease, c.ReleaseGrant, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
 	} else {
-		_, err = c.Ack(settle, r.ack(finalGrantID, progress))
+		_, err = cellstate.EndLease(settle, remoteGrantLease, c.Ack, r.ack(finalGrantID, progress))
 	}
 	// Whoever sees an error here finds the failure in the status too.
 	for _, f := range progress.errs {

@@ -1175,11 +1175,9 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	}
 	sc := *timer.Schedule
 	sc.Firing = true
-	change := func(r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
-		settle, settled := Settling(ctx)
-		defer settled()
+	change := func(ctx context.Context, r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
 		r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
-		return c.ChangeTimer(settle, r.Build())
+		return c.ChangeTimer(ctx, r.Build())
 	}
 	f := v.TimerFiring_builder{OperationId: sc.Key}
 	for _, ref := range targets {
@@ -1188,7 +1186,9 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	if strings.HasPrefix(key, timerFirings) {
 		f.Version = uint64(n)
 	}
-	res, err := change(v.ChangeTimerRequest_builder{Claim: f.Build()})
+	settle, settled := Settling(ctx)
+	defer settled()
+	res, err := change(settle, v.ChangeTimerRequest_builder{Claim: f.Build()})
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return false, nil
 	}
@@ -1206,8 +1206,11 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 		}
 		f.RetryAt = timestamppb.New(time.Now().Add(pause))
 	}
-	// Another worker took the firing after the lease of this one expired.
-	if _, err := change(v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {
+	// The command can have ended long after the process was told to stop.
+	settle, settled = Settling(ctx)
+	defer settled()
+	// Aborted: another worker took the firing after the lease of this one expired.
+	if _, err := EndLease(settle, FiringLease, change, v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {
 		return false, err
 	}
 	return false, nil
