@@ -405,3 +405,31 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 	expire()
 	purge(1)
 }
+
+// A Cell with many expired outcomes of commands still looks at those of effects.
+func TestTheOutcomesOfCommandsDoNotHoldUpThoseOfEffects(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO urdr_commands (key, expires_at, event_shard, event_seq, processing_id)
+ SELECT 'c.k' || n, now() - interval '1 hour', NULL, NULL, NULL FROM generate_series(1, 5000) n
+ UNION ALL SELECT 'c.effect', now() - interval '1 hour', 0, 1, 'mail'`); err != nil {
+		t.Fatal(err)
+	}
+	// The first command of a process has it remove what is expired.
+	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "a", Rejection: []byte("no")}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	var commands int
+	var looked bool
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE key LIKE 'c.k%'), bool_or(event_done) FROM urdr_commands`).Scan(&commands, &looked); err != nil {
+		t.Fatal(err)
+	}
+	if commands != 5000-4096 || !looked {
+		t.Errorf("one cleanup left %d outcomes of commands and looked at the effect = %v, want %d and true", commands, looked, 5000-4096)
+	}
+}
