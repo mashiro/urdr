@@ -15,7 +15,7 @@ deadline and teardown. No Python interpreter, AWS CLI, SSH or S3 is required.
 Use Go and mise from the repository, Bash, ShellCheck and Node. Use the
 existing persistent host lock for shared machines. Set LOAD_LOCK to its
 absolute path. On a dedicated controller omit the lock wrapper. The optional smoke
-needs otelop 3.1.0 and DuckDB with `-no-agent -readonly -json`. It starts
+needs otelop 3.2.0 and DuckDB with `-no-agent -readonly -json`. It starts
 a private receiver on loopback, sends synthetic OTLP, stops it, copies
 its closed DuckDB through a local stream and queries the copy. Tests use
 in-memory services and a loopback SDK endpoint. These test no live IAM,
