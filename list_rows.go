@@ -125,12 +125,13 @@ func busy(err error) bool {
 	return (code == connect.CodeUnavailable || code == connect.CodeAborted) && !emission.IsRefused(err)
 }
 
-// store stores rows that are newer than the ones that are there.
-func (l *listRows) store(ctx context.Context, rows []*v.StreamRow, fill *v.RowFill) (*v.StoreRowsResponse, error) {
+// store stores rows that are newer than the ones that are there, for another
+// version of the list if as is one.
+func (l *listRows) store(ctx context.Context, as *v.ListVersion, rows []*v.StreamRow, fill *v.RowFill) (*v.StoreRowsResponse, error) {
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
 	return underContract(ctx, l.app, nil, func() (*v.StoreRowsResponse, error) {
-		return l.app.cell.StoreRows(ctx, v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Fill: fill}.Build())
+		return l.app.cell.StoreRows(ctx, v.StoreRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.versionIn(as), Rows: rows, Fill: fill}.Build())
 	})
 }
 
@@ -141,7 +142,7 @@ func (l *listRows) fill(ctx context.Context) error {
 	const attempts = 10
 	cursor, failures := "", 0
 	for {
-		at, err := l.store(ctx, nil, nil)
+		at, err := l.store(ctx, nil, nil, nil)
 		if err == nil && at.GetCursor() != cursor {
 			cursor, failures = at.GetCursor(), 0
 		}
@@ -260,7 +261,7 @@ func (l *listRows) fillPage(ctx context.Context, cursor string) (*v.StoreRowsRes
 		if n < len(rows) {
 			fill = v.RowFill_builder{Cursor: cursor, NextCursor: rows[n-1].GetStreamId()}.Build()
 		}
-		out, err := l.store(ctx, rows[:n], fill)
+		out, err := l.store(ctx, nil, rows[:n], fill)
 		if err != nil || out.GetReady() || n == len(rows) || out.GetCursor() != fill.GetNextCursor() {
 			return out, err // The page is done, or another process is ahead.
 		}
@@ -272,11 +273,14 @@ func (l *listRows) fillPage(ctx context.Context, cursor string) (*v.StoreRowsRes
 // but its row is then as new as the one given here. Another release may have
 // changed these streams. If its rows are not what this release claims, the own
 // ones stay outdated, so that the next process that starts finds that, too. Those
-// are in left, and wrong tells of them.
-func (l *listRows) repair(ctx context.Context, rows []*v.StreamRow) (left []*v.StreamRow, wrong, err error) {
-	different, wrong, err := l.compareClaims(ctx, rows)
-	if err != nil {
-		return nil, nil, err
+// are in left, and wrong tells of them. The rows are for another version if as is
+// one.
+func (l *listRows) repair(ctx context.Context, as *v.ListVersion, rows []*v.StreamRow) (left []*v.StreamRow, wrong, err error) {
+	var different []string
+	if as == nil {
+		if different, wrong, err = l.compareClaims(ctx, rows); err != nil {
+			return nil, nil, err
+		}
 	}
 	var same []*v.StreamRow
 	for _, r := range rows {
@@ -288,7 +292,7 @@ func (l *listRows) repair(ctx context.Context, rows []*v.StreamRow) (left []*v.S
 	}
 	for len(same) > 0 {
 		n := fitting(same)
-		if _, err := l.store(ctx, same[:n], nil); err != nil {
+		if _, err := l.store(ctx, as, same[:n], nil); err != nil {
 			return nil, nil, err
 		}
 		same = same[n:]
@@ -315,29 +319,29 @@ func (l *listRows) repairLater(ctx context.Context, rows []*v.StreamRow) {
 		defer l.repairing.Store(false)
 		ctx, cancel := context.WithTimeout(ctx, repairTime)
 		defer cancel()
-		if _, wrong, err := l.repair(ctx, rows); cmp.Or(err, wrong) != nil {
+		if _, wrong, err := l.repair(ctx, nil, rows); cmp.Or(err, wrong) != nil {
 			slog.DebugContext(ctx, "urdr: storing rows for the next reader", "list", l.name, "err", cmp.Or(err, wrong))
 		}
 	}()
 }
 
 // readOnce reads a page with the rows that the caller has to make for it.
-func (l *listRows) readOnce(ctx context.Context, req *v.ListRowsRequest) (*v.ListRowsResponse, []*v.StreamRow, error) {
+func (l *listRows) readOnce(ctx context.Context, req *v.ListRowsRequest, as *v.ListVersion) (*v.ListRowsResponse, []*v.StreamRow, error) {
 	out, err := underContract(ctx, l.app, nil, func() (*v.ListRowsResponse, error) { return l.app.cell.ListRows(ctx, req) })
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := l.rowsOf(ctx, out.GetOutdated(), nil)
+	rows, err := l.rowsOf(ctx, out.GetOutdated(), as)
 	return out, rows, err
 }
 
 // eachOutdated goes once through the outdated rows that there are now, and
 // stores them. A stream that a command changes meanwhile does not hold it up. left
 // are those that it leaves outdated, and wrong tells of them (repair).
-func (l *listRows) eachOutdated(ctx context.Context, req *v.ListRowsRequest, out *v.ListRowsResponse, rows []*v.StreamRow) (left []*v.StreamRow, wrong, err error) {
+func (l *listRows) eachOutdated(ctx context.Context, req *v.ListRowsRequest, as *v.ListVersion, out *v.ListRowsResponse, rows []*v.StreamRow) (left []*v.StreamRow, wrong, err error) {
 	last := out.GetLastOutdated()
 	for {
-		different, why, err := l.repair(ctx, rows)
+		different, why, err := l.repair(ctx, as, rows)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -348,7 +352,7 @@ func (l *listRows) eachOutdated(ctx context.Context, req *v.ListRowsRequest, out
 		}
 		next := proto.CloneOf(req)
 		next.SetOutdatedAfter(out.GetOutdated()[n-1].GetStreamId())
-		if out, rows, err = l.readOnce(ctx, next); err != nil {
+		if out, rows, err = l.readOnce(ctx, next, as); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -359,18 +363,18 @@ func (l *listRows) eachOutdated(ctx context.Context, req *v.ListRowsRequest, out
 // than a response tells, it first stores the ones of the time of the call. The
 // page then has every command that returned before, whatever came later.
 func (l *listRows) read(ctx context.Context, req *v.ListRowsRequest) (*v.ListRowsResponse, []*v.StreamRow, error) {
-	out, rows, err := l.readOnce(ctx, req)
+	out, rows, err := l.readOnce(ctx, req, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	var left []*v.StreamRow
 	if out.GetMoreOutdated() {
-		if left, _, err = l.eachOutdated(ctx, req, out, rows); err != nil {
+		if left, _, err = l.eachOutdated(ctx, req, nil, out, rows); err != nil {
 			return nil, nil, err
 		}
 		settled := proto.CloneOf(req)
 		settled.SetSettled(true)
-		if out, rows, err = l.readOnce(ctx, settled); err != nil {
+		if out, rows, err = l.readOnce(ctx, settled, nil); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -394,11 +398,11 @@ func (l *listRows) keep(ctx context.Context) error {
 		return err
 	}
 	req := v.ListRowsRequest_builder{List: l.name, Version: l.version(), Limit: 1}.Build()
-	out, rows, err := l.readOnce(ctx, req)
+	out, rows, err := l.readOnce(ctx, req, nil)
 	if err != nil {
 		return err
 	}
-	_, wrong, err := l.eachOutdated(ctx, req, out, rows)
+	_, wrong, err := l.eachOutdated(ctx, req, nil, out, rows)
 	return cmp.Or(err, wrong)
 }
 
