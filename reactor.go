@@ -30,6 +30,7 @@ type reactionRunner = engine.ReactionRunner[reactionStream]
 // that get the events of every shard of a Cell and keep a position in each.
 type reactor struct {
 	reactionRunner
+	retries  cellstate.Retries
 	app      *App
 	name     string
 	handlers map[string][]reactionHandler

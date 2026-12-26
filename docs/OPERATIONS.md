@@ -320,6 +320,7 @@ another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
 committed. A process that stops during an attempt gives the command back at once.
+While a Cell server restarts, the process repeats the result of the attempt.
 After a crash, another process tries it when the lease of a minute is over.
 
 A deployment can change which streams a command is for. Either release then runs
@@ -520,8 +521,9 @@ The give-up interval starts again at the first failure after resume. The pause a
 decision to grant work serialize on the same row or key. Workers may
 finish an outstanding batch and acknowledge it. A process that stops
 acknowledges the events that it has handled and gives the others back, so
-that another process has them at once. After a crash, or if the Cell does not
-answer within three seconds, an unacknowledged batch can be redelivered once
+that another process has them at once. While a Cell server restarts, a process repeats
+the acknowledgement until the lease expires, or for three seconds once it stops.
+After a crash, or if the Cell does not answer in that time, an unacknowledged batch can be redelivered once
 its lease expires and delivery resumes. The same is so when a handler goes on for
 longer than the lease after the stop. Deduplicate by event position. Starting the subscriber
 again leaves its checkpoint and pause flag intact.
