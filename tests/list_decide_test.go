@@ -474,7 +474,7 @@ func TestDecidingRepairsNoMoreThanItNeeds(t *testing.T) {
 				}
 				m.stored = nil
 				_, err := between.open.Execute(ctx, openWith("beside", "", "beside"))
-				if err != nil && !c.busy {
+				if err != nil {
 					t.Error(err)
 				}
 				if !slices.Equal(m.stored, own) {
