@@ -1047,6 +1047,9 @@ type TimerWorker struct {
 	Targets func(store.Scheduled) ([]store.StreamRef, error)
 	// Run reports whether the command was decided.
 	Run func(store.Scheduled) bool
+	// Retries repeats what the Cell was unavailable for. Without it, the leases
+	// run out.
+	Retries *Retries
 }
 
 // One round of a worker on a shard reads at most dueScans pages of the due index
@@ -1210,10 +1213,18 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	settle, settled = Settling(ctx)
 	defer settled()
 	// Aborted: another worker took the firing after the lease of this one expired.
-	if _, err := EndLease(settle, FiringLease, change, v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {
-		return false, err
+	end := func(ctx context.Context) error {
+		_, err := change(ctx, v.ChangeTimerRequest_builder{Settle: f.Build()})
+		return err
 	}
-	return false, nil
+	err = end(settle)
+	if connect.CodeOf(err) == connect.CodeUnavailable && w.Retries != nil {
+		w.Retries.Go(ctx, FiringLease, end)
+	}
+	if connect.CodeOf(err) == connect.CodeAborted {
+		return false, nil
+	}
+	return false, err
 }
 
 // Overdue counts commands past the original due time, including commands

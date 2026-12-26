@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -157,5 +158,87 @@ func TestARestartingCellServerLeavesNoLease(t *testing.T) {
 				soon(t, "the command runs again", func() bool { return tries.Load() > 1 })
 			})
 		}
+	}
+}
+
+// stuckCell never ends the lease of one event or timer, the first that it sees.
+type stuckCell struct {
+	urdr.Cell
+	timers bool
+	first  atomic.Pointer[string]
+	calls  atomic.Int32
+}
+
+func (c *stuckCell) stuck(id string) error {
+	c.first.CompareAndSwap(nil, &id)
+	if *c.first.Load() != id {
+		return nil
+	}
+	c.calls.Add(1)
+	return connect.NewError(connect.CodeUnavailable, "a part of the Cell is down")
+}
+
+func (c *stuckCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+	if !c.timers {
+		if err := c.stuck(r.GetGrantId()); err != nil {
+			return nil, err
+		}
+	}
+	return c.Cell.Ack(ctx, r)
+}
+
+func (c *stuckCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
+	if c.timers && r.HasSettle() {
+		if err := c.stuck(r.GetSettle().GetOperationId()); err != nil {
+			return nil, err
+		}
+	}
+	return c.Cell.ChangeTimer(ctx, r)
+}
+
+// While one lease cannot be ended, the same worker goes on with other work.
+func TestALeaseThatCannotBeEndedHoldsUpNothingElse(t *testing.T) {
+	const most = 5 * time.Second
+	for _, timers := range []bool{false, true} {
+		t.Run(map[bool]string{false: "events", true: "timers"}[timers], func(t *testing.T) {
+			t.Parallel()
+			db, open := testCellStore(t, 4, 0)
+			cell := &stuckCell{Cell: open(), timers: timers}
+			f := newFixtureFor(db, func() urdr.Cell { return cell })
+			const all = 8
+			var handled atomic.Int32
+			urdr.On(urdr.NewAction(f.app, "notes", urdr.WithWorkers(1)), f.accounts, (*testv1.AccountEvent).GetOpened, "note", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+				if timers {
+					return f.deposit.Schedule(ctx, a, "fill/"+a.ID, time.Now(), depositReq(a.ID, 7))
+				}
+				handled.Add(1)
+				return nil
+			}, urdr.WithOptionalProcessing())
+			f.migrate(t)
+			for i := range all {
+				if _, err := f.open.Execute(t.Context(), openReq(fmt.Sprint(i), fmt.Sprint(i, "@example.com"))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(t, f.app)
+			count := func() int {
+				if !timers {
+					return int(handled.Load())
+				}
+				n := 0
+				for i := range all {
+					if f.balance(t, fmt.Sprint(i)) == 7 {
+						n++
+					}
+				}
+				return n
+			}
+			since := time.Now()
+			eventually(t, "the others are done", func() bool { return count() == all || time.Since(since) > most })
+			if n := count(); n != all {
+				t.Errorf("%d of %d done within %v", n, all, most)
+			}
+			eventually(t, "the call is repeated", func() bool { return cell.calls.Load() > 2 })
+		})
 	}
 }

@@ -2,6 +2,8 @@ package cellstate
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -23,22 +25,44 @@ func Settling(ctx context.Context) (context.Context, func()) {
 	return settle, func() { stop(); cancel() }
 }
 
-// EndLease makes a call that ends a lease, such as that of a grant, and makes it
-// again while the Cell is unavailable, for as long as the lease can last. If the
-// call never arrived, the lease would keep the work from every process until it is
-// over. If only its answer was lost, the Cell answers the next one with Aborted,
-// since no two leases have the same ID.
-func EndLease[R, T any](ctx context.Context, lease time.Duration, call func(context.Context, R) (T, error), r R) (T, error) {
-	end := time.Now().Add(lease)
-	for wait := 30 * time.Millisecond; ; wait = min(2*wait, time.Second) {
-		out, err := call(ctx, r)
-		if connect.CodeOf(err) != connect.CodeUnavailable || time.Until(end) < wait {
-			return out, err
-		}
-		select {
-		case <-ctx.Done():
-			return out, err
-		case <-time.After(wait):
-		}
-	}
+// maxRetries bounds the calls that one Retries repeats at a time.
+const maxRetries = 64
+
+// Retries repeats calls that end a lease, when the Cell was unavailable for the
+// first one. A lease that is not ended would keep its work from every process
+// until it is over. The worker goes on with other work meanwhile. If only the
+// answer of a call was lost, the Cell answers the next one with Aborted, since no
+// two leases have the same ID.
+type Retries struct {
+	wg   sync.WaitGroup
+	busy atomic.Int32
 }
+
+// Go repeats the call until the Cell has answered it, for as long as the lease can
+// last, and for a while after ctx ends. Beyond maxRetries it does nothing, and the
+// lease runs out.
+func (r *Retries) Go(ctx context.Context, lease time.Duration, call func(context.Context) error) {
+	if r.busy.Add(1) > maxRetries {
+		r.busy.Add(-1)
+		return
+	}
+	r.wg.Go(func() {
+		defer r.busy.Add(-1)
+		settle, settled := Settling(ctx)
+		defer settled()
+		end := time.Now().Add(lease)
+		for wait := 30 * time.Millisecond; time.Until(end) > wait; wait = min(2*wait, 500*time.Millisecond) {
+			select {
+			case <-settle.Done():
+				return
+			case <-time.After(wait):
+			}
+			if err := call(settle); connect.CodeOf(err) != connect.CodeUnavailable {
+				return
+			}
+		}
+	})
+}
+
+// Wait waits for the calls. No worker may start another one.
+func (r *Retries) Wait() { r.wg.Wait() }

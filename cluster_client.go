@@ -794,6 +794,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 func (r *reactor) startWorkers(ctx context.Context, wg *sync.WaitGroup) {
 	for range r.workers {
 		wg.Go(func() {
+			defer r.retries.Wait()
 			var lastWarn time.Time
 			fails := 0
 			for ctx.Err() == nil {
@@ -1257,29 +1258,43 @@ func (r *reactor) pull(ctx context.Context) error {
 	grantMu.Lock()
 	finalGrantID := grantID
 	grantMu.Unlock()
-	if progress.none {
-		_, err = cellstate.EndLease(settle, remoteGrantLease, c.ReleaseGrant, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
-	} else {
-		_, err = cellstate.EndLease(settle, remoteGrantLease, c.Ack, r.ack(finalGrantID, progress))
+	end := func(ctx context.Context) error {
+		var err error
+		if progress.none {
+			_, err = c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+		} else {
+			_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+		}
+		if err != nil {
+			return err
+		}
+		return r.settled(ctx, grant, records, delivery, progress)
 	}
+	err = end(settle)
 	// Whoever sees an error here finds the failure in the status too.
 	for _, f := range progress.errs {
 		r.setErr(f.rec, f.err)
 	}
-	if err != nil {
-		return err
+	if connect.CodeOf(err) == connect.CodeUnavailable {
+		r.retries.Go(ctx, remoteGrantLease, end)
 	}
+	return err
+}
+
+// settled removes what the Cell kept for the retries of events that have passed.
+func (r *reactor) settled(ctx context.Context, grant *deliveryGrant, records []store.Record, delivery *v1.PullDeliveryResponse, progress cellProgress) error {
 	if progress.skips > 0 {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
-	if r.contract != nil && !r.contract.GetView() {
-		if err := grant.collect(settle, r); err != nil {
+	if r.contract == nil || r.contract.GetView() {
+		return nil
+	}
+	if err := grant.collect(ctx, r); err != nil {
+		return err
+	}
+	for _, i := range delivery.GetSkipped() {
+		if err := r.collectSkipped(ctx, records[i].Position); err != nil {
 			return err
-		}
-		for _, i := range delivery.GetSkipped() {
-			if err := r.collectSkipped(settle, records[i].Position); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
