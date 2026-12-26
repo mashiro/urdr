@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -179,6 +180,115 @@ func TestTheRowsDifferLater(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantCode(t, ops.CheckLists(ctx, one.app), connect.CodeFailedPrecondition)
+
+		// The new release is stopped. Both releases lose the rows that it has made.
+		if err := ops.RetireLists(ctx, two.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, one.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.RetireLists(ctx, one.app); err != nil {
+			t.Fatal(err)
+		}
+		three := newLimiter(open(nil).cell, withState("2", Account.Empty, "1"))
+		if err := ops.PrepareLists(ctx, three.app); err != nil {
+			t.Fatal("corrected:", err)
+		}
+		for i, l := range []*limiter{one, three} {
+			if err := ops.CheckLists(ctx, l.app); err != nil {
+				t.Error(i, err)
+			}
+		}
+	})
+}
+
+// The new release starts, is rolled back and starts again. Meanwhile the former one
+// has stored what shows the difference, in a page that nobody looks at again.
+func TestTheRowsDifferAtTheNextStart(t *testing.T) {
+	t.Run("declared", func(t *testing.T) {
+		testDifferentNextStart(t, withState("1", Account.Empty), withState("2", overlooks, "1"), withState("3", Account.Empty, "1", "2"))
+	})
+	t.Run("first snapshots", func(t *testing.T) {
+		testDifferentNextStart(t, withState("", Account.Empty), withState("1", overlooks), withState("2", Account.Empty, "1"))
+	})
+}
+
+// unchecked hides what the check of a page finds, which looks at one of many.
+type unchecked struct{ urdr.Cell }
+
+func (c unchecked) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.CheckRowsResponse, error) {
+	out, err := c.Cell.CheckRows(ctx, r)
+	if r.HasPage() && err == nil {
+		out.SetDifferent(nil)
+	}
+	return out, err
+}
+
+func testDifferentNextStart(t *testing.T, first, second, corrected listOf) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		one := newLimiter(open(nil).cell, first)
+		if err := ops.PrepareLists(ctx, one.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, second).app); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"b", "a"} { // It learns of the new release with the first one.
+			if _, err := one.open.Execute(ctx, openWith(id, "", id+"da+")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			var index *urdr.Index[*accountRow, string]
+			two := newLimiter(open(func(c urdr.Cell) urdr.Cell { return unchecked{c} }).cell, func(a *accountStream) *urdr.Index[*accountRow, string] {
+				index = second(a)
+				return index
+			})
+			// A page does not wait for it, and does not hide it.
+			if _, err := index.Page(ctx, "ada+", "", 10); err != nil {
+				t.Error("page:", err)
+			}
+			err := ops.PrepareLists(ctx, two.app)
+			if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "2 of the rows") {
+				t.Fatal("PrepareLists:", err)
+			}
+		}
+		if err := ops.CheckLists(ctx, one.app); err != nil {
+			t.Error("the rows of the former release:", err)
+		}
+		// The corrected release has another state again, and names both.
+		if err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, corrected).app); err != nil {
+			t.Error("corrected:", err)
+		}
+	})
+}
+
+// Nobody has said anything about a list that no command decides on. Its old rows
+// do not keep a release with snapshots from starting.
+func TestFirstSnapshotsOfAListWithoutARule(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		start := func(list listOf) *urdr.App {
+			app := urdr.New(open(nil).cell)
+			list(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"))
+			return app
+		}
+		// Somebody will change the function without another version.
+		app := urdr.New(open(nil).cell)
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		withState("", Account.emptyBefore)(accounts)
+		store := storing(accounts, testv1.AccountEvent_builder{Opened: testv1.Opened_builder{Email: "x"}.Build()}.Build())
+		if err := ops.PrepareLists(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Execute(ctx, withdrawReq("a", 1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := ops.PrepareLists(ctx, start(withState("1", Account.Empty))); err != nil {
+			t.Error(err)
+		}
 	})
 }
 
@@ -224,6 +334,17 @@ func (c *comparing) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Ch
 	return c.Cell.CheckRows(ctx, r)
 }
 
+// pages keeps the last request for a page.
+type pages struct {
+	urdr.Cell
+	last *v.ListRowsRequest
+}
+
+func (p *pages) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRowsResponse, error) {
+	p.last = r
+	return p.Cell.ListRows(ctx, r)
+}
+
 // Commands go on while the rows are compared, also those of a process that has not
 // compared them. It leaves the rows of the former release outdated.
 func TestCommandsWhileTheRowsAreCompared(t *testing.T) {
@@ -235,7 +356,8 @@ func TestCommandsWhileTheRowsAreCompared(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		one := newLimiter(open(nil).cell, withState("1", Account.Empty))
+		asked := &pages{}
+		one := newLimiter(open(func(c urdr.Cell) urdr.Cell { asked.Cell = c; return asked }).cell, withState("1", Account.Empty))
 		must(nil, ops.PrepareLists(ctx, one.app))
 		for _, id := range []string{"a", "b", "c"} {
 			must(one.open.Execute(ctx, openWith(id, "", "ada")))
@@ -252,6 +374,13 @@ func TestCommandsWhileTheRowsAreCompared(t *testing.T) {
 		must(nil, ops.PrepareLists(ctx, two.app))
 		if m.before != nil {
 			t.Error("no row was compared")
+		}
+		// The first command of a process makes the rows of both. It does not take the
+		// mark of "b" away, which only a repair does.
+		first := newLimiter(open(nil).cell, second)
+		must(first.deposit.Execute(ctx, depositReq("c", 5)))
+		if out, err := asked.Cell.ListRows(ctx, asked.last); err != nil || len(out.GetOutdated()) != 1 || out.GetOutdated()[0].GetStreamId() != "b" {
+			t.Error("the rows of the former release:", out, err)
 		}
 		must(two.open.Execute(ctx, openWith("f", "", "ada")))
 		must(one.open.Execute(ctx, openWith("g", "", "ada")))
@@ -428,4 +557,32 @@ func TestARefusedCommandRecordsNoRuleDuringAnOperation(t *testing.T) {
 	if err := ops.PrepareLists(ctx, newLimiter(another(), firstRelease).app); err != nil {
 		t.Error("the refused release has left something:", err)
 	}
+}
+
+// swapped declares a release that has an event which nobody else knows, and lacks
+// another one.
+type swapped struct{ urdr.Cell }
+
+func (c swapped) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
+	r = proto.CloneOf(r)
+	for _, l := range r.GetDeclared().GetLists() {
+		l.GetCases()[len(l.GetCases())-1] = 99
+	}
+	return c.Cell.ExtendEmission(ctx, r)
+}
+
+func TestEachReleaseHasAnEventOfItsOwn(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		first := func(a *accountStream) *urdr.Index[*accountRow, string] {
+			return byEmail(urdr.NewList(a, "empty", Account.Empty, otherVersion))
+		}
+		if err := ops.PrepareLists(ctx, newLimiter(open(func(c urdr.Cell) urdr.Cell { return swapped{c} }).cell, first).app); err != nil {
+			t.Fatal(err)
+		}
+		err := ops.PrepareLists(ctx, newLimiter(open(nil).cell, emptyAccounts).app)
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "lacks an event") {
+			t.Error(err)
+		}
+	})
 }

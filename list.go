@@ -145,8 +145,8 @@ func WithFormerList[R proto.Message](former *List[R]) ListOption[R] {
 // With or without it, the list is another version, which gets its rows again. So
 // leave it until the state changes the next time. Name several versions if
 // releases with all of them have run in the last 24 hours. A stream that had no
-// snapshots needs none: its state has no version, and the rows are taken to be the
-// same and compared.
+// snapshots needs none: its state has no version. If commands decide on the list,
+// the rows are taken to be the same and compared.
 func WithSameRowsAsState[R proto.Message](versions ...string) ListOption[R] {
 	if len(versions) == 0 {
 		panic("urdr: WithSameRowsAsState needs a version of the state")

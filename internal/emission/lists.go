@@ -163,11 +163,11 @@ func HasFunctions(a, b *v.ListVersion) bool {
 	return ListShape(a.GetVersion()) == shape || slices.Contains(a.GetFormers(), shape)
 }
 
-// sameState tells whether the state of the release of a gives the rows of b. With
+// SameState tells whether the state of the release of a gives the rows of b. With
 // snapshots, the application names the version of its state and says so. Without
 // them there is no name, and it is the same unless the version of the list says
 // otherwise.
-func sameState(a, b *v.ListVersion) bool {
+func SameState(a, b *v.ListVersion) bool {
 	return a.GetSnapshots() == b.GetSnapshots() || a.GetSnapshots() == "" || b.GetSnapshots() == "" || slices.Contains(a.GetSameRowsAs(), b.GetSnapshots())
 }
 
@@ -187,12 +187,12 @@ func mixed(a, b *v.ListVersion) bool {
 // that of b another state than its own. The release of a leaves out the events
 // that the one of b does not know, which it cannot say of an upcaster.
 func Makes(a, b *v.ListVersion) bool {
-	return HasFunctions(a, b) && a.GetConversion() == b.GetConversion() && sameState(a, b) && knowsCases(a, b) &&
+	return HasFunctions(a, b) && a.GetConversion() == b.GetConversion() && SameState(a, b) && knowsCases(a, b) &&
 		(knowsCases(b, a) || a.GetConversion() == "" && !mixed(a, b))
 }
 
-// Claims tells whether only the application says that the release of a makes the
-// rows of b.
+// Claims tells whether Makes holds only because the application says so, or because
+// there is no name for the state of one of them.
 func Claims(a, b *v.ListVersion) bool { return a.GetSnapshots() != b.GetSnapshots() && Makes(a, b) }
 
 // Apart returns the versions of a list whose release cannot run beside that of
@@ -210,8 +210,10 @@ func Apart(c *v.EmissionContract, l *v.ListVersion) []*v.ListVersion {
 	return apart
 }
 
+// beside also lets releases run with an upcaster when one of them has a new event.
+// Nothing else is there for them.
 func beside(a, b *v.ListVersion) bool {
-	return HasFunctions(a, b) && sameState(a, b) && (a.GetConversion() != "" || !mixed(a, b))
+	return Makes(a, b) || a.GetConversion() != "" && HasFunctions(a, b) && SameState(a, b)
 }
 
 // addLists adds the declared lists that the contract does not have. A list of a

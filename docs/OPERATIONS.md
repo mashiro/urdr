@@ -945,28 +945,32 @@ does not take it is refused when it starts, as described below:
   `urdr.WithFormerList`. Leave `WithSameRowsAsState` until the state changes
   again. Removing it makes the rows of the list again.
   A stream that gets its first snapshots, or has none any more, needs nothing: its
-  rows are taken to be the same.
+  rows are taken to be the same and compared.
 - **An upcaster** needs [an operation](API.md#emission-contract). Only one of the
-  releases can store events at a time.
+  releases can store events at a time. If a stream has an upcaster that stays as it
+  is and gets a new event, both releases run, but their commands can disturb each
+  other as above.
 
 A release does not start if commands of a release of the last 24 hours decide on
 the list too, and neither makes the rows of both: `urdr.Run` and
 `ops.PrepareLists` fail with `FailedPrecondition`. This is so when you leave
 `former` or `WithSameRowsAsState` out, too early or at all, or skip a release.
-Once no process of the other release runs, call `ops.RetireLists`.
+Once no process of the other release runs, call `ops.RetireLists` with the code of
+the new one. It removes all versions that this code does not have.
 `ops.CheckEmission` reports it before you deploy. A refused release leaves nothing that keeps the former one from starting.
 
 **When the rows are not the same.** The new release cannot know whether what
-`WithSameRowsAsState` says is right, so it compares. While it makes its rows of the
-stored events, it compares each stream with the row that the former release has
-stored. The first difference stops the start with `FailedPrecondition` and names a
-stream. No row of the former release has been replaced by then, and that release
-goes on. To find out which side is wrong, run `ops.CheckLists` with the code of the
-former release:
+`WithSameRowsAsState` says is right, so it compares. While it makes its rows of
+the stored events, it compares each stream with the row that the former release
+has stored. Before a later process starts to serve, it does the same for the
+streams that the former release has changed since. A difference stops the start
+with `FailedPrecondition` and names a stream. That release goes on, and no row
+of it has been replaced before the first process serves. To find out which side
+is wrong, run `ops.CheckLists` with the code of the former release:
 
-- It reports nothing: the new release makes other rows. Correct it. If it has run
-  commands without `urdr.Run`, call `ops.RetireLists` with the code of the
-  former release before you start the corrected one. That removes what it has left.
+- It reports nothing: the new release makes other rows. Stop it and call
+  `ops.RetireLists` with the code of the former release, which removes what the new
+  one has left. Then start the corrected one.
 - It reports the stream, too: the stored rows were wrong before, because a function
   or `Apply` was changed without another version of the list. Repair them first
   with a release that changes only `urdr.WithListVersion` and keeps the former
@@ -978,8 +982,11 @@ event shows it, a running App of either release logs an error, and
 rows. If the new release is right, finish the deployment and call `ops.RetireLists`
 with its code. If it is wrong, stop it and make the same call: the former
 release then makes all its rows again. Its commands that decide on them are
-`Unavailable` until that is done. A row that is outdated at the start cannot be
-compared either. The process logs how many there were.
+`Unavailable` until that is done. Then call `ops.RetireLists` with the code of the
+former release, which removes the rows of the wrong one, and start the corrected one.
+
+A row that is outdated at the start cannot be compared either. The process logs
+how many there were.
 
 **Commands before the start.** A process that sends commands without `urdr.Run`,
 such as a job, does not make the rows of the former release before the ones of its

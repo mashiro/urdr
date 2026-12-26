@@ -441,11 +441,13 @@ release wait in the same way before activation.
   stores a row of another version only if it is the one that the release of that
   version makes. For a release that knows fewer events it leaves these events out.
   If the state has another version, the application says that the rows are the same
-  (`WithSameRowsAsState`), also by adding or removing snapshots. The new release
-  then compares each stream with the stored row while it fills its own version, and
-  the fill does not go on past a difference. It stores no row of the former version
-  before the fill is complete. A difference that only later events show is
-  reported by the checks of both releases.
+  (`WithSameRowsAsState`). For a list with such commands, adding or removing
+  snapshots counts as saying so. The new release then compares each stream with the
+  stored row while it fills its own version, and the fill does not go on past a
+  difference. It compares the streams that the former release changes later when it
+  makes their rows, at the latest before the next process serves. It stores no
+  row of the former version before the fill is complete. A difference that
+  only later events show is reported by the checks of both releases.
   Of two releases whose commands decide on the list, the second does not start if
   neither makes the rows of both, apart from a list whose stream has an upcaster and
   a new event. With that, and beside a release without the list, decisions stay

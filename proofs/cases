@@ -276,7 +276,8 @@ ListReads-early returned
 ListReads-normal 16070 exact returned ends
 ListReads-regress exact
 ListStates-early untouched
-ListStates-normal 1024 held undisturbed starts caught untouched
+ListStates-normal 6070 held undisturbed starts caught untouched
+ListStates-once caught
 ListStates-reuse held
 ListStates-stale starts
 ListStates-unchecked caught
