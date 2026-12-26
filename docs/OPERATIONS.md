@@ -167,7 +167,8 @@ with the new retention, ask for a new contract and configure it.
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
 longer than callers repeat such commands. This includes a handler that calls
-`Execute` with a command ID of its own. A `Send` needs it only if you
+`Execute` with a command ID of its own. A `Send`, also of a `RemoteCommand`, needs
+it only if you
 [clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
 it start at the beginning.
 
@@ -538,7 +539,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 53. On
+checks. Use a fresh FoundationDB domain and source for layout 54. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1326,8 +1327,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 47 requires a
-new database. FoundationDB layout 53 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 48 requires a
+new database. FoundationDB layout 54 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1438,7 +1439,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 47 and refuses a database of any other schema
+This version needs schema 48 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1953,10 +1954,26 @@ client.
 `RemoteCommand.Send` and `SendItem` retain the prepared command, logical
 destination, effect key and attempt in the source Cell. The record is on
 the event's shard. It includes the request body and any item ID. It does
-not store the response body. These records currently have no automatic
-collection. Deleting a stream does not erase them. Restrict access to
-worker state and backups. Avoid this path for data that must disappear
-with a stream.
+not store the response body. Restrict access to worker state and backups.
+
+The request body goes from the Cell in the transaction that records the
+destination's decision. A record of a few hundred bytes remains, with the
+decision, the digest of the request and the item ID. With `WithOutcomeRetention`
+it goes once the retention is over and the event is done, like the outcome of a
+command that an Action sent. The event is done when every Action that has or had
+the handler has passed it, and its stream is not parked. Without a retention, the
+default, the record stays for good.
+
+An erasure or a deletion of the stream needs a decision about its sends first. So
+no request body remains in the Cell after it, unless somebody has
+[cleared a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) with an
+undecided send. The small record goes as described above. Do not put personal data
+in an item ID. Backups and a
+[work ledger](#restore-action-work-from-a-ledger) keep the bodies that they have.
+
+A record without a decision is never collected. One that
+[RestoreWork](#restore-action-work-from-a-ledger) has put back has
+[rules of its own](#records-that-a-restore-puts-back).
 
 After a lost reply, restart with the same processing ID and authorization
 scope. The worker asks for the recorded decision before
@@ -2148,6 +2165,38 @@ processing ID and stream type to that ledger. The next owner can be the first
 to copy the decision, if the ledger was unavailable
 before the handover. The send still belongs to the owner and contract of its
 first recorded attempt. An attempt still pending in the backup must match them.
+
+#### Records that a restore puts back
+
+RestoreWork goes through the whole ledger, so it also puts back records of sends
+that the Cell had removed before the backup. With `WithOutcomeRetention`, the Cell
+removes them again once their events are done, and the retention or an hour after
+that, whichever is longer. Without a retention they stay for good, like the records
+of all other sends. The rest of this section is about a Cell with one. The recovery
+does not know the retention, so the first process that looks at a record after the
+restore decides by its own.
+
+Some of the records have to wait, because the Action that sent is not in the backup, or did
+not have the handler there. It gets the event again when it is registered. So a
+record waits unless the backup has the Action that sent, and that one has passed the
+event, or has or had the handler.
+
+The wait ends when an Action gets the handler that neither had it in the backup nor
+had given it up there. The record then goes like any other, once that Action has
+passed the event. An Action from the backup that runs again does not end the wait,
+because it can pass the event without the handler.
+
+Two limits remain:
+
+- If no such Action comes, the records stay, for example when the Action from the
+  backup keeps the handler for good. That is a few hundred bytes for each send that a
+  later Action made between the backup and the failure. A record from before the
+  backup can stay in the same way only if the Action that sent had no lanes there any
+  more, or had handed the handler over in a split before it was done with the event.
+  Records that stay delay nothing else.
+- If another new Action takes the handler first and the retention is over after it has
+  passed the event, an Action that starts from the beginning later sends again. That
+  is the same in a Cell that was never restored.
 
 Keep requests, Step results, decisions and verdicts private. Include the ledger
 in your retention and erasure plan. A deleted event cannot become runnable by
@@ -2381,8 +2430,10 @@ through. To recover:
 A cleared lane has lost its position, and the next start chooses a new one
 for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
-hold its receipts. The Cell may have removed outcomes of `Send` for events that were
-done longer ago than the retention, and those commands run again. With `FromNow`, the shard goes on after its newest event
+hold its receipts. The Cell may have removed outcomes of `Send`, also of a `RemoteCommand`, for
+events that were done longer ago than the retention. Those commands run again, and
+those requests are sent again. Give the open sends of the lane a decision before you
+clear it ([ReconcileSend](#reconcile-a-send-of-a-paused-action)). With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
 clear the lane. With `FromRelay`, the shard goes on where that relay is
 at the time, with the streams it has parked. The pause and handler version

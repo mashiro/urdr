@@ -223,7 +223,7 @@ func visitWork(ctx context.Context, ledger WorkLedger, id, source, key string, v
 			last = workEntry{ActionWork: w}
 			last.Effect = nil
 		} else if w.Verdict == nil && (w.Step != nil || last.Step != nil || last.Effect.HasDecision() || len(last.verdicts) > 0 ||
-			!proto.Equal(w.Effect.GetSend(), last.Effect.GetSend())) {
+			!cellatomic.SameSend(w.Effect.GetSend(), last.Effect.GetSend())) {
 			return invalidWork()
 		}
 		if err := enc.Encode(file); err != nil {

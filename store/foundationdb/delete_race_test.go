@@ -771,7 +771,7 @@ func TestARestoreStopsADeletion(t *testing.T) {
 		return len(out.GetEntries())
 	}
 	storage := func(c *raceCell) fdbStorage {
-		return fdbStorage{c.t, baseCluster, c.domain, 1, new(int), recovery.EpochDirectory(c.t.TempDir())}
+		return fdbStorage{t: c.t, file: baseCluster, domain: c.domain, shards: 1, copies: new(int), epochs: recovery.EpochDirectory(c.t.TempDir())}
 	}
 	for stage, name := range []string{"check", "events", "steps"} {
 		t.Run(name, func(t *testing.T) {

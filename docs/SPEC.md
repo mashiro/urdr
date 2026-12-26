@@ -671,7 +671,9 @@ release wait in the same way before activation.
   A second transaction records the decision under the current grant and
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. The first
+  rejection. A confirmed decision survives a worker restart. The transaction that
+  records it removes the request from the record. The rest of the record stays as
+  long as the outcome of a command of the Action. The first
   recorded request is the one of the effect for `Send` and `SendItem`. A release
   whose handler sends another one, or to another destination, goes on with the
   first. The App knows its destinations before it runs. An event whose recorded

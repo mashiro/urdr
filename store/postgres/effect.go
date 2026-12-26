@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -39,7 +40,11 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 			return err
 		}
 		if begins := cellstate.Begins(entries[key], r); begins != nil {
-			if decided, err = c.begin(ctx, tx, c.db, begins); err != nil || decided != nil {
+			expires, err := cellatomic.OutcomeExpiry(begins, c.db.now(), c.db.OutcomeRetention())
+			if err != nil {
+				return err
+			}
+			if decided, err = c.begin(ctx, tx, c.db, begins, expires, false); err != nil || decided != nil {
 				return err
 			}
 		}
@@ -86,19 +91,18 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 
 // begin records that a send begins (cellstate.Begins). If a command was decided for
 // the effect, it returns the outcome of that one, and the send must not happen.
-func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.CommitDecisionRequest) (*outcome, error) {
+// restored is for one that a restore puts back.
+func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.CommitDecisionRequest, expires time.Time, restored bool) (*outcome, error) {
 	event, err := b.eventKey(r.GetEffect().GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	expires, err := cellatomic.OutcomeExpiry(r, s.now(), s.OutcomeRetention())
 	if err != nil {
 		return nil, err
 	}
 	key := decisionKey(cellatomic.Home(r, store.StreamRef{}), r.GetCommandId(), false)
 	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires), TokenExpires: commandtoken.Expiry(s.recordedNow(), s.tokenLifetime),
 		Source: &effectSource{Event: event, ProcessingID: r.GetEffect().GetProcessingId()}}
-	tag, err := tx.Exec(ctx, insertOutcomeSQL+` VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, now()) ON CONFLICT (key) DO NOTHING`, outcomeArgs(o)...)
+	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, restored, recorded_at)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, $20, now()) ON CONFLICT (key) DO NOTHING`,
+		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()), restored)...)
 	if err != nil || tag.RowsAffected() == 1 {
 		return nil, err
 	}

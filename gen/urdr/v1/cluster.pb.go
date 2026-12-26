@@ -8401,8 +8401,10 @@ type EffectSend_builder struct {
 	Item         []byte
 	Destination  string
 	Procedure    string
-	Request      []byte
-	Resend       *Resend
+	// Empty in the record of a send with a decision. The digest in resend still
+	// tells which request it was.
+	Request []byte
+	Resend  *Resend
 }
 
 func (b0 EffectSend_builder) Build() *EffectSend {

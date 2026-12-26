@@ -44,7 +44,8 @@ func TestEffectAttempt(t *testing.T) {
 	step(connect.CodeFailedPrecondition, false, 0)
 	r.ClearDecision()
 	step(0, false, 2)
-	r.GetSend().SetRequest([]byte("other"))
+	// The decision has the digest of the request and not the request itself.
+	r.GetSend().GetResend().SetInputDigest([]byte("other"))
 	step(connect.CodeFailedPrecondition, false, 0)
 	if !proto.Equal(saved, current) {
 		t.Fatal("overwrote a decision")
@@ -52,7 +53,7 @@ func TestEffectAttempt(t *testing.T) {
 }
 
 func TestEffectVersionIsEvidence(t *testing.T) {
-	r := v.RecordEffectRequest_builder{SourceEpoch: "one", Send: v.EffectSend_builder{Position: store.Position{Source: "shop", Epoch: "one", Key: "1"}.String(), ProcessingId: "send", Name: "charge"}.Build()}.Build()
+	r := v.RecordEffectRequest_builder{SourceEpoch: "one", Send: v.EffectSend_builder{Position: store.Position{Source: "shop", Epoch: "one", Key: "1"}.String(), ProcessingId: "send", Name: "charge", Request: []byte("request")}.Build()}.Build()
 	_, e, err := RecordEffect(nil, r)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +68,7 @@ func TestEffectVersionIsEvidence(t *testing.T) {
 
 func TestNoNewAttemptFromABackup(t *testing.T) {
 	pos := store.Position{Source: "shop", Epoch: "old", Key: "1"}.String()
-	r := v.RecordEffectRequest_builder{SourceEpoch: "old", Send: v.EffectSend_builder{Position: pos, ProcessingId: "send", Name: "charge"}.Build()}.Build()
+	r := v.RecordEffectRequest_builder{SourceEpoch: "old", Send: v.EffectSend_builder{Position: pos, ProcessingId: "send", Name: "charge", Request: []byte("request")}.Build()}.Build()
 	_, saved, err := RecordEffect(nil, r)
 	if err != nil {
 		t.Fatal(err)

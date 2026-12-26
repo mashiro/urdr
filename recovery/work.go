@@ -23,7 +23,9 @@ type ActionWork struct {
 	Group                                     *v.GroupContract
 	Ledger, Source, Subscriber, Contract, Key string
 	Step                                      *v.ActionStep
-	Effect                                    *v.EffectRecord
+	// Effect has the request of the send until there is a decision. With one, only
+	// the digest in the Resend tells which request it was.
+	Effect *v.EffectRecord
 	// Verdict is set on the entries of ReconcileWork. Such an entry repeats
 	// the last choice, attempt or decision that the operator knew.
 	Verdict *WorkVerdict

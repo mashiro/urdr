@@ -243,41 +243,99 @@ const maxPurgedEffects = 512
 // effect, or had it when a release left it out. Such a handler can come back. A
 // subscriber without a lane is no longer in the Cell, and will not ask. The events
 // are for the ones on a lane with parked streams.
-const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,event_shard,event_seq,processing_id FROM urdr_commands
+const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,restored,event_shard,event_seq,processing_id FROM urdr_commands
  WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NOT NULL LIMIT $1 FOR UPDATE SKIP LOCKED),
  p AS (SELECT * FROM (SELECT processing_id,subscriber FROM urdr_processors UNION SELECT processing_id,subscriber FROM urdr_former_processors) p
  WHERE EXISTS (SELECT FROM urdr_grants WHERE name=p.subscriber))
- SELECT c.key,c.event_done,c.event_shard,coalesce(p.subscriber,''),
+ SELECT c.key,c.event_done,c.restored,c.event_shard,coalesce(p.subscriber,''),
  p.subscriber IS NULL OR coalesce(g.checkpoint,0)>=c.event_seq,coalesce(e.stream_type,''),coalesce(e.stream_id,''),coalesce(e.version,0)
  FROM c LEFT JOIN p ON p.processing_id=c.processing_id
  LEFT JOIN urdr_grants g ON g.name=p.subscriber AND g.shard=c.event_shard
  LEFT JOIN urdr_events e ON e.shard=c.event_shard AND e.seq=c.event_seq AND g.parked>0`
 
-// purgeEffects removes expired outcomes of effects whose events are done, and
-// returns how many it looked at. An event can wait for longer than the
+// releasableSQL locks the groups of sends that a restore put back for a subscriber
+// which is registered later, by processing ID and restore, once there is an owner
+// with a lane that the backup did not have. It counts also when its handler is gone
+// again, because the purge then still waits for it (expiredEffectsSQL).
+const releasableSQL = `SELECT w.processing_id,w.epoch FROM urdr_waiting_groups w WHERE EXISTS (
+ SELECT FROM (SELECT processing_id,subscriber FROM urdr_processors UNION ALL SELECT processing_id,subscriber FROM urdr_former_processors) p
+ WHERE p.processing_id=w.processing_id AND p.subscriber<>ALL(w.holders) AND EXISTS (SELECT FROM urdr_grants WHERE name=p.subscriber))
+ ORDER BY w.processing_id,w.epoch FOR UPDATE OF w SKIP LOCKED`
+
+// releaseSends gives them an end, up to a limit, and they are then like any other
+// effect. It returns how many. It reads no send that still waits, so those delay
+// nothing, however many there are.
+func releaseSends(ctx context.Context, tx pgx.Tx, limit int) (n int, err error) {
+	rows, err := tx.Query(ctx, releasableSQL)
+	if err != nil {
+		return 0, err
+	}
+	type group struct{ ID, Epoch string }
+	groups, err := pgx.CollectRows(rows, pgx.RowToStructByPos[group])
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range groups {
+		rows, err := tx.Query(ctx, `SELECT key FROM urdr_waiting_sends WHERE processing_id=$1 AND epoch=$2 ORDER BY key LIMIT $3`, g.ID, g.Epoch, limit-n)
+		if err != nil {
+			return n, err
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return n, err
+		}
+		batch := new(pgx.Batch)
+		batch.Queue(`UPDATE urdr_commands SET expires_at=now() WHERE key=ANY($1::text[])`, keys)
+		batch.Queue(`DELETE FROM urdr_waiting_sends WHERE processing_id=$1 AND epoch=$2 AND key=ANY($3::text[])`, g.ID, g.Epoch, keys)
+		if n += len(keys); n < limit {
+			batch.Queue(`DELETE FROM urdr_waiting_groups WHERE processing_id=$1 AND epoch=$2`, g.ID, g.Epoch)
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return n, err
+		}
+		if n >= limit {
+			return n, nil // The next purge goes on.
+		}
+	}
+	return n, nil
+}
+
+// searchIndexes has the purge search by index whatever the statistics say, which a
+// restore can leave outdated. Its tables can have many rows that it must not read.
+const searchIndexes = "SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off; SET LOCAL enable_sort=off; "
+
+// purgeEffects removes expired outcomes of effects whose events are done, with the
+// records of requests to other applications, and returns how many it looked at. An event can wait for longer than the
 // retention, because its stream is parked or its subscriber is paused. The
 // Action then sends again, and must find what was decided.
 //
 // An outcome goes only the second time that its event is found done, after
 // cellatomic.EffectGrace. One snapshot is enough, since a handler does not go
-// back to an event that it has passed, and the workers never wait for this.
+// back to an event that it has passed, and the workers never wait for this. One that
+// a restore put back stays for good in a Cell without a retention, like those that
+// the Cell records itself.
 func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 	type effect struct {
 		key, subscriber string
 		seen, passed    bool
+		restored        bool
 		event           v.ClusterRecord_builder
 		shard           int32
 		parked          string
 	}
-	begin := "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT " + s.fenceSQL()
+	begin := "BEGIN ISOLATION LEVEL REPEATABLE READ; " + searchIndexes + "SELECT " + s.fenceSQL()
 	err = fenced(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
+		var err error
+		if n, err = releaseSends(ctx, tx, maxPurgedEffects); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, expiredEffectsSQL, maxPurgedEffects)
 		if err != nil {
 			return err
 		}
 		effects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*effect, error) {
 			e := new(effect)
-			return e, row.Scan(&e.key, &e.seen, &e.shard, &e.subscriber, &e.passed, &e.event.StreamType, &e.event.StreamId, &e.event.Version)
+			return e, row.Scan(&e.key, &e.seen, &e.restored, &e.shard, &e.subscriber, &e.passed, &e.event.StreamType, &e.event.StreamId, &e.event.Version)
 		})
 		if err != nil || len(effects) == 0 {
 			return err
@@ -295,15 +353,17 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 			return err
 		}
 		// An effect has one entry for each subscriber.
-		waits, before := map[string]bool{}, map[string]bool{}
+		waits, before, kept := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, e := range effects {
 			waits[e.key] = waits[e.key] || !e.passed || parked[e.parked].Unread(e.event.Build())
-			before[e.key] = e.seen
+			before[e.key], kept[e.key] = e.seen, e.restored && s.retention <= 0
 		}
-		n = len(waits)
-		var done, seen, waiting []string
+		n = max(n, len(waits))
+		var done, seen, waiting, forever []string
 		for key, wait := range waits {
 			switch {
+			case kept[key]:
+				forever = append(forever, key)
 			case wait:
 				waiting = append(waiting, key)
 			case before[key]:
@@ -312,14 +372,40 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 				seen = append(seen, key)
 			}
 		}
+		open, err := undecidedSends(ctx, tx, done)
+		if err != nil {
+			return err
+		}
+		done = slices.DeleteFunc(done, func(key string) bool { return slices.Contains(open, key) })
+		waiting = append(waiting, open...)
 		batch := new(pgx.Batch)
+		batch.Queue(`DELETE FROM urdr_cell_state s USING urdr_commands c WHERE c.key = ANY($1::text[]) AND s.shard=c.event_shard AND s.key=c.send_key`, done)
 		batch.Queue(`DELETE FROM urdr_commands WHERE key = ANY($1::text[])`, done)
-		const later = `UPDATE urdr_commands SET event_done = $2, expires_at = now() + $3::interval WHERE key = ANY($1::text[])`
+		const later = `UPDATE urdr_commands SET event_done = $2, restored = false, expires_at = now() + $3::interval WHERE key = ANY($1::text[])`
 		batch.Queue(later, seen, true, cellatomic.EffectGrace(s.retention))
 		batch.Queue(later, waiting, false, cellatomic.EffectRecheck)
+		batch.Queue(`UPDATE urdr_commands SET restored = false, expires_at = NULL WHERE key = ANY($1::text[])`, forever)
 		return tx.SendBatch(ctx, batch).Close()
 	}))
 	return n, err
+}
+
+// undecidedSends returns the keys of the outcomes whose request to another
+// application has no decision, or a damaged record. An operator needs those.
+func undecidedSends(ctx context.Context, tx pgx.Tx, outcomes []string) (open []string, err error) {
+	rows, err := tx.Query(ctx, `SELECT c.key,s.key,s.version,s.value FROM urdr_commands c JOIN urdr_cell_state s ON s.shard=c.event_shard AND s.key=c.send_key WHERE c.key = ANY($1::text[])`, outcomes)
+	if err != nil {
+		return nil, err
+	}
+	var key string
+	var e v.StateEntry_builder
+	_, err = pgx.ForEachRow(rows, []any{&key, &e.Key, &e.Version, &e.Value}, func() error {
+		if record, err := cellstate.ReadEffect(e.Build()); err != nil || !record.HasDecision() {
+			open = append(open, key)
+		}
+		return nil
+	})
+	return open, err
 }
 
 // readParked returns the entries of parked streams by their keys. A key names the

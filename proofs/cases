@@ -445,6 +445,13 @@ Restore-normal 120310 unique stable covered truthful fair
 Restore-order stable
 Restore-reuse unique
 Restore-token truthful
+RestoredSends-always goes
+RestoredSends-behind once
+RestoredSends-forgets permanent
+RestoredSends-gone gone
+RestoredSends-never once
+RestoredSends-normal 202 once goes permanent gone
+RestoredSends-owner once
 RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved
 RunningOperations-repeat reserved
@@ -452,6 +459,13 @@ RunningOperations-stage dated
 SendLookups-failure answered
 SendLookups-normal 7 answered needed
 SendLookups-repeat needed
+SendRecords-early askable
+SendRecords-gone gone
+SendRecords-hasty once
+SendRecords-normal 12 askable once paired kept gone
+SendRecords-note paired
+SendRecords-open kept
+SendRecords-record paired
 SkipCounts-kind counted
 SkipCounts-normal 384 counted
 SkipCounts-parked counted

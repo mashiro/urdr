@@ -59,7 +59,7 @@ func (l StoppedLane) Reconcile(shard int, r *v.ReconcileEffectRequest) (*v.Recon
 		// Whatever a restore removed is not for this operation to restore.
 		return nil, nil, connect.NewError(connect.CodeNotFound, "the Cell has no record of this send")
 	}
-	if !proto.Equal(record.GetSend(), r.GetSend()) {
+	if !cellatomic.SameSend(record.GetSend(), r.GetSend()) {
 		return nil, nil, otherSend()
 	}
 	if record.GetAttempt() != r.GetAttempt() {
@@ -91,7 +91,7 @@ func (l StoppedLane) Reconcile(shard int, r *v.ReconcileEffectRequest) (*v.Recon
 	if err != nil {
 		return nil, nil, err
 	}
-	record.SetDecision(r.GetDecision())
+	record = DecideSend(record, r.GetDecision())
 	next, err := nextEffect(l.Record, record)
 	if err != nil {
 		return nil, nil, err

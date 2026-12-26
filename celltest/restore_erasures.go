@@ -347,6 +347,9 @@ func checkRestoredWork(t *testing.T, s Storage) {
 	if err != nil || len(sends.GetSends()) != 0 {
 		t.Error("unresolved sends:", sends, err)
 	}
+	if kept := recordOf(t, now.Cell, send.GetSend()); kept != nil {
+		t.Error("the request of the erased stream is back:", kept)
+	}
 	now.want("a command of the erased stream", now.decideTimer("waiting", waiting, v.TimerDecision_KIND_CANCEL), code(connect.CodeNotFound))
 	now.want("a firing of the erased stream", now.decideTimer("fired", fired, v.TimerDecision_KIND_GIVE_UP), code(connect.CodeNotFound))
 }

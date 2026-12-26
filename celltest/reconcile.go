@@ -181,7 +181,7 @@ func checkReconciled(t *testing.T, c urdr.Cell) {
 	}
 	for range 2 {
 		got := <-replies
-		if rec := got.out.GetRecord(); got.err != nil || rec.GetAttempt() != 1 || !proto.Equal(rec.GetDecision(), accepted.GetDecision()) || !proto.Equal(rec.GetSend(), s.send) {
+		if rec := got.out.GetRecord(); got.err != nil || rec.GetAttempt() != 1 || !proto.Equal(rec.GetDecision(), accepted.GetDecision()) || !proto.Equal(rec, recordOf(t, c, s.send)) || !proto.Equal(rec.GetSend(), withoutRequest(s.send)) {
 			t.Fatalf("reconciled %v, %v", got.out, got.err)
 		}
 	}

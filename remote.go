@@ -108,13 +108,6 @@ func NewRemoteCommand[C, R proto.Message](app *App, name, procedure string, comm
 	return c
 }
 
-// sends reports whether a prepared request is of the request.
-func sends[C proto.Message](prepared, request C) bool {
-	plain := proto.CloneOf(prepared)
-	decision.ClearResend(plain)
-	return proto.Equal(plain, request)
-}
-
 // over reports whether the destination refused the prepared request because its
 // time has passed for every server. A request that prepare makes of the same
 // event has the same time, so no destination decides it later either, whatever

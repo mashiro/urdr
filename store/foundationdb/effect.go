@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 )
@@ -33,7 +34,11 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 			return nil, err
 		}
 		if begins := cellstate.Begins(entries[0], r); begins != nil {
-			if decided, err := g.begin(tx, begins); err != nil || decided != nil {
+			end, err := cellatomic.OutcomeExpiry(begins, g.clockNow(), g.outcomeRetention)
+			if err != nil {
+				return nil, err
+			}
+			if decided, err := g.begin(tx, begins, unixCeil(end)); err != nil || decided != nil {
 				return v.RecordEffectResponse_builder{Decided: decided}.Build(), err
 			}
 		}
