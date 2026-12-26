@@ -94,7 +94,13 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			return append(ua, ub...), nil
 		},
 		formerRows: func(refs []store.StreamRef, before []uint64, state Both[A, B]) []*v.RowChange {
-			return append(a.formerRows(refs[0], before[0], state.A), b.formerRows(refs[1], before[1], state.B)...)
+			rb := b.formerRows(refs[1], before[1], state.B)
+			for _, r := range rb {
+				if r != nil {
+					r.SetStreamIndex(1)
+				}
+			}
+			return append(a.formerRows(refs[0], before[0], state.A), rb...)
 		},
 		rowChanges: func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state Both[A, B]) ([]*v.RowChange, error) {
 			ra, err := a.rowChanges(ctx, refs[0], before[0], seen[0], events[0], former[:len(a.lists)], state.A)

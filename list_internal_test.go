@@ -122,6 +122,7 @@ func TestChangedValues(t *testing.T) {
 		}
 		return r
 	}
+	second := func(r *v.RowChange) *v.RowChange { r.SetStreamIndex(1); return r }
 	rows := func(r ...*v.RowChange) []*v.RowChange { return r }
 	ann, bob := valueRef("open", "customer", "ann"), valueRef("open", "customer", "bob")
 	for name, c := range map[string]struct {
@@ -136,6 +137,7 @@ func TestChangedValues(t *testing.T) {
 		"left out":           {former: rows(row("2", "ann", "a"))},
 		"the same":           {former: rows(row("2", "ann", "a")), rows: rows(row("2", "ann", "a"))},
 		"for a former list":  {former: rows(row("2", "ann", "a")), rows: rows(row("2", "ann", "a"), row("1", "ann", "other"))},
+		"another stream":     {former: rows(row("2", "ann", "a"), second(row("2", "bob", "b"))), rows: rows(second(row("2", "", ""))), want: []store.StreamRef{bob}},
 		"nothing in no list": {former: rows(nil), rows: rows(row("2", "", ""))},
 	} {
 		if got := changedValues(c.former, c.rows, c.decided); !slices.Equal(got, c.want) {

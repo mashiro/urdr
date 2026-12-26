@@ -181,33 +181,26 @@ func valueRef(list, index, value string) store.StreamRef {
 // that it has decided on. The rows of other versions of a list, which follow the
 // one of this release, change with it.
 func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []store.StreamRef {
-	var own []*v.RowChange
-	for _, row := range rows {
-		if !slices.ContainsFunc(own, func(o *v.RowChange) bool {
-			return o.GetList() == row.GetList() && o.GetStreamIndex() == row.GetStreamIndex()
-		}) {
-			own = append(own, row)
+	find := func(all []*v.RowChange, row *v.RowChange) *v.RowChange {
+		i := slices.IndexFunc(all, func(o *v.RowChange) bool {
+			return o != nil && o.GetList() == row.GetList() && o.GetStreamIndex() == row.GetStreamIndex()
+		})
+		if i < 0 {
+			return nil
 		}
+		return all[i]
 	}
 	var refs []store.StreamRef
-	add := func(row *v.RowChange, others []*v.RowChange) {
-		if slices.ContainsFunc(others, func(o *v.RowChange) bool { return o.GetList() == row.GetList() && cellatomic.SameRow(o, row) }) {
-			return
+	for _, now := range rows {
+		before := find(former, now)
+		if find(rows, now) != now || cellatomic.SameRow(before, now) {
+			continue
 		}
-		for _, k := range row.GetKeys() {
-			if ref := valueRef(row.GetList(), k.GetIndex(), k.GetValue()); !slices.Contains(refs, ref) && !slices.Contains(decided, ref) {
+		for _, k := range slices.Concat(before.GetKeys(), now.GetKeys()) {
+			if ref := valueRef(now.GetList(), k.GetIndex(), k.GetValue()); !slices.Contains(refs, ref) && !slices.Contains(decided, ref) {
 				refs = append(refs, ref)
 			}
 		}
-	}
-	for _, row := range former {
-		// Without a row of its list here, it stays as it is.
-		if slices.ContainsFunc(own, func(o *v.RowChange) bool { return o.GetList() == row.GetList() }) {
-			add(row, own)
-		}
-	}
-	for _, row := range own {
-		add(row, former)
 	}
 	return refs
 }

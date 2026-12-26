@@ -956,7 +956,7 @@ func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, befo
 		if err != nil {
 			return nil, err
 		}
-		same := proto.Equal(former[i], now) || former[i] == nil && len(now.GetKeys()) == 0
+		same := cellatomic.SameRow(former[i], now)
 		if all || !same {
 			changes = append(changes, now)
 		}

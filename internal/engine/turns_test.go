@@ -282,6 +282,36 @@ func TestRowsPassOnlyForAShortTime(t *testing.T) {
 	})
 }
 
+// A command on two values that never gets the second one has not decided. Those
+// that wait for it go on at once.
+func TestRowsPassACommandThatGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctx := New(), context.Background()
+		both := []store.StreamRef{hot[0], {Type: "rows", ID: "bob"}}
+		give, err := e.TakeRowTurns(ctx, both[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits, cancel := context.WithTimeout(ctx, PassTime/2)
+		defer cancel()
+		go func() {
+			if _, err := e.TakeRowTurns(waits, both); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v; want DeadlineExceeded", err)
+			}
+		}()
+		synctest.Wait()
+		took, done := e.LetRowsPass(ctx, hot, PassTime)
+		if took != PassTime/2 {
+			t.Errorf("the command waited %s", took)
+		}
+		done()
+		give()
+		if len(e.turns.streams) != 0 {
+			t.Errorf("%d turns are left", len(e.turns.streams))
+		}
+	})
+}
+
 // Another process gets a moment without a change once in a while, and only as
 // long as it is there.
 func TestAProcessMakesRoomForAFasterOne(t *testing.T) {

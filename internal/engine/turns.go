@@ -161,6 +161,7 @@ func (t *turns) leave(ref store.StreamRef, s *turn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if s.users--; s.users == 0 {
+		s.letChange() // Nobody is left to do it.
 		delete(t.streams, ref)
 	}
 }
@@ -206,17 +207,20 @@ func (t *turns) letChange(values []store.StreamRef) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, ref := range values {
-		s := t.streams[ref]
-		if s.waiting == 0 {
-			continue
-		}
-		if s.changing == 0 {
-			s.idle = make(chan struct{})
-		}
-		s.changing, s.waiting = s.changing+s.waiting, 0
-		close(s.ended)
-		s.ended = make(chan struct{})
+		t.streams[ref].letChange()
 	}
+}
+
+func (s *turn) letChange() {
+	if s.waiting == 0 {
+		return
+	}
+	if s.changing == 0 {
+		s.idle = make(chan struct{})
+	}
+	s.changing, s.waiting = s.changing+s.waiting, 0
+	close(s.ended)
+	s.ended = make(chan struct{})
 }
 
 // awaitChanges waits for the ones that letChange has let go on, but not longer
