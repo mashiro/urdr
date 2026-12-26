@@ -199,3 +199,100 @@ func (ts *turns) hold(t *testing.T, streams ...store.StreamRef) func() {
 	}
 	return give
 }
+
+var hot = []store.StreamRef{{Type: "rows", ID: "ada"}}
+
+func TestRowsAreWantedWhileACommandHasTheirTurn(t *testing.T) {
+	t.Parallel()
+	e, ctx := New(), context.Background()
+	if e.RowsWanted(ctx, hot) {
+		t.Error("nobody is there")
+	}
+	give, err := e.TakeRowTurns(ctx, hot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.RowsWanted(ctx, hot) || e.RowsWanted(ctx, []store.StreamRef{{Type: "rows", ID: "bob"}}) {
+		t.Error("only this value is wanted")
+	}
+	in, end, _, err := e.TakeTurns(ctx, []store.StreamRef{{Type: "account", ID: "a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.RowsWanted(in, hot) {
+		t.Error("a command that another one sends waits for nobody")
+	}
+	end()
+	give()
+	if e.RowsWanted(ctx, hot) {
+		t.Error("the command has gone")
+	}
+}
+
+func TestRowsPassOnlyForAShortTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctx, start := New(), context.Background(), time.Now()
+		e.LetRowsPass(ctx, slices.Clone(hot))()
+		give, err := e.TakeRowTurns(ctx, hot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != 0 {
+			t.Errorf("a value that nobody wants took %s", took)
+		}
+		time.AfterFunc(passTime/2, give)
+		pass := e.LetRowsPass(ctx, slices.Clone(hot))
+		if took := time.Since(start); took != passTime/2 {
+			t.Errorf("the command went on after %s", took)
+		}
+		if !e.RowsWanted(ctx, hot) {
+			t.Error("the command has no turn")
+		}
+		start = time.Now()
+		e.LetRowsPass(ctx, slices.Clone(hot))()
+		if took := time.Since(start); took != passTime {
+			t.Errorf("the command waited %s for one that does not end", took)
+		}
+		pass()
+		if len(e.turns.streams) != 0 {
+			t.Errorf("%d turns are left", len(e.turns.streams))
+		}
+	})
+}
+
+// Another process gets a moment without a change once in a while, and only as
+// long as it is there.
+func TestAProcessMakesRoomForAFasterOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctx := New(), context.Background()
+		pauses := func() (n int) {
+			for range 2 * rivalTurns {
+				give, err := e.TakeRowTurns(ctx, hot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				give()
+				if e.RowsWanted(ctx, hot) {
+					n++
+				}
+			}
+			time.Sleep(2 * maxPause)
+			return n
+		}
+		if n := pauses(); n != 0 {
+			t.Errorf("%d pauses without another process", n)
+		}
+		e.RowsLost(hot, time.Minute)
+		if n := pauses(); n != 2 {
+			t.Errorf("%d pauses; want 2", n)
+		}
+		time.Sleep(rivalTime)
+		if n := pauses(); n != 0 {
+			t.Errorf("%d pauses after the other process has gone", n)
+		}
+		e.RowsLost(nil, 0)
+		if len(e.turns.rivals) != 0 || len(e.turns.streams) != 0 {
+			t.Errorf("%d values and %d turns are left", len(e.turns.rivals), len(e.turns.streams))
+		}
+	})
+}

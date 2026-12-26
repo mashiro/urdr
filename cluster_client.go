@@ -211,6 +211,10 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
+// lineAttempts is how many times more often than others a command is decided that
+// has the turns of the rows. It only loses against other processes.
+const lineAttempts = 4
+
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
 	defer func() { err = undecided(err) }()
 	var zero Result[S]
@@ -240,13 +244,23 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		ctx = context.WithValue(ctx, rowReadsKey{}, nil) // The Load of another command sends this one.
 	}
 	outside := ctx
+	// overtaken is set when another command has changed the rows. The next attempt
+	// follows at once: it has the turns, or it gets in line for them.
+	overtaken := false
+	var loaded time.Time
 	var last error
-	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
-		observation.attempts = tries + 1
+	for tries, lost := 0, 0; tries < c.app.engine.MaxAttempts; tries++ {
+		if overtaken && inLine && lost < lineAttempts*c.app.engine.MaxAttempts {
+			// Another process was faster, so that commands do go on.
+			lost++
+			tries--
+		}
+		observation.attempts = tries + lost + 1
 		refresh := propose && tries == 1 && connect.CodeOf(last) == connect.CodeAborted
-		if tries > 0 && !refresh && !remoteRetry(ctx, tries) {
+		if tries > 0 && !refresh && !overtaken && !remoteRetry(ctx, tries) {
 			return zero, ctx.Err()
 		}
+		overtaken = false
 		foldCtx := ctx
 		var prefetched *v1.ReadHistoryResponse
 		var prefix uint64
@@ -280,8 +294,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				return zero, err
 			}
 			if values := reads.values(); turned && !inLine && len(values) > 0 {
-				// Another command has changed the rows. In this process, the ones
-				// that decide on them now do it one after another.
+				// Commands get in each other's way. In this process, the ones that
+				// decide on the rows now do it one after another.
 				give, err := c.app.engine.TakeRowTurns(outside, values)
 				if err != nil {
 					return zero, err
@@ -289,6 +303,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				defer give()
 				inLine = true
 			}
+			loaded = time.Now()
 			input, err = c.load(reads.begin(ctx), cmd)
 			if err != nil {
 				return zero, err
@@ -326,6 +341,13 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				// The command before this one changed the stream.
 				prefetched = nil
 			}
+		}
+		if prepared && !inLine && c.app.engine.RowsWanted(outside, reads.values()) {
+			// Others are in line for the rows. This command would change them before
+			// the first one has decided, again and again. Get in line, too.
+			prepared = false
+			tries--
+			continue
 		}
 		if prefetched != nil {
 			foldCtx = context.WithValue(foldCtx, historyPrefix{refs[0], prefix}, prefetched)
@@ -409,7 +431,14 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				snaps = c.setRemoteEvents(req, refs, versions, seen, events, next)
 			}
 		}
+		pass := func() func() {
+			if inLine {
+				return func() {}
+			}
+			return c.app.engine.LetRowsPass(outside, changedValues(former, pair.GetRows(), reads.values()))
+		}
 		out, err := underContract(ctx, c.app, decisions, func() (*v1.CommitAtomicResponse, error) {
+			defer pass()()
 			if latest := c.app.emitted.latest.Load(); latest != view && len(events) > 0 {
 				// The rows depend on the lists that the contract has. The Cell would
 				// take one that is left out as unchanged for one that nobody has made.
@@ -446,7 +475,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
 				if reads.refused(err) {
-					prepared = false
+					prepared, overtaken = false, true
+					if inLine && lost > 0 {
+						// Once can be a command of this process that was not in line yet.
+						c.app.engine.RowsLost(reads.values(), time.Since(loaded))
+					}
 				}
 				continue
 			}

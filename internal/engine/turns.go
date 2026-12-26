@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -26,6 +27,15 @@ type turns struct {
 
 	mu      sync.Mutex
 	streams map[store.StreamRef]*turn
+	// rivals has the values that another process was faster on, and until when
+	// that counts.
+	rivals map[store.StreamRef]*rival
+}
+
+type rival struct {
+	until time.Time
+	pause time.Duration
+	given int
 }
 
 // turn is one stream's: held holds a value while a command has the turn,
@@ -170,7 +180,99 @@ func (e *Engine) TakeRowTurns(outside context.Context, values []store.StreamRef)
 	if errors.Is(err, errQueueFull) {
 		err = overloaded("the rows that it decides on")
 	}
-	return give, err
+	if err != nil {
+		return nil, err
+	}
+	return e.turns.pausing(values, give), nil
+}
+
+const (
+	// rivalTime is how long a process makes room for another one after it has lost
+	// against it, once in rivalTurns turns.
+	rivalTime  = 10 * time.Second
+	rivalTurns = 8
+	// maxPause limits the room for one attempt.
+	maxPause = 20 * time.Millisecond
+)
+
+// RowsLost says that a command with the turns of the values has lost against
+// another process, in an attempt that took so long. For a while this process then
+// leaves the time for such an attempt after some of its commands on the values.
+// Without it, a process whose commands follow each other closely leaves no time at
+// all for the ones of another process, which need a moment without a change.
+func (e *Engine) RowsLost(values []store.StreamRef, took time.Duration) {
+	t, now := &e.turns, time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for ref, r := range t.rivals {
+		if now.After(r.until) {
+			delete(t.rivals, ref)
+		}
+	}
+	if t.rivals == nil {
+		t.rivals = map[store.StreamRef]*rival{}
+	}
+	for _, ref := range values {
+		if t.rivals[ref] == nil {
+			t.rivals[ref] = new(rival)
+		}
+		t.rivals[ref].until, t.rivals[ref].pause = now.Add(rivalTime), min(took, maxPause)
+	}
+}
+
+// pausing gives the turns back after a pause for other processes. The command
+// does not wait for it.
+func (t *turns) pausing(values []store.StreamRef, give func()) func() {
+	return func() {
+		var pause time.Duration
+		t.mu.Lock()
+		for _, ref := range values {
+			if r := t.rivals[ref]; r != nil && time.Now().Before(r.until) {
+				if r.given++; r.given%rivalTurns == 0 {
+					pause = max(pause, r.pause)
+				}
+			}
+		}
+		t.mu.Unlock()
+		if pause == 0 {
+			give()
+			return
+		}
+		// Two processes that lose at once must not pause in step.
+		time.AfterFunc(pause+rand.N(pause), give)
+	}
+}
+
+// RowsWanted tells whether a command has or waits for the turn of one of the
+// values.
+func (e *Engine) RowsWanted(outside context.Context, values []store.StreamRef) bool {
+	if len(values) == 0 || outside.Value(inTurn{}) != nil {
+		return false
+	}
+	e.turns.mu.Lock()
+	defer e.turns.mu.Unlock()
+	return slices.ContainsFunc(values, func(ref store.StreamRef) bool { return e.turns.streams[ref] != nil })
+}
+
+// passTime limits how long LetRowsPass waits.
+const passTime = 100 * time.Millisecond
+
+// LetRowsPass is for a command that changes rows under values without a decision
+// on them. It lets the commands go first that are in line for them, which would
+// have to decide again. It is a courtesy: the command never fails for it, and
+// waits only for a short time, because the others may wait for something else.
+func (e *Engine) LetRowsPass(outside context.Context, values []store.StreamRef) (give func()) {
+	values = slices.DeleteFunc(values, func(ref store.StreamRef) bool { return !e.RowsWanted(outside, []store.StreamRef{ref}) })
+	if len(values) == 0 {
+		return func() {}
+	}
+	ctx, cancel := context.WithTimeout(outside, passTime)
+	defer cancel()
+	_, give, _, err := e.turns.take(ctx, values)
+	if err != nil {
+		return func() {}
+	}
+	return e.turns.pausing(values, give)
 }
 
 // TakeTurns waits until the App runs no other command on the streams. The

@@ -1169,3 +1169,72 @@ func TestARefusedReleaseRecordsNoRule(t *testing.T) {
 		}
 	})
 }
+
+// intruder runs another command right before each decision on the stream a. It
+// goes on when that has ended, or when it waits.
+type intruder struct {
+	urdr.Cell
+	send func(n int)
+	n    int
+	sent sync.WaitGroup
+}
+
+func (c *intruder) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	if len(r.GetReads()) > 0 && r.GetDecisions()[0].GetStreamId() == "a" {
+		c.n++
+		n, done := c.n, make(chan struct{})
+		c.sent.Go(func() {
+			defer close(done)
+			c.send(n)
+		})
+		select {
+		case <-done:
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+	return c.Cell.CommitAtomic(ctx, r)
+}
+
+// A command that has lost once is the next one within its App. The others wait,
+// whether they decide on the rows, too, or only change them.
+func TestACommandIsNotOvertakenForever(t *testing.T) {
+	for _, only := range []string{"decides", "changes"} {
+		t.Run(only, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				ctx := awaitCtx(t)
+				in := new(intruder)
+				app := urdr.New(open(func(c urdr.Cell) urdr.Cell { in.Cell = c; return in }).cell)
+				accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+				rows := urdr.RowsBy(emptyAccounts(accounts), (*testv1.OpenRequest).GetEmail)
+				place := urdr.NewCommandWith(accounts, (*testv1.OpenRequest).GetAccountId, rows, func(a Account, ctx context.Context, cmd *testv1.OpenRequest, _ []*accountRow) ([]*testv1.AccountEvent, error) {
+					return a.OpenAccount(ctx, cmd)
+				})
+				deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+				const others = 10
+				for i := range others {
+					if _, err := place.Execute(ctx, openWith(fmt.Sprint("there", i+1), "", "ada")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				in.send = func(n int) {
+					var err error
+					if only == "decides" {
+						_, err = place.Execute(ctx, openWith(fmt.Sprint("new", n), "", "ada"))
+					} else {
+						_, err = deposit.Execute(ctx, depositReq(fmt.Sprint("there", n), 1))
+					}
+					if err != nil {
+						t.Error("another command:", err)
+					}
+				}
+				if _, err := place.Execute(ctx, openWith("a", "", "ada")); err != nil {
+					t.Error(err)
+				}
+				in.sent.Wait()
+				if in.n != 2 {
+					t.Errorf("the command was decided %d times; want 2", in.n)
+				}
+			})
+		})
+	}
+}

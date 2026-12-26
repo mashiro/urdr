@@ -165,11 +165,40 @@ func (r *rowReads) avoids(list, version string) bool {
 func (r *rowReads) values() []store.StreamRef {
 	var refs []store.StreamRef
 	for _, read := range r.all {
-		// No stream type has a NUL.
-		ref := store.StreamRef{Type: "\x00rows\x00" + read.GetList() + "\x00" + read.GetIndex(), ID: read.GetValue()}
-		if !slices.Contains(refs, ref) {
+		if ref := valueRef(read.GetList(), read.GetIndex(), read.GetValue()); !slices.Contains(refs, ref) {
 			refs = append(refs, ref)
 		}
+	}
+	return refs
+}
+
+// valueRef names a value of an index. No stream type has a NUL.
+func valueRef(list, index, value string) store.StreamRef {
+	return store.StreamRef{Type: "\x00rows\x00" + list + "\x00" + index, ID: value}
+}
+
+// changedValues names the values whose rows a command changes, without the ones
+// that it has decided on.
+func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []store.StreamRef {
+	var refs []store.StreamRef
+	add := func(row *v.RowChange, others []*v.RowChange) {
+		if slices.ContainsFunc(others, func(o *v.RowChange) bool { return o.GetList() == row.GetList() && cellatomic.SameRow(o, row) }) {
+			return
+		}
+		for _, k := range row.GetKeys() {
+			if ref := valueRef(row.GetList(), k.GetIndex(), k.GetValue()); !slices.Contains(refs, ref) && !slices.Contains(decided, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	for _, row := range former {
+		add(row, rows)
+	}
+	for _, row := range rows {
+		add(row, former)
 	}
 	return refs
 }

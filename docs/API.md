@@ -896,11 +896,15 @@ ship an order does not have to name the customer.
 - **What gets in the way.** A command that adds, changes or removes a row under
   the same value. Commands under other values do not, and shipping two orders of
   a customer at once does not make either wait. But if one is placed at the same
-  time, it is decided again, because its rows have changed. After five
-  attempts (`urdr.WithMaxAttempts`) the command fails with `Aborted` and can be
-  sent again. Like commands on one stream, those of a process that get in each
-  other's way take turns, and too many at once are refused with
-  `ResourceExhausted` and `ReasonOverloaded`.
+  time, it is decided again, because its rows have changed. From then on the
+  commands of the App on this value take turns. One that only changes the rows
+  waits for them too, but at most 100 ms. So within one App a command rarely
+  loses more than once. Commands of other processes can still be faster. After
+  many attempts (`urdr.WithMaxAttempts`) the command then fails with `Aborted`.
+  Nothing is recorded, and it is safe to send it again with the same command ID.
+  This happens when several processes change one value all the time. Too many
+  commands that wait at once are refused with `ResourceExhausted` and
+  `ReasonOverloaded`.
 - **The rows** have the order of the index. The row of the command's own stream
   is one of them, if it has one.
 - **At most 1000 rows** with 1 MiB in all. Beyond that the command fails with

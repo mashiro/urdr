@@ -433,6 +433,11 @@ release wait in the same way before activation.
   same time counts too. A command that is refused loads the rows and is decided
   again. Commands under other values do not conflict. Several values are checked
   together, at most 16.
+  Within one App a command that was refused is the next one on its values. Others
+  that decide on them get in line, and those that only change them wait at most
+  100 ms. Between processes nothing gives an order. A process that loses again and
+  again leaves pauses for the others, and a command that has used up its attempts
+  fails with `Aborted`, which records nothing.
   While releases with different versions of the list run, each decides on the
   oldest complete version without outdated rows that it makes. A release that
   makes the former one as well (`WithFormerList`) shares it with the release
