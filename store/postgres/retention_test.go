@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
@@ -98,36 +97,81 @@ func TestAWaitForAnEarlierCopyDoesNotOutliveTheRequest(t *testing.T) {
 	}
 }
 
-// The purge removes outcomes a minute after they expired and must not read the
-// ones that are kept.
-func TestThePurgeFindsExpiredOutcomesByTheirIndex(t *testing.T) {
+// The purge removes outcomes a minute after they expired. It reads few of the ones
+// that stay, whatever PostgreSQL knows about the table: those that expire later or
+// never, and those of effects, which another purge looks at.
+func TestThePurgeReadsFewOutcomesThatStay(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	s := postgres.NewTestDatabase(postgrestest.Pool(t))
-	if err := s.Migrate(ctx); err != nil {
+	const many = 20000
+	for _, stay := range []struct{ name, columns string }{
+		{"later", `now() + (n - 1) * interval '1 minute', NULL`}, // One has just expired.
+		{"for good", `NULL, NULL`},
+		{"as effects", `now() - interval '1 hour', 'handler'`},
+	} {
+		for _, statistics := range []string{"no", "outdated", "current"} {
+			t.Run(stay.name+" with "+statistics+" statistics", func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				pool := postgrestest.Pool(t, 1) // The connection has the counters of its reads.
+				c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := c.Migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+				exec := execOn(t, pool)
+				exec(`ALTER TABLE urdr_commands SET (autovacuum_enabled = false)`)
+				if statistics == "outdated" { // They say that all outcomes can go.
+					exec(`INSERT INTO urdr_commands (key, expires_at) SELECT 'c.gone' || n, now() - interval '1 hour' FROM generate_series(1, $1) n`, many)
+					exec(`ANALYZE urdr_commands`)
+					// Until PostgreSQL also skips what the index still has of them.
+					for reads := many; reads > many/100; {
+						before := rowsRead(t, pool)
+						if _, err := postgres.PurgeOutcomes(ctx, c); err != nil {
+							t.Fatal(err)
+						}
+						reads = rowsRead(t, pool) - before
+					}
+				}
+				exec(`INSERT INTO urdr_commands (key, expires_at, processing_id) SELECT 'c.stays' || n, `+stay.columns+` FROM generate_series(1, $1) n`, many)
+				exec(`INSERT INTO urdr_commands (key, expires_at) SELECT 'c.goes' || n, now() - interval '1 hour' FROM generate_series(1, 100) n`)
+				if statistics == "current" {
+					exec(`ANALYZE urdr_commands`)
+				}
+				before := rowsRead(t, pool)
+				if n, err := postgres.PurgeOutcomes(ctx, c); err != nil || n != 100 {
+					t.Fatalf("the purge removed %d outcomes, %v, want 100", n, err)
+				}
+				if rows := rowsRead(t, pool) - before; rows == 0 || rows > many/4 {
+					t.Errorf("the purge read %d rows beside %d that stay", rows, many)
+				} else {
+					t.Logf("read %d rows", rows)
+				}
+			})
+		}
+	}
+}
+
+// execOn returns a function that runs a statement or fails the test.
+func execOn(t *testing.T, pool *pgxpool.Pool) func(q string, args ...any) {
+	return func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// rowsRead returns how many rows the only connection of the pool has read.
+func rowsRead(t *testing.T, pool *pgxpool.Pool) (rows int) {
+	t.Helper()
+	execOn(t, pool)(`SELECT pg_stat_force_next_flush()`)
+	if err := pool.QueryRow(t.Context(), `SELECT (SELECT sum(seq_tup_read) FROM pg_stat_user_tables WHERE relname LIKE 'urdr%')
+ + (SELECT sum(idx_tup_read) FROM pg_stat_user_indexes WHERE relname LIKE 'urdr%')`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.TestPool().Exec(ctx, `INSERT INTO urdr_commands (key, expires_at)
- SELECT 'k' || n, now() + n * interval '1 minute' FROM generate_series(-10, 20000) n`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.TestPool().Exec(ctx, `ANALYZE urdr_commands`); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := s.TestPool().Query(ctx, `EXPLAIN `+postgres.PurgeOutcomesSQL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := strings.Join(plan, "\n"); !strings.Contains(text, "Index Cond: (expires_at") {
-		t.Errorf("the purge does not search urdr_commands_expires_at:\n%s", text)
-	}
-	if tag, err := s.TestPool().Exec(ctx, postgres.PurgeOutcomesSQL); err != nil || tag.RowsAffected() != 10 {
-		t.Errorf("the purge removed %d outcomes, %v; want the 10 that expired a minute ago", tag.RowsAffected(), err)
-	}
+	return rows
 }
 
 // The purge reads a bounded number of rows, however many sends wait, whether their
@@ -154,12 +198,7 @@ func TestThePurgeReadsFewRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				exec := func(q string, args ...any) {
-					t.Helper()
-					if _, err := pool.Exec(ctx, q, args...); err != nil {
-						t.Fatal(err)
-					}
-				}
+				exec := execOn(t, pool)
 				for _, table := range []string{"urdr_commands", "urdr_waiting_sends", "urdr_cell_state"} {
 					exec(`ALTER TABLE ` + table + ` SET (autovacuum_enabled = false)`)
 				}
@@ -169,6 +208,7 @@ func TestThePurgeReadsFewRows(t *testing.T) {
 				exec(`INSERT INTO urdr_processors VALUES ('stuck', 'known'), ('free', 'new')`)
 				exec(`INSERT INTO urdr_waiting_groups VALUES ('stuck', 'e', '{known}'), ('free', 'e', '{known}')`)
 				exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key, restored) SELECT 'c.' || n, 'e', 0, 1, $1, 's' || n, true FROM generate_series(1, $2) n`, waiting, many)
+				exec(`INSERT INTO urdr_commands (key, expires_at) SELECT 'c.other' || n, now() - interval '2 hours' FROM generate_series(1, $1) n`, many)
 				exec(`INSERT INTO urdr_waiting_sends SELECT $1, 'e', 'c.' || n FROM generate_series(1, $2) n`, waiting, many)
 				// These are done, so the purge looks for their records too.
 				exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key, event_done, expires_at)
@@ -177,21 +217,12 @@ func TestThePurgeReadsFewRows(t *testing.T) {
 				if statistics == "current" {
 					exec(`ANALYZE`)
 				}
-				read := func() (rows int) {
-					t.Helper()
-					exec(`SELECT pg_stat_force_next_flush()`)
-					if err := pool.QueryRow(ctx, `SELECT (SELECT sum(seq_tup_read) FROM pg_stat_user_tables WHERE relname LIKE 'urdr%')
- + (SELECT sum(idx_tup_read) FROM pg_stat_user_indexes WHERE relname LIKE 'urdr%')`).Scan(&rows); err != nil {
-						t.Fatal(err)
-					}
-					return rows
-				}
-				before := read()
+				before := rowsRead(t, pool)
 				want := map[string]int{"stuck": 100, "free": 512}[waiting]
 				if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != want {
 					t.Fatalf("the purge looked at %d outcomes, %v, want %d", n, err, want)
 				}
-				if rows := read() - before; rows == 0 || rows > many/4 {
+				if rows := rowsRead(t, pool) - before; rows == 0 || rows > many/4 {
 					t.Errorf("the purge read %d rows beside %d that wait", rows, many)
 				} else {
 					t.Logf("read %d rows", rows)

@@ -1327,7 +1327,7 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 48 requires a
+retention does not remove these records. PostgreSQL schema 49 requires a
 new database. FoundationDB layout 54 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
@@ -1439,7 +1439,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 48 and refuses a database of any other schema
+This version needs schema 49 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

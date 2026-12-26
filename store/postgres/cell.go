@@ -219,7 +219,7 @@ func invalidCellRequest() error {
 // now(), because PostgreSQL searches no index for the volatile
 // clock_timestamp().
 const purgeOutcomesSQL = `DELETE FROM urdr_commands WHERE ctid = ANY(ARRAY(
- SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NULL LIMIT 4096 FOR UPDATE SKIP LOCKED))`
+ SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NULL LIMIT $1 FOR UPDATE SKIP LOCKED))`
 
 // purgeOutcomes bounds cleanup work per call, including unkeyed retries.
 func (c *cell) purgeOutcomes(ctx context.Context) {
@@ -228,14 +228,27 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 	if next > now.UnixNano() || !c.nextPurge.CompareAndSwap(next, now.Add(time.Minute).UnixNano()) {
 		return
 	}
-	result, err := c.db.pool.Exec(ctx, purgeOutcomesSQL+" AND "+c.db.inEpoch())
-	more := err != nil || result.RowsAffected() == 4096
+	n, err := c.db.purgeOutcomes(ctx)
+	more := err != nil || n == maxPurgedOutcomes
 	// However many others there are, the effects get their turn.
-	n, err := c.db.purgeEffects(ctx)
+	n, err = c.db.purgeEffects(ctx)
 	if more || err != nil || n == maxPurgedEffects {
 		c.nextPurge.Store(0)
 	}
 }
+
+// purgeOutcomes removes expired outcomes, except those of effects, and returns
+// how many.
+func (s *database) purgeOutcomes(ctx context.Context) (n int, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: "BEGIN; " + searchIndexes}, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, purgeOutcomesSQL+" AND "+s.inEpoch(), maxPurgedOutcomes)
+		n = int(result.RowsAffected())
+		return err
+	})
+	return n, err
+}
+
+const maxPurgedOutcomes = 4096
 
 const maxPurgedEffects = 512
 
@@ -300,7 +313,7 @@ func releaseSends(ctx context.Context, tx pgx.Tx, limit int) (n int, err error) 
 	return n, nil
 }
 
-// searchIndexes has the purge search by index whatever the statistics say, which a
+// searchIndexes has a purge search by index whatever the statistics say, which a
 // restore can leave outdated. Its tables can have many rows that it must not read.
 const searchIndexes = "SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off; SET LOCAL enable_sort=off; "
 
