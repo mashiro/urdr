@@ -52,10 +52,9 @@ type Timer struct {
 // it was rebooked.
 type Booking struct {
 	State v.TimerBooking_State
-	// Request identifies the command and Targets its streams, which a
-	// cancellation does not need to know.
+	// Request identifies the command. The streams are not compared, because
+	// another release can choose others for the same request.
 	Request string    `json:",omitempty"`
-	Targets string    `json:",omitempty"`
 	Due     time.Time `json:",omitzero"`
 	// Scheduled is the generation that the schedule produced, or zero when the
 	// cancellation came first. Generation is the one of the last change.
@@ -182,7 +181,7 @@ func CheckTimer(r *v.ChangeTimerRequest) error {
 		return invalid("name")
 	}
 	schedule := func(s *v.ScheduledRequest) bool {
-		return s.HasDue() && s.GetDue().CheckValid() == nil && s.GetTargetRules() != "" && len(s.GetTargets()) > 0 && len(s.GetTargets()) <= 2 &&
+		return s.HasDue() && s.GetDue().CheckValid() == nil && len(s.GetTargets()) > 0 && len(s.GetTargets()) <= 2 &&
 			!slices.ContainsFunc(s.GetTargets(), func(t *v.StreamName) bool { return !cellatomic.ValidStream(t.GetType(), t.GetId()) })
 	}
 	reservation := func(t *v.TimerReservation) bool {
@@ -210,6 +209,9 @@ func CheckTimer(r *v.ChangeTimerRequest) error {
 		f := r.GetClaim()
 		if r.HasSettle() {
 			f = r.GetSettle()
+		}
+		if len(f.GetTargets()) > 2 || slices.ContainsFunc(f.GetTargets(), func(t *v.StreamName) bool { return !cellatomic.ValidStream(t.GetType(), t.GetId()) }) {
+			return invalid("streams of a firing")
 		}
 		if !IsOperation(f.GetOperationId()) || r.HasSettle() && f.GetVersion() == 0 || f.HasRetryAt() && f.GetRetryAt().CheckValid() != nil {
 			return invalid("firing")
@@ -353,12 +355,12 @@ func (s *timerState) next(n *v.TimerName) error {
 // dueEntry is the value of the due index. It tells a process whether it can run
 // the command without reading the request.
 type dueEntry struct {
-	Due            int64
-	Command, Rules string
+	Due     int64
+	Command string
 }
 
 func putDue(key string, t Timer) change {
-	return Put(dueKey(t.Epoch, key, t.Schedule.Next), dueEntry{t.Schedule.Due.UnixMicro(), t.Schedule.Timer.Command, t.Schedule.TargetRules}, Any)
+	return Put(dueKey(t.Epoch, key, t.Schedule.Next), dueEntry{t.Schedule.Due.UnixMicro(), t.Schedule.Timer.Command}, Any)
 }
 
 // fingerprint identifies the parts.
@@ -375,27 +377,20 @@ func requestDigest(n *v.TimerName, s *v.ScheduledRequest) string {
 	return fingerprint([]byte(n.GetCommand()), s.GetRequest())
 }
 
-func targetDigest(s *v.ScheduledRequest) string {
-	parts := [][]byte{[]byte(s.GetTargetRules())}
-	for _, t := range s.GetTargets() {
-		parts = append(parts, []byte(t.GetType()), []byte(t.GetId()))
-	}
-	return fingerprint(parts...)
-}
-
-// changeDigest identifies what an event declares. The due time is apart from it,
-// because a handler can compute that from the clock.
+// changeDigest identifies what an event declares. The due time and the streams
+// are apart from it. A handler can compute the time from the clock, and another
+// release that handles the event again can choose other streams.
 func changeDigest(n *v.TimerName, s *v.ScheduledRequest) string {
 	if s == nil {
 		return "canceled"
 	}
-	return fingerprint([]byte(requestDigest(n, s)), []byte(targetDigest(s)))
+	return requestDigest(n, s)
 }
 
 func stored(n *v.TimerName, operation string, s *v.ScheduledRequest) *store.Scheduled {
 	due := s.GetDue().AsTime().Truncate(time.Microsecond)
 	out := &store.Scheduled{
-		Key: operation, Timer: nameOf(n), Data: s.GetRequest(), TargetRules: s.GetTargetRules(), InputDigest: s.GetInputDigest(),
+		Key: operation, MadeUnder: operation, Timer: nameOf(n), Data: s.GetRequest(), InputDigest: s.GetInputDigest(),
 		Due: due, Next: due, TraceContext: s.GetTraceParent(),
 		Origin: store.Origin{CausedBy: s.GetCausedBy(), CorrelationID: s.GetCorrelationId(), Actor: s.GetActor()},
 	}
@@ -530,8 +525,8 @@ func (tx TimerTx) reserve(n *v.TimerName, r *v.TimerReservation) (*v.ChangeTimer
 		switch {
 		case b.Scheduled == 0:
 			return nil, nil, refused("the reservation was canceled before it was scheduled: make a new one")
-		case !b.Due.Equal(schedule.Due) || b.Targets != targetDigest(r.GetSchedule()):
-			return nil, nil, refused("the reservation has another due time or other streams: make a new one to change it")
+		case !b.Due.Equal(schedule.Due):
+			return nil, nil, refused("the reservation has another due time: make a new one to change it")
 		}
 		return answer(), nil, nil
 	}
@@ -554,7 +549,7 @@ func (tx TimerTx) reserve(n *v.TimerName, r *v.TimerReservation) (*v.ChangeTimer
 	state.name.value.Epoch, state.name.value.Schedule, state.name.value.Ledger = tx.Epoch, schedule, ledger
 	state.booking.value = Booking{
 		Ledger: ledger,
-		State:  v.TimerBooking_STATE_SCHEDULED, Reservation: r.GetReservationId(), Request: requestDigest(n, r.GetSchedule()), Targets: targetDigest(r.GetSchedule()), Due: schedule.Due,
+		State:  v.TimerBooking_STATE_SCHEDULED, Reservation: r.GetReservationId(), Request: requestDigest(n, r.GetSchedule()), Due: schedule.Due,
 		Scheduled: state.name.value.Generation, Generation: state.name.value.Generation,
 	}
 	return answer(), []change{state.name.put(), putDue(state.name.key, state.name.value), state.booking.put()}, nil
@@ -684,8 +679,30 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		state.firing.value.Ledger = tx.known(state.firing.value, state.origin())
 		state.firing.value.Schedule.Next = lease
 	}
+	if err := tx.tries(state.firing.value.Schedule, f.GetTargets()); err != nil {
+		return nil, nil, err
+	}
 	changes = append(changes, state.firing.put(), putDue(state.firing.key, state.firing.value))
 	return v.ChangeTimerResponse_builder{FiringVersion: state.firing.written()}.Build(), changes, nil
+}
+
+// tries adds the streams of an attempt to the ones that wait for the command. A
+// stream that is erased already keeps nothing for the attempt to find.
+func (tx TimerTx) tries(s *store.Scheduled, targets []*v.StreamName) error {
+	for _, t := range targets {
+		ref := store.StreamRef{Type: t.GetType(), ID: t.GetId()}
+		if slices.Contains(s.Targets, ref) || slices.Contains(s.Tried, ref) {
+			continue
+		}
+		open, err := tx.admits([]store.StreamRef{ref})
+		if err != nil {
+			return err
+		}
+		if open {
+			s.Tried = append(slices.Clip(s.Tried), ref)
+		}
+	}
+	return nil
 }
 
 // settle ends an attempt that still holds its lease.
@@ -879,6 +896,7 @@ func (tx TimerTx) revive(n *v.TimerName, state *timerState, operation string, lo
 		return nil, "", err
 	}
 	schedule := stored(n, successor, lost.GetSchedule())
+	schedule.MadeUnder = operation
 	if err := tx.runs(schedule.Targets); err != nil {
 		return nil, "", err
 	}
@@ -888,7 +906,7 @@ func (tx TimerTx) revive(n *v.TimerName, state *timerState, operation string, lo
 	tx.notes.replace(operation, lost.GetEpoch(), lost.GetReservationId(), successor, tx.Epoch)
 	state.name.value.Epoch, state.name.value.Schedule, state.name.value.Ledger = tx.Epoch, schedule, tx.notes.ledger
 	booked := Booking{
-		State: v.TimerBooking_STATE_SCHEDULED, Reservation: lost.GetReservationId(), Request: requestDigest(n, lost.GetSchedule()), Targets: targetDigest(lost.GetSchedule()), Due: schedule.Due,
+		State: v.TimerBooking_STATE_SCHEDULED, Reservation: lost.GetReservationId(), Request: requestDigest(n, lost.GetSchedule()), Due: schedule.Due,
 		Scheduled: state.name.value.Generation, Generation: state.name.value.Generation, Ledger: tx.notes.ledger,
 	}
 	next := record[Booking]{key: timerBookings + successor, value: booked}
@@ -1020,12 +1038,13 @@ type TimerWorker struct {
 	// Poller names the process and Group the ones that can run the same
 	// commands. See ScanStateRequest.
 	Poller, Group string
-	// Runs reports whether the process has a command under the target rules. It
-	// decides from the due index.
-	Runs func(command, rules string) bool
-	// Accepts reports whether the process can run the command. It has the last
-	// word before the firing is committed.
-	Accepts func(store.Scheduled) bool
+	// Runs reports whether the process has a command. It decides from the due
+	// index.
+	Runs func(command string) bool
+	// Targets returns the streams that the process runs the command on, or an
+	// error if it cannot run it. It has the last word before the firing is
+	// committed.
+	Targets func(store.Scheduled) ([]store.StreamRef, error)
 	// Run reports whether the command was decided.
 	Run func(store.Scheduled) bool
 }
@@ -1046,7 +1065,7 @@ type DueSweep struct {
 	// until is when the sweep started. What becomes due later is for the next
 	// one, so that every sweep comes to its end.
 	until time.Time
-	// refused reports a command that Accepts refused in this sweep. Another
+	// refused reports a command that the worker could not run in this sweep. Another
 	// worker of the group may be able to run it, so the next sweep is shared: it
 	// does not take the lease of the shard.
 	refused, shared bool
@@ -1085,7 +1104,7 @@ func (w TimerWorker) due(ctx context.Context, c Storage, j int, s *DueSweep) (fo
 			if err := Decode(e, &entry); err != nil {
 				return found, ready, err
 			}
-			if w.Runs(entry.Command, entry.Rules) {
+			if w.Runs(entry.Command) {
 				found = append(found, s.after)
 			}
 		}
@@ -1114,6 +1133,9 @@ func FireDue(ctx context.Context, c Storage, j int, w TimerWorker, s *DueSweep, 
 	observe(ready)
 	left := ready > len(found)
 	for _, due := range found {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		refused, err := w.fire(ctx, c, j, due)
 		if err != nil {
 			s.after = due
@@ -1147,16 +1169,22 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	if timer.Schedule == nil || dueKey(timer.Epoch, key, timer.Schedule.Next) != due {
 		return false, nil
 	}
-	if !w.Accepts(*timer.Schedule) {
-		return true, nil
+	targets, err := w.Targets(*timer.Schedule)
+	if err != nil {
+		return true, nil // Another release can have a use for the request.
 	}
 	sc := *timer.Schedule
 	sc.Firing = true
 	change := func(r v.ChangeTimerRequest_builder) (*v.ChangeTimerResponse, error) {
+		settle, settled := Settling(ctx)
+		defer settled()
 		r.SourceEpoch, r.Timer = c.Epoch(), NameMessage(sc.Timer)
-		return c.ChangeTimer(ctx, r.Build())
+		return c.ChangeTimer(settle, r.Build())
 	}
 	f := v.TimerFiring_builder{OperationId: sc.Key}
+	for _, ref := range targets {
+		f.Targets = append(f.Targets, v.StreamName_builder{Type: ref.Type, Id: ref.ID}.Build())
+	}
 	if strings.HasPrefix(key, timerFirings) {
 		f.Version = uint64(n)
 	}
@@ -1164,15 +1192,19 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return false, nil
 	}
+	if cellatomic.HasReason(err, cellatomic.ClosedReason) {
+		return true, nil // It waits until the erasure of the stream ends.
+	}
 	if err != nil {
 		return false, err
 	}
 	f.Version = res.GetFiringVersion()
 	if !w.Run(sc) {
-		f.RetryAt = timestamppb.New(time.Now().Add(min(time.Second<<min(sc.Attempts, 12), time.Hour)))
-	}
-	if ctx.Err() != nil {
-		return false, ctx.Err()
+		pause := min(time.Second<<min(sc.Attempts, 12), time.Hour)
+		if ctx.Err() != nil {
+			pause = 0 // The process stops, and another one can go on.
+		}
+		f.RetryAt = timestamppb.New(time.Now().Add(pause))
 	}
 	// Another worker took the firing after the lease of this one expired.
 	if _, err := change(v.ChangeTimerRequest_builder{Settle: f.Build()}); err != nil && connect.CodeOf(err) != connect.CodeAborted {

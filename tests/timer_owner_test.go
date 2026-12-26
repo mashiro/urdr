@@ -362,14 +362,25 @@ func TestAnOperatorClosesAFiringFromBeforeARestore(t *testing.T) {
 }
 
 // stopAtDecision keeps the answer of a decision until its caller gives up. With
-// first set, it does so before the decision.
+// first set, it does so before the decision on the account "lost", and says
+// nothing about the others, which are tried again.
 type stopAtDecision struct {
 	urdr.Cell
 	first   atomic.Bool
 	reached chan struct{}
 }
 
+func (c *stopAtDecision) LookupDecision(ctx context.Context, r *urdrv1.LookupDecisionRequest) (*urdrv1.LookupDecisionResponse, error) {
+	if c.first.Load() && r.GetStreamId() != "lost" {
+		return nil, connect.NewError(connect.CodeUnavailable, "no answer")
+	}
+	return c.Cell.LookupDecision(ctx, r)
+}
+
 func (c *stopAtDecision) CommitDecision(ctx context.Context, r *urdrv1.CommitDecisionRequest) (*urdrv1.CommitDecisionResponse, error) {
+	if c.first.Load() && r.GetStreamId() != "lost" {
+		return nil, connect.NewError(connect.CodeUnavailable, "no answer")
+	}
 	if !c.first.Load() {
 		if _, err := c.Cell.CommitDecision(ctx, r); err != nil {
 			return nil, err

@@ -198,6 +198,11 @@ message CommitDecisionRequest {
   // Set for the command of a committed firing. It can run again for as long as
   // the firing is there, so the Cell never forgets the outcome.
   bool firing = 21;
+  // Set for the outcome of a firing whose command another release takes to other
+  // streams. The rejection has a MovedCommand. It decides nothing, so that the
+  // stream type can be one that the release does not know, and it needs no
+  // emission.
+  bool moved = 22;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -610,16 +615,24 @@ message TimerName {
 // ScheduledRequest fixes what a timer sends and when.
 message ScheduledRequest {
   bytes request = 1;
-  // How the command chose its streams, and the streams that it chose.
-  string target_rules = 2;
-  repeated StreamName targets = 3;
+  // The streams that the command chose when it was scheduled. The first one has
+  // the outcome of the command, or the record of where the command moved.
+  repeated StreamName targets = 2;
   // The digest under which the decision of the command is recorded.
-  bytes input_digest = 4;
-  google.protobuf.Timestamp due = 5;
-  string trace_parent = 6;
-  string caused_by = 7;
-  string correlation_id = 8;
-  string actor = 9;
+  bytes input_digest = 3;
+  google.protobuf.Timestamp due = 4;
+  string trace_parent = 5;
+  string caused_by = 6;
+  string correlation_id = 7;
+  string actor = 8;
+}
+
+// MovedCommand is the detail of the outcome that stands for a scheduled command
+// which nothing decides under its command ID any more. A release that chooses
+// other streams took it there.
+message MovedCommand {
+  repeated StreamName targets = 1;
+  string command_id = 2;
 }
 
 message StreamName {
@@ -708,6 +721,9 @@ message TimerFiring {
   uint64 version = 2;
   // For settle: try again then. Absent once the command was decided.
   google.protobuf.Timestamp retry_at = 3;
+  // For claim: the streams that the process runs the command on. They are not
+  // deleted before the command has ended, like the ones of the schedule.
+  repeated StreamName targets = 4;
 }
 
 // TimerDecision is what an operator decides about one operation.

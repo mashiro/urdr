@@ -341,12 +341,12 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 		m := msg.New().Interface().(C)
 		return m, proto.Unmarshal(s.Data, m)
 	}
-	accepts := func(s store.Scheduled) bool {
+	chosen := func(s store.Scheduled) ([]store.StreamRef, error) {
 		m, err := decode(s)
-		if err == nil {
-			_, err = c.sameTargets(s, m)
+		if err != nil {
+			return nil, err
 		}
-		return err == nil
+		return c.targets(s, m)
 	}
 	run := func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
@@ -358,18 +358,13 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		refs, err := c.sameTargets(s, m)
-		if err != nil {
-			fail(span, err)
-			return ctx, err
-		}
-		_, err = c.run(withOrigin(ctx, s.Origin), m, attempt{refs: refs, key: s.Key, firing: s.Firing}, true)
+		err = c.fire(withOrigin(ctx, s.Origin), m, s)
 		if err != nil && !decision.Final(err) {
 			fail(span, err)
 		}
 		return ctx, err
 	}
-	if !c.app.engine.Register(c.name, engine.Command{Rules: c.rules, Accepts: accepts, Run: run}) {
+	if !c.app.engine.Register(c.name, engine.Command{Targets: chosen, Run: run}) {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
 	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
@@ -476,8 +471,8 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 	}()
 	denial := c.authorized(ctx, cmd)
 	observation.denied = denial != nil
-	if len(refs) == 2 && refs[0] == refs[1] {
-		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	if err := distinct(refs); err != nil {
+		return Result[S]{}, err
 	}
 	if len(refs) == 2 && observation.span.IsRecording() {
 		observation.span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
@@ -493,12 +488,11 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 	if c.expected != nil {
 		expected = c.expected(cmd)
 	}
-	requestHash, err := c.requestHash(cmd, key)
-	if err != nil {
-		return Result[S]{}, err
+	if run.hash == nil {
+		if run.hash, err = c.requestHash(cmd, key); err != nil {
+			return Result[S]{}, err
+		}
 	}
-
-	run.hash = requestHash
 	if run, err = c.begin(ctx, cmd, run); err != nil {
 		return Result[S]{}, err
 	}
@@ -514,6 +508,13 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 		}
 	}
 	return out, err
+}
+
+func distinct(refs []store.StreamRef) error {
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	}
+	return nil
 }
 
 func result[S any](refs []store.StreamRef, versions []uint64, token string, state S) Result[S] {

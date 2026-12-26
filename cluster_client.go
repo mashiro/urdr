@@ -605,13 +605,8 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 	if err := run.adopts(out.GetEpoch()); err != nil {
 		return zero, err
 	}
-	d := c.decision(run, out)
-	if len(out.GetRejection()) > 0 {
-		rejection, err := engine.UnmarshalRejection(out.GetRejection())
-		if err != nil {
-			return zero, err
-		}
-		return zero, decision.Recorded(rejection, d)
+	if err := c.outcome(run, out); err != nil {
+		return zero, err
 	}
 	if observation.replayed {
 		// A lost response can be recovered while the new owner is still
@@ -636,7 +631,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 		}
 	}
 	res := result(refs, versions, observation.token, next)
-	res.Decision = d
+	res.Decision = c.decision(run, out)
 	return res, nil
 }
 
@@ -1103,19 +1098,6 @@ func (r *reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 	}
 }
 
-// settling returns a context for the calls that take a grant or end it. It goes
-// on for a while after ctx ends, or after now if ctx has ended: a call that is cut
-// off can leave a grant that nobody uses, and the other processes wait until its
-// lease is over.
-func settling(ctx context.Context) (context.Context, func()) {
-	settle, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		timer := time.AfterFunc(remoteGrantRenewTimeout, cancel)
-		context.AfterFunc(settle, func() { timer.Stop() })
-	})
-	return settle, func() { stop(); cancel() }
-}
-
 func (r *reactor) pull(ctx context.Context) error {
 	if r.destination != nil {
 		if wait := r.destination.wait(time.Now()); wait > 0 {
@@ -1137,7 +1119,7 @@ func (r *reactor) pull(ctx context.Context) error {
 		return err
 	}
 	r.setRefused(nil)
-	settle, settled := settling(ctx)
+	settle, settled := cellstate.Settling(ctx)
 	defer settled()
 	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
 	if emission.IsChanged(err) {
@@ -1219,7 +1201,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	}
 	r.clearErrs(records, progress)
 	// A handler can have ended long after the process was told to stop.
-	settle, settled = settling(ctx)
+	settle, settled = cellstate.Settling(ctx)
 	defer settled()
 	grantMu.Lock()
 	finalGrantID := grantID

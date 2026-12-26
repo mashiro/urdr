@@ -16,7 +16,7 @@ func reserveOn(t *testing.T, g *gateway, id string) error {
 	_, err := g.ChangeTimer(t.Context(), v.ChangeTimerRequest_builder{SourceEpoch: g.log.Epoch(),
 		Timer: v.TimerName_builder{Kind: v.TimerName_KIND_DIRECT, Command: "add", Id: "late"}.Build(),
 		Reserve: v.TimerReservation_builder{Epoch: g.log.Epoch(), ReservationId: "one", Schedule: v.ScheduledRequest_builder{
-			TargetRules: "1/cart", Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: id}.Build()}, Due: timestamppb.New(time.Now().Add(time.Hour)),
+			Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: id}.Build()}, Due: timestamppb.New(time.Now().Add(time.Hour)),
 		}.Build()}.Build(),
 	}.Build())
 	return err

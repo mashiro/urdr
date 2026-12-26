@@ -59,41 +59,6 @@ func TestAScheduledCommandOutlastsAConflict(t *testing.T) {
 	}
 }
 
-// TestAScheduledCommandKeepsItsTargets deploys other target rules between the
-// time a command is scheduled and the time it is due.
-func TestAScheduledCommandKeepsItsTargets(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixtureFor(testCellStore(t, 1, 0))
-	toB := transferTo(f, "v1", (*testv1.TransferRequest).GetToId)
-	f.migrate(t)
-	if _, err := f.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scheduleNew(ctx, toB, "later", time.Now(), transferReq("a", "b", 3)); err != nil {
-		t.Fatal(err)
-	}
-	next := newFixtureFor(f.db, f.another)
-	transferTo(next, "v2", func(*testv1.TransferRequest) string { return "c" })
-	nextCtx, stop := context.WithCancel(ctx)
-	ended := make(chan struct{})
-	go func() { defer close(ended); next.app.Run(nextCtx) }()
-	fireNext(t, next, "after")
-	stop()
-	<-ended
-	for _, sc := range schedules(t, f.cell) {
-		if sc.Timer.ID == "later" && (sc.Firing || sc.Attempts != 0) {
-			t.Errorf("%+v: the new rules took the command", sc)
-		}
-	}
-	if got := f.balance(t, "c"); got != 0 {
-		t.Errorf("the new rules moved %d to c", got)
-	}
-	// The old rules still run it.
-	urdrtest.Run(t, f.app)
-	eventually(t, "the old rules run the command", func() bool { return f.balance(t, "b") == 3 })
-}
-
 // TestAPreparedRequestIsForExecute sends one where urdr names the command.
 func TestAPreparedRequestIsForExecute(t *testing.T) {
 	t.Parallel()

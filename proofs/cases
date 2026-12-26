@@ -307,6 +307,14 @@ LoadAudit-epoch original
 LoadAudit-normal 50 original separate independent once matched decided caught
 LoadAudit-open decided
 LoadAudit-retry separate
+MovedCommand-back back
+MovedCommand-blind ended
+MovedCommand-normal 723 once own ended open back
+MovedCommand-race once
+MovedCommand-same open
+MovedCommand-stored own
+MovedCommand-unfenced once
+MovedCommand-unlisted ended
 MovedWork-copy original
 MovedWork-id stable
 MovedWork-last fenced
