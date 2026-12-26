@@ -76,7 +76,7 @@ func newLimiter(cell urdr.Cell, list listOf) *limiter {
 	l.open = urdr.NewCommandWith(l.accounts, (*testv1.OpenRequest).GetAccountId, func(ctx context.Context, cmd *testv1.OpenRequest) ([]*accountRow, error) {
 		l.loads.Add(1)
 		return rows(ctx, cmd)
-	}, Account.OpenOneOf, id, target)
+	}, Account.OpenOneOf, id, target, urdr.WithoutAuthorization)
 	l.deposit = urdr.NewCommand(l.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	return l
 }
@@ -161,6 +161,45 @@ func TestDecidingOnAList(t *testing.T) {
 		}
 		_, err := a.open.Execute(ctx, openWith("more", "open-more", "ada"))
 		wantCode(t, err, connect.CodeFailedPrecondition)
+	})
+}
+
+// A prepared request is decided on the rows that are there when it commits, and
+// its own row is in the list.
+func TestDecidingAPreparedRequestOnAList(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		var late meddler
+		l := newLimiter(open(func(cell urdr.Cell) urdr.Cell { late.Cell = cell; return &late }).cell, emptyAccounts)
+		client := testv1.NewAccountServiceOpenClient(path(t, "direct", nil, serveOpen(l.open)).commands)
+		execute := func(id string) error {
+			t.Helper()
+			req, err := client.Prepare(ctx, openWith(id, "open-"+id, "ada"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Execute(ctx, req)
+			return err
+		}
+		for i := range places - 1 {
+			if err := execute(fmt.Sprint("a", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Another command takes the last place before this one commits.
+		late.before = func() {
+			if err := execute("faster"); err != nil {
+				t.Error(err)
+			}
+		}
+		err := execute("slower")
+		if _, decided := urdr.DecisionOf(err); connect.CodeOf(err) != connect.CodeFailedPrecondition || !decided {
+			t.Errorf("a command without a place = %v, want its rejection", err)
+		}
+		err = execute("later")
+		if _, decided := urdr.DecisionOf(err); connect.CodeOf(err) != connect.CodeFailedPrecondition || !decided {
+			t.Errorf("a command on a full list = %v, want its rejection", err)
+		}
 	})
 }
 
