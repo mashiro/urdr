@@ -85,9 +85,18 @@ func newLimiter(cell urdr.Cell, list listOf) *limiter {
 // the refused ones.
 type meddler struct {
 	urdr.Cell
-	before   func()
-	reading  func() // It runs before every read of rows.
+	before  func()
+	reading func() // It runs before every read of rows.
+	// stored has the versions of the list that rows were stored of.
+	stored   []string
 	outdated *atomic.Int64
+}
+
+func (m *meddler) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.StoreRowsResponse, error) {
+	if !slices.Contains(m.stored, r.GetVersion()) {
+		m.stored = append(m.stored, r.GetVersion())
+	}
+	return m.Cell.StoreRows(ctx, r)
 }
 
 func (m *meddler) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRowsResponse, error) {
@@ -409,6 +418,71 @@ func openTogether(ctx context.Context, t *testing.T, outdated *atomic.Int64, ema
 		t.Errorf("%d commands were decided again %d times", n, outdated.Load())
 	}
 	return outdated.Load()
+}
+
+// TestDecidingRepairsNoMoreThanItNeeds has a release that no longer makes the
+// former rows leave one of them outdated. The first release then runs beside the
+// one between them, whose own rows it leaves outdated.
+func TestDecidingRepairsNoMoreThanItNeeds(t *testing.T) {
+	versions := func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+		former := urdr.NewList(accounts, "empty", Account.emptyBefore)
+		byEmail(former)
+		return byEmail(urdr.NewList(accounts, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2"), urdr.WithFormerList(former)))
+	}
+	for name, c := range map[string]struct {
+		first, between, last listOf
+		// busy has the first release store an event before every read of rows.
+		busy bool
+	}{
+		"its own rows are enough": {
+			func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+				return byEmail(urdr.NewList(a, "empty", Account.emptyBefore))
+			}, versions,
+			func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
+				return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2")))
+			}, false,
+		},
+		// Its rows could not be compared with the ones of the first release.
+		"another state": {withState("1", Account.Empty), withState("2", Account.Empty, "1"), withState("2", Account.Empty), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				ctx := awaitCtx(t)
+				m := &meddler{}
+				one, last := newLimiter(open(nil).cell, c.first), newLimiter(open(nil).cell, c.last)
+				between := newLimiter(open(func(c urdr.Cell) urdr.Cell { m.Cell = c; return m }).cell, c.between)
+				for _, l := range []*limiter{one, between} {
+					if err := ops.PrepareLists(ctx, l.app); err != nil {
+						t.Fatal(err)
+					}
+				}
+				own := slices.Clone(m.stored)
+				if len(own) != 1 {
+					t.Fatalf("the release makes its rows of the versions %q", own)
+				}
+				if _, err := last.open.Execute(ctx, openWith("left", "", "left")); err != nil {
+					t.Fatal(err)
+				}
+				change := func() {
+					if _, err := one.deposit.Execute(ctx, depositReq("left", 1)); err != nil {
+						t.Error(err)
+					}
+				}
+				change()
+				if c.busy {
+					m.reading = change
+				}
+				m.stored = nil
+				_, err := between.open.Execute(ctx, openWith("beside", "", "beside"))
+				if err != nil && !c.busy {
+					t.Error(err)
+				}
+				if !slices.Equal(m.stored, own) {
+					t.Errorf("the command stored rows of the versions %q, want %q alone", m.stored, own)
+				}
+			})
+		})
+	}
 }
 
 // While a release replaces another one, both decide on the version of the list
