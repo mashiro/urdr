@@ -93,12 +93,12 @@ func (c *CommandClient[C, R]) checkContract(contract *v.CommandContract) error {
 // new request.
 //
 // The client never asks for another contract. After a restore of the server's
-// database, a change of its target rules, or a shorter retention of its
-// outcomes (ReasonRetentionTooShort), the server refuses all requests of the
-// client, also new ones, until the application makes a client with the new
+// database or a change of its target rules, the server refuses all requests of
+// the client, also new ones, until the application makes a client with the new
 // contract. That is meant: only the application knows which of its requests
-// were sent before, and those must keep their contract. Waiting does not help
-// new requests, whose time to be decided starts when they are made.
+// were sent before, and those must keep their contract. After a change of the
+// retention, the server keeps the outcomes of the client's requests for as long
+// as the contract says, or longer.
 func (c *CommandClient[C, R]) WithContract(contract *v.CommandContract) (*CommandClient[C, R], error) {
 	if err := c.checkContract(contract); err != nil {
 		return nil, err
@@ -143,9 +143,9 @@ func (c *CommandClient[C, R]) PrepareFixed(request C) (C, error) {
 	return prepared(withCommandID(request, c.commandID, c.setCommandID), c.commandID, contractFrom(c.fixed, time.Now()), c.setCommandID)
 }
 
-// contractFrom returns a fixed contract for a request that is made now. A
-// server that forgets outcomes decides it only for as long as it remembers
-// them. It refuses a request from a clock that is too far ahead.
+// contractFrom returns a fixed contract for a request that is made now. If the
+// server forgot outcomes when the contract was made, the request is decided only
+// for that long, and the server keeps its outcome until then.
 func contractFrom(fixed *v.CommandContract, now time.Time) *v.CommandContract {
 	contract := proto.CloneOf(fixed)
 	contract.ClearDecideBefore()

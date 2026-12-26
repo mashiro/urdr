@@ -159,11 +159,13 @@ it commits. Ordinary calls retain their lookup order.
   operation, the rules that choose the streams, the command id, a digest of
   the input and, if the server forgets outcomes, the time until which it
   decides the request. The server decides it only while all of these match, and
-  keeps the outcome at least until that time. The clocks of its processes may be
-  one minute apart. Within that bound, no process decides a request that
+  keeps the outcome that it records for the request at least until that time. An
+  outcome that the command ID already has keeps the time that it was given. The
+  clocks of its processes may be one minute apart. The time comes from the request and not from the retention
+  of the server that it reaches, so servers with different retentions decide
+  the same requests. Within that bound, no process decides a request that
   another one reported as expired, also not with an attempt that began before
-  and was held up. A server that cannot make sure of that says so instead. No
-  server lets a request extend its retention by more than one minute. It
+  and was held up. A server that cannot make sure of that says so instead. It
   returns an outcome that it still has to the request, and reports
   that there is none only after it checked that it has forgotten none. After a
   restore a prepared request can find the outcome that the backup kept. It is

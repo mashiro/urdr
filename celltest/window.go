@@ -103,12 +103,8 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 	past, ended := now.Add(-2*cellatomic.ClockSkew), now.Add(-10*time.Second)
 	soon, later := now.Add(time.Hour), now.Add(retention+time.Hour)
 	// Only after past has every process stopped to decide the request. The
-	// others may still be decided, by another process or later. A Cell with a
-	// retention keeps no outcome for as long as lasting and later may be sent.
-	forgets := ""
-	if retention > 0 {
-		forgets = cellatomic.RetentionTooShortReason
-	}
+	// others may still be decided, by another process or later. The retention of
+	// this Cell refuses none that was prepared under another one.
 	for _, w := range []windowedCommand{{c, false}, {c, true}} {
 		name := "one-stream"
 		if w.pair {
@@ -122,11 +118,11 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 				refused  string
 			}{
 				{"plain", false, time.Time{}, ""},
-				{"lasting", true, time.Time{}, forgets},
+				{"lasting", true, time.Time{}, ""},
 				{"past", true, past, cellatomic.ResendExpiredReason},
 				{"ended", true, ended, cellatomic.ResendUndecidedReason},
 				{"soon", true, soon, ""},
-				{"later", true, later, forgets},
+				{"later", true, later, ""},
 			} {
 				id := name + "-" + r.id
 				_, err := w.commit(t, id, r.prepared, r.before)

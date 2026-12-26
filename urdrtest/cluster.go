@@ -49,6 +49,8 @@ type Cluster struct {
 	known emission.Definitions
 	// recovering says that this one works in contents that are isolated.
 	recovering bool
+	// keeps is how long this one retains the outcomes that it records.
+	keeps time.Duration
 	*database
 }
 
@@ -204,9 +206,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	if shards < 1 || shards > store.MaxShards {
 		panic("urdrtest: invalid shard count")
 	}
-	if d > 0 {
-		d = max(d, 10*time.Second)
-	}
+	d = retained(d)
 	lifetime := opts.TokenLifetime
 	if lifetime == 0 {
 		lifetime = commandtoken.DefaultLifetime
@@ -239,6 +239,14 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	return db.bind()
 }
 
+// retained is the retention for an OutcomeRetention.
+func retained(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return max(d, 10*time.Second)
+}
+
 // bind returns a Cluster that is valid until the next restore.
 func (d *database) bind() *Cluster {
 	log := logposition.New(d.source, d.shards, d.history)
@@ -247,6 +255,7 @@ func (d *database) bind() *Cluster {
 		log:       log,
 		tokens:    commandtoken.NewIssuer(d.source, d.history.Current(), d.key),
 		database:  d,
+		keeps:     d.retention,
 	}
 	c.emissionService = emission.NewService(emissions{c})
 	return c
@@ -387,7 +396,7 @@ func (c *Cluster) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.Iden
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	return cellatomic.Identity(c.source, c.Epoch(), c.retention, c.now()), nil
+	return cellatomic.Identity(c.source, c.Epoch(), c.keeps, c.now()), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.

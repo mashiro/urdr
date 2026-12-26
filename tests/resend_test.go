@@ -866,18 +866,6 @@ func TestAPreparedRequestExpiresBeforeItsOutcome(t *testing.T) {
 			t.Errorf("an expired request was prepared again: %v, %v", again, err)
 		}
 
-		// One from when the server never forgot, and one that asks for longer
-		// than it remembers.
-		lasting, greedy := prepareOpen(t, server, "c"), prepareOpen(t, server, "d")
-		lasting.GetResend().ClearDecideBefore()
-		greedy.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(2 * time.Hour)))
-		for _, req := range []*testv1.OpenRequest{lasting, greedy} {
-			_, err := client.Execute(ctx, req)
-			wantReason(t, err, urdr.ReasonRetentionTooShort)
-			if d, err := client.Lookup(ctx, req); d != nil || err != nil {
-				t.Errorf("lookup = %v, %v; want no decision yet", d, err)
-			}
-		}
 		wantEvents(t, f, 1, "refused requests")
 	})
 }

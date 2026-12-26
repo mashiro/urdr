@@ -94,7 +94,6 @@ other error, `urdr.ReasonOf` says what to do:
 | `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
 | `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
 | `RESEND_UNDECIDED` | The time to decide the request ended less than a minute ago, or an earlier attempt may still decide it | Send the same request again later. If it lasts longer than a minute, look for a transaction on `urdr_commands` that does not end, and compare the clocks |
-| `RETENTION_TOO_SHORT` | The request may be sent for longer than the server keeps outcomes. Another server may have decided it | See [Changing the outcome retention](#changing-the-outcome-retention) |
 | `RESEND_EXPIRED` | The server forgets outcomes, and no server decides the request any more | The same as for `OUTCOME_UNKNOWN` |
 | `REQUEST_CHANGED` | An interceptor or the RPC's handler changed the prepared request. Nothing was decided | Fix the server as in [API.md](API.md#sending-a-command-again), then send the same request again |
 | `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
@@ -148,38 +147,27 @@ Keep these requirements in mind for every server that serves the service:
 
 ### Changing the outcome retention
 
-Changing `WithOutcomeRetention` affects prepared requests that are not settled:
+Change `WithOutcomeRetention` with a rolling update, in either direction. It
+needs no other step, and going back needs none either. Servers with different
+retentions decide the same requests:
 
-| Change | What happens to a request that was prepared before |
-| --- | --- |
-| Shorter | It gets `RETENTION_TOO_SHORT` until its time is at most the new retention and one minute away. Then it is decided until its time is over |
-| From never forgetting to a retention | It has no time, so it gets `RETENTION_TOO_SHORT` as long as the server has a retention. An outcome that was recorded is still returned |
-| Longer, or never forgetting again | It is decided until its time is over, as before |
+- An outcome keeps the time that was stored with it.
+- A prepared request brings the time until which it may be sent. The server that
+  decides it keeps the outcome at least until then, even if its own retention is
+  shorter.
+- A request that was prepared while the server forgot nothing has no such time.
+  Its outcome stays forever. So does every outcome that was recorded without a
+  retention.
 
-A server never keeps an outcome for longer than its retention, one minute more
-at most, because a request asks for it. Settle the requests without a time
-before you set a retention for the first time: let the clients send them
-until they have an outcome, then change the servers. If some are left
-afterwards, remove the retention again, let the clients finish, and set it
-again. Outcomes that were recorded in between without a retention stay forever.
+A client with a [fixed contract](API.md#sending-a-command-again) goes on giving
+its requests the retention that the contract names. To make their outcomes expire
+with the new retention, ask for a new contract and configure it. A destination of
+[OnSend](API.md#sends-without-a-record) needs the old one, because it must never
+forget an outcome.
 
-A client with a [fixed contract](API.md#sending-a-command-again) gives each new
-request the retention that the contract names. After the change to a shorter one,
-or from never forgetting to a retention, the server refuses all of its new
-requests, and waiting does not help. So with `WithContract` and with
-`WithRemoteContract`:
-
-1. Settle the requests that were sent with the old contract. They keep it.
-2. Change the retention.
-3. Ask for a new contract, and configure it. 
-
-A longer retention needs no new contract, but the client only uses it with one.
-
-While servers with different retentions run together, one of them can answer
-`RETENTION_TOO_SHORT` and another decide the same request. That is safe. A clock
-that jumps back by more than a minute, or a client that prepares with a
-fixed contract and has a clock that is more than one minute ahead, leads to
-`RETENTION_TOO_SHORT` too.
+A command that is sent without preparing it has only the retention of the server
+that decided it. Before you make the retention shorter, check that it is still
+longer than callers repeat such commands.
 
 ### A Cell of another application
 
@@ -236,7 +224,6 @@ carries a `urdr.v1.Decision`.
 | The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
 | The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
 | The time to decide the prepared request is over by less than a minute, or an earlier attempt may still decide it, and it has no outcome | `FailedPrecondition`, `RESEND_UNDECIDED` | No |
-| The prepared request may be sent for longer than the server keeps outcomes, and it has no outcome | `FailedPrecondition`, `RETENTION_TOO_SHORT` | No |
 | The time to decide the prepared request is over for every server and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
 | An interceptor or the handler changed the prepared request | `InvalidArgument`, `REQUEST_CHANGED` | No |
 | The server does not name the command's RPC in `ServeCommands` | `Unimplemented` | No |

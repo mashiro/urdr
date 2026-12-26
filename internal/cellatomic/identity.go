@@ -32,9 +32,6 @@ const (
 	// ResendUndecidedReason is of a prepared request that this process does
 	// not decide now, but that it or another one may decide later.
 	ResendUndecidedReason = "RESEND_UNDECIDED"
-	// RetentionTooShortReason is of a prepared request that may be sent for
-	// longer than this server keeps an outcome.
-	RetentionTooShortReason = "RETENTION_TOO_SHORT"
 	// RequestChangedReason is of a prepared request that is not what was
 	// prepared any more.
 	RequestChangedReason = "REQUEST_CHANGED"

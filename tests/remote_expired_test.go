@@ -50,13 +50,12 @@ func (d *movedDestination) ExecuteCommand(ctx context.Context, q *urdrv1.Execute
 func TestAnUnsettledSendKeepsItsRequest(t *testing.T) {
 	t.Parallel()
 	for name, first := range map[string]error{
-		"lost":            errNoResponse,
-		"id reused":       refusal(urdr.ReasonCommandIDReused),
-		"undecided":       refusal(urdr.ReasonResendUndecided),
-		"short retention": refusal(urdr.ReasonRetentionTooShort),
-		"expired early":   refusal(urdr.ReasonResendExpired),
-		"rules":           refusal(urdr.ReasonTargetRulesChanged),
-		"unknown":         refusal(urdr.ReasonOutcomeUnknown),
+		"lost":          errNoResponse,
+		"id reused":     refusal(urdr.ReasonCommandIDReused),
+		"undecided":     refusal(urdr.ReasonResendUndecided),
+		"expired early": refusal(urdr.ReasonResendExpired),
+		"rules":         refusal(urdr.ReasonTargetRulesChanged),
+		"unknown":       refusal(urdr.ReasonOutcomeUnknown),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

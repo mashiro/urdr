@@ -528,10 +528,9 @@ res, err := addItem.Execute(ctx, req)     // one round trip
 ```
 
 The client never replaces a fixed contract by itself. After a restore of the
-server's database, a change of its target rules or a shorter retention of its
-outcomes, the server refuses all requests of this client, also new ones, with
-`ReasonOutcomeUnknown`, `ReasonSourceMismatch`, `ReasonTargetRulesChanged` or
-`ReasonRetentionTooShort`. Only the application
+server's database or a change of its target rules, the server refuses all
+requests of this client, also new ones, with `ReasonOutcomeUnknown`,
+`ReasonSourceMismatch` or `ReasonTargetRulesChanged`. Only the application
 knows which of its requests were sent before. Settle those with the contract
 they have, then make a client with the new contract. Do not ask for a new
 contract when a request fails, and never prepare a sent request again. `Prepare`
@@ -574,7 +573,6 @@ error, ask in this order:
 | `ReasonOutcomeUnknown` | The request is from before a restore and has no outcome | Compare the business data before issuing a new request |
 | `ReasonOutcomeOfOtherEpoch` | The outcome was committed in another epoch than the request names | The same |
 | `ReasonResendUndecided` | The time of the request ended just now, or an earlier attempt may still decide it | Send the same request again later. See [below](#when-the-server-forgets-outcomes) |
-| `ReasonRetentionTooShort` | The request may be sent for longer than this server keeps outcomes. Another server may have decided it | Send the same request again later, and make a new contract if the client has a fixed one. See [below](#when-the-server-forgets-outcomes) |
 | `ReasonResendExpired` | No server decides the request any more, and an outcome may have been forgotten | Compare the business data before issuing a new request |
 | `ReasonRequestChanged` | An interceptor or the handler changed the request | Fix the server, then send the same request again |
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
@@ -631,18 +629,20 @@ is free once the outcome has expired.
 These rules hold as long as the clocks of all servers and of a PostgreSQL
 database are within one minute of each other. Keep them synchronized.
 
-A server does not keep an outcome longer than r because a request asks for it,
-except for one minute. A request whose d is further away than that gets
-`ReasonRetentionTooShort`, for example after the retention was made shorter. The
-same request is decided once d is near enough. A request from a time when the
-server forgot nothing has no d. It gets `ReasonRetentionTooShort` as long as
-the server has a retention. A client with a fixed contract gives every new
-request the time of that contract, so waiting does not help its new requests: it
-needs a new contract. See
-[Operations](OPERATIONS.md#changing-the-outcome-retention).
+The time d comes from the request, not from the server that it reaches. A server
+with a shorter retention decides the request too and keeps the outcome until d. A
+request from a time when the server forgot nothing has no d, and its outcome is
+kept forever. So during a deployment that changes the retention, every server
+decides every request, and a client with a fixed contract needs no new one.
+
+Whoever may run the command can name a later d and so keep that outcome
+longer. The events that the command stores stay longer still, until their stream
+is deleted.
 
 A request without a `Resend` has no such time: a repetition after the retention
-runs the command again.
+runs the command again. Its outcome expires r after the decision also when the
+same request is prepared later. So do not prepare a request again that you sent
+before, with or without a `Resend`: keep the prepared one and repeat that.
 
 #### Changing how streams are chosen
 
@@ -2416,8 +2416,7 @@ A send works like this:
 contract in the application's configuration, the same for all of its processes.
 The destination then refuses every send after a restore or a change of its
 rules, also of new events, until an operator has resolved the unfinished events
-and configured the new contract. The same goes for a destination that forgot
-nothing when the contract was made and does now (`ReasonRetentionTooShort`).
+and configured the new contract.
 
 Keep the remote name, procedure, authorized namespace, request and choice of
 effects fixed. The name must identify one destination and authorization scope.
@@ -2637,9 +2636,9 @@ so the Cell makes sure of it first, for both `CommitDecision` and `LookupDecisio
 it serializes with such an attempt over what every attempt reads or writes, or
 answers `RESEND_UNDECIDED`. The Cell keeps an outcome until its retention is over
 or until `decide_before` if that is later, returns it to the matching prepared
-request also after that, and removes it no earlier than one minute later. With a
-retention, it refuses a prepared request with `RETENTION_TOO_SHORT` when
-`decide_before` is missing or more than the retention and one minute away. A
+request also after that, and removes it no earlier than one minute later. It
+keeps the outcome of a prepared request without `decide_before` forever. The time
+is stored with the decision, so another retention does not change it. A
 lookup with `prepared` that finds no outcome is answered with the command ID in
 `undecided_command_id`, which says that all of this was checked. The App
 takes an answer without it as `Unavailable`. A client that

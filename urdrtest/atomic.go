@@ -123,7 +123,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second, f.GetPrepared(), nil); err != nil || out != nil {
 		return out, err
 	}
-	d := c.retention
+	d := c.keeps
 	if key.ephemeral && (d <= 0 || d > time.Hour) {
 		d = time.Hour
 	}
