@@ -32,6 +32,7 @@ func (e *emissionCell) decision(command, id string, version uint64, row *v.RowCh
 func (e *emissionCell) decided(command, id string, version uint64, row *v.RowChange, reads ...*v.RowsRead) *v.CommitAtomicRequest {
 	d := v.CommitDecisionRequest_builder{StreamType: "order", StreamId: id, Command: "order", CommandId: command, Payload: []byte(command), ExpectedVersion: version,
 		Events: []*v.DecidedEvent{event(placed)}}.Build()
+	d.SetPrepared(e.prepared)
 	e.follows(listed("1"), d)
 	r := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{d}, Reads: reads}.Build()
 	if row == nil {
@@ -47,6 +48,13 @@ func reason(want string) func(error) bool {
 	return func(err error) bool {
 		return connect.CodeOf(err) == connect.CodeAborted && cellatomic.HasReason(err, want)
 	}
+}
+
+// checkPreparedRowReads is checkRowReads for prepared requests, which a client
+// of an HTTP Cell sends in another form.
+func checkPreparedRowReads(t *testing.T, e *emissionCell) {
+	e.prepared = true
+	checkRowReads(t, e)
 }
 
 // checkRowReads decides on rows that change, or do not, before the commit.
