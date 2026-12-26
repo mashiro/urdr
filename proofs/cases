@@ -275,6 +275,13 @@ ListReads-current returned
 ListReads-early returned
 ListReads-normal 16070 exact returned ends
 ListReads-regress exact
+ListStates-early untouched
+ListStates-normal 1024 held undisturbed starts caught untouched
+ListStates-reuse held
+ListStates-stale starts
+ListStates-unchecked caught
+ListStates-undeclared undisturbed
+ListStates-wrong held
 ListVersions-apart moment
 ListVersions-blind exact
 ListVersions-cleared exact
