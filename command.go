@@ -575,6 +575,9 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // had another command or another request decided under the name, Send returns the
 // outcome of that one (Result.Adopted) and does not run this one.
 //
+// The command is one of an App on the Action's Cell. Use a RemoteCommand for that
+// of another Cell.
+//
 // rejected is the command's own refusal, for the handler to act on: ignoring it
 // loses it. Return err for urdr to retry the event. It is any error without a
 // recorded decision (DecisionOf), so also the conflict of a Unique claim, a
@@ -611,6 +614,9 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	}()
 	ctx = withOrigin(rc.work.in(ctx), rc.origin)
 	if rc.effects == nil {
+		if err := c.sameCell(ctx, a); err != nil {
+			return Result[S]{}, nil, err
+		}
 		var refs []store.StreamRef
 		if refs, err = c.named(cmd, key); err == nil {
 			err = usable(refs)
@@ -631,6 +637,19 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 		}
 	}
 	return settled(res, err)
+}
+
+// sameCell refuses a send of another Cell's Action. The Cell of the command could
+// not tell for how long the event can ask for the outcome.
+func (c *Command[S, C]) sameCell(ctx context.Context, a ActionContext) error {
+	id, err := c.app.identity(ctx)
+	if err != nil {
+		return undecided(err)
+	}
+	if at, err := store.ParsePosition(a.position); err != nil || at.Source != id.GetSource() {
+		return connect.Errorf(connect.CodeFailedPrecondition, "the command %s belongs to an App on another Cell than the Action: send it with a RemoteCommand", c.name)
+	}
+	return nil
 }
 
 // effectSource tells the Cell for how long an outcome can be asked for.

@@ -1159,7 +1159,9 @@ one. Do not use a loop index that may change on retry.
   outcome of the first command or request, sets `result.Adopted` and does not run
   the new one. `result.Decision` names the command that was decided. A handler
   that only needs the effect to be done can ignore this. A second send of one
-  effect in one run fails with `FailedPrecondition`.
+  effect in one run fails with `FailedPrecondition`. So does a command of an App
+  on another Cell, whose database does not have the event: send it with a
+  [`RemoteCommand`](#independent-databases-and-durable-remote-commands).
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
