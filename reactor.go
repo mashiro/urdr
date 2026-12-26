@@ -498,7 +498,7 @@ func (r *reactor) setErr(rec store.Record, err error) {
 
 // clearErrs forgets the errors of the events that a grant is done with.
 func (r *reactor) clearErrs(records []store.Record, p cellProgress) {
-	if p.through == "" && (p.blocked != nil || p.outage != nil) {
+	if p.through == "" && (p.blocked != nil || p.none) {
 		return
 	}
 	r.mu.Lock()

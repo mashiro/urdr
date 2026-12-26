@@ -1103,6 +1103,19 @@ func (r *reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 	}
 }
 
+// settling returns a context for the calls that take a grant or end it. It goes
+// on for a while after ctx ends, or after now if ctx has ended: a call that is cut
+// off can leave a grant that nobody uses, and the other processes wait until its
+// lease is over.
+func settling(ctx context.Context) (context.Context, func()) {
+	settle, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.AfterFunc(remoteGrantRenewTimeout, cancel)
+		context.AfterFunc(settle, func() { timer.Stop() })
+	})
+	return settle, func() { stop(); cancel() }
+}
+
 func (r *reactor) pull(ctx context.Context) error {
 	if r.destination != nil {
 		if wait := r.destination.wait(time.Now()); wait > 0 {
@@ -1124,7 +1137,9 @@ func (r *reactor) pull(ctx context.Context) error {
 		return err
 	}
 	r.setRefused(nil)
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
+	settle, settled := settling(ctx)
+	defer settled()
+	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
 	if emission.IsChanged(err) {
 		_, err = r.app.readEmission(ctx, view)
 		return err
@@ -1202,17 +1217,17 @@ func (r *reactor) pull(ctx context.Context) error {
 	if runErr != nil {
 		return runErr
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	r.clearErrs(records, progress)
+	// A handler can have ended long after the process was told to stop.
+	settle, settled = settling(ctx)
+	defer settled()
 	grantMu.Lock()
 	finalGrantID := grantID
 	grantMu.Unlock()
-	if progress.outage != nil && progress.through == "" {
-		_, err = c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+	if progress.none {
+		_, err = c.ReleaseGrant(settle, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
 	} else {
-		_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+		_, err = c.Ack(settle, r.ack(finalGrantID, progress))
 	}
 	// Whoever sees an error here finds the failure in the status too.
 	for _, f := range progress.errs {
@@ -1225,11 +1240,11 @@ func (r *reactor) pull(ctx context.Context) error {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
 	if r.contract != nil && !r.contract.GetView() {
-		if err := grant.collect(ctx, r); err != nil {
+		if err := grant.collect(settle, r); err != nil {
 			return err
 		}
 		for _, i := range delivery.GetSkipped() {
-			if err := r.collectSkipped(ctx, records[i].Position); err != nil {
+			if err := r.collectSkipped(settle, records[i].Position); err != nil {
 				return err
 			}
 		}

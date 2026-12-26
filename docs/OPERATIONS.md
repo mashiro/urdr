@@ -497,9 +497,12 @@ also records the actor and advances one generation marker on shard zero.
 This makes every existing failure due without rewriting any failure payload.
 The give-up interval starts again at the first failure after resume. The pause and the
 decision to grant work serialize on the same row or key. Workers may
-finish an outstanding batch and acknowledge it. After a crash, an
-unacknowledged batch can be redelivered once its lease expires and
-delivery resumes. Deduplicate by event position. Starting the subscriber
+finish an outstanding batch and acknowledge it. A process that stops
+acknowledges the events that it has handled and gives the others back, so
+that another process has them at once. After a crash, or if the Cell does not
+answer within three seconds, an unacknowledged batch can be redelivered once
+its lease expires and delivery resumes. The same is so when a handler goes on for
+longer than the lease after the stop. Deduplicate by event position. Starting the subscriber
 again leaves its checkpoint and pause flag intact.
 
 During a FoundationDB audit halt, operators can inspect events, stream
