@@ -26,13 +26,10 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 		return emission.CheckDelete(t, ref)
 	})
 	if err != nil {
-		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			return nil, err
-		}
 		if errors.Is(err, errTablesInUse) {
 			return nil, connect.NewError(connect.CodeUnavailable, "stream not deleted: another transaction keeps the tables of urdr locked").WithCause(err)
 		}
-		return nil, storageError(err)
+		return nil, emissionError(err)
 	}
 	c.nextSweep.Store(0)
 	return &v.DeleteStreamResponse{}, nil

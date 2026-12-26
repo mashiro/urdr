@@ -1251,10 +1251,10 @@ conflicts with it:
 
 | | First attempt | After a conflict |
 | --- | --- | --- |
-| Commands with events, on every shard | Go on. Those on the stream itself can wait | Wait until the attempt ends |
+| Commands with events, on every shard | Go on. Those on the stream itself can wait, and those that also read another stream or decide on a list wait while it commits | Wait until the attempt ends |
 | Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the attempt ends |
 | Steps, schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
-| Commands without events, such as rejections | Go on | Go on |
+| Commands without events, such as rejections | Go on until the stream is removed, and wait while the deletion commits | The same |
 | Queries and other reads | Go on | Go on |
 
 After a conflict, the deletion locks `urdr_grants`, `urdr_cell_state` and
@@ -1275,8 +1275,9 @@ database user stays in force:
 - `idle_in_transaction_session_timeout` is at most 2 s in every attempt.
   PostgreSQL ends the transaction if the process that deletes is lost, even
   when nothing closes its connection. Until then, a subscriber on which the
-  stream is parked can get nothing from that shard. A process that stops for
-  longer than this during a deletion gets `Unavailable`.
+  stream is parked can get nothing from that shard, and if
+  the process is lost while it commits, commands that only read something wait
+  too. A process that stops for longer than this during a deletion gets `Unavailable`.
 
 Do not run deletions during maintenance on these tables. A deletion that keeps
 conflicting with other work can ask for the locks and give up several times, and
@@ -1292,8 +1293,8 @@ cancelled call can also come after a commit. It is safe to repeat the
 deletion in every case.
 
 To erase many streams, call `Delete` for one after the other and leave pauses
-between them. Deletions that run at the same time conflict with each other as
-well, and each conflict makes the writers of all shards wait. Watch the latency
+between them. The deletions of one process take turns. Those of several processes
+conflict with each other, and each conflict makes the writers of all shards wait. Watch the latency
 of commands and `Behind` while you do it, and prefer quiet hours.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
@@ -1327,7 +1328,7 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 49 requires a
+retention does not remove these records. PostgreSQL schema 50 requires a
 new database. FoundationDB layout 54 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
@@ -1439,7 +1440,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 49 and refuses a database of any other schema
+This version needs schema 50 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1466,6 +1467,7 @@ ahead of its data.
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_emission` | Per-shard epoch and version of the [emission contract](API.md#emission-contract) |
 | `urdr_emission_records` | The versions of the contract and its operations |
+| `urdr_deletions` | Per-shard control rows by which a deletion conflicts with commands that only read a stream |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
 
 ### PostgreSQL backups

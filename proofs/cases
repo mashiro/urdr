@@ -67,7 +67,9 @@ Decisions-normal 207 fresh unique original
 Deletion-back kept
 Deletion-count counted
 Deletion-event kept
-Deletion-normal 20968 kept clean counted fresh
+Deletion-look whole
+Deletion-mark whole
+Deletion-normal 41911 kept clean counted fresh whole
 Deletion-park clean
 Deletion-retry fresh
 Deletion-seen clean
@@ -198,18 +200,21 @@ ErasureTimers-tried settled
 ErasureTimers-unguarded quiet
 ErasureTimers-waiting settled
 Erasures-again once
+Erasures-closing whole
+Erasures-deciding whole
 Erasures-early once
 Erasures-evidence erased
 Erasures-finish erased
 Erasures-foreign able
 Erasures-join drained
 Erasures-late once
-Erasures-normal 3362 erased drained once able hidden
+Erasures-normal 20720 erased drained once able hidden whole
 Erasures-old erased
 Erasures-open drained
 Erasures-replay hidden
 Erasures-retired able
 Erasures-undrained drained
+Erasures-unseen whole
 FormerSends-drop settled
 FormerSends-finished finished
 FormerSends-guess honest

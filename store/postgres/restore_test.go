@@ -441,14 +441,15 @@ func TestInspectFindsDamage(t *testing.T) {
 	}
 	backup := postgrestest.Backup(t, pool)
 	for want, damage := range map[string]string{
-		"log":       `UPDATE urdr_events SET epoch=(SELECT value FROM urdr_meta WHERE key='epoch') WHERE version=2`,
-		"log ":      `UPDATE urdr_events SET seq=seq+7`,
-		"shards":    `DELETE FROM urdr_shards WHERE seq=0 AND shard=(SELECT min(shard) FROM urdr_shards WHERE seq=0)`,
-		"streams":   `DELETE FROM urdr_events WHERE version=1`,
-		"streams ":  `UPDATE urdr_streams SET version=version+1`,
-		"deletions": `INSERT INTO urdr_deleted SELECT shard,stream_type,stream_id,now() FROM urdr_streams`,
-		"outcomes":  `UPDATE urdr_commands SET last_seq=last_seq-1 WHERE stream_id='a'`,
-		"outcomes ": `UPDATE urdr_commands SET epoch='elsewhere'`,
+		"log":        `UPDATE urdr_events SET epoch=(SELECT value FROM urdr_meta WHERE key='epoch') WHERE version=2`,
+		"log ":       `UPDATE urdr_events SET seq=seq+7`,
+		"shards":     `DELETE FROM urdr_shards WHERE seq=0 AND shard=(SELECT min(shard) FROM urdr_shards WHERE seq=0)`,
+		"streams":    `DELETE FROM urdr_events WHERE version=1`,
+		"streams ":   `UPDATE urdr_streams SET version=version+1`,
+		"deletions":  `INSERT INTO urdr_deleted SELECT shard,stream_type,stream_id,now() FROM urdr_streams`,
+		"deletions ": `DELETE FROM urdr_deletions WHERE shard=1`,
+		"outcomes":   `UPDATE urdr_commands SET last_seq=last_seq-1 WHERE stream_id='a'`,
+		"outcomes ":  `UPDATE urdr_commands SET epoch='elsewhere'`,
 		// Without its events, a stream was either deleted or lost.
 		"outcomes  ":   `WITH e AS (DELETE FROM urdr_events), s AS (DELETE FROM urdr_streams) UPDATE urdr_shards SET seq=0`,
 		"outcomes   ":  `DELETE FROM urdr_deleted`,
