@@ -209,8 +209,10 @@ func changedValues(former, rows []*v.RowChange, decided []store.StreamRef) []sto
 // that this release makes the rows of and that has none outdated. While a former
 // release runs, that is the former version, of which both releases make the rows.
 // Commands of the former release would go on leaving rows of this one outdated.
-// When all versions have outdated rows, it makes them for each: which one the
-// other running releases make as well is not known here.
+// When all versions have outdated rows, it makes the ones of this release, and
+// then those of the former versions as well: which version the other running
+// releases make is not known here. It does not store rows for a release with
+// another state, because they could not be compared any more.
 func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value string, descending bool) ([]*v.ListedRow, error) {
 	view, err := l.app.emissionNow(ctx)
 	if err != nil {
@@ -260,10 +262,17 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		if repairs == l.app.engine.MaxAttempts {
 			return nil, connect.Errorf(connect.CodeUnavailable, "commands of another release leave rows of the list %q outdated: see how to change a list that commands decide on", l.name)
 		}
+		if repairs > 0 && !remoteRetry(ctx, repairs) {
+			return nil, context.Cause(ctx)
+		}
 		repairs++
 		var failed error // That of this release says the most.
 		repaired := false
+		ownFirst := repairs == 1 && slices.ContainsFunc(stale, func(s outdated) bool { return s.as == nil })
 		for _, s := range stale {
+			if s.as != nil && (ownFirst || emission.Claims(l.declared(), s.as)) {
+				continue
+			}
 			rows, err := l.rowsOf(ctx, s.out.GetOutdated(), s.as)
 			var wrong error
 			if err == nil {
@@ -275,7 +284,7 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 				failed = err
 			}
 		}
-		if !repaired {
+		if !repaired && failed != nil {
 			return nil, failed
 		}
 	}
