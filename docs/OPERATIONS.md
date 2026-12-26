@@ -510,7 +510,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 45. On
+checks. Use a fresh FoundationDB domain and source for layout 47. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1299,7 +1299,7 @@ Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
 retention does not remove these records. PostgreSQL schema 39 requires a
-new database. FoundationDB layout 45 requires a new domain and source.
+new database. FoundationDB layout 47 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
