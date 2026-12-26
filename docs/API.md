@@ -923,7 +923,8 @@ ship an order does not have to name the customer.
 - **Only in a command.** The function that `RowsBy` returns fails with
   `FailedPrecondition` outside `Load`, where nothing would check the rows. Read a
   page there. The rows of a page are not checked, in `Load` either.
-- **When the rows change with a release**, pass `urdr.WithFormerList`. See
+- **When a release changes the rows**, pass `urdr.WithFormerList`. When it changes
+  the state (`SnapshotEvery`) and not the rows, pass `urdr.WithSameRowsAsState`. See
   [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on).
 
 Choose by what the rule needs:
@@ -1298,7 +1299,10 @@ events were handled.
   and load only the remaining pages.
   Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
-  state type or encoding changes. A new version of the upcaster has its own
+  state type, what `Apply` does or the encoding changes. If commands decide on a list
+  of the stream, see
+  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on)
+  first. A new version of the upcaster has its own
   snapshots.
 
 ### Emission contract
@@ -1766,7 +1770,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |

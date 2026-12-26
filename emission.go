@@ -149,6 +149,14 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 			refused = emission.Refusals(contract, declared)
 		case !emission.IsClosed(err):
 			return nil, err
+		default:
+			// An operation is running. Another release can have said meanwhile what it
+			// does with a list.
+			if current, err = a.cell.ReadEmission(ctx, &v.ReadEmissionRequest{}); err != nil {
+				return nil, err
+			}
+			state, contract = current.GetState(), current.GetContract()
+			refused = emission.Refusals(contract, declared)
 		}
 	}
 	view := &emissionView{version: state.GetVersion(), contract: contract, declared: declared,

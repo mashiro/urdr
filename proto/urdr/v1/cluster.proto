@@ -49,7 +49,17 @@ message IdentityResponse {
 message StreamSnapshot {
   string state_version = 1;
   uint64 version = 2;
+  // A FoldedState for the App. The Cell does not read it.
   bytes data = 3;
+}
+
+// FoldedState is the state of a stream as an App stores it.
+message FoldedState {
+  // In the encoding of the application.
+  bytes state = 1;
+  // The field numbers of the event cases that it comes from, in their order.
+  // 0 is an event that the App did not know.
+  repeated int32 cases = 2;
 }
 
 message ReadHistoryRequest {

@@ -77,11 +77,22 @@ type Tx interface {
 	// rows have the name of the stored list, and the streams are in the order of
 	// their IDs.
 	StoreRows(streamType string, rows []*v.StreamRow, fill bool) error
-	// Differ returns the streams that have the version and another row, which is
-	// not outdated. It reads everything at one moment.
-	Differ(streamType string, rows []*v.StreamRow) ([]string, error)
+	// Differ compares rows with the stored ones, all at one moment.
+	Differ(streamType string, rows []*v.StreamRow) (Difference, error)
 	Lanes
 	Streams
+}
+
+// Difference is what a comparison of rows with the stored ones finds. A deleted
+// stream is in none of them.
+type Difference struct {
+	// Different are the streams that have the version and another row, which is not
+	// outdated.
+	Different []string
+	// Moved are the streams that have another version.
+	Moved []string
+	// Outdated counts the streams that have the version and an outdated row.
+	Outdated uint32
 }
 
 // Store is what a Cell implements for the service.

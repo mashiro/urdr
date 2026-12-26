@@ -330,6 +330,40 @@ func TestDecidingBesideAReleaseWithoutTheList(t *testing.T) {
 	})
 }
 
+// openTogether runs commands of releases at once and returns how many decisions
+// had to be made again because of outdated rows.
+func openTogether(ctx context.Context, t *testing.T, outdated *atomic.Int64, email string, apps ...*limiter) int64 {
+	t.Helper()
+	outdated.Store(0)
+	var wg sync.WaitGroup
+	var opened atomic.Int64
+	const n = 24
+	for i := range n {
+		id := fmt.Sprint(email, i)
+		wg.Go(func() {
+			app := apps[i%len(apps)]
+			mail := email
+			if i%2 == 0 {
+				mail += fmt.Sprint(i) // Most are in nobody's way.
+			}
+			_, err := app.open.Execute(ctx, openWith(id, "open-"+id, mail))
+			if err == nil && i%2 == 1 {
+				opened.Add(1)
+			} else if err != nil && (connect.CodeOf(err) != connect.CodeFailedPrecondition || i%2 == 0) {
+				t.Error(email, i%len(apps), err)
+			}
+		})
+	}
+	wg.Wait()
+	if opened.Load() != places {
+		t.Errorf("%s has %d places", email, opened.Load())
+	}
+	if outdated.Load() > n {
+		t.Errorf("%d commands were decided again %d times", n, outdated.Load())
+	}
+	return outdated.Load()
+}
+
 // While a release replaces another one, both decide on the version of the list
 // that both make, and nobody waits for the other.
 func TestDecidingWhileAListChanges(t *testing.T) {
@@ -350,40 +384,9 @@ func TestDecidingWhileAListChanges(t *testing.T) {
 		start := func(list listOf) *limiter {
 			return newLimiter(open(func(c urdr.Cell) urdr.Cell { return &meddler{Cell: c, outdated: &outdated} }).cell, list)
 		}
-		// together runs commands of two releases at once and returns how many
-		// decisions had to be made again because of outdated rows.
-		commands := 0
 		together := func(email string, apps ...*limiter) int64 {
 			t.Helper()
-			outdated.Store(0)
-			var wg sync.WaitGroup
-			var opened atomic.Int64
-			const n = 24
-			for i := range n {
-				commands++
-				id := fmt.Sprint("t", commands)
-				wg.Go(func() {
-					app := apps[i%len(apps)]
-					mail := email
-					if i%2 == 0 {
-						mail += fmt.Sprint(i) // Most are in nobody's way.
-					}
-					_, err := app.open.Execute(ctx, openWith(id, "open-"+id, mail))
-					if err == nil && i%2 == 1 {
-						opened.Add(1)
-					} else if err != nil && (connect.CodeOf(err) != connect.CodeFailedPrecondition || i%2 == 0) {
-						t.Error(email, i%len(apps), err)
-					}
-				})
-			}
-			wg.Wait()
-			if opened.Load() != places {
-				t.Errorf("%s has %d places", email, opened.Load())
-			}
-			if outdated.Load() > n {
-				t.Errorf("%d commands were decided again %d times", n, outdated.Load())
-			}
-			return outdated.Load()
+			return openTogether(ctx, t, &outdated, email, apps...)
 		}
 		one := start(first)
 		together("one", one)
@@ -472,14 +475,12 @@ func TestRowsByRefusesMistakes(t *testing.T) {
 	}
 }
 
-// earlier declares the lists of a release that does not know withdrawals. Its
-// snapshots only give them another version.
+// earlier declares the lists of a release that does not know withdrawals.
 type earlier struct{ urdr.Cell }
 
 func (c earlier) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
 	r = proto.CloneOf(r)
 	for _, l := range r.GetDeclared().GetLists() {
-		l.SetSnapshots("")
 		l.SetCases(slices.DeleteFunc(l.GetCases(), func(c int32) bool {
 			return c == int32((&testv1.AccountEvent{}).ProtoReflect().Descriptor().Fields().ByName("withdrawn").Number())
 		}))
@@ -490,6 +491,15 @@ func (c earlier) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest)
 // A release that does not know an event makes other rows of its streams. The one
 // that knows it makes the same for that release, and nobody waits.
 func TestDecidingBesideAReleaseThatMissesAnEvent(t *testing.T) {
+	for name, snapshots := range map[string]bool{"events": false, "snapshots": true} {
+		t.Run(name, func(t *testing.T) { testMissedEvent(t, snapshots) })
+	}
+}
+
+// otherVersion gives a list of the tests another version, as other events do.
+var otherVersion = urdr.WithSameRowsAsState[*accountRow]("other")
+
+func testMissedEvent(t *testing.T, snapshots bool) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
@@ -501,8 +511,10 @@ func TestDecidingBesideAReleaseThatMissesAnEvent(t *testing.T) {
 		start := func() (*urdr.App, *urdr.Command[formerAccount, *testv1.DepositRequest]) {
 			app := urdr.New(open(func(c urdr.Cell) urdr.Cell { return earlier{c} }).cell)
 			accounts := urdr.NewStream[formerAccount, *testv1.AccountEvent](app, "account")
-			accounts.SnapshotEvery(100, "1")
-			byEmail(urdr.NewList(accounts, "empty", formerAccount.Empty))
+			if snapshots {
+				accounts.SnapshotEvery(2, "1")
+			}
+			byEmail(urdr.NewList(accounts, "empty", formerAccount.Empty, otherVersion))
 			touch := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, func(formerAccount, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
 				return urdr.Events(testv1.AccountEvent_builder{Deposited: &testv1.Deposited{}}.Build()), nil
 			})
@@ -514,7 +526,11 @@ func TestDecidingBesideAReleaseThatMissesAnEvent(t *testing.T) {
 		var outdated atomic.Int64
 		l := newLimiter(open(func(c urdr.Cell) urdr.Cell { return &meddler{Cell: c, outdated: &outdated} }).cell, func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 			now = a
-			return emptyAccounts(a)
+			if !snapshots {
+				return emptyAccounts(a)
+			}
+			a.SnapshotEvery(2, "2")
+			return byEmail(urdr.NewList(a, "empty", Account.Empty, urdr.WithSameRowsAsState[*accountRow]("1")))
 		})
 		withdraw := urdr.NewCommand(now, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
 		must(nil, ops.PrepareLists(ctx, l.app))
@@ -814,13 +830,14 @@ func (k kept) Row(id string) *accountRow {
 func TestRowsOfAnotherReleaseLeaveTheStateAlone(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
-		wire := func(cell urdr.Cell, snap bool) (*urdr.App, *urdr.Command[kept, *testv1.OpenRequest]) {
+		wire := func(cell urdr.Cell, former bool) (*urdr.App, *urdr.Command[kept, *testv1.OpenRequest]) {
 			app := urdr.New(cell)
 			s := urdr.NewStream[kept, *testv1.AccountEvent](app, "account")
-			if snap {
-				s.SnapshotEvery(100, "1") // earlier takes it out of the contract.
+			var opts []urdr.ListOption[*accountRow]
+			if former {
+				opts = append(opts, otherVersion)
 			}
-			urdr.NewList(s, "all", kept.Row)
+			urdr.NewList(s, "all", kept.Row, opts...)
 			return app, urdr.NewCommand(s, (*testv1.OpenRequest).GetAccountId, func(_ kept, _ context.Context, c *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
 				return urdr.Events(testv1.AccountEvent_builder{Opened: testv1.Opened_builder{Email: c.GetEmail()}.Build()}.Build(),
 					testv1.AccountEvent_builder{Deposited: &testv1.Deposited{}}.Build()), nil
@@ -863,13 +880,14 @@ func (s strict) Apply(e *testv1.AccountEvent) strict {
 func TestTheFormerRowsPanic(t *testing.T) {
 	ctx := awaitCtx(t)
 	_, another := testStore(t)
-	wire := func(cell urdr.Cell, snap bool) (*urdr.App, *urdr.Stream[strict, *testv1.AccountEvent]) {
+	wire := func(cell urdr.Cell, former bool) (*urdr.App, *urdr.Stream[strict, *testv1.AccountEvent]) {
 		app := urdr.New(cell)
 		s := urdr.NewStream[strict, *testv1.AccountEvent](app, "account")
-		if snap {
-			s.SnapshotEvery(100, "1")
+		var opts []urdr.ListOption[*accountRow]
+		if former {
+			opts = append(opts, otherVersion)
 		}
-		urdr.NewList(s, "all", strict.Row)
+		urdr.NewList(s, "all", strict.Row, opts...)
 		return app, s
 	}
 	c := another()

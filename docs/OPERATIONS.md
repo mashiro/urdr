@@ -898,13 +898,14 @@ oldest.
 
 A command with [`urdr.RowsBy`](API.md#deciding-on-a-list) commits only while no
 row of the list is outdated. Commands of a release that does not make these
-rows leave them outdated. No decision is wrong because of that, but commands
-of the new release have to make the rows first, and under load they can fail
-with `Aborted` or `Unavailable`. So let the releases that run side by side make
-the same rows:
+rows leave them outdated, and under load the others then fail with `Aborted` or
+`Unavailable`. So the releases that run side by side have to make the same rows.
+Each kind of change has a way to do that without a stop, and a release that
+does not take it is refused when it starts, as described below:
 
 - **A new rule.** Release the list or its index first, and the command that
-  decides on it next. If few commands run, one release does both.
+  decides on it next. While a release without the list runs, its commands leave
+  the rows outdated.
 - **Another row, index or order.** Keep the former functions for one release:
 
   ```go
@@ -916,29 +917,74 @@ the same rows:
 
   Its commands store the rows of both versions and decide on the former one
   while the release before runs. Remove `former` in the release after that.
-  This needs the same `Apply`. If it now makes another state of the same events,
-  leave `former` out, keep the version of the list and give the stream another
-  version of its snapshots (`SnapshotEvery`), as below.
+  This needs the same `Apply`. If that changes too, take two releases: first the
+  state, with the same rows, and then the rows.
   Commands of the new release look for their value in the former rows. If they
   now look for something else than the former function of `By` returns, such as
   an address in lower case, give the index another name.
 - **A new event.** You change nothing. For the former release, the new one makes
   the rows without that event, as the former one does, and both decide on them. If
   the rule depends on the event, release the code that knows it first and the
-  command that stores it next. With snapshots or an upcaster, the new release
-  cannot make these rows, and the next point holds.
-- **Another version of the snapshots.** Neither release can make the rows of the
-  other, because the states differ. Decisions stay correct, but can fail as above
-  until the former release has gone. Deploy when few commands run.
+  command that stores it next. With snapshots, the state needs another version as
+  well, as in the next point. Without that the release is refused, because each
+  release could load snapshots of the other. For a stream that has the new event, a
+  command reads all events while the former version of the list is there. All other
+  streams cost nothing more.
+- **Another state**, that is another version for `SnapshotEvery`. If the rows
+  stay the same, say so:
+
+  ```go
+  orders.SnapshotEvery(100, "2") // It was "1".
+  list := urdr.NewList(orders, "open", Order.OpenRow,
+  	urdr.WithSameRowsAsState[*shopv1.Order]("1"))
+  ```
+
+  Its commands make the rows of both releases and decide on the former ones while
+  the release before runs. If the rows change with the state, let the state keep
+  what the former rows need, and change the rows in the release after that with
+  `urdr.WithFormerList`. Leave `WithSameRowsAsState` until the state changes
+  again. Removing it makes the rows of the list again.
+  A stream that gets its first snapshots, or has none any more, needs nothing: its
+  rows are taken to be the same.
 - **An upcaster** needs [an operation](API.md#emission-contract). Only one of the
   releases can store events at a time.
 
 A release does not start if commands of a release of the last 24 hours decide on
-the list too, and neither has the functions of both: `urdr.Run` and
+the list too, and neither makes the rows of both: `urdr.Run` and
 `ops.PrepareLists` fail with `FailedPrecondition`. This is so when you leave
-`former` out too early or skip a release. Once no process of the other release
-runs, call `ops.RetireLists`. `ops.CheckEmission` reports it before you deploy.
-A refused release leaves nothing that keeps the former one from starting.
+`former` or `WithSameRowsAsState` out, too early or at all, or skip a release.
+Once no process of the other release runs, call `ops.RetireLists`.
+`ops.CheckEmission` reports it before you deploy. A refused release leaves nothing that keeps the former one from starting.
+
+**When the rows are not the same.** The new release cannot know whether what
+`WithSameRowsAsState` says is right, so it compares. While it makes its rows of the
+stored events, it compares each stream with the row that the former release has
+stored. The first difference stops the start with `FailedPrecondition` and names a
+stream. No row of the former release has been replaced by then, and that release
+goes on. To find out which side is wrong, run `ops.CheckLists` with the code of the
+former release:
+
+- It reports nothing: the new release makes other rows. Correct it. If it has run
+  commands without `urdr.Run`, call `ops.RetireLists` with the code of the
+  former release before you start the corrected one. That removes what it has left.
+- It reports the stream, too: the stored rows were wrong before, because a function
+  or `Apply` was changed without another version of the list. Repair them first
+  with a release that changes only `urdr.WithListVersion` and keeps the former
+  list (`urdr.WithFormerList`). Then change the state.
+
+A difference that no stored event shows cannot be found at the start. When a later
+event shows it, a running App of either release logs an error, and
+`ops.CheckLists` reports it. Until then the former release may have decided on wrong
+rows. If the new release is right, finish the deployment and call `ops.RetireLists`
+with its code. If it is wrong, stop it and make the same call: the former
+release then makes all its rows again. Its commands that decide on them are
+`Unavailable` until that is done. A row that is outdated at the start cannot be
+compared either. The process logs how many there were.
+
+**Commands before the start.** A process that sends commands without `urdr.Run`,
+such as a job, does not make the rows of the former release before the ones of its
+own are there. It leaves them outdated, and the former release makes them again.
+Call `ops.PrepareLists` in it first if it sends many.
 
 A process of the former release can start again at any time, and you can go back
 to that release as it was. Both decide on the version that both make.

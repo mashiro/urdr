@@ -201,12 +201,16 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		for i, o := range l.otherVersions(view.contract, true) {
 			versions = slices.Insert(versions, i, o.GetVersion())
 		}
+		var missing error
 		for _, version := range versions {
 			if reads.avoids(l.name, version) || !l.finds(version, index) {
 				continue
 			}
 			out, err := read(version)
-			if version != own && (emission.IsRefused(err) || connect.CodeOf(err) == connect.CodeUnavailable) {
+			if emission.IsRefused(err) || connect.CodeOf(err) == connect.CodeUnavailable {
+				if version == own {
+					missing = err
+				}
 				continue
 			}
 			if err != nil {
@@ -216,14 +220,21 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 				return accept(version, out)
 			}
 		}
-		if again {
-			break
-		}
 		// Another release can have come since the last read, with a version that
 		// both make.
-		if view, err = l.app.readEmission(ctx, view); err != nil {
-			return nil, err
+		before := view.version
+		if !again {
+			if view, err = l.app.readEmission(ctx, view); err != nil {
+				return nil, err
+			}
 		}
+		if view.version != before {
+			continue
+		}
+		if missing != nil {
+			return nil, missing
+		}
+		break
 	}
 	// Every version has outdated rows. Make the ones of this release. Commands of
 	// a release without the list can leave the next ones outdated meanwhile.
@@ -235,7 +246,7 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 		if len(out.GetOutdated()) == 0 {
 			return accept(own, out)
 		}
-		rows, err := l.rowsOf(ctx, out.GetOutdated())
+		rows, err := l.rowsOf(ctx, out.GetOutdated(), nil)
 		if err == nil {
 			err = l.eachOutdated(ctx, request(own), out, rows)
 		}
@@ -249,7 +260,7 @@ func (l *listRows) decideOn(ctx context.Context, reads *rowReads, index, value s
 // declared is the list as this release makes it.
 func (l *listRows) declared() *v.ListVersion {
 	rules := l.rules()
-	d := v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version(), Conversion: rules.GetConversion(), Snapshots: l.snapshots(), Decides: l.decides}.Build()
+	d := v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version(), Conversion: rules.GetConversion(), Snapshots: l.snapshots(), Decides: l.decides, SameRowsAs: l.sameAs}.Build()
 	for _, c := range rules.GetCases() {
 		d.SetCases(append(d.GetCases(), c.GetNumber()))
 	}
@@ -258,18 +269,6 @@ func (l *listRows) declared() *v.ListVersion {
 	}
 	slices.Sort(d.GetFormers())
 	return d
-}
-
-// makes tells whether commands of the release of a can store exactly the rows
-// of b. Everything else would stay wrong when the release of a has gone, or give
-// that of b another state than its own. The release of a leaves out the events
-// that the one of b does not know (stateFor), which takes all events.
-func makes(a, b *v.ListVersion) bool {
-	if !emission.HasFunctions(a, b) || a.GetConversion() != b.GetConversion() || a.GetSnapshots() != b.GetSnapshots() ||
-		slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) }) {
-		return false
-	}
-	return len(a.GetCases()) == len(b.GetCases()) || a.GetConversion() == "" && a.GetSnapshots() == ""
 }
 
 // others returns the other versions of the list in the contract.
@@ -284,12 +283,31 @@ func (l *listRows) others(contract *v.EmissionContract) (own *v.ListVersion, oth
 }
 
 // otherVersions returns the versions of the list in the contract, except the one
-// of this release, that it makes the rows of as well, the oldest first.
+// of this release, that it makes the rows of as well, the oldest first. When only
+// the application says that the rows are the same, they first have to be compared,
+// which is done once the own version is ready.
 func (l *listRows) otherVersions(contract *v.EmissionContract, ready bool) []*v.ListVersion {
 	own, found := l.others(contract)
-	found = slices.DeleteFunc(found, func(o *v.ListVersion) bool { return ready && !o.GetReady() || !makes(own, o) })
+	compared := l.isReady(contract)
+	found = slices.DeleteFunc(found, func(o *v.ListVersion) bool {
+		return ready && !o.GetReady() || !emission.Makes(own, o) || !compared && emission.Claims(own, o)
+	})
 	slices.SortFunc(found, func(a, b *v.ListVersion) int { return cmp.Compare(a.GetNumber(), b.GetNumber()) })
 	return found
+}
+
+func (l *listRows) isReady(contract *v.EmissionContract) bool {
+	version := l.version()
+	return slices.ContainsFunc(contract.GetLists(), func(o *v.ListVersion) bool {
+		return o.GetStreamType() == l.typ && o.GetList() == l.name && o.GetVersion() == version && o.GetReady()
+	})
+}
+
+// claimed returns the versions with the rows of another state, which only the
+// application says to be the same.
+func (l *listRows) claimed(contract *v.EmissionContract) []*v.ListVersion {
+	own, found := l.others(contract)
+	return slices.DeleteFunc(found, func(o *v.ListVersion) bool { return !o.GetReady() || !emission.Claims(own, o) })
 }
 
 // finds tells whether a version has the rows under the values of an index of
@@ -307,8 +325,16 @@ func (l *listRows) finds(version, index string) bool {
 // this one (emission.Apart).
 func (l *listRows) unmade(contract *v.EmissionContract) error {
 	var problems []error
-	for _, o := range emission.Apart(contract, l.declared()) {
+	own := l.declared()
+	for _, o := range emission.Apart(contract, own) {
 		name, _, _ := strings.Cut(o.GetVersion(), "#")
+		if emission.HasFunctions(own, o) || emission.HasFunctions(o, own) {
+			problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "commands decide on the list %q, and another release that has used it in the last 24 hours has another state (SnapshotEvery) or other events with the version %q of the state; this release has %q: "+
+				"give the state another version than that one, and if the rows stay the same, pass urdr.WithSameRowsAsState with the former one to NewList; "+
+				"if they change, keep the former values in the state as well, so that the rows stay the same, and change the rows in the next release (urdr.WithFormerList); "+
+				"or call ops.RetireLists once that release has stopped", l.name, o.GetSnapshots(), own.GetSnapshots()))
+			continue
+		}
 		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "commands decide on the list %q, and this release does not make the rows of its version %q, which another release has used in the last 24 hours: "+
 			"keep the former functions with urdr.WithFormerList, or call ops.RetireLists once that release has stopped", l.name, name))
 	}

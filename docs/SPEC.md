@@ -437,10 +437,19 @@ release wait in the same way before activation.
   oldest complete version without outdated rows that it makes. A release that
   makes the former one as well (`WithFormerList`) shares it with the release
   before. Each version in the contract names what its rows come from: the event
-  cases, the upcaster and the snapshots. A release stores a row of another version
-  only if it is exactly the one that the release of that version makes. For a
-  release that knows fewer events it leaves these events out. In any other combination the decisions stay correct, but can be made
-  again and fail in the end with `Aborted` or `Unavailable`.
+  cases, the upcaster and the version of the state in snapshots. A release
+  stores a row of another version only if it is the one that the release of that
+  version makes. For a release that knows fewer events it leaves these events out.
+  If the state has another version, the application says that the rows are the same
+  (`WithSameRowsAsState`), also by adding or removing snapshots. The new release
+  then compares each stream with the stored row while it fills its own version, and
+  the fill does not go on past a difference. It stores no row of the former version
+  before the fill is complete. A difference that only later events show is
+  reported by the checks of both releases.
+  Of two releases whose commands decide on the list, the second does not start if
+  neither makes the rows of both, apart from a list whose stream has an upcaster and
+  a new event. With that, and beside a release without the list, decisions stay
+  correct, but can be made again and fail in the end with `Aborted` or `Unavailable`.
   This holds for the rows that a release reads and the rule that it has.
   While a release with another rule or another row function runs, each command
   obeys the rule of the release that decides it. The rows can then break the

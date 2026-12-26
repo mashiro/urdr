@@ -313,7 +313,7 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error
 }
 
 // Differ reads at the version of the transaction, and conflicts with nothing.
-func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
+func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Difference, err error) {
 	tx := t.tx.Snapshot()
 	heads, marks := make([]fdb.FutureByteSlice, len(rows)), make([]fdb.FutureByteSlice, len(rows))
 	places, data := make([][]fdb.FutureByteSlice, len(rows)), make([]fdb.FutureByteSlice, len(rows))
@@ -330,9 +330,16 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string
 		raw := heads[i].MustGet()
 		now, err := t.g.headNumber(raw)
 		if err != nil {
-			return nil, err
+			return found, err
 		}
-		if gone(raw) || now != r.GetVersion() || marks[i].MustGet() != nil {
+		switch {
+		case now == 0 || gone(raw):
+			continue
+		case now != r.GetVersion():
+			found.Moved = append(found.Moved, r.GetStreamId())
+			continue
+		case marks[i].MustGet() != nil:
+			found.Outdated++
 			continue
 		}
 		stored[i] = new(v.RowChange)
@@ -343,7 +350,7 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string
 			}
 			p, err := unpackPlace(index, raw)
 			if err != nil {
-				return nil, err
+				return found, err
 			}
 			if p.key == nil {
 				continue
@@ -363,10 +370,10 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string
 			stored[i].SetData(data[i].MustGet())
 		}
 		if !cellatomic.SameRow(stored[i], r.GetRow()) {
-			different = append(different, r.GetStreamId())
+			found.Different = append(found.Different, r.GetStreamId())
 		}
 	}
-	return different, nil
+	return found, nil
 }
 
 func (e emissionStore) DropRows(ctx context.Context, list string) (bool, error) {

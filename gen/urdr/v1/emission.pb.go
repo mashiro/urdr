@@ -438,6 +438,7 @@ type ListVersion struct {
 	xxx_hidden_Snapshots  string                 `protobuf:"bytes,8,opt,name=snapshots,proto3"`
 	xxx_hidden_Formers    []string               `protobuf:"bytes,9,rep,name=formers,proto3"`
 	xxx_hidden_Decides    bool                   `protobuf:"varint,10,opt,name=decides,proto3"`
+	xxx_hidden_SameRowsAs []string               `protobuf:"bytes,11,rep,name=same_rows_as,json=sameRowsAs,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -537,6 +538,13 @@ func (x *ListVersion) GetDecides() bool {
 	return false
 }
 
+func (x *ListVersion) GetSameRowsAs() []string {
+	if x != nil {
+		return x.xxx_hidden_SameRowsAs
+	}
+	return nil
+}
+
 func (x *ListVersion) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -577,6 +585,10 @@ func (x *ListVersion) SetDecides(v bool) {
 	x.xxx_hidden_Decides = v
 }
 
+func (x *ListVersion) SetSameRowsAs(v []string) {
+	x.xxx_hidden_SameRowsAs = v
+}
+
 type ListVersion_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -589,7 +601,8 @@ type ListVersion_builder struct {
 	// The rows of all events that were stored before are there.
 	Ready bool
 	// What the state of a stream comes from in the release: the field numbers of the
-	// event cases that it knows, its upcaster and its snapshots. Another release
+	// event cases that it knows, its upcaster and the version of the state in its
+	// snapshots. Another release
 	// makes these rows only if it can make exactly the same ones.
 	Cases      []int32
 	Conversion string
@@ -599,6 +612,9 @@ type ListVersion_builder struct {
 	Formers []string
 	// Commands of a release with this version decide on the rows.
 	Decides bool
+	// The versions of the state, as in snapshots, whose releases make the same rows
+	// as this one. The application says so, and the rows are compared.
+	SameRowsAs []string
 }
 
 func (b0 ListVersion_builder) Build() *ListVersion {
@@ -615,6 +631,7 @@ func (b0 ListVersion_builder) Build() *ListVersion {
 	x.xxx_hidden_Snapshots = b.Snapshots
 	x.xxx_hidden_Formers = b.Formers
 	x.xxx_hidden_Decides = b.Decides
+	x.xxx_hidden_SameRowsAs = b.SameRowsAs
 	return m0
 }
 
@@ -3831,8 +3848,8 @@ type CheckRowsRequest_builder struct {
 	List        string
 	Version     string
 	Rows        []*StreamRow
-	// Unset to read only how far the check is. After the last page it starts
-	// again.
+	// Set when the rows are the next ones of the check. After the last page it
+	// starts again. Without it and without rows, the answer has how far it is.
 	Page *RowFill
 }
 
@@ -3853,6 +3870,8 @@ type CheckRowsResponse struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Check     *RowCheck              `protobuf:"bytes,1,opt,name=check,proto3"`
 	xxx_hidden_Different []string               `protobuf:"bytes,2,rep,name=different,proto3"`
+	xxx_hidden_Moved     []string               `protobuf:"bytes,3,rep,name=moved,proto3"`
+	xxx_hidden_Outdated  uint32                 `protobuf:"varint,4,opt,name=outdated,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -3896,12 +3915,34 @@ func (x *CheckRowsResponse) GetDifferent() []string {
 	return nil
 }
 
+func (x *CheckRowsResponse) GetMoved() []string {
+	if x != nil {
+		return x.xxx_hidden_Moved
+	}
+	return nil
+}
+
+func (x *CheckRowsResponse) GetOutdated() uint32 {
+	if x != nil {
+		return x.xxx_hidden_Outdated
+	}
+	return 0
+}
+
 func (x *CheckRowsResponse) SetCheck(v *RowCheck) {
 	x.xxx_hidden_Check = v
 }
 
 func (x *CheckRowsResponse) SetDifferent(v []string) {
 	x.xxx_hidden_Different = v
+}
+
+func (x *CheckRowsResponse) SetMoved(v []string) {
+	x.xxx_hidden_Moved = v
+}
+
+func (x *CheckRowsResponse) SetOutdated(v uint32) {
+	x.xxx_hidden_Outdated = v
 }
 
 func (x *CheckRowsResponse) HasCheck() bool {
@@ -3921,6 +3962,12 @@ type CheckRowsResponse_builder struct {
 	Check *RowCheck
 	// The streams whose stored row is not the given one of the same version.
 	Different []string
+	// The streams that are at another version than the given row. It says nothing
+	// about them.
+	Moved []string
+	// How many of the given rows had no stored row to compare them with, because it
+	// is outdated.
+	Outdated uint32
 }
 
 func (b0 CheckRowsResponse_builder) Build() *CheckRowsResponse {
@@ -3929,6 +3976,8 @@ func (b0 CheckRowsResponse_builder) Build() *CheckRowsResponse {
 	_, _ = b, x
 	x.xxx_hidden_Check = b.Check
 	x.xxx_hidden_Different = b.Different
+	x.xxx_hidden_Moved = b.Moved
+	x.xxx_hidden_Outdated = b.Outdated
 	return m0
 }
 
@@ -7064,7 +7113,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\vgenerations\x18\x03 \x03(\v2\x18.urdr.v1.ClaimGenerationR\vgenerations\x12*\n" +
 	"\x05lists\x18\x04 \x03(\v2\x14.urdr.v1.ListVersionR\x05lists\x12\x1f\n" +
 	"\vlist_number\x18\x05 \x01(\x04R\n" +
-	"listNumber\"\x92\x02\n" +
+	"listNumber\"\xb4\x02\n" +
 	"\vListVersion\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x12\n" +
@@ -7079,7 +7128,9 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\tsnapshots\x18\b \x01(\tR\tsnapshots\x12\x18\n" +
 	"\aformers\x18\t \x03(\tR\aformers\x12\x18\n" +
 	"\adecides\x18\n" +
-	" \x01(\bR\adecides\"\xe4\x01\n" +
+	" \x01(\bR\adecides\x12 \n" +
+	"\fsame_rows_as\x18\v \x03(\tR\n" +
+	"sameRowsAs\"\xe4\x01\n" +
 	"\fEmissionType\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -7265,10 +7316,12 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\x04list\x18\x03 \x01(\tR\x04list\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\tR\aversion\x12&\n" +
 	"\x04rows\x18\x05 \x03(\v2\x12.urdr.v1.StreamRowR\x04rows\x12$\n" +
-	"\x04page\x18\x06 \x01(\v2\x10.urdr.v1.RowFillR\x04page\"Z\n" +
+	"\x04page\x18\x06 \x01(\v2\x10.urdr.v1.RowFillR\x04page\"\x8c\x01\n" +
 	"\x11CheckRowsResponse\x12'\n" +
 	"\x05check\x18\x01 \x01(\v2\x11.urdr.v1.RowCheckR\x05check\x12\x1c\n" +
-	"\tdifferent\x18\x02 \x03(\tR\tdifferent\"\xa8\x01\n" +
+	"\tdifferent\x18\x02 \x03(\tR\tdifferent\x12\x14\n" +
+	"\x05moved\x18\x03 \x03(\tR\x05moved\x12\x1a\n" +
+	"\boutdated\x18\x04 \x01(\rR\boutdated\"\xa8\x01\n" +
 	"\x12RetireListsRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x125\n" +
 	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\x128\n" +

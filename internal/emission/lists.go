@@ -163,19 +163,55 @@ func HasFunctions(a, b *v.ListVersion) bool {
 	return ListShape(a.GetVersion()) == shape || slices.Contains(a.GetFormers(), shape)
 }
 
+// sameState tells whether the state of the release of a gives the rows of b. With
+// snapshots, the application names the version of its state and says so. Without
+// them there is no name, and it is the same unless the version of the list says
+// otherwise.
+func sameState(a, b *v.ListVersion) bool {
+	return a.GetSnapshots() == b.GetSnapshots() || a.GetSnapshots() == "" || b.GetSnapshots() == "" || slices.Contains(a.GetSameRowsAs(), b.GetSnapshots())
+}
+
+func knowsCases(a, b *v.ListVersion) bool {
+	return !slices.ContainsFunc(b.GetCases(), func(c int32) bool { return !slices.Contains(a.GetCases(), c) })
+}
+
+// mixed tells whether two releases use the snapshots of each other while one of
+// them does not know all events. Nobody can then tell which events the state of
+// that one has.
+func mixed(a, b *v.ListVersion) bool {
+	return a.GetSnapshots() != "" && a.GetSnapshots() == b.GetSnapshots() && (!knowsCases(a, b) || !knowsCases(b, a))
+}
+
+// Makes tells whether commands of the release of a can store exactly the rows of
+// b. Everything else would stay wrong when the release of a has gone, or give
+// that of b another state than its own. The release of a leaves out the events
+// that the one of b does not know, which it cannot say of an upcaster.
+func Makes(a, b *v.ListVersion) bool {
+	return HasFunctions(a, b) && a.GetConversion() == b.GetConversion() && sameState(a, b) && knowsCases(a, b) &&
+		(knowsCases(b, a) || a.GetConversion() == "" && !mixed(a, b))
+}
+
+// Claims tells whether only the application says that the release of a makes the
+// rows of b.
+func Claims(a, b *v.ListVersion) bool { return a.GetSnapshots() != b.GetSnapshots() && Makes(a, b) }
+
 // Apart returns the versions of a list whose release cannot run beside that of
-// l: commands of both decide on the list and neither has the functions of both.
+// l: commands of both decide on the list and neither can make the rows of both.
 // They would refuse the decisions of each other again and again. With different
 // upcasters only one of them can store events.
 func Apart(c *v.EmissionContract, l *v.ListVersion) []*v.ListVersion {
 	var apart []*v.ListVersion
 	for _, o := range c.GetLists() {
 		if l.GetDecides() && o.GetDecides() && o.GetStreamType() == l.GetStreamType() && o.GetList() == l.GetList() && o.GetVersion() != l.GetVersion() &&
-			o.GetConversion() == l.GetConversion() && !HasFunctions(l, o) && !HasFunctions(o, l) {
+			o.GetConversion() == l.GetConversion() && !beside(l, o) && !beside(o, l) {
 			apart = append(apart, o)
 		}
 	}
 	return apart
+}
+
+func beside(a, b *v.ListVersion) bool {
+	return HasFunctions(a, b) && sameState(a, b) && (a.GetConversion() != "" || !mixed(a, b))
 }
 
 // addLists adds the declared lists that the contract does not have. A list of a
@@ -475,18 +511,20 @@ func (s *Service) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Chec
 			return err
 		}
 		out = v.CheckRowsResponse_builder{Check: check}.Build()
-		if !r.HasPage() {
+		if !r.HasPage() && len(r.GetRows()) == 0 {
 			return nil
 		}
 		if !l.GetReady() {
 			return connect.Errorf(connect.CodeUnavailable, "the list %q does not have the rows of all stored events yet", r.GetList())
 		}
-		different, err := tx.Differ(r.GetStreamType(), storedRows(l, r.GetRows()))
+		found, err := tx.Differ(r.GetStreamType(), storedRows(l, r.GetRows()))
 		if err != nil {
 			return err
 		}
-		out.SetDifferent(different)
-		if check.GetCursor() != r.GetPage().GetCursor() {
+		out.SetDifferent(found.Different)
+		out.SetMoved(found.Moved)
+		out.SetOutdated(found.Outdated)
+		if !r.HasPage() || check.GetCursor() != r.GetPage().GetCursor() {
 			return nil // Another process is ahead.
 		}
 		check.SetCursor(r.GetPage().GetNextCursor())

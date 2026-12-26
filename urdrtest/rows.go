@@ -87,15 +87,21 @@ func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) erro
 	return nil
 }
 
-func (tx *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
+func (tx *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Difference, err error) {
 	for _, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
 		k := rowKey{r.GetRow().GetList(), ref}
-		if !tx.c.deleted[ref] && !tx.c.outdated[k] && uint64(len(tx.c.streams[ref])) == r.GetVersion() && !cellatomic.SameRow(tx.c.rows[k].RowChange, r.GetRow()) {
-			different = append(different, ref.ID)
+		switch now := uint64(len(tx.c.streams[ref])); {
+		case now == 0 || tx.c.deleted[ref]:
+		case now != r.GetVersion():
+			found.Moved = append(found.Moved, ref.ID)
+		case tx.c.outdated[k]:
+			found.Outdated++
+		case !cellatomic.SameRow(tx.c.rows[k].RowChange, r.GetRow()):
+			found.Different = append(found.Different, ref.ID)
 		}
 	}
-	return different, nil
+	return found, nil
 }
 
 func (e emissions) DropRows(ctx context.Context, list string) (bool, error) {

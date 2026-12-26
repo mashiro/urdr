@@ -35,6 +35,7 @@ type List[R proto.Message] struct {
 	name    string
 	version string
 	rules   func() string
+	sameAs  []string
 	order   order[R]
 	indexes []index[R]
 }
@@ -78,14 +79,15 @@ type listOptions[R proto.Message] struct {
 	version string
 	order   *order[R]
 	former  *List[R]
+	sameAs  []string
 }
 
 // WithListVersion names what the rows are. Change it whenever the function of
 // NewList, a function of By or of the order, or Apply gives something else for
 // the stored events. If you forget it, the list keeps former rows until their
 // streams change, and ops.CheckLists and a running App report that.
-// An index that is added or removed, a new event of the stream, and another
-// version of its upcaster or snapshots are a new version by themselves.
+// An index that is added or removed, a new event of the stream, another version of
+// its upcaster or snapshots, and WithSameRowsAsState are a new version by themselves.
 func WithListVersion[R proto.Message](version string) ListOption[R] {
 	if !cellatomic.ValidName(version) || len(version) > maxListVersion {
 		panic(fmt.Sprintf("urdr: WithListVersion requires a version (1-%d UTF-8 bytes)", maxListVersion))
@@ -111,8 +113,8 @@ const maxListVersion = maxVersionName - 2*17
 // out of the release after that.
 //
 // The former functions get the state of this release. If Apply makes another state
-// of the same events, they cannot return the same rows. Give the stream another
-// version of its snapshots then, and leave out the former list.
+// of the same events, they cannot return the same rows. Release that first, with
+// WithSameRowsAsState, and the other rows after it.
 //
 // While the former release runs, RowsBy finds the rows of the former list. If
 // commands now look for something else than the former function of By returns,
@@ -122,6 +124,40 @@ func WithFormerList[R proto.Message](former *List[R]) ListOption[R] {
 		panic("urdr: WithFormerList needs the former list")
 	}
 	return func(o *listOptions[R]) { o.former = former }
+}
+
+// WithSameRowsAsState says that this release makes the same rows as one whose
+// stream has a former version of the state (SnapshotEvery). Commands that decide
+// on the list (RowsBy) need it when a release changes the state or Apply while the
+// former one still runs:
+//
+//	orders.SnapshotEvery(100, "2") // It was "1".
+//	open := urdr.NewList(orders, "open", Order.OpenRow, urdr.WithSameRowsAsState[*shopv1.OpenOrder]("1"))
+//
+// Commands then make the rows of both releases. When rows of stored events are not
+// the same, urdr.Run and ops.PrepareLists fail with FailedPrecondition before any
+// is replaced. ops.CheckLists and a running App report a difference that only
+// later events show.
+//
+// To change the rows as well, do that in the next release (WithFormerList). Until
+// then the state has to keep what the former rows need.
+//
+// With or without it, the list is another version, which gets its rows again. So
+// leave it until the state changes the next time. Name several versions if
+// releases with all of them have run in the last 24 hours. A stream that had no
+// snapshots needs none: its state has no version, and the rows are taken to be the
+// same and compared.
+func WithSameRowsAsState[R proto.Message](versions ...string) ListOption[R] {
+	if len(versions) == 0 {
+		panic("urdr: WithSameRowsAsState needs a version of the state")
+	}
+	for _, version := range versions {
+		if !cellatomic.ValidName(version) || len(version) > maxVersionName {
+			panic(fmt.Sprintf("urdr: WithSameRowsAsState requires versions of SnapshotEvery (1-%d UTF-8 bytes), not %q", maxVersionName, version))
+		}
+	}
+	versions = slices.Compact(slices.Sorted(slices.Values(versions)))
+	return func(o *listOptions[R]) { o.sameAs = versions }
 }
 
 // Ascending sorts the rows by a value of theirs, the lowest first. Rows with the
@@ -173,6 +209,8 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 	}
 	o := optionsOf(opts)
 	switch {
+	case o.former != nil && o.sameAs != nil:
+		panic(fmt.Sprintf("urdr: the list %q cannot have the same rows (WithSameRowsAsState) and other ones than before (WithFormerList): change the state first and the rows in the next release", name))
 	case o.former != nil && (app.lists[name] != o.former.rows || o.former.rows.typ != stream.typ):
 		panic(fmt.Sprintf("urdr: the former list of %q has another name or stream", name))
 	case o.former != nil && o.former.version == o.version:
@@ -181,37 +219,43 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 		panic(fmt.Sprintf("urdr: list %q is already registered", name))
 	}
 	descriptorOf[R]() // It panics unless R is a message.
-	l := &List[R]{name: name, version: o.version, rules: stream.listRules}
+	l := &List[R]{name: name, version: o.version, rules: stream.listRules, sameAs: o.sameAs}
 	if o.order != nil {
 		l.order = *o.order
 	}
-	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf, rules: stream.declared, snapshots: stream.snapshotStateVersion,
+	entry := streamList[S]{none: l.none, row: func(state S, id string) (*v.RowChange, error) { return l.change(row(state, id), id) }}
+	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf, rules: stream.declared, sameAs: o.sameAs,
+		snapshots:  stream.stateVersion,
 		kindOf:     l.kindOf,
 		mostOfPage: func() int { return cellatomic.MaxClaims / (len(l.indexes) + 1) },
-		row: func(ctx context.Context, id string, version uint64) (*v.RowChange, uint64, error) {
+		row: func(ctx context.Context, id string, version uint64, as *v.ListVersion) (*v.RowChange, uint64, error) {
+			by := entry.of(as)
 			switch version {
 			case 0:
-				return l.none(), 0, nil
+				return by.none(), 0, nil
 			case latest:
 				version = 0
 			}
-			state, at, err := stream.StateAt(ctx, id, version)
+			state, at, seen, err := stream.stateAt(ctx, id, version)
 			if connect.CodeOf(err) == connect.CodeNotFound || err == nil && at == 0 {
-				return l.none(), 0, nil // It has been deleted.
+				return by.none(), 0, nil // It has been deleted.
+			}
+			if err == nil && as != nil {
+				state, err = stream.stateFor(ctx, stream.ref(id), at, seen, nil, as.GetCases(), state)
 			}
 			if err != nil {
 				return nil, 0, err
 			}
-			change, err := l.change(row(state, id), id)
+			change, err := by.row(state, id)
 			if err != nil {
 				// No command could store this row, and nobody can change the events.
 				slog.WarnContext(ctx, "urdr: a stream is not in a list, because its row is invalid", "stream", stream.ref(id), "list", name, "err", err)
-				change = l.none()
+				change = by.none()
 			}
 			return change, at, nil
 		}}
 	app.lists[name] = l.rows
-	entry := streamList[S]{rows: l.rows, row: func(state S, id string) (*v.RowChange, error) { return l.change(row(state, id), id) }}
+	entry.rows = l.rows
 	if o.former == nil {
 		stream.lists = append(stream.lists, entry)
 		return l
@@ -262,8 +306,8 @@ func By[R proto.Message, V ListValue](list *List[R], name string, value func(R) 
 		panic(fmt.Sprintf("urdr: the list %q already has the index %q", list.name, name))
 	case len(list.indexes)+1 == cellatomic.MaxIndexes:
 		panic(fmt.Sprintf("urdr: the list %q has more than %d indexes", list.name, cellatomic.MaxIndexes-1))
-	case o.version != "" || o.former != nil:
-		panic(fmt.Sprintf("urdr: the index %q has no version of its own: pass WithListVersion and WithFormerList to NewList", name))
+	case o.version != "" || o.former != nil || o.sameAs != nil:
+		panic(fmt.Sprintf("urdr: the index %q has no version of its own: pass WithListVersion, WithFormerList and WithSameRowsAsState to NewList", name))
 	}
 	sort := list.order
 	if o.order != nil {
@@ -348,7 +392,7 @@ func (l *List[R]) versionOf() string {
 	for _, name := range slices.Sorted(maps.Keys(indexes)) {
 		_, _ = fmt.Fprintf(h, " %q %q %q", name, indexes[name].kind, indexes[name].order.kind)
 	}
-	rules := sha256.Sum256([]byte(l.rules()))
+	rules := sha256.Sum256(fmt.Appendf(nil, "%s %q", l.rules(), l.sameAs))
 	return l.version + "#" + hex.EncodeToString(h.Sum(nil)[:8]) + "#" + hex.EncodeToString(rules[:8])
 }
 

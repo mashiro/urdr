@@ -73,7 +73,7 @@ func (s *Stream[S, E]) keptBefore(ref store.StreamRef, through uint64) (longest 
 	return longest, ok
 }
 
-func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, cached bool, err error) {
+func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, seen caseSet, cached bool, err error) {
 	defer func() { err = undecided(err) }()
 	// Reuse only immutable events. Always ask the current owner for the
 	// head, even when this process was the last writer.
@@ -90,17 +90,17 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			key = pinnedRef(ref)
 			kept, cached = s.keptBefore(ref, through)
 		}
-		state, version, err = s.foldKept(id, kept)
+		state, version, seen, err = s.foldKept(id, kept)
 		if err != nil && through != 0 {
 			// The stored events may do where the kept snapshot does not decode.
 			var empty S
-			kept, cached, state, version, err = cachedState{}, false, empty, 0, nil
+			kept, cached, state, version, seen, err = cachedState{}, false, empty, 0, nil, nil
 		}
 		if err != nil {
-			return state, version, cached, err
+			return state, version, seen, cached, err
 		}
 		if through == 0 && ctx.Value(proposalRef{}) == ref {
-			return state, version, cached, nil
+			return state, version, seen, cached, nil
 		}
 		// Readers may still hold this slice when concurrent folds append.
 		kept.events = slices.Clip(kept.events)
@@ -130,15 +130,15 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				page, err = s.app.cell.ReadHistory(ctx, req)
 				if err == nil && page.GetThroughVersion() == 0 {
 					var empty S
-					return empty, 0, false, nil
+					return empty, 0, nil, false, nil
 				}
 			}
 			if err != nil {
-				return state, version, cached, err
+				return state, version, seen, cached, err
 			}
 		}
 		if through != 0 && page.GetThroughVersion() != through || page.GetThroughVersion() < version {
-			return state, version, cached, connect.NewError(connect.CodeDataLoss, "history version changed")
+			return state, version, seen, cached, connect.NewError(connect.CodeDataLoss, "history version changed")
 		}
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
@@ -148,14 +148,14 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				skipPrefetch = true
 				continue
 			}
-			decoded, derr := s.decodeState(snap.GetData())
+			decoded, cases, derr := s.unpack(snap.GetData())
 			if derr != nil {
 				slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
 				useSnapshot = false
 				skipPrefetch = true
 				continue
 			}
-			state = decoded
+			state, seen = decoded, cases
 			version = snap.GetVersion()
 			useSnapshot = false
 			if keep {
@@ -171,11 +171,11 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 		for _, record := range page.GetRecords() {
 			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id || record.GetStreamType() != s.typ {
-				return state, version, cached, connect.NewError(connect.CodeDataLoss, "history gap")
+				return state, version, seen, cached, connect.NewError(connect.CodeDataLoss, "history gap")
 			}
 			event, err := s.decode(store.Record{Stream: ref, Version: record.GetVersion(), Case: record.GetEvent().GetEventCase(), Data: record.GetEvent().GetData()})
 			if err != nil {
-				return state, version, cached, err
+				return state, version, seen, cached, err
 			}
 			if keep {
 				data := record.GetEvent().GetData()
@@ -188,6 +188,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 					kept = cachedState{}
 				}
 			}
+			seen = seen.with(s.caseOf(event))
 			state = state.Apply(event)
 			version++
 		}
@@ -196,16 +197,16 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				if key != ref && s.snapshotEvery > 0 && uint64(len(kept.events)) >= s.snapshotEvery {
 					// No commit replaces these events by a snapshot, so that
 					// they would grow with the stream.
-					if data, err := s.encodeState(state); err == nil {
+					if data, err := s.pack(state, seen); err == nil {
 						kept = cachedState{base: version, snapshot: data}
 					}
 				}
 				cache.put(key, kept)
 			}
-			return state, version, cached, nil
+			return state, version, seen, cached, nil
 		}
 		if len(page.GetRecords()) == 0 {
-			return state, version, cached, connect.NewError(connect.CodeOutOfRange, "incomplete history")
+			return state, version, seen, cached, connect.NewError(connect.CodeOutOfRange, "incomplete history")
 		}
 	}
 }
@@ -329,7 +330,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		if prefetched != nil {
 			foldCtx = context.WithValue(foldCtx, historyPrefix{refs[0], prefix}, prefetched)
 		}
-		state, versions, cached, err := c.fold(foldCtx, refs, nil)
+		state, versions, seen, cached, err := c.fold(foldCtx, refs, nil)
 		observation.cached = cached
 		if err != nil {
 			last = err
@@ -396,7 +397,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		}
 		var pair *v1.CommitAtomicRequest
 		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) || len(reads.all) > 0 {
-			if pair, err = c.atomicRequest(ctx, req, refs, versions, events, former, next, reads.all); err != nil {
+			if pair, err = c.atomicRequest(ctx, req, refs, versions, seen, events, former, next, reads.all); err != nil {
 				return zero, err
 			}
 		}
@@ -407,7 +408,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			})
 		} else {
 			if len(events) > 0 {
-				snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
+				snaps = c.setRemoteEvents(req, refs, versions, seen, events, next)
 			}
 			var one *v1.CommitDecisionResponse
 			if one, err = underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
@@ -496,16 +497,16 @@ func (c *Command[S, C]) staleResult(ctx context.Context, run attempt, tries int,
 	return Result[S]{}, connect.NewError(connect.CodeAborted, "unexpected stream version")
 }
 
-func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
+func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, seen []caseSet, events [][]store.NewEvent, next S) []store.SnapshotWrite {
 	var batch []*v1.DecidedEvent
-	for _, e := range events {
+	for _, e := range events[0] {
 		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, EventNumber: e.Number, Data: e.Data}.Build())
 	}
 	req.SetEvents(batch)
 	if len(batch) == 0 {
 		return nil
 	}
-	snaps := c.snapshot(refs, versions, []uint64{versions[0] + uint64(len(batch))}, next)
+	snaps := c.snapshot(refs, versions, seen, events, next)
 	if len(snaps) > 0 {
 		req.SetSnapshot(v1.StreamSnapshot_builder{
 			StateVersion: snaps[0].StateVersion,
@@ -569,7 +570,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 		// catching up. Retry only the pinned read within the original budget.
 		for {
 			var err error
-			next, _, _, err = c.fold(ctx, refs, versions)
+			next, _, _, _, err = c.fold(ctx, refs, versions)
 			if err == nil {
 				break
 			}

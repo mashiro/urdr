@@ -176,7 +176,8 @@ message ListVersion {
   // The rows of all events that were stored before are there.
   bool ready = 5;
   // What the state of a stream comes from in the release: the field numbers of the
-  // event cases that it knows, its upcaster and its snapshots. Another release
+  // event cases that it knows, its upcaster and the version of the state in its
+  // snapshots. Another release
   // makes these rows only if it can make exactly the same ones.
   repeated int32 cases = 6;
   string conversion = 7;
@@ -186,6 +187,9 @@ message ListVersion {
   repeated string formers = 9;
   // Commands of a release with this version decide on the rows.
   bool decides = 10;
+  // The versions of the state, as in snapshots, whose releases make the same rows
+  // as this one. The application says so, and the rows are compared.
+  repeated string same_rows_as = 11;
 }
 
 // EmissionType is what every writer of a stream type agrees on.
@@ -463,14 +467,20 @@ message CheckRowsRequest {
   string list = 3;
   string version = 4;
   repeated StreamRow rows = 5;
-  // Unset to read only how far the check is. After the last page it starts
-  // again.
+  // Set when the rows are the next ones of the check. After the last page it
+  // starts again. Without it and without rows, the answer has how far it is.
   RowFill page = 6;
 }
 message CheckRowsResponse {
   RowCheck check = 1;
   // The streams whose stored row is not the given one of the same version.
   repeated string different = 2;
+  // The streams that are at another version than the given row. It says nothing
+  // about them.
+  repeated string moved = 3;
+  // How many of the given rows had no stored row to compare them with, because it
+  // is outdated.
+  uint32 outdated = 4;
 }
 message RetireListsRequest {
   string source_epoch = 1;

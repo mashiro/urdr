@@ -17,7 +17,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -37,9 +36,11 @@ type listRows struct {
 	typ, name  string
 	version    func() string
 	mostOfPage func() int
-	// rules and snapshots are what the state of the stream comes from.
+	// rules and snapshots are what the state of the stream comes from, and sameAs
+	// are the snapshots of releases that make the same rows.
 	rules     func() *v.EmissionType
 	snapshots func() string
+	sameAs    []string
 	// kindOf returns what the rows are found by in an index, or "" without it.
 	kindOf func(index string) string
 	// formers have the versions that this release keeps up for a former one.
@@ -52,11 +53,14 @@ type listRows struct {
 	running atomic.Bool
 	// failed limits what is logged about the rows for another release.
 	failed sync.Once
+	// uncompared counts the rows that said nothing about what is claimed of them.
+	uncompared atomic.Uint64
 	// repairing is set while rows are stored for the next reader.
 	repairing atomic.Bool
 	// row returns the row of a stream at a version, or the latest one, with the
-	// version that it has. A stream without events has none.
-	row func(ctx context.Context, id string, version uint64) (*v.RowChange, uint64, error)
+	// version that it has. A stream without events has none. With as, it is the row
+	// that another version of the list has.
+	row func(ctx context.Context, id string, version uint64, as *v.ListVersion) (*v.RowChange, uint64, error)
 }
 
 // latest asks for the row of a stream as it is now.
@@ -65,8 +69,9 @@ const latest = noVersion
 // rowsAtOnce limits the streams that one call reads at the same time.
 const rowsAtOnce = 32
 
-// rowsOf returns the rows of the streams.
-func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.StreamRow, error) {
+// rowsOf returns the rows of the streams, for another version of the list if as is
+// set.
+func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow, as *v.ListVersion) ([]*v.StreamRow, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	rows := make([]*v.StreamRow, len(streams))
@@ -86,7 +91,7 @@ func (l *listRows) rowsOf(ctx context.Context, streams []*v.OutdatedRow) ([]*v.S
 					cancel(connect.Errorf(connect.CodeInternal, "the function of the list %q panicked for the stream %q", l.name, s.GetStreamId()))
 				}
 			}()
-			row, version, err := l.row(ctx, s.GetStreamId(), s.GetVersion())
+			row, version, err := l.row(ctx, s.GetStreamId(), s.GetVersion(), as)
 			if err != nil {
 				cancel(err)
 				return
@@ -146,7 +151,7 @@ func (l *listRows) fill(ctx context.Context) error {
 			}
 		}
 		if err == nil {
-			return nil
+			return l.filled(ctx)
 		}
 		if failures++; !busy(err) || failures == attempts || !remoteRetry(ctx, failures) {
 			return err
@@ -154,25 +159,97 @@ func (l *listRows) fill(ctx context.Context) error {
 	}
 }
 
+// filled reads the contract again if it said that rows are missing. Commands of
+// this process can then make the rows that were compared.
+func (l *listRows) filled(ctx context.Context) error {
+	view, err := l.app.emissionNow(ctx)
+	if err == nil && !l.isReady(view.contract) {
+		_, err = l.app.readEmission(ctx, view)
+	}
+	if n := l.uncompared.Swap(0); n > 0 {
+		slog.WarnContext(ctx, "urdr: rows of a former release were outdated and could not be compared with the ones of this one; a running App compares them later", "list", l.name, "rows", n)
+	}
+	return err
+}
+
+// compareTries limits how often a stream is read that commands keep changing.
+const compareTries = 100
+
+// compareClaims compares the rows of streams with the ones that other releases
+// have stored, if only the application says that they are the same. An outdated
+// row tells nothing, and nobody may be there who makes it.
+func (l *listRows) compareClaims(ctx context.Context, rows []*v.StreamRow) error {
+	view, err := l.app.emissionNow(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range l.claimed(view.contract) {
+		ids := make([]string, len(rows))
+		for i, r := range rows {
+			ids[i] = r.GetStreamId()
+		}
+		var different []string
+		for try := 0; len(ids) > 0; try++ {
+			if try == compareTries {
+				return connect.Errorf(connect.CodeUnavailable, "commands change the stream %q too fast to compare its row in the list %q", ids[0], l.name)
+			}
+			made, err := l.rowsOf(ctx, latestOf(ids), o)
+			if err != nil {
+				return err
+			}
+			ids = nil
+			for len(made) > 0 {
+				n := fitting(made)
+				out, err := l.compare(ctx, o.GetVersion(), made[:n], nil)
+				if emission.IsRefused(err) {
+					break // The version has gone.
+				}
+				if err != nil {
+					return err
+				}
+				different, ids = append(different, out.GetDifferent()...), append(ids, out.GetMoved()...)
+				l.uncompared.Add(uint64(out.GetOutdated()))
+				made = made[n:]
+			}
+		}
+		if err := l.otherCode(different, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func latestOf(ids []string) []*v.OutdatedRow {
+	streams := make([]*v.OutdatedRow, len(ids))
+	for i, id := range ids {
+		streams[i] = v.OutdatedRow_builder{StreamId: id, Version: latest}.Build()
+	}
+	return streams
+}
+
 // stored makes the rows of a page of streams after cursor, and returns the next
 // cursor or nothing. A Cell has its own order of streams, and the cursor is the
 // last one in that.
-func (l *listRows) stored(ctx context.Context, cursor string) ([]*v.StreamRow, string, error) {
+func (l *listRows) stored(ctx context.Context, cursor string, as *v.ListVersion) ([]*v.StreamRow, string, error) {
 	page, err := l.app.cell.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: l.typ, AfterId: cursor, Limit: uint32(l.mostOfPage())}.Build())
 	if err != nil {
 		return nil, "", err
 	}
-	streams := make([]*v.OutdatedRow, len(page.GetStreams()))
+	ids := make([]string, len(page.GetStreams()))
 	for i, s := range page.GetStreams() {
-		streams[i] = v.OutdatedRow_builder{StreamId: s.GetStreamId(), Version: latest}.Build()
+		ids[i] = s.GetStreamId()
 	}
-	rows, err := l.rowsOf(ctx, streams)
+	rows, err := l.rowsOf(ctx, latestOf(ids), as)
 	return rows, page.GetNextId(), err
 }
 
-// fillPage stores the rows of the streams after cursor.
+// fillPage stores the rows of the streams after cursor. The page stays undone if
+// a row is not what the application says of it, whatever process makes it.
 func (l *listRows) fillPage(ctx context.Context, cursor string) (*v.StoreRowsResponse, error) {
-	rows, next, err := l.stored(ctx, cursor)
+	rows, next, err := l.stored(ctx, cursor, nil)
+	if err == nil {
+		err = l.compareClaims(ctx, rows)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +311,7 @@ func (l *listRows) readOnce(ctx context.Context, req *v.ListRowsRequest) (*v.Lis
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := l.rowsOf(ctx, out.GetOutdated())
+	rows, err := l.rowsOf(ctx, out.GetOutdated(), nil)
 	return out, rows, err
 }
 
@@ -299,43 +376,72 @@ func (l *listRows) keep(ctx context.Context) error {
 // where the last process stopped, so that all of them get their turn. Unless
 // now is set, it leaves out a check soon after another one.
 func (l *listRows) check(ctx context.Context, now bool) error {
-	at, err := l.compare(ctx, nil, nil)
-	if err != nil || !now && time.Since(at.GetCheck().GetCheckedAt().AsTime()) < listCheck {
-		return err
-	}
-	_, different, err := l.checkPage(ctx, at.GetCheck().GetCursor())
-	if err != nil {
-		return err
-	}
-	return l.otherCode(different)
+	return l.eachMade(ctx, func(as *v.ListVersion) error {
+		at, err := l.compare(ctx, l.versionIn(as), nil, nil)
+		if err != nil || !now && time.Since(at.GetCheck().GetCheckedAt().AsTime()) < listCheck {
+			return err
+		}
+		_, different, err := l.checkPage(ctx, at.GetCheck().GetCursor(), as)
+		if err != nil {
+			return err
+		}
+		return l.otherCode(different, as)
+	})
 }
 
 // checkAll compares every row.
 func (l *listRows) checkAll(ctx context.Context) error {
-	var different []string
-	for cursor := ""; ; {
-		next, found, err := l.checkPage(ctx, cursor)
-		if err != nil {
-			return err
+	return l.eachMade(ctx, func(as *v.ListVersion) error {
+		var different []string
+		for cursor := ""; ; {
+			next, found, err := l.checkPage(ctx, cursor, as)
+			if err != nil {
+				return err
+			}
+			different = append(different, found...)
+			if cursor = next; cursor == "" {
+				return l.otherCode(different, as)
+			}
 		}
-		different = append(different, found...)
-		if cursor = next; cursor == "" {
-			return l.otherCode(different)
-		}
-	}
+	})
 }
 
-func (l *listRows) compare(ctx context.Context, rows []*v.StreamRow, page *v.RowFill) (*v.CheckRowsResponse, error) {
+// eachMade calls check for the version of this release, and for those with the
+// rows of another state that it makes as well.
+func (l *listRows) eachMade(ctx context.Context, check func(as *v.ListVersion) error) error {
+	if err := check(nil); err != nil {
+		return err
+	}
+	view, err := l.app.emissionNow(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range l.claimed(view.contract) {
+		if err := check(o); err != nil && !emission.IsRefused(err) { // It can have gone.
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *listRows) versionIn(as *v.ListVersion) string {
+	if as == nil {
+		return l.version()
+	}
+	return as.GetVersion()
+}
+
+func (l *listRows) compare(ctx context.Context, version string, rows []*v.StreamRow, page *v.RowFill) (*v.CheckRowsResponse, error) {
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
 	return underContract(ctx, l.app, nil, func() (*v.CheckRowsResponse, error) {
-		return l.app.cell.CheckRows(ctx, v.CheckRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: l.version(), Rows: rows, Page: page}.Build())
+		return l.app.cell.CheckRows(ctx, v.CheckRowsRequest_builder{SourceEpoch: l.app.cell.Epoch(), StreamType: l.typ, List: l.name, Version: version, Rows: rows, Page: page}.Build())
 	})
 }
 
 // checkPage compares the rows of the streams after cursor.
-func (l *listRows) checkPage(ctx context.Context, cursor string) (next string, different []string, err error) {
-	rows, next, err := l.stored(ctx, cursor)
+func (l *listRows) checkPage(ctx context.Context, cursor string, as *v.ListVersion) (next string, different []string, err error) {
+	rows, next, err := l.stored(ctx, cursor, as)
 	if err != nil {
 		return "", nil, err
 	}
@@ -345,7 +451,7 @@ func (l *listRows) checkPage(ctx context.Context, cursor string) (next string, d
 		if n < len(rows) {
 			page = v.RowFill_builder{Cursor: cursor, NextCursor: rows[n-1].GetStreamId()}.Build()
 		}
-		out, err := l.compare(ctx, rows[:n], page)
+		out, err := l.compare(ctx, l.versionIn(as), rows[:n], page)
 		if err != nil {
 			return "", nil, err
 		}
@@ -357,9 +463,13 @@ func (l *listRows) checkPage(ctx context.Context, cursor string) (next string, d
 	}
 }
 
-func (l *listRows) otherCode(different []string) error {
-	if len(different) == 0 {
+func (l *listRows) otherCode(different []string, as *v.ListVersion) error {
+	switch {
+	case len(different) == 0:
 		return nil
+	case as != nil:
+		return connect.Errorf(connect.CodeFailedPrecondition, "%d of the rows checked in the list %q are not the ones of the release with the version %q of the state, such as the one of %q, although this release is to make the same: "+
+			"run ops.CheckLists of that release to see which one is wrong, and keep the rows as they are until the next release", len(different), l.name, as.GetSnapshots(), different[0])
 	}
 	return connect.Errorf(connect.CodeFailedPrecondition, "%d of the rows checked in the list %q are not the ones that this release makes, such as the one of %q: change the version with WithListVersion, or let the row depend only on the state", len(different), l.name, different[0])
 }
@@ -494,16 +604,11 @@ func (a *App) prepareLists(ctx context.Context) (wrong, err error) {
 }
 
 // stateFor returns the state after events as a release has it that knows only
-// some cases. It gets an event without a case for each of the others.
-func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before uint64, events []store.NewEvent, cases []int32, state S) (was S, err error) {
-	fields := s.oneof.Fields()
-	missed := map[protoreflect.FieldNumber]bool{}
-	for i := range fields.Len() {
-		if n := fields.Get(i).Number(); !slices.Contains(cases, int32(n)) {
-			missed[n] = true
-		}
-	}
-	if len(missed) == 0 {
+// some cases. It gets an event without a case for each of the others. seen has the
+// cases before the events. Only a stream with one of the others is read again.
+func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before uint64, seen caseSet, events []store.NewEvent, cases []int32, state S) (was S, err error) {
+	missed := func(n int32) bool { return !slices.Contains(cases, n) }
+	if !slices.ContainsFunc(seen.withEvents(events), missed) {
 		return state, nil
 	}
 	var all []E
@@ -531,7 +636,7 @@ func (s *Stream[S, E]) stateFor(ctx context.Context, ref store.StreamRef, before
 		all = append(all, decoded)
 	}
 	for _, e := range all {
-		if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil && missed[f.Number()] {
+		if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil && missed(int32(f.Number())) {
 			e = e.ProtoReflect().Type().New().Interface().(E)
 		}
 		was = was.Apply(e)
@@ -597,24 +702,16 @@ func (a *App) admit(contract *v.EmissionContract) error {
 
 // rowFor returns the row that the release of another version makes. Its code is
 // not this one, and a panic in it must not fail the command.
-func (s *Stream[S, E]) rowFor(ctx context.Context, l streamList[S], ref store.StreamRef, before uint64, events []store.NewEvent, version *v.ListVersion, state S) (row *v.RowChange, err error) {
+func (s *Stream[S, E]) rowFor(ctx context.Context, l streamList[S], ref store.StreamRef, before uint64, seen caseSet, events []store.NewEvent, version *v.ListVersion, state S) (row *v.RowChange, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("making the row of the list %q in the version %q: %v", l.rows.name, version.GetVersion(), p)
 		}
 	}()
-	if state, err = s.stateFor(ctx, ref, before, events, version.GetCases(), state); err != nil {
+	if state, err = s.stateFor(ctx, ref, before, seen, events, version.GetCases(), state); err != nil {
 		return nil, err
 	}
-	for _, m := range append([]streamList[S]{l}, l.formers...) {
-		if emission.ListShape(m.rows.version()) == emission.ListShape(version.GetVersion()) {
-			if row, err = m.row(state, ref.ID); err == nil {
-				row.SetVersion(version.GetVersion())
-			}
-			return row, err
-		}
-	}
-	return nil, fmt.Errorf("the list %q has no functions for the version %q", l.rows.name, version.GetVersion())
+	return l.of(version).row(state, ref.ID)
 }
 
 // unmadeLists refuses a release that commands of another one could not decide
@@ -756,15 +853,41 @@ func (s *Stream[S, E]) formerRows(ref store.StreamRef, version uint64, state S) 
 // streamList makes the row of a stream in a List, and in its former versions.
 type streamList[S any] struct {
 	rows    *listRows
+	none    func() *v.RowChange
 	row     func(state S, id string) (*v.RowChange, error)
 	formers []streamList[S]
+}
+
+// of returns what makes the rows of another version, which this release has the
+// functions of (emission.HasFunctions).
+func (l streamList[S]) of(version *v.ListVersion) streamList[S] {
+	if version == nil {
+		return l
+	}
+	shape := emission.ListShape(version.GetVersion())
+	i := slices.IndexFunc(l.formers, func(m streamList[S]) bool { return emission.ListShape(m.rows.version()) == shape })
+	by := l
+	if i >= 0 && emission.ListShape(l.rows.version()) != shape {
+		by = l.formers[i]
+	}
+	named := func(row *v.RowChange) *v.RowChange {
+		row.SetVersion(version.GetVersion())
+		return row
+	}
+	return streamList[S]{rows: l.rows, none: func() *v.RowChange { return named(by.none()) }, row: func(state S, id string) (*v.RowChange, error) {
+		row, err := by.row(state, id)
+		if err != nil {
+			return nil, err
+		}
+		return named(row), nil
+	}}
 }
 
 // rowChanges returns the rows of a command for the lists of a stream. While the
 // Cell knows only the lists of this release, it leaves out a row that stays as
 // it is. Otherwise it also has the rows of the other versions that this release
 // can make.
-func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, before uint64, events []store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, before uint64, seen caseSet, events []store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error) {
 	view := s.app.emitted.latest.Load()
 	all := view == nil || view.unsettled[s.typ]
 	var changes []*v.RowChange
@@ -781,7 +904,7 @@ func (s *Stream[S, E]) rowChanges(ctx context.Context, ref store.StreamRef, befo
 			continue
 		}
 		for _, version := range l.rows.otherVersions(view.contract, false) {
-			if row, err := s.rowFor(ctx, l, ref, before, events, version, state); err == nil {
+			if row, err := s.rowFor(ctx, l, ref, before, seen, events, version, state); err == nil {
 				changes = append(changes, row)
 			} else { // The Cell records that the row is outdated.
 				l.rows.failed.Do(func() {
