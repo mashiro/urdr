@@ -356,9 +356,11 @@ func RunWith(opts ...RunOption) ServeOption {
 // not, before the middleware, so that a probe needs no credentials. It
 // ignores AdminServer and RunWith.
 //
+// From its first request on, other processes know that this one runs, until Close.
+//
 // A client can send a command again only when ServeCommands names its RPC.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
-	return a.handler(newServeConfig(opts))
+	return a.attending(a.handler(newServeConfig(opts)))
 }
 
 // Procedures returns the procedures Handler serves with the options, the

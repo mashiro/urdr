@@ -579,6 +579,7 @@ error, ask in this order:
 | `ReasonCommandIDReused` | The command ID belongs to another request on the stream | Fix the caller. It does not prove that this request never ran: an earlier outcome may have been forgotten since |
 | `ReasonStreamDeleted` | The stream was deleted | `Lookup` still finds an earlier decision |
 | `ReasonEventUnknown` | A later release has stored an event that this one does not know, and the decision depends on it. This process cannot decide it | Send the same request, with its command ID, to a process of the later release. The generated client looks for one for up to ten seconds. See [Adding an event](#adding-an-event) |
+| `ReasonEventKnownNowhere` | The same, and no running process knows the event, such as after a return to the former release | Send the same request again once a release runs that has the event. The generated client returns at once |
 
 3. After any other error the outcome is unknown. Send the same prepared
    request again, or look it up.
@@ -1345,7 +1346,9 @@ release does not decide on it:
 - The generated client sends the request again until a process of the new release
   decides it, for up to ten seconds. The server closes the connection with its answer,
   so that a balancer that chooses a server for each connection can choose another
-  one. `Execute` in the same process and a client of another kind get the error. Send
+  one. If no running process knows the event, the reason is
+  `urdr.ReasonEventKnownNowhere`. The client then returns at once, and the connection
+  stays open. `Execute` in the same process and a client of another kind get the error. Send
   the same request again then. One with a command ID may have been decided by an
   earlier attempt, and gets that outcome. Without an ID nothing was decided: if a commit
   of the command may have gone through, `Execute` fails with `Unknown` and no reason

@@ -12,6 +12,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 )
 
@@ -25,7 +26,7 @@ import (
 // without the CommandService answers Unimplemented and decides nothing. Every
 // call then looks for another server for up to three seconds. It does so for up to
 // ten when a server does not know an event that a later release has stored
-// (ReasonEventUnknown). A client in the server's own process does not.
+// (ReasonEventUnknown), unless the server says that no running process does. A client in the server's own process does not.
 //
 // A request is prepared for the server's contract: the database, its epoch, how
 // the server chooses streams and how long it remembers outcomes. By default
@@ -210,8 +211,10 @@ func isUnserved(err error) bool {
 }
 
 // isElsewhere reports whether a process of a later release can decide the command
-// that this one did not.
-func isElsewhere(err error) bool { return isEventUnknown(err) && !decision.Rejected(err) }
+// that this one did not. Then one runs that knows the event.
+func isElsewhere(err error) bool {
+	return isEventUnknown(err) && !cellatomic.HasReason(err, cellatomic.EventKnownNowhereReason) && !decision.Rejected(err)
+}
 
 // unserved explains that a server has no CommandService.
 func (c *CommandClient[C, R]) unserved(err error) error {

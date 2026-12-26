@@ -71,6 +71,10 @@ const (
 	// as the generated client does. If the request has a command ID, an earlier
 	// attempt may have been decided, and that process then answers with its outcome.
 	ReasonEventUnknown Reason = cellatomic.EventUnknownReason
+	// ReasonEventKnownNowhere is ReasonEventUnknown when no process runs that knows the
+	// event, such as after a return to the former release. Do not look for another
+	// process. Send the same request again once a release runs that has the event.
+	ReasonEventKnownNowhere Reason = cellatomic.EventKnownNowhereReason
 )
 
 // ReasonOf returns the reason that urdr gave err, or "".
