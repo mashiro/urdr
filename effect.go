@@ -1,9 +1,11 @@
 package urdr
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -113,7 +115,8 @@ func (a ActionContext) beginSend(id, effect, destination string) (done func(erro
 //
 // The first recorded request is the one of the effect. A release that sends
 // another one, or to another destination, gets the decision about the first. A
-// handler that leaves the send out has urdr finish it. See WithFormerRemotes.
+// handler that leaves the send out has urdr finish it, as long as the App has the
+// RemoteCommand.
 func (c *RemoteCommand[C, R]) Send(ctx context.Context, a ActionContext, name string, req C) (*v.Decision, error) {
 	return c.sendEffect(ctx, a, name, nil, req)
 }
@@ -148,7 +151,10 @@ func readEffect(ctx context.Context, cell Cell, s *v.EffectSend) (*v.EffectRecor
 	if err != nil {
 		return nil, err
 	}
-	key := cellstate.EffectKey(s)
+	return effectAt(ctx, cell, j, cellstate.EffectKey(s))
+}
+
+func effectAt(ctx context.Context, cell Cell, j int, key string) (*v.EffectRecord, error) {
 	out, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}}.Build())
 	if err != nil {
 		return nil, undecided(err)
@@ -175,7 +181,7 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	if a.sends == nil || ctx.Value(deliveryGrantKey{}) != a.sends.grant {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
 	}
-	if err := outsideSteps(ctx, "RemoteCommand.Send"); err != nil {
+	if err := cmp.Or(outsideSteps(ctx, "RemoteCommand.Send"), c.of(a.c.app)); err != nil {
 		return nil, err
 	}
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
@@ -192,7 +198,6 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	}
 	defer func() { done(err) }()
 	g := a.sends.grant
-	g.owner.remotes.Store(remoteKey(send), c)
 	plain := proto.CloneOf(req)
 	decision.ClearResend(plain)
 	c.client.setCommandID(plain, id)
@@ -204,10 +209,15 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		// The request that was recorded first can be decided at any time. So it
 		// is the one of the effect, whatever this release sends.
 		saved := existing.GetSend()
-		if remoteKey(saved) != remoteKey(send) || !c.asked(saved, plain) {
+		elsewhere := remoteKey(saved) != remoteKey(send)
+		if elsewhere || !c.asked(saved, plain) {
 			slog.WarnContext(ctx, "urdr: a send goes on with the request that an earlier run began for the effect", "action", g.subscriber, "effect", name, "destination", saved.GetDestination(), "command", saved.GetResend().GetOperation(), "position", a.position)
 		}
-		return g.finish(ctx, saved)
+		d, err := g.finish(ctx, saved)
+		if err != nil && elsewhere {
+			err = otherDestination{err}
+		}
+		return d, err
 	}
 	if err := c.prepare(ctx, send, plain); err != nil {
 		return nil, err
@@ -257,55 +267,25 @@ func (c *RemoteCommand[C, R]) asked(send *v.EffectSend, plain C) bool {
 	return err == nil && sends(request, plain)
 }
 
-// FormerRemote is a RemoteCommand that WithFormerRemotes takes.
-type FormerRemote interface {
-	destination() (name, procedure string)
-	// deliver gets the decision about a recorded send that has the attempt.
-	// started tells that this attempt is new and belongs to the caller.
-	deliver(ctx context.Context, g *deliveryGrant, send *v.EffectSend, attempt uint64, started bool) (*v.Decision, error)
-}
-
-func (c *RemoteCommand[C, R]) destination() (name, procedure string) {
-	return c.name, c.client.procedure
-}
-
-// WithFormerRemotes names the RemoteCommands of earlier releases that handlers
-// of the Action do not send with any more. A send that an earlier release has
-// begun is finished with its own request and destination, also if the handler now
-// sends something else or nothing. Without its RemoteCommand the event waits.
-//
-// ops.CheckFormerRemotes tells when they can be left out again.
-func WithFormerRemotes(remotes ...FormerRemote) GroupOption {
-	return func(r *reactor) {
-		for _, remote := range remotes {
-			if remote == nil {
-				panic("urdr: WithFormerRemotes needs RemoteCommands")
-			}
-			name, procedure := remote.destination()
-			key := remoteID{name, procedure}
-			if _, ok := r.formerRemotes[key]; ok {
-				panic("urdr: duplicate former remote " + name)
-			}
-			if r.formerRemotes == nil {
-				r.formerRemotes = map[remoteID]FormerRemote{}
-			}
-			r.formerRemotes[key] = remote
-		}
-	}
-}
-
 // remoteID is what a recorded send says about its destination.
 type remoteID struct{ name, procedure string }
 
 func remoteKey(s *v.EffectSend) remoteID { return remoteID{s.GetDestination(), s.GetProcedure()} }
 
-// remote returns the RemoteCommand for a recorded send, or nil. A handler of
-// this process has used it, or the Action names it.
-func (r *reactor) remote(s *v.EffectSend) FormerRemote {
-	if used, ok := r.remotes.Load(remoteKey(s)); ok {
-		return used.(FormerRemote)
+// registeredRemote is a RemoteCommand of an App.
+type registeredRemote interface {
+	// deliver gets the decision about a recorded send that has the attempt.
+	// started tells that this attempt is new and belongs to the caller.
+	deliver(ctx context.Context, g *deliveryGrant, send *v.EffectSend, attempt uint64, started bool) (*v.Decision, error)
+}
+
+// of refuses a send of another App's Action. That App would not know the
+// destination after a restart.
+func (c *RemoteCommand[C, R]) of(app *App) error {
+	if c.app != app {
+		return connect.Errorf(connect.CodeFailedPrecondition, "the RemoteCommand %q belongs to another App than the Action", c.name)
 	}
-	return r.formerRemotes[remoteKey(s)]
+	return nil
 }
 
 // finish returns the decision about a send whose request is fixed. It asks for
@@ -319,10 +299,10 @@ func (g *deliveryGrant) finish(ctx context.Context, send *v.EffectSend) (*v.Deci
 	if rec := out.GetRecord(); rec.HasDecision() {
 		return rec.GetDecision(), nil
 	}
-	remote := g.owner.remote(send)
+	remote := g.owner.app.remotes[remoteKey(send)]
 	if remote == nil {
-		slog.WarnContext(ctx, "urdr: an event waits because this release does not have the destination of a send that an earlier one began; pass its RemoteCommand to urdr.WithFormerRemotes", "action", g.subscriber, "effect", send.GetName(), "destination", send.GetDestination(), "procedure", send.GetProcedure(), "position", send.GetPosition())
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "an earlier release began the effect %q at the destination %q (%s), which this one does not have: pass its RemoteCommand to urdr.WithFormerRemotes", send.GetName(), send.GetDestination(), send.GetProcedure())
+		slog.WarnContext(ctx, "urdr: an event waits because this release does not have the destination of a send that an earlier one began; keep its RemoteCommand in the App", "action", g.subscriber, "effect", send.GetName(), "destination", send.GetDestination(), "procedure", send.GetProcedure(), "position", send.GetPosition())
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "an earlier release began the effect %q at the destination %q (%s), which this one does not have: keep its RemoteCommand in the App", send.GetName(), send.GetDestination(), send.GetProcedure())
 	}
 	return remote.deliver(ctx, g, send, out.GetRecord().GetAttempt(), out.GetStarted())
 }
@@ -381,18 +361,27 @@ func (r *reactor) finishSends(ctx context.Context, position string, shard int, s
 	if g == nil {
 		return nil
 	}
-	open, err := cellstate.UndecidedSends(ctx, g.cell, shard, r.name, position)
+	keys, err := cellstate.UndecidedSends(ctx, g.cell, shard, r.name, position)
 	if err != nil {
 		return undecided(err)
 	}
-	for _, send := range open {
+	for _, key := range keys {
+		// A record can be 1 MiB, so read them one after another.
+		record, err := effectAt(ctx, g.cell, shard, key)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			return connect.NewError(connect.CodeDataLoss, "missing record of an open send")
+		}
+		send := record.GetSend()
 		about := []any{"action", r.name, "effect", send.GetName(), "destination", send.GetDestination(), "command", send.GetResend().GetOperation(), "position", position}
 		if len(started) > 0 {
 			slog.WarnContext(ctx, "urdr: a handler sent new effects and left out one that an earlier run began; if it was renamed, it happens twice", append(about, "new_effects", started)...)
 		}
 		d, err := g.finish(ctx, send)
 		if err != nil {
-			return fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", send.GetName(), err)
+			return otherDestination{fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", send.GetName(), err)}
 		}
 		if d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
 			slog.WarnContext(ctx, "urdr: a destination rejected a send that no handler makes any more", about...)
@@ -405,7 +394,7 @@ func (r *reactor) finishSends(ctx context.Context, position string, shard int, s
 
 // testSend sends without a record, in a test without a Cell (urdrtest.React).
 func (c *RemoteCommand[C, R]) testSend(ctx context.Context, a ActionContext, name string, item *string, req C) (_ *v.Decision, err error) {
-	if err := outsideSteps(ctx, "RemoteCommand.Send"); err != nil {
+	if err := cmp.Or(outsideSteps(ctx, "RemoteCommand.Send"), c.of(a.c.app)); err != nil {
 		return nil, err
 	}
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
@@ -461,18 +450,17 @@ func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, a ActionContext,
 	return err
 }
 
-// CheckFormerRemotes implements operator.Group.
-func (r *reactor) CheckFormerRemotes(ctx context.Context) error {
-	open := map[remoteID]int{}
-	for cursor := ""; len(r.formerRemotes) > 0; {
-		page, err := cellstate.PendingSends(ctx, r.app.cell, v.ListPendingSendsRequest_builder{Cursor: cursor, Limit: 100}.Build())
+// CheckRemotes implements operator.App.
+func (a appOperator) CheckRemotes(ctx context.Context) error {
+	open := map[string]int{}
+	for cursor := ""; ; {
+		page, err := cellstate.PendingSends(ctx, a.cell, v.ListPendingSendsRequest_builder{Cursor: cursor, Limit: 100}.Build())
 		if err != nil {
 			return undecided(err)
 		}
 		for _, s := range page.GetSends() {
-			id := remoteID{s.GetDestination(), s.GetProcedure()}
-			if _, ok := r.formerRemotes[id]; ok && s.GetSubscriber() == r.name {
-				open[id]++
+			if a.remotes[remoteID{s.GetDestination(), s.GetProcedure()}] == nil {
+				open[fmt.Sprintf("%q to %q (%s)", s.GetSubscriber(), s.GetDestination(), s.GetProcedure())]++
 			}
 		}
 		if cursor = page.GetNextCursor(); cursor == "" {
@@ -482,12 +470,11 @@ func (r *reactor) CheckFormerRemotes(ctx context.Context) error {
 	if len(open) == 0 {
 		return nil
 	}
-	var needed []string
-	for id, n := range open {
-		needed = append(needed, fmt.Sprintf("%d to %q (%s)", n, id.name, id.procedure))
+	var waiting []string
+	for _, to := range slices.Sorted(maps.Keys(open)) {
+		waiting = append(waiting, fmt.Sprintf("%d of %s", open[to], to))
 	}
-	slices.Sort(needed)
-	return connect.Errorf(connect.CodeFailedPrecondition, "the Action %q still has open sends of an earlier release: %s", r.name, strings.Join(needed, ", "))
+	return connect.Errorf(connect.CodeFailedPrecondition, "this release has no RemoteCommand for sends without a decision: %s", strings.Join(waiting, ", "))
 }
 
 // ReconcileSend implements operator.Remote.

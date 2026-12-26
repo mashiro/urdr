@@ -672,8 +672,10 @@ release wait in the same way before activation.
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
   rejection. A confirmed decision survives a worker restart. The first
-  recorded request is the one of the effect. A release whose handler sends
-  another one, or to another destination, goes on with the first. A pull names
+  recorded request is the one of the effect for `Send` and `SendItem`. A release
+  whose handler sends another one, or to another destination, goes on with the
+  first. The App knows its destinations before it runs. An event whose recorded
+  destination it does not have waits for a release that has it. A pull names
   the events that have a pending send, and the worker finishes the sends that
   the handlers left out after these have succeeded. The Cell
   refuses an Ack that would pass a pending send. The worker can still

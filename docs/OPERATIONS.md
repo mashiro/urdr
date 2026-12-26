@@ -1942,8 +1942,11 @@ outstanding send.
 A release that sends something else, or nothing, finishes the recorded send
 [with its own request](API.md#change-or-remove-a-remote-send). It waits if it
 does not have the `RemoteCommand` of that destination. The error of the parked
-stream and a warning then name `urdr.WithFormerRemotes`. Deploy a release that has
-the remote there. Run `ops.CheckFormerRemotes` before you remove one.
+stream and a warning then name the destination. Deploy a release that has the
+constructor. Run `ops.CheckRemotes` before you leave one out. With a Cell behind
+HTTP, upgrade its servers before the applications. An older server does not tell
+a worker about the open sends that no handler makes now, and refuses to pass
+their events.
 
 Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
 with `--cursor` and the value printed after the page. Each row identifies

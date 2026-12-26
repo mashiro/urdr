@@ -84,11 +84,11 @@ func ReconcileFixedSends(ctx context.Context, action *urdr.Action) ([]Unresolved
 	return out, err
 }
 
-// CheckFormerRemotes returns nil when no open send of the Action needs a
-// RemoteCommand of urdr.WithFormerRemotes, and otherwise an error that names the
-// destinations. Leave them out of a release only once the releases that send with
-// them have stopped and this returns nil. Going back to such a release begins
-// new sends with them.
-func CheckFormerRemotes(ctx context.Context, action *urdr.Action) error {
-	return operations(action).CheckFormerRemotes(ctx)
+// CheckRemotes returns nil when this release has the RemoteCommand of every send
+// without a decision, and otherwise an error that names the destinations and the
+// Actions. Call it in a job of the new release before a deployment that leaves a
+// RemoteCommand out, once no process sends with it any more. An event with such
+// a send waits for a release that has the RemoteCommand. It changes nothing.
+func CheckRemotes(ctx context.Context, app *urdr.App) error {
+	return operator.Of[operator.App](app).CheckRemotes(ctx)
 }

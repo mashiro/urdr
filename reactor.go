@@ -56,11 +56,7 @@ type reactor struct {
 	contract   *v.GroupContract
 	contractID atomic.Value
 	// fixed runs the fixed sends of an Action's handlers again, by processing ID.
-	fixed map[string]fixedLookup
-	// formerRemotes are those of WithFormerRemotes, and remotes the ones that a
-	// handler has sent with in this process (remoteID to FormerRemote).
-	formerRemotes map[remoteID]FormerRemote
-	remotes       sync.Map
+	fixed         map[string]fixedLookup
 	actionLedger  recovery.ActionSkipLedger
 	skipIdentity  func(context.Context) (string, error)
 	workLedger    recovery.WorkLedger

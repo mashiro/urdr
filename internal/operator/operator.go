@@ -42,6 +42,7 @@ type App interface {
 	PrepareLists(ctx context.Context) error
 	CheckLists(ctx context.Context) error
 	RetireLists(ctx context.Context) error
+	CheckRemotes(ctx context.Context) error
 }
 
 // EmissionRequest is what an emission change does besides following the release.
@@ -71,7 +72,6 @@ type Group interface {
 	RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error
 	RecordWork(ctx context.Context, ledger recovery.WorkLedger) error
 	ReconcileFixedSends(ctx context.Context) ([]UnresolvedSend, error)
-	CheckFormerRemotes(ctx context.Context) error
 }
 
 // UnresolvedSend is a delivered event with sends that have no known decision.

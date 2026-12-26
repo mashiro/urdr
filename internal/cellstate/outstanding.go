@@ -3,7 +3,6 @@ package cellstate
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,12 +43,13 @@ func SendPosition(e *v.StateEntry) (string, error) {
 	return row.Position, err
 }
 
-// UndecidedSends returns the sends of the subscriber for one event that have no
-// decision. It reads the index of the shard, which has open sends only.
-func UndecidedSends(ctx context.Context, c Storage, j int, name, position string) ([]*v.EffectSend, error) {
+// UndecidedSends returns the EffectKeys of the subscriber's sends for one event
+// that have no decision.
+func UndecidedSends(ctx context.Context, c Storage, j int, name, position string) ([]string, error) {
+	prefix := sendMarkers(position)
 	var keys []string
 	for after := ""; ; {
-		entries, err := Scan(ctx, c, j, OutstandingPrefix, after, scanSize)
+		entries, err := Scan(ctx, c, j, prefix, after, scanSize)
 		if err != nil {
 			return nil, err
 		}
@@ -58,38 +58,21 @@ func UndecidedSends(ctx context.Context, c Storage, j int, name, position string
 			if err := Decode(e, &row); err != nil {
 				return nil, err
 			}
-			if row.Subscriber == name && row.Position == position {
-				keys = append(keys, EffectPrefix+strings.TrimPrefix(e.GetKey(), OutstandingPrefix))
+			if row.Subscriber == name {
+				keys = append(keys, EffectPrefix+strings.TrimPrefix(e.GetKey(), prefix))
 			}
 			after = e.GetKey()
 		}
 		if len(entries) < scanSize {
-			break
+			return keys, nil
 		}
 	}
-	var sends []*v.EffectSend
-	for page := range slices.Chunk(keys, scanSize) {
-		res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: page}.Build())
-		if err != nil {
-			return nil, err
-		}
-		if len(res.GetEntries()) != len(page) {
-			return nil, damagedEffects()
-		}
-		for i, e := range res.GetEntries() {
-			record, err := ReadEffect(e)
-			if err != nil {
-				return nil, err
-			}
-			if record == nil || e.GetKey() != page[i] {
-				return nil, damagedEffects()
-			}
-			if !record.HasDecision() {
-				sends = append(sends, record.GetSend())
-			}
-		}
-	}
-	return sends, nil
+}
+
+// markedSend returns the ID of the send that the rest of a SendMarker names.
+func markedSend(rest string) (id string, ok bool) {
+	event, id, ok := strings.Cut(rest, "/")
+	return id, ok && event != "" && len(id) == 36 && uuid.Validate(id) == nil
 }
 
 // PendingSends reads at most one page per shard. A cursor resumes after a
@@ -105,12 +88,13 @@ func PendingSends(ctx context.Context, c Storage, r *v.ListPendingSendsRequest) 
 	shard, after := 0, ""
 	if cursor := r.GetCursor(); cursor != "" {
 		epoch, rest, _ := strings.Cut(cursor, "/")
-		raw, id, _ := strings.Cut(rest, "/")
+		raw, marker, _ := strings.Cut(rest, "/")
 		n, err := strconv.Atoi(raw)
-		if epoch != c.Epoch() || err != nil || n < 0 || n >= c.Shards() || strconv.Itoa(n) != raw || uuid.Validate(id) != nil || len(id) != 36 {
+		_, ok := markedSend(marker)
+		if epoch != c.Epoch() || err != nil || n < 0 || n >= c.Shards() || strconv.Itoa(n) != raw || !ok {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid cursor for pending sends")
 		}
-		shard, after = n, OutstandingPrefix+id
+		shard, after = n, OutstandingPrefix+marker
 	}
 	out := v.ListPendingSendsResponse_builder{}
 	var last string
@@ -128,12 +112,13 @@ func PendingSends(ctx context.Context, c Storage, r *v.ListPendingSendsRequest) 
 			if err := Decode(e, &row); err != nil {
 				return nil, err
 			}
-			id, ok := strings.CutPrefix(e.GetKey(), OutstandingPrefix)
-			if !ok || uuid.Validate(id) != nil || row.Attempt == 0 || row.Attempt != e.GetVersion() || row.Position == "" || row.At.IsZero() {
+			marker := strings.TrimPrefix(e.GetKey(), OutstandingPrefix)
+			id, ok := markedSend(marker)
+			if !ok || row.Attempt == 0 || row.Attempt != e.GetVersion() || row.Position == "" || row.At.IsZero() {
 				return nil, damagedEffects()
 			}
 			out.Sends = append(out.Sends, v.PendingSend_builder{Key: id, Subscriber: row.Subscriber, ProcessingId: row.ProcessingID, Name: row.Name, Position: row.Position, Destination: row.Destination, Procedure: row.Procedure, Attempt: row.Attempt, AttemptedAt: timestamppb.New(row.At)}.Build())
-			last = fmt.Sprintf("%s/%d/%s", c.Epoch(), shard, id)
+			last = fmt.Sprintf("%s/%d/%s", c.Epoch(), shard, marker)
 		}
 		after = ""
 	}

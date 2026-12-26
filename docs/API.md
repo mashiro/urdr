@@ -1738,7 +1738,7 @@ app := urdr.New(cell,
   a function as the RPC of an application that remembers its decisions, for
   tests of a `CommandClient` or `RemoteCommand` without that application. It
   returns the command service, which a generated constructor takes:
-  `cartv1.NewCartServiceAddItemRemote(urdrtest.Destination(handle))`.
+  `cartv1.NewCartServiceAddItemRemote(app, urdrtest.Destination(handle))`.
 - **App tests without an event database or cgo**. Pass
   `urdrtest.NewCluster()` to `urdr.New`. To configure retention
   and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
@@ -1793,7 +1793,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckFormerRemotes` tells when a release can leave out `urdr.WithFormerRemotes` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -1989,7 +1989,7 @@ gets the decision from `Send` once the Action is resumed. See
 [the procedure](OPERATIONS.md#reconcile-a-send-of-a-paused-action).
 
 If the destination forgets old decisions, pass
-`urdr.WithDecisionArchive(lookup)` to `NewRemoteCommand`. The callback
+`urdr.WithDecisionArchive(lookup)` to the constructor of the `RemoteCommand`. The callback
 has type `func(context.Context, *urdrv1.Resend) (*urdrv1.Decision, error)`.
 Return the destination's original committed decision or nil if unavailable.
 Only `ops.ReconcileSend` and `ops.ConfirmWork` use the archive. Authenticate the
@@ -2370,12 +2370,12 @@ tables and new receipts, then
 Events and unique claims commit together. Application handlers run asynchronously.
 
 For commands with a proto `command_id`, code generation provides
-`New<Service><Method>Remote(commands, ...urdr.RemoteOption)`. Pass the client of
+`New<Service><Method>Remote(app, commands, ...urdr.RemoteOption)`. Pass the client of
 the destination's [command service](#sending-a-command-again), which has to
 name the RPC in `urdr.ServeCommands`. Send from the handler of an Action:
 
 ```go
-addItem := cartv1.NewCartServiceAddItemRemote(urdrv1connect.NewCommandServiceClient(conn))
+addItem := cartv1.NewCartServiceAddItemRemote(app, urdrv1connect.NewCommandServiceClient(conn))
 
 // In a handler, with its context and its ActionContext:
 decision, err := addItem.Send(ctx, a, "add-item", request)
@@ -2402,7 +2402,8 @@ A send works like this:
   metadata, before the destination is asked to run it. A retry sends the
   recorded request with its original deadline, whichever process does it.
 - The decision is recorded too. A later run gets it without a call.
-- The first recorded request is the one of the effect, also for another release.
+- The first recorded request is the one of the effect, also for the `Send` of
+  another release.
   See [below](#change-or-remove-a-remote-send). A second send of one effect in
   one run fails with `FailedPrecondition`.
 - A decision is an acceptance or a final business rejection. Everything else is
@@ -2451,21 +2452,30 @@ effect:
   urdr logs it, and the event goes on. If the outcome cannot be found out, the
   event waits as it does for a send of the handler.
 
-A change of the request, or of which items are sent, needs nothing in the code.
-If the Action does not send with a `RemoteCommand` any more, keep that one for
-the sends that are under way:
+The constructor registers the `RemoteCommand` with the App, so urdr knows every
+destination before the first event. Registering one twice, or after `app.Run`
+started, panics. A change of the request, or of which items are sent, needs
+nothing in the code. If you send to another destination, or not at all, keep the
+constructor of the former one for the sends that are under way:
 
 ```go
-ship := urdr.NewAction(app, "ship", urdr.WithFormerRemotes(
-	mailv1.NewMailServiceSendRemote(formerMail),
-))
+mail := mailv1.NewMailServiceSendRemote(app, newMail)
+postv1.NewPostServiceSendRemote(app, post) // No handler sends with it now.
 ```
 
-Without it, an event with such a send waits. A warning names the destination, and
-so do the error of the parked stream and `urdr pending-sends`. A release that has
-the `RemoteCommand` goes on with it. Once the former releases have stopped,
-`ops.CheckFormerRemotes(ctx, ship)` returns nil when no open send needs the
-former remotes. You can remove them then.
+Without it, an event with such a send waits for a release that has it. A warning
+names the destination, and so do the error of the parked stream and
+`urdr pending-sends`. In a job of the release that leaves the constructor out,
+call `ops.CheckRemotes(ctx, app)` once no process sends with it any more. It
+returns nil when no send without a decision needs it.
+
+A failure of the former destination belongs to the event. It does not slow down
+the other events of an Action with `urdr.WithDestination`.
+
+This is about `Send` and `SendItem` of a `RemoteCommand`. A
+[fixed send](#sends-without-a-record) that finds another request under its name
+fails. Do not change between a `RemoteCommand` and a `Command` of the App under
+one effect name while events are under way. Each of them sends once.
 
 An effect with another name is another effect. A send that an earlier release has
 begun under the former name is finished too, so a renamed effect can happen twice
