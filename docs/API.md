@@ -488,7 +488,8 @@ Clients without a prepared request keep calling the RPC as before.
 **One path for a prepared request.** A server from before this service does
 not know the `Resend` and would run the command without looking at it. So the
 client never sends a prepared request to the command's own RPC, also not when
-the server answers `Unimplemented`. Then nothing was decided. In the
+the server answers `Unimplemented`. Then nothing was decided, and the client asks
+again for up to three seconds, to reach another server. In the
 other direction, a server refuses a prepared request that arrives on another
 RPC with `InvalidArgument`, before an interceptor or the handler sees it.
 `httpjson.Handle` does the same.

@@ -133,13 +133,16 @@ func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	saved := prepareOpen(t, next, "a")
 	late := prepareOpen(t, next, "late")
 	late.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(-time.Hour)))
-	for range 2 {
-		for _, r := range []*testv1.OpenRequest{saved, late} {
+	// The client looks for another server for a while.
+	var asks sync.WaitGroup
+	for _, r := range []*testv1.OpenRequest{saved, late, saved, late} {
+		asks.Go(func() {
 			if _, err := testv1.NewAccountServiceOpenClient(oldApp.commands).Execute(ctx, r); connect.CodeOf(err) != connect.CodeUnimplemented {
 				t.Errorf("an old application server: %v, want Unimplemented", err)
 			}
-		}
+		})
 	}
+	asks.Wait()
 	wantEvents(t, f, 0, "sending to an old application server")
 
 	// An old Cell server decodes the fields that it knows, and hands them to

@@ -112,7 +112,10 @@ Clients that prepare requests need servers that name their RPCs in
 `urdr.ServeCommands`. Deploy the servers first. A server without the service,
 also one that you roll back to, answers `Unimplemented` and decides nothing.
 The client does not fall back to the command's own RPC. While both versions
-run, some attempts get `Unimplemented`. Send the same request again. If
+run, it repeats the call for up to three seconds until it reaches a server with
+the service. That needs a load balancer that chooses a server for each request. One
+that chooses it for each connection can send every attempt to the same server. If
+the client still returns `Unimplemented`, send the same request again. If
 you roll back all servers, prepared requests wait until the new version is back.
 A server whose Cell is reached over HTTP needs a Cell server of the
 new version too. An old Cell server refuses the commit of a prepared request
