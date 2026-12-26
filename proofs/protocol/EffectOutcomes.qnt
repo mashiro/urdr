@@ -13,9 +13,15 @@
 //
 // The outcome has a time after which the Cell may forget it. The event can take
 // longer than that, because its stream waits for a retry or the Action is paused.
-// So the Cell removes the outcome only after the Action has passed the event. It
-// asks for the Action that has the handler now, since a handler can move to
-// another Action, and the former one passes the event without it.
+// So the Cell looks whether the Action has passed the event. It asks for the Action
+// that has the handler now, since a handler can move to another Action, and the
+// former one passes the event without it.
+//
+// A process that lost its grant can still commit after another one has passed the
+// event. So the outcome stays for the retention once more after the Cell saw that
+// the event is passed.
+//
+// Assumes that an attempt ends within that time.
 module EffectOutcomes {
   pure val fault = "normal"
 
@@ -58,7 +64,7 @@ module EffectOutcomes {
     val w = s.workers.get(r)
     val deleted = if (w.sees == "none") s.gone.contains(target(r)) else s.gone.contains(target(w.sees))
     all {
-      w.step == "decide", not(s.passed),
+      w.step == "decide",
       if (w.sees == "none" and deleted)
         // Its stream takes no command. The event stays, for another release or
         // for an operator.
@@ -80,7 +86,8 @@ module EffectOutcomes {
   }
 
   // The answer does not reach the event: the process stops before it is done.
-  action stop(r: str): bool = all { not(s.passed), s' = { ...s, answered: false, workers: goes(r, "idle", "none") } }
+  // An attempt from before the event was passed ends in the same way.
+  action stop(r: str): bool = s' = { ...s, answered: s.passed and s.answered, workers: goes(r, "idle", "none") }
 
   action pass = all { s.answered, s' = { ...s, passed: true } }
 
@@ -95,7 +102,10 @@ module EffectOutcomes {
     s.passed or fault == "early" or (fault == "sender" and s.moved),
     s' = { ...s, unused: true }
   }
-  action purge = all { s.unused, s' = { ...s, by: "none", unused: false, purged: true } }
+  action purge = all {
+    s.unused, fault == "hasty" or releases.forall(r => s.workers.get(r).step == "idle"),
+    s' = { ...s, by: "none", unused: false, purged: true }
+  }
 
   action delete(stream: str): bool = all {
     s.written.contains(stream), not(s.gone.contains(stream)),

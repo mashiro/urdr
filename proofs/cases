@@ -114,7 +114,8 @@ EffectOutcomes-content open
 EffectOutcomes-early once
 EffectOutcomes-expiry once
 EffectOutcomes-forget once
-EffectOutcomes-normal 1400 once open told taken purged
+EffectOutcomes-hasty once
+EffectOutcomes-normal 1304 once open told taken purged
 EffectOutcomes-purged purged
 EffectOutcomes-race once
 EffectOutcomes-sender once

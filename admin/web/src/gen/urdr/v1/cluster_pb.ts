@@ -677,7 +677,8 @@ export type CommitDecisionRequest = Message<"urdr.v1.CommitDecisionRequest"> & {
    * for its effect. The Cell decides one command under it, whatever the streams,
    * the command and the payload are, and answers every other one with the outcome
    * of the first (AdoptedOutcome). It keeps the outcome until the Action has
-   * passed the event, however long that takes, and then for the retention.
+   * passed the event, however long that takes, and then for the retention, or an
+   * hour if that is longer.
    *
    * @generated from field: urdr.v1.EffectSource effect = 23;
    */

@@ -12,6 +12,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 // sentCommand is a command that an Action sends to one stream or two.
@@ -197,6 +198,25 @@ func checkEffectOutcomeRaces(t *testing.T, cell urdr.Cell) {
 		}
 		if fresh != 1 {
 			t.Errorf("%d commands were decided for one effect", fresh)
+		}
+	}
+}
+
+// checkEffectOfNoEvent sends for positions that the Cell never issued.
+func checkEffectOfNoEvent(t *testing.T, c urdr.Cell) {
+	good := newSendingCell(t, c, "effect-no-event").source.GetPosition()
+	at, err := store.ParsePosition(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, short := at, at
+	other.Source, short.Key = "another", at.Key[:1]
+	for _, position := range []string{"", "nowhere", other.String(), short.String()} {
+		s := sendingCell{c, v.EffectSource_builder{Position: position, ProcessingId: "sender"}.Build()}
+		for _, streams := range [][]string{{"no-event"}, {"no-event", "no-event-other"}} {
+			if out, err := (sentCommand{"add", "one", streams, ""}).commit(t, s, "reaction/no-event"); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Errorf("a send for the position %q = %v, %v, want InvalidArgument", position, out, err)
+			}
 		}
 	}
 }

@@ -2269,7 +2269,8 @@ type CommitDecisionRequest_builder struct {
 	// for its effect. The Cell decides one command under it, whatever the streams,
 	// the command and the payload are, and answers every other one with the outcome
 	// of the first (AdoptedOutcome). It keeps the outcome until the Action has
-	// passed the event, however long that takes, and then for the retention.
+	// passed the event, however long that takes, and then for the retention, or an
+	// hour if that is longer.
 	Effect *EffectSource
 	// Aborted when the contract has another version or the source another epoch.
 	Emission *EmissionPermit

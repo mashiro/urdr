@@ -30,6 +30,11 @@ const ClockSkew = time.Minute
 // of an effect is done, once the outcome could otherwise go.
 const EffectRecheck = time.Hour
 
+// EffectGrace is how long a Cell with this retention keeps the outcome of an effect
+// after it saw that the event is done. A process that has lost its grant can still
+// commit an attempt from before.
+func EffectGrace(retention time.Duration) time.Duration { return max(retention, EffectRecheck) }
+
 func expired(format string, args ...any) error {
 	return WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), ResendExpiredReason)
 }

@@ -366,10 +366,28 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 		_, err := pool.Exec(ctx, `UPDATE urdr_commands SET expires_at = now() - interval '61 seconds' WHERE processing_id IS NOT NULL`)
 		must(err)
 	}
+	move := func(owner string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE urdr_processors SET subscriber = $1 WHERE processing_id = 'receipt'`, owner)
+		must(err)
+	}
+	// A process without a grant can still have an attempt, so what is done stays
+	// for the retention once more.
+	expire()
+	purge(4, "done", "of a handler that is gone", "parked", "not delivered")
+	purge(0, "done", "of a handler that is gone", "parked", "not delivered")
 	expire()
 	purge(4, "parked", "not delivered")
-	purge(0, "parked", "not delivered") // It asks again later.
 	settle(1, false)
+	expire()
+	purge(2, "parked", "not delivered")
+	// The Action that gets the handler has not passed the event.
+	move("other")
+	expire()
+	purge(2, "parked", "not delivered")
+	move("mail")
+	expire()
+	purge(2, "parked", "not delivered")
 	expire()
 	purge(2, "parked")
 	for _, paused := range []bool{true, false} { // Resuming retries it.
@@ -377,6 +395,8 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 		must(err)
 	}
 	settle(1, false)
+	expire()
+	purge(1, "parked")
 	expire()
 	purge(1)
 }

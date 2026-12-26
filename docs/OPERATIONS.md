@@ -169,15 +169,22 @@ forget an outcome.
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
 longer than callers repeat such commands. This includes a handler that calls
-`Execute` with a command ID of its own. A `Send` needs no such check.
+`Execute` with a command ID of its own. A `Send` needs it only if you
+[clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
+it start at the beginning.
 
 ### Outcomes of Actions that wait
 
-The Cell removes an expired outcome of a `Send` only when the Action has passed
-the event, or when no Action has the handler any more. While a stream is parked or
-an Action is paused, its outcomes stay and the Cell looks again every hour. They
-go after the Action has caught up. So the storage for outcomes grows with the
-events that wait, and not only with the retention.
+The Cell removes an expired outcome of a `Send` only after the Action has passed
+the event, or after no Action has the handler any more. While a stream is parked
+or an Action is paused, its outcomes stay and the Cell looks again every hour. Once
+it finds an event done, it keeps the outcome for the retention once more, and for an
+hour at least, because a worker that has lost its grant can still have an attempt.
+So the storage for outcomes grows with the events that wait, and not only with the
+retention.
+
+If you remove a handler while its Action has events that wait, and add it again
+after that time, the handler sends for these events again.
 
 ### A Cell of another application
 
@@ -2426,7 +2433,8 @@ through. To recover:
 A cleared lane has lost its position, and the next start chooses a new one
 for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
-hold its receipts. With `FromNow`, the shard goes on after its newest event
+hold its receipts. The Cell may have removed outcomes of `Send` for events that were
+done longer ago than the retention, and those commands run again. With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
 clear the lane. With `FromRelay`, the shard goes on where that relay is
 at the time, with the streams it has parked. The pause and handler version

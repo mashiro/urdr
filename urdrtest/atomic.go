@@ -52,8 +52,8 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 		return nil, missing
 	}
 	now := c.now()
-	// Nothing here removes the outcome of an effect. The retention begins only
-	// once the Action has passed the event, and nobody asks for it then.
+	// The outcome of an effect stays here forever. The other Cells remove it only
+	// when nobody asks for it any more.
 	expired := !r.HasEffect() && !prior.expires.IsZero() && !now.Before(prior.expires)
 	if expired && !now.Before(prior.expires.Add(cellatomic.ClockSkew)) {
 		delete(c.outs, key)
@@ -128,6 +128,11 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	refs := make([]store.StreamRef, len(ds))
 	for i, d := range ds {
 		refs[i] = cellatomic.Ref(d)
+	}
+	if f.HasEffect() {
+		if _, _, err := c.place(f.GetEffect().GetPosition()); err != nil {
+			return nil, c.refuse(ctx, err)
+		}
 	}
 	if err := c.lock(); err != nil {
 		return nil, err

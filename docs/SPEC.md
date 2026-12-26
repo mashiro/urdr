@@ -772,7 +772,7 @@ release wait in the same way before activation.
   keeps that outcome under the ID alone. So a release that sends another request
   or another command for the effect, also to another stream, gets the first
   outcome, and the effect happens once. The outcome stays until the Action has
-  passed the event, whatever the retention is, so a stream that is parked or an
+  passed the event and then for the retention, so a stream that is parked or an
   Action that is paused for longer repeats nothing.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure

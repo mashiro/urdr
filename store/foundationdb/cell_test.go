@@ -1156,6 +1156,10 @@ func TestPurgeOfEffects(t *testing.T) {
 		t.Fatalf("purged %d before every clock is past the expiry, %v, %d are left", n, err, count("outcome"))
 	}
 	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != effects || count("outcome_exp") != effects {
+		t.Fatalf("the first look at %d, %v, left %d outcomes and %d entries", n, err, count("outcome"), count("outcome_exp"))
+	}
+	clk.Add(cellatomic.EffectRecheck)
 	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != 0 || count("outcome_exp") != 0 {
 		t.Fatalf("purged %d, %v, and %d outcomes and %d entries are left", n, err, count("outcome"), count("outcome_exp"))
 	}
@@ -1202,18 +1206,38 @@ func TestPurgeOfEffectsThatWait(t *testing.T) {
 		}
 	}
 	past := 10*time.Minute + cellatomic.ClockSkew + time.Second
-	clk.Set(base.Add(past))
+	later := func() {
+		clk.Set(base.Add(past))
+		past += cellatomic.EffectRecheck
+	}
+	move := func(owner string) {
+		c.raw(func(tx fdb.Transaction) { tx.Set(c.key(0, "processor", "mail-cart"), []byte(owner)) })
+	}
+	// A process without a grant can still have an attempt, so what is done stays
+	// for the retention once more.
+	later()
+	purge(3, "done", "parked", "not delivered")
+	purge(0, "done", "parked", "not delivered")
+	later()
 	purge(3, "parked", "not delivered")
-	purge(0, "parked", "not delivered") // It asks again later.
-
 	c.drain()
-	past += cellatomic.EffectRecheck
-	clk.Set(base.Add(past))
+	later()
+	purge(2, "parked", "not delivered")
+	// The Action that gets the handler has not passed the event.
+	move("other")
+	later()
+	purge(2, "parked", "not delivered")
+	move("mail")
+	later()
+	purge(2, "parked", "not delivered")
+	later()
 	purge(2, "parked")
 	c.pause(true)
 	c.pause(false) // It retries the parked event.
 	c.drain()
-	clk.Set(base.Add(past + cellatomic.EffectRecheck))
+	later()
+	purge(1, "parked")
+	later()
 	purge(1)
 }
 

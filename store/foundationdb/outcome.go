@@ -14,6 +14,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
@@ -462,13 +463,72 @@ func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionReque
 	return cellatomic.ConfirmErased(r, refs, data)
 }
 
-// effectDone reports whether nobody asks for the outcome of an effect any more.
-// One whose event cannot be read stays.
-func (g *gateway) effectDone(tx fdb.ReadTransaction, o *savedOutcome) bool {
-	name := g.processor(tx, o.processingID)
-	if name == "" {
-		return true
+// effectsDone reports for each effect whether its handler is done with the event,
+// or gone. It takes a few round trips however many effects there are, because the
+// transaction must end in time. An effect whose event or lane cannot be read is
+// not done.
+func (g *gateway) effectsDone(tx fdb.ReadTransaction, effects []*savedOutcome) []bool {
+	type lanes struct {
+		name  string
+		shard int
 	}
-	done, err := g.passed(tx, name, o.source)
-	return err == nil && done
+	owners := map[string]fdb.FutureByteSlice{}
+	for _, o := range effects {
+		if owners[o.processingID] == nil {
+			owners[o.processingID] = tx.Get(g.key(0, "processor", o.processingID))
+		}
+	}
+	reached := map[lanes]func(tuple.Versionstamp) (lane, bool, error){}
+	at := make([]lanes, len(effects))
+	for i, o := range effects {
+		at[i] = lanes{string(owners[o.processingID].MustGet()), o.source.shard}
+		if at[i].name != "" && reached[at[i]] == nil {
+			reached[at[i]] = g.reachLane(tx, at[i].shard, at[i].name)
+		}
+	}
+	done := make([]bool, len(effects))
+	// An event at or before the checkpoint can belong to a parked stream.
+	events := make([]fdb.FutureByteSlice, len(effects))
+	for i, o := range effects {
+		if done[i] = at[i].name == ""; done[i] {
+			continue
+		}
+		l, passed, err := reached[at[i]](o.source.stamp)
+		if done[i] = err == nil && passed; done[i] && l.Parked > 0 {
+			events[i] = tx.Get(g.key(o.source.shard, "log", o.source.stamp))
+		}
+	}
+	parked := make([]fdb.FutureByteSlice, len(effects))
+	records := make([]*v.ClusterRecord, len(effects))
+	for i, o := range effects {
+		if events[i] == nil {
+			continue
+		}
+		j, rec := o.source.shard, new(v.ClusterRecord)
+		row := fdb.KeyValue{Key: g.key(j, "log", o.source.stamp), Value: events[i].MustGet()}
+		if _, err := g.decodeLogRow(j, g.key(j, "log"), row, rec); err != nil {
+			done[i] = false
+		} else if rec.HasEvent() {
+			records[i] = rec
+			parked[i] = tx.Get(g.key(j, "state", cellstate.ParkedKey(at[i].name, streamRef(rec))))
+		}
+	}
+	for i, o := range effects {
+		if parked[i] == nil {
+			continue
+		}
+		unread, err := g.unread(tx, o.source.shard, at[i].name, records[i], parked[i].MustGet())
+		done[i] = err == nil && !unread
+	}
+	return done
+}
+
+// unread reports whether the entry of a parked stream holds the event back.
+func (g *gateway) unread(tx fdb.ReadTransaction, j int, name string, rec *v.ClusterRecord, raw []byte) (bool, error) {
+	e, err := g.stateEntry(tx, j, cellstate.ParkedKey(name, streamRef(rec)), raw)
+	if err != nil || e.GetVersion() == 0 {
+		return false, err
+	}
+	parks, err := cellstate.ReadParks([]*v.StateEntry{e})
+	return err == nil && parks.Unread(rec), err
 }
