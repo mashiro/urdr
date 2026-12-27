@@ -235,13 +235,6 @@ func (b ItemAdded_builder) CartEvent() *CartEvent {
 // CartStreamType is the stream type of the events in CartEvent.
 const CartStreamType = "cart"
 
-// The events of CartEvent by the names a subscriber asks for them with
-// (subscriber.Events).
-const (
-	CartEvent_Created_name   = "cart.created"
-	CartEvent_ItemAdded_name = "cart.item_added"
-)
-
 // NewCartStream registers the stream type "cart" with the state S (urdr.NewStream).
 func NewCartStream[S urdr.State[S, *CartEvent]](urdrApp *urdr.App) *urdr.Stream[S, *CartEvent] {
 	return urdr.NewStream[S, *CartEvent](urdrApp, CartStreamType)

@@ -150,7 +150,6 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		Services: []urdr.ServeOption{
 			// A client can send a command again after it lost the response.
 			cartv1connect.ServeCartServiceWithResend(server),
-			urdr.ServeEvents(carts),
 		},
 		Admin:        []urdr.AdminOption{urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")},
 		AfterMigrate: func(ctx context.Context) error { return carts.ReplayBatch(ctx, index.apply) },

@@ -4,8 +4,8 @@ urdr is a Go framework for building distributed CQRS applications on
 PostgreSQL 19 or later and FoundationDB 8.0.1. Define commands, events and queries in `.proto`,
 write state transitions and event handlers in Go, and choose where to
 store your read models. urdr provides sharded event storage, optimistic
-concurrency, typed batch delivery, replay, Actions, timers,
-subscriptions over Connect, and telemetry.
+concurrency, typed batch delivery, replay, Actions, timers
+and telemetry.
 
 > **Status: in development.** There is no release and no published module
 > yet, and the API changes whenever a change makes it better. An
@@ -63,9 +63,7 @@ You can also pass a Cell directly to `urdr.New`.
 - **Any web framework**: commands and queries are plain Go functions;
   `httpjson` answers them over plain HTTP with JSON from Echo, Gin, chi or
   `net/http`.
-- **Subscriptions**: other services follow events over Connect
-  (`EventService.Subscribe`) using an opaque shard-vector `cursor` (with
-  optional `shards` filtering). A View can
+- **Events for other services**: a View can
   [send them to Kafka or Redis](docs/API.md#sending-events-to-kafka-or-redis).
 - **Failed deliveries**: an event that keeps failing holds back its own
   stream, not the other streams of its shard, up to a limit. It is retried
@@ -311,7 +309,6 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `celltest/` — shared tests of the `urdr.Cell` contract.
 - `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
-- `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.
 - `otel/` — OpenTelemetry SDK extension.
 - `httpjson/` — plain HTTP/JSON handler adapter.
 - `urdrtest/` — test helpers for handlers, Views, Actions, and end-to-end runs.

@@ -23,12 +23,12 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
   are reconciled under the original command ID, including after a restore.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
-  Check all written streams, subscription boundaries and parked work
+  Check all written streams, starting positions and parked work
   in [Passed](../../internal/cellstate/passed.go).
   [Cell tests](../../celltest/token.go) include tampering and deletion.
 - [x] §3.2. Keep position keys opaque to the [shared code](../../internal/logposition/log.go).
   The [adapter contract tests](../../celltest/celltest.go) check that the
-  Cell validates keys, including those on shards outside a subscription.
+  Cell validates keys.
   [Tail tests](../../internal/celltail/tail_test.go) cover a missing or
   shortened log. [API checks](../../internal/checkapi/main.go) keep storage
   types out of application signatures, including the
@@ -37,7 +37,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   IDs of retained events and invalidates old connections, grants, tokens and
   cursors. [Restore tests](../../celltest/restore.go) cover two restores of
   one backup with distinct epochs. [Application tests](../../tests/restore_test.go)
-  compare delivery, replay and subscription IDs. The [external epoch
+  compare the IDs in delivery, replay and watches. The [external epoch
   registry](../../recovery/epochs.go) blocks reuse of a name and reopening
   of an isolated backup. [Concurrent claims](../../recovery/epochs_test.go)
   check both operations.
@@ -155,7 +155,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   Registration checks [operator skips and automatic give-ups](../../tests/action_skip_test.go)
   and [View omissions](../../tests/view_recovery_test.go) before delivery.
   The [Cell tests](../../celltest/restore.go) also exercise stale grants,
-  subscriptions and interrupted administration. Recovery depends on the
+  watches and interrupted administration. Recovery depends on the
   operator preserving evidence outside the backups and fencing old processes.
 - [x] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
   by shard and key. The [status](../../internal/cellstate/standing.go) has the

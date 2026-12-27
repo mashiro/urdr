@@ -16,7 +16,6 @@ import (
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/subscriber"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -72,39 +71,24 @@ func (o *observed) replayed(t *testing.T) []string {
 	return out
 }
 
-// followed reads n events as another application does, and returns the cursor
-// after them.
+// followed watches n events from the latest n, or after a cursor if there is
+// one, and returns the cursor after them.
 func (o *observed) followed(t *testing.T, cursor string, n int) ([]string, string, error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(awaitCtx(t))
-	defer cancel()
-	checkpoint := &cursorCheckpoint{cursor: cursor}
+	req := urdrv1.WatchEventsRequest_builder{Cursor: cursor, Latest: uint32(n)}.Build()
+	stream := watch(t, adminClient(t, o.fixture), req)
 	var out []string
-	err := subscriber.Run(ctx, eventClient(t, o.fixture), checkpoint, func(_ context.Context, e *urdrv1.Event) error {
-		out = append(out, e.GetPosition())
-		checkpoint.after = func() {
-			if len(out) == n {
-				cancel()
-			}
+	for len(out) < n {
+		res, err := stream.Receive()
+		if err != nil {
+			return out, cursor, err
 		}
-		return nil
-	})
-	return out, checkpoint.cursor, err
-}
-
-// cursorCheckpoint calls after when it saved the cursor of an event.
-type cursorCheckpoint struct {
-	cursor string
-	after  func()
-}
-
-func (c *cursorCheckpoint) Load(context.Context) (string, error) { return c.cursor, nil }
-func (c *cursorCheckpoint) Save(_ context.Context, cursor string) error {
-	c.cursor = cursor
-	if c.after != nil {
-		c.after()
+		cursor = res.GetCursor()
+		if res.HasEvent() {
+			out = append(out, res.GetEvent().GetEvent().GetPosition())
+		}
 	}
-	return nil
+	return out, cursor, nil
 }
 
 func epochOf(t *testing.T, position string) string {
@@ -134,7 +118,6 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 		old, tokens = append(old, endOf(t, res.Token)), append(tokens, res.Token)
 	}
 	urdrtest.Settle(t, before.app)
-	_, cursor, _ := before.followed(t, "", 3)
 	admin := httptest.NewServer(before.app.AdminHandler(urdr.AdminStreams(before.accounts)))
 	t.Cleanup(admin.Close)
 	_, watched := wantWatched(t, watch(t, adminClientAt(admin.URL), urdrv1.WatchEventsRequest_builder{Latest: 3}.Build()), old...)
@@ -177,9 +160,6 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 	if err != nil || again.Version != 1 || again.Token != tokens[0] {
 		t.Fatalf("a command sent again = %+v, %v; want its first result", again, err)
 	}
-	if _, _, err := after.followed(t, cursor, 1); connect.CodeOf(err) != connect.CodeInvalidArgument || !urdr.BeforeRestore(err) {
-		t.Fatalf("a cursor of a subscription from before: %v", err)
-	}
 	client := operatorClient(t, after.app, urdr.AdminStreams(after.accounts))
 	held, err := client.ListScheduledCommands(ctx, &urdrv1.ListScheduledCommandsRequest{})
 	if err != nil || len(held.GetCommands()) != 1 || !held.GetCommands()[0].GetHeld() {
@@ -216,17 +196,12 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 	// The old process cannot tell these from the ones before the restore, so
 	// it must not say that they are.
 	_, latest, _ := after.followed(t, "", 4)
-	subscription, err := eventClient(t, before.fixture).Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: latest}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, subscribed := subscription.Receive()
 	_, looked := adminClientAt(admin.URL).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: all[3]}.Build())
 	_, watching := watch(t, adminClientAt(admin.URL), urdrv1.WatchEventsRequest_builder{Cursor: latest}.Build()).Receive()
 	if err := before.view.Await(ctx, res.Token); connect.CodeOf(err) != connect.CodeAborted || !urdr.BeforeRestore(err) {
 		t.Errorf("awaiting a new token in the old process: %v", err)
 	}
-	for what, err := range map[string]error{"cursor": subscribed, "cursor of a watch": watching, "position": looked} {
+	for what, err := range map[string]error{"cursor of a watch": watching, "position": looked} {
 		if connect.CodeOf(err) != connect.CodeFailedPrecondition || !urdr.BeforeRestore(err) {
 			t.Errorf("a new %s in the old process: %v", what, err)
 		}
@@ -266,21 +241,23 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 	if got := after.delivered(); !slices.Equal(got, all) {
 		t.Errorf("a new subscriber got %q, want %q", got, all)
 	}
-	if got, _, _ := after.followed(t, "", 4); !slices.Equal(got, all) {
-		t.Errorf("a new subscription got %q, want %q", got, all)
+	if got, _, err := after.followed(t, "", 4); !slices.Equal(got, all) {
+		t.Errorf("a new watch got %q, %v; want %q", got, err, all)
 	}
 	if got := after.replayed(t); !slices.Equal(got, all) {
 		t.Errorf("replayed %q, want %q", got, all)
 	}
-	// A subscription connects again at an event from before the restore.
-	first, cursor, _ := after.followed(t, "", 2)
-	rest, _, _ := after.followed(t, cursor, 2)
-	if got := append(first, rest...); !slices.Equal(got, all) {
-		t.Errorf("two connections got %q, want %q", got, all)
-	}
 	log, err := logposition.Parse(after.cell.PositionInfo())
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A watch goes on after an event from before the restore.
+	from, err := log.ShardOf(all[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := after.followed(t, log.Cursor(map[int]string{from: all[1]}), 2); !slices.Equal(got, all[2:]) {
+		t.Errorf("a watch after the second event got %q, %v; want %q", got, err, all[2:])
 	}
 	// Nobody issued these, but their epochs fit the keys.
 	for _, at := range all {

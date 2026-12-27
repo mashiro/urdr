@@ -774,9 +774,6 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
 	}
-	if err := c.checkResume(ctx, req.GetResumePositions()); err != nil {
-		return nil, err
-	}
 	if err := c.lock(); err != nil {
 		return nil, err
 	}

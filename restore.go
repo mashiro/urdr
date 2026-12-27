@@ -19,7 +19,7 @@ func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
 //
 //   - A command token. Send the same command ID again to learn whether the
 //     database still has the command.
-//   - A cursor of a subscription. The events after the restore point are gone,
+//   - A cursor of an admin watch. The events after the restore point are gone,
 //     so decide where to start again.
 //   - This process. Reopen the Cell. A token or cursor in the request may
 //     still be valid. The Cell reports FailedPrecondition and the App can

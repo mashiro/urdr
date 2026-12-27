@@ -34,7 +34,7 @@ func (quietApp) Event(store.Record) (*urdrv1.AdminEvent, error) {
 
 func (quietApp) Command(string, []byte) string { return "" }
 func (a quietApp) OpenWatch(ctx context.Context, req *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
-	tail := celltail.New(a.cell, true, nil)
+	tail := celltail.New(a.cell)
 	records, err := tail.Open(ctx, req.GetCursor(), req.GetLatest())
 	return records, tail.Cursor(), tail.Follow, err
 }

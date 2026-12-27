@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/store"
 )
 
 // deposited deposits each amount into account 1 and returns the positions of
@@ -59,6 +62,22 @@ func wantWatched(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsClien
 		}
 	}
 	return e, cur
+}
+
+// received returns the next n events of the watch.
+func received(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsClientStream, n int) []*urdrv1.Event {
+	t.Helper()
+	var out []*urdrv1.Event
+	for len(out) < n {
+		res, err := stream.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.HasEvent() {
+			out = append(out, res.GetEvent().GetEvent())
+		}
+	}
+	return out
 }
 
 // wantCheckpoint receives a checkpoint, the watch beginning.
@@ -138,6 +157,59 @@ func TestWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T) {
 			want = connect.CodeNotFound
 		}
 		wantCode(t, err, want)
+	}
+}
+
+func TestAWatchResumesAfterADeletedEvent(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	gone := deposited(t, f, 1)[0]
+	shard, err := f.cell.ShardOf(gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := f.deposit.Execute(ctx, depositReq("2", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := logposition.Parse(f.cell.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := watch(t, adminClient(t, f), urdrv1.WatchEventsRequest_builder{Cursor: log.Cursor(map[int]string{shard: gone})}.Build())
+	if got := received(t, stream, 1); got[0].GetPosition() != endOf(t, kept.Token) {
+		t.Errorf("got %v, want the event after the deleted one", got)
+	}
+}
+
+// A client can make a cursor with a valid checksum. A key that the storage
+// never issues is refused before the first event.
+func TestAWatchRefusesACursorTheCellCannotHaveIssued(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	log, err := logposition.Parse(f.cell.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := store.ParsePosition(deposited(t, f, 1)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := adminClient(t, f)
+	for _, key := range []string{"\x00", issued.Key[:len(issued.Key)-1], strings.Repeat("\x00", store.MaxKey)} {
+		bad := issued
+		bad.Key = key
+		cursor := log.Cursor(map[int]string{issued.Shard: bad.String()})
+		got, err := watch(t, client, urdrv1.WatchEventsRequest_builder{Cursor: cursor}.Build()).Receive()
+		if connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("the key %q: %v, %v, want InvalidArgument and no event", key, got, err)
+		}
 	}
 }
 

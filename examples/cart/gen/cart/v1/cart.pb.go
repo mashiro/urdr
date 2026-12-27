@@ -692,7 +692,7 @@ func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
 
 // A cart's events. They do not say which cart, or when: urdr stores the
 // cart's id, the version and the time with each event, and hands them to the
-// reader beside it (urdr.Envelope, or urdr.v1.Event for other services).
+// reader beside it (urdr.Envelope).
 //
 // Events stay stored as written, so never change stream_type or a number.
 type CartEvent struct {

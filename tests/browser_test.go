@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 )
 
 // denyAll is a middleware refusing every request, as authentication
@@ -125,10 +125,10 @@ func TestCORSLetsTheOriginsCallFromABrowser(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Middleware(denyAll),
+	srv := httptest.NewServer(f.app.Handler(urdr.Middleware(denyAll),
 		urdr.CORS("https://app.example.com", "https://*.preview.example.com")))
 	t.Cleanup(srv.Close)
-	rpc := "/" + urdrv1connect.EventServiceName + "/Subscribe"
+	rpc := urdrtestv1connect.AccountServiceOpenProcedure
 
 	for _, origin := range []string{"https://app.example.com", "https://pr-1.preview.example.com"} {
 		res, _ := get(t, srv, http.MethodOptions, rpc, http.Header{
@@ -163,9 +163,9 @@ func TestCORSFromEveryOriginSendsNoCredentials(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.CORS("*")))
+	srv := httptest.NewServer(f.app.Handler(urdr.CORS("*")))
 	t.Cleanup(srv.Close)
-	res, _ := get(t, srv, http.MethodOptions, "/"+urdrv1connect.EventServiceName+"/Subscribe", http.Header{
+	res, _ := get(t, srv, http.MethodOptions, urdrtestv1connect.AccountServiceOpenProcedure, http.Header{
 		"Origin":                        {"https://anyone.example"},
 		"Access-Control-Request-Method": {"POST"},
 	})
@@ -249,11 +249,10 @@ func TestCORSGivenAgainAddsItsOrigins(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts),
-		urdr.CORS("https://app.example.com"), urdr.CORS("http://localhost:5173")))
+	srv := httptest.NewServer(f.app.Handler(urdr.CORS("https://app.example.com"), urdr.CORS("http://localhost:5173")))
 	t.Cleanup(srv.Close)
 	for _, origin := range []string{"https://app.example.com", "http://localhost:5173"} {
-		res, _ := get(t, srv, http.MethodOptions, "/"+urdrv1connect.EventServiceName+"/Subscribe", http.Header{
+		res, _ := get(t, srv, http.MethodOptions, urdrtestv1connect.AccountServiceOpenProcedure, http.Header{
 			"Origin":                        {origin},
 			"Access-Control-Request-Method": {"POST"},
 		})

@@ -326,38 +326,6 @@ func TestARepeatedCommandIsTracedAsReplayed(t *testing.T) {
 	}
 }
 
-func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
-	t.Parallel()
-	tr := newTraced(t)
-	tr.migrate(t)
-	ctx := awaitCtx(t)
-	client := eventClient(t, tr.fixture)
-
-	res, err := tr.deposit.Execute(ctx, depositReq("1", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
-	receive(t, stream, 1)
-
-	command := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
-	delivery := tr.span(t, "urdr.deliver account")
-	if delivery.SpanKind() != trace.SpanKindProducer {
-		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
-	}
-	if attr(delivery, "urdr.position").AsString() != endOf(t, res.Token) {
-		t.Errorf("delivery attributes = %v", delivery.Attributes())
-	}
-	links := delivery.Links()
-	if len(links) != 1 || links[0].SpanContext.SpanID() != command.SpanContext().SpanID() {
-		t.Errorf("delivery links %v, want the command's span", links)
-	}
-}
-
 func TestHowFarObserversAreIsAMetric(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)

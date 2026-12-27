@@ -18,11 +18,6 @@ type watched struct {
 	each func()
 }
 
-func (w watched) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
-	w.each()
-	return w.Cell.CaptureReplay(ctx, r)
-}
-
 func (w watched) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
 	if !r.HasPage() {
 		w.each()
@@ -40,47 +35,42 @@ func checkFollowDeleted(t *testing.T, c urdr.Cell) {
 	}
 	w := newWriter(t, c)
 	stop := errors.New("the next event")
-	for _, operator := range []bool{false, true} {
-		gone, next := "gone", "next"
-		if operator {
-			gone, next = "gone-operator", "next-operator"
+	const gone, next = "gone", "next"
+	w.commit(writes{gone, 2})
+	records := positions(w.records(gone))
+	shard, err := log.ShardOf(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, captures := false, 0
+	tail := celltail.New(watched{c, func() {
+		if !deleted {
+			return
 		}
-		w.commit(writes{gone, 2})
-		records := positions(w.records(gone))
-		shard, err := log.ShardOf(records[0])
-		if err != nil {
-			t.Fatal(err)
+		if captures++; captures == 3 {
+			w.commit(writes{next, 1})
 		}
-		deleted, captures := false, 0
-		tail := celltail.New(watched{c, func() {
-			if !deleted {
-				return
+	}})
+	if _, err := tail.Open(ctx, log.Cursor(map[int]string{shard: records[0]}), 0); err != nil {
+		t.Fatal(err)
+	}
+	cursor := ""
+	err = tail.Follow(ctx, func(rec store.Record, at string) error {
+		switch {
+		case rec.Stream.ID == next:
+			return stop
+		case rec.Position == records[1]:
+			if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: gone}.Build()); err != nil {
+				return err
 			}
-			if captures++; captures == 3 {
-				w.commit(writes{next, 1})
-			}
-		}}, operator, nil)
-		if _, err := tail.Open(ctx, log.Cursor(map[int]string{shard: records[0]}), 0); err != nil {
-			t.Fatal(err)
+			deleted, cursor = true, at
 		}
-		cursor := ""
-		err = tail.Follow(ctx, func(rec store.Record, at string) error {
-			switch {
-			case rec.Stream.ID == next:
-				return stop
-			case rec.Position == records[1]:
-				if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: gone}.Build()); err != nil {
-					return err
-				}
-				deleted, cursor = true, at
-			}
-			return nil
-		})
-		if !errors.Is(err, stop) || captures < 3 {
-			t.Errorf("operator %v: %v after %d reads of the ends, want the next event", operator, err, captures)
-		}
-		if _, err := celltail.New(c, operator, nil).Open(ctx, cursor, 0); err != nil {
-			t.Errorf("operator %v: a cursor at a deleted event: %v", operator, err)
-		}
+		return nil
+	})
+	if !errors.Is(err, stop) || captures < 3 {
+		t.Errorf("%v after %d reads of the ends, want the next event", err, captures)
+	}
+	if _, err := celltail.New(c).Open(ctx, cursor, 0); err != nil {
+		t.Errorf("a cursor at a deleted event: %v", err)
 	}
 }

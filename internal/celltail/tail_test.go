@@ -43,7 +43,10 @@ func at(shard int, key string) string {
 	return store.Position{Source: "shop", Epoch: "first", Shard: shard, Key: key}.String()
 }
 
-func (l *sparseLog) CaptureReplay(_ context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+func (l *sparseLog) ReadLatest(_ context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
+	if r.HasPage() {
+		return v.ReadLatestResponse_builder{Page: l.read(r.GetPage())}.Build(), nil
+	}
 	l.resumed = append(l.resumed, r.GetResumePositions())
 	for _, pos := range r.GetResumePositions() {
 		if p, err := store.ParsePosition(pos); err != nil || l.issued != nil && !l.issued(p.Key) {
@@ -61,19 +64,10 @@ func (l *sparseLog) CaptureReplay(_ context.Context, r *v.CaptureReplayRequest) 
 	if l.cuts != nil {
 		l.cuts(cuts)
 	}
-	return v.CaptureReplayResponse_builder{Cuts: cuts}.Build(), nil
+	return v.ReadLatestResponse_builder{Cuts: cuts}.Build(), nil
 }
 
-func (l *sparseLog) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
-	if r.HasPage() {
-		page, err := l.ReadReplay(ctx, r.GetPage())
-		return v.ReadLatestResponse_builder{Page: page}.Build(), err
-	}
-	out, err := l.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: r.GetResumePositions()}.Build())
-	return v.ReadLatestResponse_builder{Cuts: out.GetCuts()}.Build(), err
-}
-
-func (l *sparseLog) ReadReplay(_ context.Context, r *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
+func (l *sparseLog) read(r *v.ReadReplayRequest) *v.ReadReplayResponse {
 	out := &v.ReadReplayResponse_builder{}
 	for _, key := range l.keys[int(r.GetShard())] {
 		pos := at(int(r.GetShard()), key)
@@ -92,15 +86,15 @@ func (l *sparseLog) ReadReplay(_ context.Context, r *v.ReadReplayRequest) (*v.Re
 	if l.page != nil {
 		l.page(r, out)
 	}
-	return out.Build(), nil
+	return out.Build()
 }
 
 var errEnough = errors.New("enough")
 
 // follow returns n positions after the cursor and the cursor after each.
-func follow(t *testing.T, l *sparseLog, cursor string, n int, shards ...uint32) (positions, cursors []string, err error) {
+func follow(t *testing.T, l *sparseLog, cursor string, n int) (positions, cursors []string, err error) {
 	t.Helper()
-	tail := celltail.New(l, false, shards)
+	tail := celltail.New(l)
 	if _, err := tail.Open(t.Context(), cursor, 0); err != nil {
 		return nil, nil, err
 	}
@@ -122,13 +116,15 @@ func follow(t *testing.T, l *sparseLog, cursor string, n int, shards ...uint32) 
 
 func TestTailResumesAfterAnySparseKey(t *testing.T) {
 	l := newSparseLog()
+	first := map[int]string{}
 	var want []string
 	for _, j := range []int{3, farShard} {
-		for _, key := range l.keys[j] {
+		first[j] = at(j, l.keys[j][0])
+		for _, key := range l.keys[j][1:] {
 			want = append(want, at(j, key))
 		}
 	}
-	got, cursors, err := follow(t, l, "", len(want))
+	got, cursors, err := follow(t, l, l.Cursor(first), len(want))
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("followed %q, %v; want %q", got, err, want)
 	}
@@ -138,15 +134,11 @@ func TestTailResumesAfterAnySparseKey(t *testing.T) {
 			t.Errorf("after event %d: %q, %v; want %q", i, rest, err, want[i+1:])
 		}
 	}
-	got, _, err = follow(t, l, "", 2, farShard)
-	if err != nil || !slices.Equal(got, want[5:]) {
-		t.Errorf("one shard gave %q, %v; want %q", got, err, want[5:])
-	}
 }
 
 func TestTailRefusesACursorOutsideTheLog(t *testing.T) {
 	l := newSparseLog()
-	_, cursors, err := follow(t, l, "", 1)
+	_, cursors, err := follow(t, l, l.Cursor(map[int]string{3: at(3, "a")}), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,60 +171,52 @@ func TestTailRefusesEndsOutOfPlace(t *testing.T) {
 		"beyond the log": func(cuts []*v.ReplayCut) { cuts[0].SetShard(farShard + 1) },
 		"twice":          func(cuts []*v.ReplayCut) { cuts[1] = cuts[0] },
 	} {
-		for _, operator := range []bool{false, true} {
-			l := newSparseLog()
-			l.cuts = change
-			tail := celltail.New(l, operator, nil)
-			if _, err := tail.Open(t.Context(), "", 0); connect.CodeOf(err) != connect.CodeDataLoss {
-				t.Errorf("an end %s: %v, want DataLoss", name, err)
-			}
-			if got := tail.Cursor(); got != "" {
-				t.Errorf("an end %s: the cursor is %q", name, got)
-			}
+		l := newSparseLog()
+		l.cuts = change
+		tail := celltail.New(l)
+		if _, err := tail.Open(t.Context(), "", 0); connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Errorf("an end %s: %v, want DataLoss", name, err)
+		}
+		if got := tail.Cursor(); got != "" {
+			t.Errorf("an end %s: the cursor is %q", name, got)
 		}
 	}
 }
 
-// The cursor also holds the shards that a subscription leaves out, and sends
-// them back with every event. The store must see all of them before anything
-// is sent, and in one call.
+// The store must see every position of a cursor before anything is sent, and in
+// one call.
 func TestTailLetsTheStoreCheckTheWholeCursor(t *testing.T) {
-	for _, operator := range []bool{false, true} {
-		for name, tc := range map[string]struct {
-			key    string
-			shards []uint32
-			want   connect.Code
-		}{
-			"on a shard that is read later":   {"\x00\x00", nil, connect.CodeInvalidArgument},
-			"on a shard that is left out":     {"\x00\x00", []uint32{3}, connect.CodeInvalidArgument},
-			"issued, on a shard left out":     {"\x00", []uint32{3}, 0},
-			"issued, on a shard that is read": {"\x00", nil, 0},
-		} {
-			l := newSparseLog()
-			l.issued = func(key string) bool { return key != "\x00\x00" }
-			resume := []string{at(3, "a"), at(farShard, tc.key)}
-			tail := celltail.New(l, operator, tc.shards)
-			_, err := tail.Open(t.Context(), l.Cursor(map[int]string{3: resume[0], farShard: resume[1]}), 0)
-			if len(l.resumed) != 1 || !slices.Equal(l.resumed[0], resume) {
-				t.Errorf("%s: the store saw %q, want %q once", name, l.resumed, resume)
+	for name, tc := range map[string]struct {
+		key  string
+		want connect.Code
+	}{
+		"on a shard that is read later":   {"\x00\x00", connect.CodeInvalidArgument},
+		"issued, on a shard that is read": {"\x00", 0},
+	} {
+		l := newSparseLog()
+		l.issued = func(key string) bool { return key != "\x00\x00" }
+		resume := []string{at(3, "a"), at(farShard, tc.key)}
+		tail := celltail.New(l)
+		_, err := tail.Open(t.Context(), l.Cursor(map[int]string{3: resume[0], farShard: resume[1]}), 0)
+		if len(l.resumed) != 1 || !slices.Equal(l.resumed[0], resume) {
+			t.Errorf("%s: the store saw %q, want %q once", name, l.resumed, resume)
+		}
+		if tc.want != 0 {
+			if connect.CodeOf(err) != tc.want {
+				t.Errorf("%s: %v, want %v", name, err, tc.want)
 			}
-			if tc.want != 0 {
-				if connect.CodeOf(err) != tc.want {
-					t.Errorf("%s: %v, want %v", name, err, tc.want)
-				}
-				continue
-			}
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-			}
-			var cursor string
-			err = tail.Follow(t.Context(), func(_ store.Record, c string) error {
-				cursor = c
-				return errEnough
-			})
-			if got, _ := l.DecodeCursor(cursor); !errors.Is(err, errEnough) || got[farShard] != resume[1] {
-				t.Errorf("%s: the cursor after an event has %q, %v; want %q", name, got[farShard], err, resume[1])
-			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		var cursor string
+		err = tail.Follow(t.Context(), func(_ store.Record, c string) error {
+			cursor = c
+			return errEnough
+		})
+		if got, _ := l.DecodeCursor(cursor); !errors.Is(err, errEnough) || got[farShard] != resume[1] {
+			t.Errorf("%s: the cursor after an event has %q, %v; want %q", name, got[farShard], err, resume[1])
 		}
 	}
 }
@@ -270,91 +254,71 @@ func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
 		"done before the end":   page(func(out *v.ReadReplayResponse_builder) { out.Done = true }),
 		"no next":               page(func(out *v.ReadReplayResponse_builder) { out.Records, out.NextPosition = nil, "" }),
 	} {
-		for _, operator := range []bool{false, true} {
-			l := newSparseLog()
-			damage(l)
-			tail := celltail.New(l, operator, nil)
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			_, err := tail.Open(ctx, l.Cursor(map[int]string{farShard: at(farShard, "\xff\xff")}), 0)
-			if err == nil {
-				err = tail.Follow(ctx, func(store.Record, string) error { return nil })
-			}
-			if connect.CodeOf(err) != connect.CodeDataLoss {
-				t.Errorf("%s: %v, want DataLoss", name, err)
-			}
+		l := newSparseLog()
+		damage(l)
+		tail := celltail.New(l)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		_, err := tail.Open(ctx, l.Cursor(map[int]string{farShard: at(farShard, "\xff\xff")}), 0)
+		if err == nil {
+			err = tail.Follow(ctx, func(store.Record, string) error { return nil })
+		}
+		if connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Errorf("%s: %v, want DataLoss", name, err)
 		}
 	}
 }
 
-// A log never gets shorter, also when its streams are deleted. A subscription
+// A log never gets shorter, also when its streams are deleted. A watch
 // that waited for more events on a shard without its last one would wait forever.
 func TestTailNoticesALostEnd(t *testing.T) {
 	const lost = connect.CodeDataLoss
 	more := func(l *sparseLog, j int) { l.keys[j] = append(l.keys[j], "\xff\xff\xff") }
 	for name, tc := range map[string]struct {
-		shards []uint32
-		// after is the cursor. Without one the tail starts at the first event.
-		after map[int]string
 		// change happens once the tail has every event.
 		change func(*sparseLog)
 		want   connect.Code
 	}{
-		"of every shard":              {change: func(l *sparseLog) { l.keys = nil }, want: lost},
-		"of one shard":                {change: func(l *sparseLog) { delete(l.keys, 3); more(l, farShard) }, want: lost},
-		"of a later shard":            {change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
-		"that is empty":               {change: func(l *sparseLog) { l.cuts = func(cuts []*v.ReplayCut) { cuts[1].SetEndPosition("") }; more(l, 3) }, want: lost},
-		"by one event":                {change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
-		"that the cursor has":         {shards: []uint32{3}, after: map[int]string{farShard: "\x00"}, change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
-		"before the one of a cursor":  {shards: []uint32{3}, after: map[int]string{farShard: "\xff\xff"}, change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
-		"of a shard that it left out": {shards: []uint32{3}, change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }},
-		"after the one of a cursor":   {shards: []uint32{3}, after: map[int]string{farShard: "\x00"}, change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }},
-		"of no shard":                 {change: func(l *sparseLog) { more(l, 3) }},
-		"of a shard without events":   {change: func(l *sparseLog) { l.keys[5] = nil; more(l, 3) }},
-		"but got a new shard":         {change: func(l *sparseLog) { l.keys[5] = []string{"a"} }},
+		"of every shard":            {change: func(l *sparseLog) { l.keys = nil }, want: lost},
+		"of one shard":              {change: func(l *sparseLog) { delete(l.keys, 3); more(l, farShard) }, want: lost},
+		"of a later shard":          {change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
+		"that is empty":             {change: func(l *sparseLog) { l.cuts = func(cuts []*v.ReplayCut) { cuts[1].SetEndPosition("") }; more(l, 3) }, want: lost},
+		"by one event":              {change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
+		"of no shard":               {change: func(l *sparseLog) { more(l, 3) }},
+		"of a shard without events": {change: func(l *sparseLog) { l.keys[5] = nil; more(l, 3) }},
+		"but got a new shard":       {change: func(l *sparseLog) { l.keys[5] = []string{"a"} }},
 	} {
-		for _, operator := range []bool{false, true} {
-			l := newSparseLog()
-			cursor, all := map[int]string{}, 0
-			for j, keys := range l.keys {
-				if len(tc.shards) > 0 && !slices.Contains(tc.shards, uint32(j)) {
-					continue
-				}
-				all += len(keys)
-				if operator {
-					// Without a cursor a watch starts at the end.
-					cursor[j] = at(j, keys[0])
-					all--
-				}
+		l := newSparseLog()
+		// The tail starts after the first event of each shard.
+		cursor, all := map[int]string{}, 0
+		for j, keys := range l.keys {
+			cursor[j] = at(j, keys[0])
+			all += len(keys) - 1
+		}
+		tail := celltail.New(l)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if _, err := tail.Open(ctx, l.Cursor(cursor), 0); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		n := 0
+		err := tail.Follow(ctx, func(store.Record, string) error {
+			if n++; n == all {
+				tc.change(l)
 			}
-			for j, key := range tc.after {
-				cursor[j] = at(j, key)
+			if n > all {
+				return errEnough
 			}
-			tail := celltail.New(l, operator, tc.shards)
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			if _, err := tail.Open(ctx, l.Cursor(cursor), 0); err != nil {
-				t.Fatalf("%s: %v", name, err)
+			return nil
+		})
+		if tc.want == 0 {
+			if !errors.Is(err, errEnough) {
+				t.Errorf("a lost end %s: %v, want the next event", name, err)
 			}
-			n := 0
-			err := tail.Follow(ctx, func(store.Record, string) error {
-				if n++; n == all {
-					tc.change(l)
-				}
-				if n > all {
-					return errEnough
-				}
-				return nil
-			})
-			if tc.want == 0 {
-				if !errors.Is(err, errEnough) {
-					t.Errorf("a lost end %s, operator %v: %v, want the next event", name, operator, err)
-				}
-				continue
-			}
-			if connect.CodeOf(err) != tc.want || n != all {
-				t.Errorf("a lost end %s, operator %v: %v after %d events, want %v after %d", name, operator, err, n, tc.want, all)
-			}
+			continue
+		}
+		if connect.CodeOf(err) != tc.want || n != all {
+			t.Errorf("a lost end %s: %v after %d events, want %v after %d", name, err, n, tc.want, all)
 		}
 	}
 }
@@ -367,13 +331,6 @@ type staleLog struct {
 	calls int
 }
 
-func (l *staleLog) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
-	if l.calls++; l.err != nil {
-		return nil, l.err
-	}
-	return l.sparseLog.CaptureReplay(ctx, r)
-}
-
 func (l *staleLog) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
 	if l.calls++; l.err != nil {
 		return nil, l.err
@@ -383,7 +340,7 @@ func (l *staleLog) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.R
 
 // A cursor of an epoch that the process does not know can be from before a
 // restore or from after one. The storage decides, in the call that would open
-// the subscription.
+// the watch.
 func TestTailAsksTheStoreAboutAnotherEpoch(t *testing.T) {
 	other := func(source string) string {
 		p := store.Position{Source: source, Epoch: "second", Shard: 3, Key: "a"}
@@ -403,16 +360,14 @@ func TestTailAsksTheStoreAboutAnotherEpoch(t *testing.T) {
 		"of another store": {other("store"), cellatomic.Restored(), func(err error) bool { return connect.CodeOf(err) == connect.CodeInvalidArgument }, 0},
 		"that was cut":     {other("shop")[:20], cellatomic.Restored(), func(err error) bool { return connect.CodeOf(err) == connect.CodeInvalidArgument }, 0},
 	} {
-		for _, operator := range []bool{false, true} {
-			l := &staleLog{sparseLog: newSparseLog(), err: tc.err}
-			_, err := celltail.New(l, operator, nil).Open(t.Context(), tc.cursor, 0)
-			if !tc.want(err) || l.calls != tc.calls {
-				t.Errorf("a cursor %s, operator %v: %v after %d calls, want %d", name, operator, err, l.calls, tc.calls)
-			}
+		l := &staleLog{sparseLog: newSparseLog(), err: tc.err}
+		_, err := celltail.New(l).Open(t.Context(), tc.cursor, 0)
+		if !tc.want(err) || l.calls != tc.calls {
+			t.Errorf("a cursor %s: %v after %d calls, want %d", name, err, l.calls, tc.calls)
 		}
 	}
 	l := &staleLog{sparseLog: newSparseLog()}
-	if _, err := celltail.New(l, false, nil).Open(t.Context(), l.Cursor(map[int]string{3: at(3, "a")}), 0); err != nil || l.calls != 1 {
+	if _, err := celltail.New(l).Open(t.Context(), l.Cursor(map[int]string{3: at(3, "a")}), 0); err != nil || l.calls != 1 {
 		t.Errorf("a cursor of the current epoch: %v after %d calls, want 1", err, l.calls)
 	}
 }

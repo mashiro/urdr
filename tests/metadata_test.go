@@ -52,7 +52,6 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	})
 	f.migrate(t)
 	run(t, f.app)
-	client := eventClient(t, f)
 
 	ctx := urdr.WithCorrelationID(urdr.WithActor(awaitCtx(t), "user:7"), "request-1")
 	opened, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
@@ -76,15 +75,14 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 		}
 	}
 
-	// Subscribers get it too.
-	stream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+	// The admin console shows it too.
+	shown, err := adminClient(t, f).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, opened.Token)}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stream.Close() }()
-	got := receive(t, stream, 1)[0].GetMetadata()
+	got := shown.GetEvent().GetEvent().GetMetadata()
 	if got.GetCommand() != open.Command || got.GetRunId() != open.RunID || got.GetCorrelationId() != "request-1" || got.GetActor() != "user:7" {
-		t.Errorf("the subscriber's metadata = %v", got)
+		t.Errorf("the metadata in the admin console = %v", got)
 	}
 }
 

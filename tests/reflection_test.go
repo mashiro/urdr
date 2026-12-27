@@ -35,7 +35,7 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 	t.Cleanup(cancel)
 	_, adminAddr, served := serve(serveCtx, t, f, func(adminAddr string) []urdr.ServeOption {
 		return []urdr.ServeOption{urdr.AdminServer(adminAddr,
-			urdr.AdminStreams(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record))}
+			urdr.AdminStreams(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record))}
 	})
 	t.Cleanup(func() {
 		cancel()
@@ -56,12 +56,12 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 		_ = stream.Close()
 		t.Fatal(err)
 	}
-	for _, want := range []protoreflect.FullName{urdrv1connect.AdminServiceName, urdrv1connect.EventServiceName, grpcreflect.ReflectV1ServiceName} {
+	for _, want := range []protoreflect.FullName{urdrv1connect.AdminServiceName, grpcreflect.ReflectV1ServiceName} {
 		if !slices.Contains(services, want) {
 			t.Errorf("services = %v, want %s among them", services, want)
 		}
 	}
-	// The events an AdminService or EventService response carries in an Any.
+	// The events an AdminService response carries in an Any.
 	files, err := stream.FileContainingSymbol("urdrtest.v1.AccountEvent")
 	if err != nil {
 		_ = stream.Close()

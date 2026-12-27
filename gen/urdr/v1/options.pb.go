@@ -426,8 +426,7 @@ var (
 	// event), for protoc-gen-urdr to write a method on each event wrapping it
 	// in the union, and what stream_type adds. The events need no field for
 	// the stream's id, their version or their time: urdr stores these with each
-	// event and hands them to the reader beside it (urdr.Envelope, and
-	// urdr.v1.Event for other services).
+	// event and hands them to the reader beside it (urdr.Envelope).
 	//
 	// optional urdr.v1.EventsOptions events = 369840;
 	E_Events = &file_urdr_v1_options_proto_extTypes[2]

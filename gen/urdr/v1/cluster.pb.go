@@ -3686,11 +3686,10 @@ func (b0 PassedEventResponse_builder) Build() *PassedEventResponse {
 }
 
 type CaptureReplayRequest struct {
-	state                      protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamType      string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_ResumePositions []string               `protobuf:"bytes,2,rep,name=resume_positions,json=resumePositions,proto3"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *CaptureReplayRequest) Reset() {
@@ -3725,29 +3724,14 @@ func (x *CaptureReplayRequest) GetStreamType() string {
 	return ""
 }
 
-func (x *CaptureReplayRequest) GetResumePositions() []string {
-	if x != nil {
-		return x.xxx_hidden_ResumePositions
-	}
-	return nil
-}
-
 func (x *CaptureReplayRequest) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
-}
-
-func (x *CaptureReplayRequest) SetResumePositions(v []string) {
-	x.xxx_hidden_ResumePositions = v
 }
 
 type CaptureReplayRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	StreamType string
-	// Where a reader goes on from: at most one position for each shard. The Cell
-	// refuses the whole request with INVALID_ARGUMENT if it could not have issued
-	// one of them. Only its storage can tell. It need not look for the events.
-	ResumePositions []string
 }
 
 func (b0 CaptureReplayRequest_builder) Build() *CaptureReplayRequest {
@@ -3755,7 +3739,6 @@ func (b0 CaptureReplayRequest_builder) Build() *CaptureReplayRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_StreamType = b.StreamType
-	x.xxx_hidden_ResumePositions = b.ResumePositions
 	return m0
 }
 
@@ -5844,7 +5827,9 @@ type ReadLatestRequest_builder struct {
 	Limit      uint32
 	// When set, read a forward page on one shard through a captured cut.
 	Page *ReadReplayRequest
-	// As in CaptureReplayRequest.
+	// Where a reader goes on from: at most one position for each shard. The Cell
+	// refuses the whole request with INVALID_ARGUMENT if it could not have issued
+	// one of them. Only its storage can tell. It need not look for the events.
 	ResumePositions []string
 }
 
@@ -11970,11 +11955,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\tR\bposition\"-\n" +
 	"\x13PassedEventResponse\x12\x16\n" +
-	"\x06passed\x18\x01 \x01(\bR\x06passed\"b\n" +
+	"\x06passed\x18\x01 \x01(\bR\x06passed\"7\n" +
 	"\x14CaptureReplayRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
-	"streamType\x12)\n" +
-	"\x10resume_positions\x18\x02 \x03(\tR\x0fresumePositions\"\\\n" +
+	"streamType\"\\\n" +
 	"\tReplayCut\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\x05R\x05shard\x12!\n" +

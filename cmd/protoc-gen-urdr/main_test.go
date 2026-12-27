@@ -972,7 +972,6 @@ func TestTheStreamTypeIsRegisteredByName(t *testing.T) {
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
 		`const AccountStreamType = "account"`,
-		`= "account.money_in"`,
 		"func NewAccountStream[S urdr.State[S, *AccountEvent]](urdrApp *urdr.App) *urdr.Stream[S, *AccountEvent] {",
 		"return urdr.NewStream[S, *AccountEvent](urdrApp, AccountStreamType)",
 	} {

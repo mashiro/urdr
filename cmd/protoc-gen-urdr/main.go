@@ -66,9 +66,8 @@
 // stream type's event union, it writes on each event and its builder a
 // method named after the union wrapping the event in it, e.g.
 // ItemAdded_builder{...}.CartEvent(), and, when the mark names a
-// stream_type, New<Stream>Stream registering it, <Stream>StreamType and each
-// event's name as <Union>_<Event>_name, <Stream> being the union's name
-// without its ending "Event"; an event whose message is in another
+// stream_type, New<Stream>Stream registering it and <Stream>StreamType,
+// <Stream> being the union's name without its ending "Event"; an event whose message is in another
 // Go package gets none, as Go adds methods only in a type's own package. It
 // writes code for the Opaque API: pass it default_api_level=API_OPAQUE too. For every service, with commands or not, it writes
 // Serve<Service>(implementation) in the service's Connect package
@@ -743,7 +742,7 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 			resendable[s] = withID(commands)
 		}
 	}
-	// urdr's own services are served by urdr (ServeEvents, AdminServer),
+	// urdr's own services are served by urdr (ServeCommands, AdminServer),
 	// whose package the Connect package would import back.
 	if len(file.Services) > 0 && file.Desc.Package() != "urdr.v1" {
 		genServe(gen, file, resendable)
@@ -805,7 +804,7 @@ func streamName(u *protogen.Message) string {
 }
 
 // genStream writes, for a union with a stream type, the function registering
-// it and the constants for its name and its events' names.
+// it and the constant for its name.
 func genStream(g *protogen.GeneratedFile, u *protogen.Message) {
 	typ := streamType(u)
 	if typ == "" {
@@ -814,14 +813,6 @@ func genStream(g *protogen.GeneratedFile, u *protogen.Message) {
 	name, union := streamName(u), g.QualifiedGoIdent(u.GoIdent)
 	g.P("// ", name, "StreamType is the stream type of the events in ", union, ".")
 	g.P("const ", name, "StreamType = ", strconv.Quote(typ))
-	g.P()
-	g.P("// The events of ", union, " by the names a subscriber asks for them with")
-	g.P("// (subscriber.Events).")
-	g.P("const (")
-	for _, f := range u.Fields {
-		g.P(f.GoIdent.GoName, "_name = ", strconv.Quote(typ+"."+string(f.Desc.Name())))
-	}
-	g.P(")")
 	g.P()
 	stream := g.QualifiedGoIdent(urdrPkg.Ident("Stream"))
 	g.P("// New", name, "Stream registers the stream type ", strconv.Quote(typ), " with the state S (urdr.NewStream).")

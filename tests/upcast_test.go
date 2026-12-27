@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
@@ -36,7 +35,6 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 		return nil
 	})
 	f.migrate(t)
-	client := eventClient(t, f)
 
 	// The handler still decides the old event.
 	res, err := f.deposit.Execute(ctx, depositReq("1", 3))
@@ -69,21 +67,6 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	stored := raw.GetRecords()[0].GetEvent().GetEventCase()
 	if stored != "deposited" {
 		t.Errorf("stored %q, want deposited", stored)
-	}
-
-	subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	stream, err := client.Subscribe(subCtx, &urdrv1.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
-	var event testv1.AccountEvent
-	if err := receive(t, stream, 1)[0].GetEvent().UnmarshalTo(&event); err != nil {
-		t.Fatal(err)
-	}
-	if event.GetMoneyIn().GetCents() != 300 {
-		t.Errorf("subscribed event = %v, want MoneyIn of 300 cents", &event)
 	}
 }
 

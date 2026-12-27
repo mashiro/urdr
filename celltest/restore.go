@@ -287,15 +287,11 @@ func checkRestoredTwice(t *testing.T, s Storage) {
 	if err != nil || len(grant.GetRecords()) != 1 {
 		t.Fatal(grant, err)
 	}
-	log := celltail.New(first, false, nil)
+	log := celltail.New(first)
 	if _, err := log.Open(ctx, "", 0); err != nil {
 		t.Fatal(err)
 	}
-	stop := errors.New("one event")
-	var cursor string
-	if err := log.Follow(ctx, func(_ store.Record, at string) error { cursor = at; return stop }); !errors.Is(err, stop) {
-		t.Fatal(err)
-	}
+	cursor := log.Cursor()
 	restore := s.Backup(t)
 	// The restores remove this event. The copy can end older connections.
 	first = restored{s, t}.open()
@@ -379,7 +375,7 @@ func checkRestoredTwice(t *testing.T, s Storage) {
 		wantCode(t, "a grant from before the restore", err, connect.CodeAborted)
 		_, err = b.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: sub, GrantId: grant.GetGrantId()}.Build())
 		wantCode(t, "renewing a grant from before the restore", err, connect.CodeAborted)
-		_, err = celltail.New(b, false, nil).Open(ctx, cursor, 0)
+		_, err = celltail.New(b).Open(ctx, cursor, 0)
 		if connect.CodeOf(err) != connect.CodeInvalidArgument || !cellatomic.IsCursorRestored(err) {
 			t.Error("a cursor from before the restore", err)
 		}
@@ -405,60 +401,51 @@ func checkRestoredCursors(t *testing.T, c *writer, events, lost []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resume := func(positions ...string) map[string]error {
-		_, capture := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: positions}.Build())
-		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: positions}.Build())
-		return map[string]error{"CaptureReplay": capture, "ReadLatest": latest}
+	resume := func(positions ...string) error {
+		_, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: positions}.Build())
+		return err
 	}
-	for call, err := range resume(events...) {
-		if err != nil {
-			t.Errorf("%s from kept and new events: %v", call, err)
-		}
+	if err := resume(events...); err != nil {
+		t.Errorf("ReadLatest from kept and new events: %v", err)
 	}
 	for _, at := range lost {
-		calls := resume(events[0], at)
-		_, calls["SkipFailure"] = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "list", Position: at}.Build())
-		for call, err := range calls {
-			wantCode(t, call+" with an event of another history", err, connect.CodeInvalidArgument)
-		}
+		wantCode(t, "ReadLatest with an event of another history", resume(events[0], at), connect.CodeInvalidArgument)
+		_, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "list", Position: at}.Build())
+		wantCode(t, "SkipFailure with an event of another history", err, connect.CodeInvalidArgument)
 	}
 	stop := errors.New("the last event")
-	for _, operator := range []bool{false, true} {
-		for i, at := range events[:len(events)-1] {
-			tail := celltail.New(c, operator, nil)
-			if _, err := tail.Open(ctx, log.Cursor(map[int]string{shard: at}), 0); err != nil {
-				t.Errorf("a cursor at event %d: %v", i+1, err)
-				continue
-			}
-			var got []string
-			var cursor string
-			err := tail.Follow(ctx, func(rec store.Record, at string) error {
-				got, cursor = append(got, rec.Position), at
-				if rec.Position == events[len(events)-1] {
-					return stop
-				}
-				return nil
-			})
-			if !errors.Is(err, stop) || !slices.Equal(got, events[i+1:]) {
-				t.Errorf("after event %d came %q, %v; want %q", i+1, got, err, events[i+1:])
-			}
-			if ends, err := log.DecodeCursor(cursor); err != nil || ends[shard] != events[len(events)-1] {
-				t.Errorf("the last cursor has %v, %v", ends, err)
-			}
+	for i, at := range events[:len(events)-1] {
+		tail := celltail.New(c)
+		if _, err := tail.Open(ctx, log.Cursor(map[int]string{shard: at}), 0); err != nil {
+			t.Errorf("a cursor at event %d: %v", i+1, err)
+			continue
 		}
-		for _, at := range events {
-			p, err := store.ParsePosition(at)
-			if err != nil {
-				t.Fatal(err)
+		var got []string
+		var cursor string
+		err := tail.Follow(ctx, func(rec store.Record, at string) error {
+			got, cursor = append(got, rec.Position), at
+			if rec.Position == events[len(events)-1] {
+				return stop
 			}
-			for _, key := range []string{p.Key[:len(p.Key)-1], p.Key + "\x00", strings.Repeat("\x00", len(p.Key)), strings.Repeat("\xff", store.MaxKey)} {
-				forged := log.Cursor(map[int]string{shard: log.At(shard, key)})
-				for _, shards := range [][]uint32{nil, {uint32((shard + 1) % log.Shards())}} {
-					_, err := celltail.New(c, operator, shards).Open(ctx, forged, 0)
-					if connect.CodeOf(err) != connect.CodeInvalidArgument || cellatomic.IsCursorRestored(err) {
-						t.Errorf("a cursor with the key %q for the shards %v: %v, want InvalidArgument", key, shards, err)
-					}
-				}
+			return nil
+		})
+		if !errors.Is(err, stop) || !slices.Equal(got, events[i+1:]) {
+			t.Errorf("after event %d came %q, %v; want %q", i+1, got, err, events[i+1:])
+		}
+		if ends, err := log.DecodeCursor(cursor); err != nil || ends[shard] != events[len(events)-1] {
+			t.Errorf("the last cursor has %v, %v", ends, err)
+		}
+	}
+	for _, at := range events {
+		p, err := store.ParsePosition(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{p.Key[:len(p.Key)-1], p.Key + "\x00", strings.Repeat("\x00", len(p.Key)), strings.Repeat("\xff", store.MaxKey)} {
+			forged := log.Cursor(map[int]string{shard: log.At(shard, key)})
+			_, err := celltail.New(c).Open(ctx, forged, 0)
+			if connect.CodeOf(err) != connect.CodeInvalidArgument || cellatomic.IsCursorRestored(err) {
+				t.Errorf("a cursor with the key %q: %v, want InvalidArgument", key, err)
 			}
 		}
 	}
@@ -672,11 +659,7 @@ func (i issued) usesIn(ctx context.Context, t *testing.T, c *writer) map[string]
 	for _, name := range []string{"list", "unknown"} {
 		_, out["Passed of "+name] = c.Passed(ctx, v.PassedRequest_builder{Subscriber: name, Token: i.token}.Build())
 	}
-	for _, operator := range []bool{false, true} {
-		for _, shards := range [][]uint32{nil, {uint32((i.shard + 1) % c.Shards())}} {
-			_, out[fmt.Sprintf("a cursor, operator %v, shards %v", operator, shards)] = celltail.New(c, operator, shards).Open(ctx, i.cursor, 0)
-		}
-	}
+	_, out["a cursor"] = celltail.New(c).Open(ctx, i.cursor, 0)
 	if i.position == "" {
 		return out
 	}
@@ -686,7 +669,6 @@ func (i issued) usesIn(ctx context.Context, t *testing.T, c *writer) map[string]
 		_, out["SkipFailure of "+name] = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: name, Position: i.position}.Build())
 	}
 	_, out["ReadEvent"] = c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: i.position}.Build())
-	_, out["CaptureReplay"] = c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: []string{i.position}}.Build())
 	_, out["ReadLatest"] = c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: []string{i.position}}.Build())
 	for what, r := range map[string]*v.ReadReplayRequest{
 		"to it":           v.ReadReplayRequest_builder{Source: source, Shard: shard, EndPosition: i.position}.Build(),
@@ -816,10 +798,6 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 		"SubscriberProgress of nobody":       func() error { _, err := c.SubscriberProgress(ctx, nil); return err },
 		"SubscriberProgress of unknown ones": func() error { _, err := c.SubscriberProgress(ctx, []string{"unknown"}); return err },
 		"CaptureReplay":                      func() error { _, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{}); return err },
-		"CaptureReplay from an event": func() error {
-			_, err := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: []string{old.end}}.Build())
-			return err
-		},
 		"ReadLatest from an event": func() error {
 			_, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: []string{old.end}}.Build())
 			return err

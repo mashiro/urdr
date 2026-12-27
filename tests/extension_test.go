@@ -11,6 +11,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 )
 
 // journal records what extensions do, in order.
@@ -94,9 +95,9 @@ func TestExtensionsInterceptorsWrapTheApplications(t *testing.T) {
 		func(x *urdr.Extender) { x.Interceptors(j.interceptor("b")) },
 	))
 	f.migrate(t)
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Interceptors(j.interceptor("application"))))
+	srv := httptest.NewServer(f.app.Handler(urdrtestv1connect.ServeAccountService(serveOpen(f.open)), urdr.Interceptors(j.interceptor("application"))))
 	t.Cleanup(srv.Close)
-	subscribePastTheEnd(awaitCtx(t), t, srv)
+	openAccount(awaitCtx(t), t, srv)
 	if want := []string{"a", "b", "application"}; !slices.Equal(j.list(), want) {
 		t.Errorf("interceptors ran as %v, want %v", j.list(), want)
 	}

@@ -2,8 +2,8 @@
 // @generated from file urdr/v1/urdr.proto (package urdr.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Any, Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_any, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,77 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/urdr.proto.
  */
 export const file_urdr_v1_urdr: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL3VyZHIucHJvdG8SB3VyZHIudjEiWAoQU3Vic2NyaWJlUmVxdWVzdBIOCgZjdXJzb3IYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEg4KBmV2ZW50cxgDIAMoCRIOCgZzaGFyZHMYBCADKA0iQgoRU3Vic2NyaWJlUmVzcG9uc2USHQoFZXZlbnQYASABKAsyDi51cmRyLnYxLkV2ZW50Eg4KBmN1cnNvchgCIAEoCSLNAQoFRXZlbnQSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEAoIcG9zaXRpb24YBCABKAkSLwoLcmVjb3JkZWRfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiMKBWV2ZW50GAYgASgLMhQuZ29vZ2xlLnByb3RvYnVmLkFueRIjCghtZXRhZGF0YRgHIAEoCzIRLnVyZHIudjEuTWV0YWRhdGEiZQoITWV0YWRhdGESDwoHY29tbWFuZBgBIAEoCRIOCgZydW5faWQYAiABKAkSEQoJY2F1c2VkX2J5GAMgASgJEhYKDmNvcnJlbGF0aW9uX2lkGAQgASgJEg0KBWFjdG9yGAUgASgJMlQKDEV2ZW50U2VydmljZRJECglTdWJzY3JpYmUSGS51cmRyLnYxLlN1YnNjcmliZVJlcXVlc3QaGi51cmRyLnYxLlN1YnNjcmliZVJlc3BvbnNlMAFCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_any, file_google_protobuf_timestamp]);
-
-/**
- * @generated from message urdr.v1.SubscribeRequest
- */
-export type SubscribeRequest = Message<"urdr.v1.SubscribeRequest"> & {
-  /**
-   * Opaque shard-watermark cursor from a previous SubscribeResponse; empty
-   * starts from the beginning of every selected shard.
-   *
-   * @generated from field: string cursor = 1;
-   */
-  cursor: string;
-
-  /**
-   * Only events of these stream types, e.g. "cart"; all exposed types when empty.
-   *
-   * @generated from field: repeated string stream_types = 2;
-   */
-  streamTypes: string[];
-
-  /**
-   * Only these events, named "<stream type>.<case>", e.g. "cart.item_added";
-   * all events of the selected stream types when empty.
-   *
-   * @generated from field: repeated string events = 3;
-   */
-  events: string[];
-
-  /**
-   * Optional shard subset to consume in parallel across subscriber instances;
-   * all shards when empty.
-   *
-   * @generated from field: repeated uint32 shards = 4;
-   */
-  shards: number[];
-};
-
-/**
- * Describes the message urdr.v1.SubscribeRequest.
- * Use `create(SubscribeRequestSchema)` to create a new message.
- */
-export const SubscribeRequestSchema: GenMessage<SubscribeRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_urdr, 0);
-
-/**
- * @generated from message urdr.v1.SubscribeResponse
- */
-export type SubscribeResponse = Message<"urdr.v1.SubscribeResponse"> & {
-  /**
-   * The next event; unset in a checkpoint-only response.
-   *
-   * @generated from field: urdr.v1.Event event = 1;
-   */
-  event?: Event | undefined;
-
-  /**
-   * Opaque cursor updated past this event (or past skipped events in a
-   * checkpoint). Pass this value to SubscribeRequest.cursor to resume.
-   *
-   * @generated from field: string cursor = 2;
-   */
-  cursor: string;
-};
-
-/**
- * Describes the message urdr.v1.SubscribeResponse.
- * Use `create(SubscribeResponseSchema)` to create a new message.
- */
-export const SubscribeResponseSchema: GenMessage<SubscribeResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_urdr, 1);
+  fileDesc("ChJ1cmRyL3YxL3VyZHIucHJvdG8SB3VyZHIudjEizQEKBUV2ZW50EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRIPCgd2ZXJzaW9uGAMgASgEEhAKCHBvc2l0aW9uGAQgASgJEi8KC3JlY29yZGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIjCgVldmVudBgGIAEoCzIULmdvb2dsZS5wcm90b2J1Zi5BbnkSIwoIbWV0YWRhdGEYByABKAsyES51cmRyLnYxLk1ldGFkYXRhImUKCE1ldGFkYXRhEg8KB2NvbW1hbmQYASABKAkSDgoGcnVuX2lkGAIgASgJEhEKCWNhdXNlZF9ieRgDIAEoCRIWCg5jb3JyZWxhdGlvbl9pZBgEIAEoCRINCgVhY3RvchgFIAEoCUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_any, file_google_protobuf_timestamp]);
 
 /**
  * A stored event.
@@ -113,7 +43,7 @@ export type Event = Message<"urdr.v1.Event"> & {
 
   /**
    * The event's opaque identity, including its source: the same each time it
-   * is sent. It has no order.
+   * is read. It has no order.
    *
    * @generated from field: string position = 4;
    */
@@ -125,7 +55,7 @@ export type Event = Message<"urdr.v1.Event"> & {
   recordedAt?: Timestamp | undefined;
 
   /**
-   * The stream type's event union, or its translated external union.
+   * The stream type's event union.
    *
    * @generated from field: google.protobuf.Any event = 6;
    */
@@ -144,7 +74,7 @@ export type Event = Message<"urdr.v1.Event"> & {
  * Use `create(EventSchema)` to create a new message.
  */
 export const EventSchema: GenMessage<Event> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_urdr, 2);
+  messageDesc(file_urdr_v1_urdr, 0);
 
 /**
  * Where an event came from: the command that appended it, what caused that
@@ -154,8 +84,7 @@ export const EventSchema: GenMessage<Event> = /*@__PURE__*/
  */
 export type Metadata = Message<"urdr.v1.Metadata"> & {
   /**
-   * The full name of the command message that appended the event; empty
-   * when translated for other services.
+   * The full name of the command message that appended the event.
    *
    * @generated from field: string command = 1;
    */
@@ -196,26 +125,5 @@ export type Metadata = Message<"urdr.v1.Metadata"> & {
  * Use `create(MetadataSchema)` to create a new message.
  */
 export const MetadataSchema: GenMessage<Metadata> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_urdr, 3);
-
-/**
- * Follows the events of the stream types an application exposes.
- *
- * @generated from service urdr.v1.EventService
- */
-export const EventService: GenService<{
-  /**
-   * Sends every event after cursor, then each new one as it is stored.
-   * A subscriber keeps the cursor from the last response and passes it
-   * back to resume.
-   *
-   * @generated from rpc urdr.v1.EventService.Subscribe
-   */
-  subscribe: {
-    methodKind: "server_streaming";
-    input: typeof SubscribeRequestSchema;
-    output: typeof SubscribeResponseSchema;
-  },
-}> = /*@__PURE__*/
-  serviceDesc(file_urdr_v1_urdr, 0);
+  messageDesc(file_urdr_v1_urdr, 1);
 
