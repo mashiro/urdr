@@ -12,8 +12,9 @@ import (
 // follow this release. Complete or AbortEmissionChange ends it.
 type EmissionChange interface {
 	// Complete waits until the required processing under the former contract has
-	// handled everything before the change, and then activates the new contract. A stream that it parked for a later event can make it wait
-	// too. It returns nil at once when the operation was activated before.
+	// handled everything before the change, and then activates the new contract.
+	// A stream that it parked for a later event can make it wait too. It returns
+	// nil at once when the operation was activated before.
 	//
 	// It hands each group of WithReplace and WithSplit over once the former
 	// owner has no failed event left that only it can handle, and no effect
@@ -108,8 +109,8 @@ func AbortEmissionChange(ctx context.Context, app *urdr.App, operationID string)
 // that is upcast in another way. BeginEmissionChange makes the contract follow
 // this release. It also names the events that this release stores and that no
 // release has read before it, and the stored ones that it does not know
-// (urdr.ReadsOnly, urdr.Ignorable). Run it before a rollout to stop one that needs an
-// operation or another release first.
+// (urdr.ReadsOnly). Run it before a rollout to stop one that needs an operation or
+// another release first.
 func CheckEmission(ctx context.Context, app *urdr.App) error {
 	return operator.Of[operator.App](app).CheckEmission(ctx)
 }

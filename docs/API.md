@@ -1350,18 +1350,11 @@ decides it anyway fails with `Internal` and stores nothing. `ops.CheckEmission`
 returns an error for a release that stores an event which no release before it has
 read, so a deployment that calls it first stops there.
 
-If no decision depends on the event, one release is enough:
-
-```go
-urdr.Ignorable(orders, (*orderv1.OrderEvent).GetNoted)
-```
-
-A release without the event then decides beside it, and its states and rows lack the
-event. The Cell keeps the declaration for good. It is also the way to remove an event
-from the proto: declare it ignorable in one release and drop it in the next. The
-release that drops it makes new snapshots, as after a change of `stateVersion`. An
-event that decisions depend on has to stay as long as a stream has it.
-`ops.CheckEmission` returns an error for a release that lacks one.
+Never remove an event from the proto, and never change its number or name, as long as
+a stream can have it. A release without the event refuses commands on every such
+stream, also when no decision depends on the event. Run `buf breaking` in CI, which
+finds these changes. `ops.CheckEmission` returns an error for a release that lacks an
+event of the contract.
 
 ### Emission contract
 

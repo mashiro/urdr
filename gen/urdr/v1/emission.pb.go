@@ -646,13 +646,12 @@ func (b0 EmissionType_builder) Build() *EmissionType {
 
 // EmissionCase is an event case as it is stored.
 type EmissionCase struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Number    int32                  `protobuf:"varint,1,opt,name=number,proto3"`
-	xxx_hidden_Name      string                 `protobuf:"bytes,2,opt,name=name,proto3"`
-	xxx_hidden_Becomes   []int32                `protobuf:"varint,3,rep,packed,name=becomes,proto3"`
-	xxx_hidden_Ignorable bool                   `protobuf:"varint,5,opt,name=ignorable,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Number  int32                  `protobuf:"varint,1,opt,name=number,proto3"`
+	xxx_hidden_Name    string                 `protobuf:"bytes,2,opt,name=name,proto3"`
+	xxx_hidden_Becomes []int32                `protobuf:"varint,3,rep,packed,name=becomes,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *EmissionCase) Reset() {
@@ -701,13 +700,6 @@ func (x *EmissionCase) GetBecomes() []int32 {
 	return nil
 }
 
-func (x *EmissionCase) GetIgnorable() bool {
-	if x != nil {
-		return x.xxx_hidden_Ignorable
-	}
-	return false
-}
-
 func (x *EmissionCase) SetNumber(v int32) {
 	x.xxx_hidden_Number = v
 }
@@ -720,10 +712,6 @@ func (x *EmissionCase) SetBecomes(v []int32) {
 	x.xxx_hidden_Becomes = v
 }
 
-func (x *EmissionCase) SetIgnorable(v bool) {
-	x.xxx_hidden_Ignorable = v
-}
-
 type EmissionCase_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -733,8 +721,6 @@ type EmissionCase_builder struct {
 	// The field numbers of the cases that the upcaster may turn it into. Empty
 	// when it stays what it is.
 	Becomes []int32
-	// A release that does not know the case may decide without it.
-	Ignorable bool
 }
 
 func (b0 EmissionCase_builder) Build() *EmissionCase {
@@ -744,7 +730,6 @@ func (b0 EmissionCase_builder) Build() *EmissionCase {
 	x.xxx_hidden_Number = b.Number
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Becomes = b.Becomes
-	x.xxx_hidden_Ignorable = b.Ignorable
 	return m0
 }
 
@@ -6392,12 +6377,11 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"conversion\x18\x03 \x01(\tR\n" +
 	"conversion\x12+\n" +
 	"\x05cases\x18\x04 \x03(\v2\x15.urdr.v1.EmissionCaseR\x05cases\x12\x19\n" +
-	"\bany_case\x18\x05 \x01(\bR\aanyCase\"r\n" +
+	"\bany_case\x18\x05 \x01(\bR\aanyCase\"T\n" +
 	"\fEmissionCase\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x05R\x06number\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
-	"\abecomes\x18\x03 \x03(\x05R\abecomes\x12\x1c\n" +
-	"\tignorable\x18\x05 \x01(\bR\tignorable\"\x83\x02\n" +
+	"\abecomes\x18\x03 \x03(\x05R\abecomes\"\x83\x02\n" +
 	"\x12RequiredProcessing\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +

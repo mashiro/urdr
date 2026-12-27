@@ -525,7 +525,7 @@ audit.
 ### Operating fixed groups
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 60. On
+checks. Use a fresh FoundationDB domain and source for layout 61. On
 PostgreSQL, start with a new database.
 
 Run `App.Migrate` to check the deployment. Each group registers atomically.
@@ -781,8 +781,7 @@ in two steps:
 
 Run `ops.CheckEmission` with the code of each release before you deploy it. It fails
 with `FailedPrecondition` if the first step is missing. It cannot see whether
-processes from before the first step still run. An event with `urdr.Ignorable` needs
-only one release.
+processes from before the first step still run.
 
 Only these two steps make sure that no command fails. If you store the case in one step
 anyway, clients of the generated code look for a process that knows it for at most ten
@@ -834,8 +833,7 @@ A process of an old release can meet a case that it does not know:
   to prepare.
 - **The View takes every case, or its stream has an upcaster.** The View may need
   the event, for example after the upcaster of the later release has converted
-  it. The stream waits for a process of the later release, also when the event is
-  declared `urdr.Ignorable`. The other streams of the shard go on, however many wait so.
+  it. The stream waits for a process of the later release. The other streams of the shard go on, however many wait so.
   `ops.ListParked` shows each of them with `Waiting` and the name of the event.
   `Applied` and queries with
   the event's token return `FailedPrecondition` in that process.
@@ -1130,8 +1128,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 56 requires a
-new database. FoundationDB layout 60 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 57 requires a
+new database. FoundationDB layout 61 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1201,7 +1199,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 56 and refuses a database of any other schema
+This version needs schema 57 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

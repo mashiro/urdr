@@ -30,9 +30,8 @@ type eventRules struct {
 	// becomes lists the cases that the upcaster changes, by field number. It is
 	// nil when the upcaster may turn any case into any other.
 	becomes map[int32][]int32
-	// ignorable and readsOnly have the field numbers of the events that Ignorable
-	// and ReadsOnly name.
-	ignorable, readsOnly []int32
+	// readsOnly has the field numbers of the events that ReadsOnly names.
+	readsOnly []int32
 }
 
 // allows tells whether the upcaster may turn an event of one case into the
@@ -55,7 +54,7 @@ func (s *Stream[S, E]) declared() *v.EmissionType {
 	fields := s.oneof.Fields()
 	for i := range fields.Len() {
 		n := int32(fields.Get(i).Number())
-		t.Cases = append(t.Cases, v.EmissionCase_builder{Number: n, Name: string(fields.Get(i).Name()), Becomes: s.rules.becomes[n], Ignorable: slices.Contains(s.rules.ignorable, n)}.Build())
+		t.Cases = append(t.Cases, v.EmissionCase_builder{Number: n, Name: string(fields.Get(i).Name()), Becomes: s.rules.becomes[n]}.Build())
 	}
 	return t.Build()
 }
@@ -149,7 +148,7 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 			slog.WarnContext(ctx, "urdr: this release and others do not know the same events; see ops.CheckEmission", "err", err)
 		}
 	}
-	if len(refused) > 0 || emission.NewMark(contract, declared) || len(emission.Missing(contract, declared)) > 0 {
+	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 {
 		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared}.Build())
 		switch {
 		case err == nil:

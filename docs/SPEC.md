@@ -304,7 +304,7 @@ the [procedure](OPERATIONS.md#restoring-an-earlier-state) requires.
 A stream type that no App has declared is not in the contract. The Cell stores
 its events as before.
 
-**Unknown events.** A release decides only on a state with every event that matters.
+**Unknown events.** A release decides only on a state with every event of the stream.
 While releases run beside each other, a stream can have an event that one of them does
 not know. That release refuses the commands that depend on the stream with
 `Unavailable` and the reason `EVENT_UNKNOWN`, and records nothing. The refusal holds
@@ -314,10 +314,9 @@ for:
 - the state that the authorization, `Load` or the handler of a command reads, or the
   handler of a View or an Action.
 
-An application can say that an event does not matter (`Ignorable`), which the contract
-keeps for good. A snapshot of a release without the event says that it leaves the event
-out. Only a release that does not know the event either uses it. A release can say that
-it only reads one (`ReadsOnly`). When it runs everywhere before the one that stores
+A snapshot says which events its state comes from. A release that does not know one of
+them reads the history instead. A release can say that
+it only reads an event (`ReadsOnly`). When it runs everywhere before the one that stores
 the event, no command is refused. The check before a deployment (`ops.CheckEmission`) requires that such a release has come first.
 It does not see which processes run.
 
@@ -330,10 +329,7 @@ refused for this reason only if no commit of it may have gone through. Otherwise
 outcome is unknown, and the error says so. A handler of an Action that meets such a
 refusal leaves its event to a worker of a later release. The failure names the event
 that the worker did not know, and each worker names the ones it knows, so the Cell
-offers the retry to a worker that knows it, and at once. A decision of an Action can
-leave out an event that is declared ignorable, so its worker counts such an event as
-known. A tracked View has to apply every event that it takes, so its worker knows only
-those in its own code. A worker that names an event and still cannot handle what waits
+offers the retry to a worker that knows it, and at once. A worker that names an event and still cannot handle what waits
 for it stops naming it until the emission contract changes or it handles one of the
 others. A worker that is behind gets
 the event only if the unknown event is of another stream, because that one can be

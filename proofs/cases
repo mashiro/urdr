@@ -451,9 +451,8 @@ Tokens-side covered
 Tokens-start covered
 UnknownEvents-blind informed
 UnknownEvents-converted informed
-UnknownEvents-kept clean
-UnknownEvents-normal 320 informed clean
-UnknownEvents-reused informed
+UnknownEvents-normal 144 informed
+UnknownEvents-silent informed
 UnknownEvents-unversioned informed
 Views-back obeyed
 Views-claim settled

@@ -120,7 +120,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		if page == nil {
 			req := v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build()
 			if version == 0 && useSnapshot {
-				req.SetSnapshotStateVersion(s.snapshotName())
+				req.SetSnapshotStateVersion(s.snapshotStateVersion())
 			}
 			page, err = s.app.cell.ReadHistory(ctx, req)
 			// A deletion in another App invalidates an immutable prefix.
@@ -144,7 +144,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
 			snap := page.GetSnapshot()
-			if !useSnapshot || snap.GetStateVersion() != s.snapshotName() || snap.GetVersion() <= version || snap.GetVersion() > through {
+			if !useSnapshot || snap.GetStateVersion() != s.snapshotStateVersion() || snap.GetVersion() <= version || snap.GetVersion() > through {
 				useSnapshot = false
 				skipPrefetch = true
 				continue
@@ -452,7 +452,7 @@ func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expect
 		prefix = c.app.cache.prefixVersion(run.refs[0])
 		req.SetHistoryAfterVersion(prefix)
 		if prefix == 0 {
-			req.SetSnapshotStateVersion(c.kept[0].snapshotName())
+			req.SetSnapshotStateVersion(c.kept[0].snapshotStateVersion())
 		}
 	}
 	found, err := c.app.cell.LookupDecision(ctx, req)
@@ -1129,7 +1129,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	learned := r.knows.add(slices.DeleteFunc(delivery.GetNeeds(), func(event string) bool { return !r.app.canHandle(view.contract, event) }), view.version)
+	learned := r.knows.add(slices.DeleteFunc(delivery.GetNeeds(), func(event string) bool { return !r.app.canHandle(event) }), view.version)
 	batch := delivery.GetGrant()
 	var records []store.Record
 	for _, rec := range batch.GetRecords() {

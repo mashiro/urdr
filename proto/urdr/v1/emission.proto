@@ -71,8 +71,6 @@ message EmissionCase {
   // The field numbers of the cases that the upcaster may turn it into. Empty
   // when it stays what it is.
   repeated int32 becomes = 3;
-  // A release that does not know the case may decide without it.
-  bool ignorable = 5;
 }
 
 // RequiredProcessing is work that the business cannot omit. It stays in the

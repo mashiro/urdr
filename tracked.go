@@ -335,7 +335,7 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 		failed := connect.Errorf(connect.CodeFailedPrecondition,
 			"this release does not know the event %q in version %d of %s: upgrade the processes that read it first", rec.Case, rec.Version, rec.Stream)
 		if newer { // Otherwise the upcaster has dropped the case.
-			failed = cellatomic.EventUnknown(failed, cellatomic.EventNeed{Type: stream.typ, Number: stream.caseOf(e, rec.Data), Code: true}, rec.Stream.ID, stream.app.source)
+			failed = cellatomic.EventUnknown(failed, cellatomic.EventNeed{Type: stream.typ, Number: stream.caseOf(e, rec.Data)}, rec.Stream.ID, stream.app.source)
 		}
 		return e, false, failed
 	}
