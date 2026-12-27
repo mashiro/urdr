@@ -900,19 +900,15 @@ the rows of both releases side by side, and each release reads its own.
    command that has returned. This costs it time in proportion to them, but it
    does not fail because there are many or because commands go on.
 3. The rows of the old release go by themselves once none of its processes has
-   used them for 24 hours. Until then you can go back to it without a wait. Call
-   `ops.RetireLists` to remove them at once. It also takes the lists that the new
-   release no longer has. If an old process is still there, or you go back
-   later, its rows are made once more, and its pages are `Unavailable` until
-   then.
+   used them for 24 hours. So do the lists that the new release no longer has.
+   Until then you can go back to it without a wait. If you go back later, its rows
+   are made once more, and its pages are `Unavailable` until then.
 
 **A forgotten version.** urdr cannot see that a function returns something else
 for the same events. Processes therefore make some of the stored rows again and
 compare them: a page at the start and then one about every 15 seconds, together
-through the whole list. To be sure before a deployment, call `ops.CheckLists` in
-the job after `ops.PrepareLists`. It compares every row, which takes as long as
-making the list, and fails with `FailedPrecondition` when one differs. Before
-`ops.PrepareLists` is done it fails with `Unavailable`. `urdr.Run` and `App.Run`
+through the whole list. `ops.PrepareLists` compares one page as well, and fails with
+`FailedPrecondition` when a row differs. `urdr.Run` and `App.Run`
 log the error `a list has rows of other code` or `a list cannot be used as it is`
 and go on, because a list must not stop the commands. Deploy the release with
 another `urdr.WithListVersion`. The same error comes from a row that depends on

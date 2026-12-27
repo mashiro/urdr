@@ -37,8 +37,6 @@ type App interface {
 	BeginEmissionChange(ctx context.Context, operationID string, r EmissionRequest) (EmissionChange, error)
 	AbortEmissionChange(ctx context.Context, operationID string) error
 	PrepareLists(ctx context.Context) error
-	CheckLists(ctx context.Context) error
-	RetireLists(ctx context.Context) error
 	CheckRemotes(ctx context.Context) error
 }
 

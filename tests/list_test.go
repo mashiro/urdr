@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -202,7 +202,7 @@ func TestAListOfStoredEvents(t *testing.T) {
 		wantPages(t, with(byEmail.Page, "10@a"), "10@a 1060", "10@a 110", "10@a 10")
 
 		// A process that still needs the former version gets it back.
-		must(nil, ops.RetireLists(ctx, second.app))
+		retireLists(t, second.cell, "2")
 		wantPages(t, with(byEmail2.Page, "9@a"), "9@a 1059", "9@a 109", "9@a 9")
 		if _, err := byEmail.Page(ctx, "9@a", "", 1); connect.CodeOf(err) != connect.CodeUnavailable {
 			t.Fatalf("a list that was retired: %v, want unavailable", err)
@@ -469,6 +469,33 @@ func TestAPageBesideItsOwnRelease(t *testing.T) {
 	})
 }
 
+// retireLists lets all lists go but those of a version, as if nobody had used them
+// for long.
+func retireLists(t *testing.T, cell urdr.Cell, version string) {
+	t.Helper()
+	at, err := cell.ReadEmission(t.Context(), &v.ReadEmissionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := proto.CloneOf(at.GetContract())
+	declared.SetListNumber(0)
+	declared.SetGenerations(nil)
+	declared.SetLists(slices.DeleteFunc(declared.GetLists(), func(l *v.ListVersion) bool {
+		return version == "" || !strings.HasPrefix(l.GetVersion(), version+"#")
+	}))
+	for _, l := range declared.GetLists() {
+		l.SetNumber(0)
+		l.SetReady(false)
+	}
+	for more := true; more; {
+		out, err := cell.RetireLists(t.Context(), v.RetireListsRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: declared}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		more = out.GetMore()
+	}
+}
+
 // retires counts the calls that remove former lists. The first ones leave some.
 type retires struct {
 	urdr.Cell
@@ -497,24 +524,17 @@ func TestRemovingTheLastListGoesOn(t *testing.T) {
 		list, _ := newAccountList(old.fixture)
 		deposit(t, old.fixture, "a", 1)
 		wantPages(t, list.Page)
+		retireLists(t, old.cell, "")
 		calls, left := make(chan struct{}, 8), new(atomic.Int32)
 		left.Store(2)
-		wrap := func(c urdr.Cell) urdr.Cell { return retires{c, calls, left} }
-		if err := ops.RetireLists(ctx, open(wrap).app); err != nil {
-			t.Fatal(err)
-		}
-		if n := len(calls); n != 3 {
-			t.Fatalf("%d calls for rows that are left twice", n)
-		}
-		for range 3 {
-			<-calls
-		}
-		next := open(wrap)
+		next := open(func(c urdr.Cell) urdr.Cell { return retires{c, calls, left} })
 		deposit(t, next.fixture, "a", 1)
-		select {
-		case <-calls:
-		case <-ctx.Done():
-			t.Fatal("nobody goes on with the removal")
+		for range 3 {
+			select {
+			case <-calls:
+			case <-ctx.Done():
+				t.Fatal("nobody goes on with the removal")
+			}
 		}
 	})
 }
@@ -531,7 +551,7 @@ func TestAListOfOtherCode(t *testing.T) {
 		for i := range n {
 			urdrtest.Given(t, old.app, testv1.AccountStreamType, fmt.Sprintf("%03d", i), testv1.Opened_builder{Email: "x@a"}.AccountEvent())
 		}
-		if err := errors.Join(ops.PrepareLists(ctx, old.app), ops.CheckLists(ctx, old.app)); err != nil {
+		if err := ops.PrepareLists(ctx, old.app); err != nil {
 			t.Fatal(err)
 		}
 		check := func(opts ...urdr.ListOption[*accountRow]) error {
@@ -544,13 +564,12 @@ func TestAListOfOtherCode(t *testing.T) {
 				return row
 			}, opts...)
 			urdr.By(list, "email", (*accountRow).GetEmail, urdr.Descending((*accountRow).GetBalance))
-			if len(opts) > 0 {
-				wantCode(t, ops.CheckLists(ctx, next.app), connect.CodeUnavailable) // It has no rows yet.
+			for range 10 { // Each call compares another page.
 				if err := ops.PrepareLists(ctx, next.app); err != nil {
-					t.Fatal(err)
+					return err
 				}
 			}
-			return ops.CheckLists(ctx, next.app)
+			return nil
 		}
 		err := check()
 		wantCode(t, err, connect.CodeFailedPrecondition)

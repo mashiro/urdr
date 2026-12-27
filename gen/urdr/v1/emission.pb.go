@@ -3949,7 +3949,7 @@ type RetireListsRequest_builder struct {
 	SourceEpoch string
 	// The lists that stay, of the stream types it has.
 	Declared *EmissionContract
-	// How long nobody has used a list that goes. Zero for all others at once.
+	// How long nobody has used a list that goes.
 	UnusedFor *durationpb.Duration
 }
 

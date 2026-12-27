@@ -294,21 +294,6 @@ func (l *listRows) check(ctx context.Context, now bool) error {
 	return l.otherCode(different)
 }
 
-// checkAll compares every row.
-func (l *listRows) checkAll(ctx context.Context) error {
-	var different []string
-	for cursor := ""; ; {
-		next, found, err := l.checkPage(ctx, cursor)
-		if err != nil {
-			return err
-		}
-		different = append(different, found...)
-		if cursor = next; cursor == "" {
-			return l.otherCode(different)
-		}
-	}
-}
-
 func (l *listRows) compare(ctx context.Context, rows []*v.StreamRow, page *v.RowFill) (*v.CheckRowsResponse, error) {
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b *v.StreamRow) int { return cmp.Compare(a.GetStreamId(), b.GetStreamId()) })
@@ -414,16 +399,16 @@ func (a *App) useLists(ctx context.Context, view *emissionView) {
 	}
 	go func() {
 		defer done()
-		if err := a.retireLists(ctx, view.declared, listUnused); err != nil && ctx.Err() == nil {
+		if err := a.retireLists(ctx, view.declared); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "urdr: recording the use of the lists", "err", err)
 			a.listsUsed.Store(time.Now().Add(time.Minute - listUse).UnixNano())
 		}
 	}()
 }
 
-func (a *App) retireLists(ctx context.Context, declared *v.EmissionContract, unusedFor time.Duration) error {
+func (a *App) retireLists(ctx context.Context, declared *v.EmissionContract) error {
 	for {
-		out, err := a.cell.RetireLists(ctx, v.RetireListsRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: declared, UnusedFor: durationpb.New(unusedFor)}.Build())
+		out, err := a.cell.RetireLists(ctx, v.RetireListsRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: declared, UnusedFor: durationpb.New(listUnused)}.Build())
 		if err != nil || !out.GetMore() {
 			return err
 		}
@@ -477,39 +462,6 @@ func (a appOperator) PrepareLists(ctx context.Context) error {
 		return connect.NewError(connect.CodeFailedPrecondition, wrong.Error())
 	}
 	return nil
-}
-
-// CheckLists implements operator.App.
-func (a appOperator) CheckLists(ctx context.Context) error {
-	var problems []error
-	for _, name := range slices.Sorted(maps.Keys(a.lists)) {
-		err := a.lists[name].checkAll(ctx)
-		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			problems = append(problems, err)
-		} else if err != nil {
-			return undecided(err)
-		}
-	}
-	if len(problems) > 0 {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.Join(problems...).Error())
-	}
-	return nil
-}
-
-// RetireLists implements operator.App.
-func (a appOperator) RetireLists(ctx context.Context) error {
-	declared, err := a.declared()
-	if err != nil {
-		return err
-	}
-	if _, err := a.emissionNow(ctx); err != nil {
-		return undecided(err)
-	}
-	if err := a.retireLists(ctx, declared, 0); err != nil {
-		return undecided(err)
-	}
-	_, err = a.readEmission(ctx, a.emitted.latest.Load())
-	return undecided(err)
 }
 
 // overlay replaces the outdated rows of a page with the ones made for it. It
