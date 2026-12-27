@@ -1167,12 +1167,6 @@ func (r *reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 }
 
 func (r *reactor) pull(ctx context.Context) error {
-	if r.destination != nil {
-		if wait := r.destination.wait(time.Now()); wait > 0 {
-			engine.Sleep(ctx, wait)
-			return nil
-		}
-	}
 	c := r.app.cell
 	id, _ := r.contractID.Load().(string)
 	view, permit, err := r.permitWork(ctx)
@@ -1352,12 +1346,7 @@ func (r *reactor) ack(grant string, p cellProgress) *v1.AckRequest {
 }
 
 func (r *reactor) runRemoteBatch(ctx context.Context, records []store.Record) (int, error) {
-	var n int
-	err := r.destination.attempt(ctx, func() error {
-		var problem error
-		n, problem = r.batch(ctx, records)
-		return problem
-	})
+	n, err := r.batch(ctx, records)
 	if err == nil && n != len(records) {
 		return n, errors.New("urdr: remote batch observer did not consume all records")
 	}

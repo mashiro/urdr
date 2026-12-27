@@ -215,11 +215,11 @@ func TestReplayBatchRespectsHeadAcrossDeletedEvents(t *testing.T) {
 	}
 }
 
-func TestObserverSplitsARejectedBatchAcrossRateWindows(t *testing.T) {
+func TestObserverSplitsARejectedBatch(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newSingleShardFixture(t)
-	r := urdr.NewView(f.app, "split", urdr.WithDestination(urdr.NewDestination(1, 1)))
+	r := urdr.NewView(f.app, "split")
 	first := true
 	urdr.ObserveBatch(r, f.accounts, func(_ context.Context, ds []urdr.Delivery[*testv1.AccountEvent]) error {
 		if first {

@@ -347,16 +347,16 @@ func (goneBank) LookupCommand(context.Context, *v.LookupCommandRequest) (*v.Look
 	return nil, connect.NewError(connect.CodeUnavailable, "switched off")
 }
 
-// TestAFormerDestinationThatIsGoneStopsNoOtherEvent moves an Action with a
-// Destination to the vault while the bank is down. That says nothing about the
-// vault, so only the event with the open send waits.
+// TestAFormerDestinationThatIsGoneStopsNoOtherEvent moves an Action to the vault
+// while the bank is down. That says nothing about the vault, so only the event
+// with the open send waits.
 func TestAFormerDestinationThatIsGoneStopsNoOtherEvent(t *testing.T) {
 	t.Parallel()
 	for name, handle := range map[string]remoteHandler{"another destination": toVault, "no send": toNobody} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			s := beginRemoteSend(t, ctx, false, toBank("target", 7), remoteSetup{group: []urdr.GroupOption{urdr.WithDestination(urdr.NewDestination(4, 1000)), urdr.WithMaxBackoff(10 * time.Millisecond)}})
+			s := beginRemoteSend(t, ctx, false, toBank("target", 7), remoteSetup{group: []urdr.GroupOption{urdr.WithMaxBackoff(10 * time.Millisecond)}})
 			next, action := s.release(t, handle, goneBank{s.direct})
 			run(t, next.app)
 			eventually(t, "only the stream with the send is parked", func() bool {

@@ -66,10 +66,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] §4.1. [Views](../../cell_reaction.go) with parking disabled wait for
   [each acceptance](../../tests/batch_view_test.go) before the next send on the
   shard. [Parking tests](../../tests/parked_test.go) exercise isolation and
-  the full lane. [Destination limits](../../destination.go) bound calls
-  in each process. [Tests](../../destination_test.go) check the sliding
-  window and gradual recovery. [View tests](../../tests/batch_view_test.go)
-  cover an outage and a rejected batch across rate windows. The
+  the full lane. [View tests](../../tests/batch_view_test.go) cover a rejected batch. The
   [Cell contract](../../celltest/park.go) covers grant release.
 - [x] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
@@ -169,8 +166,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   at each stage.
   The console shows these operations and their history. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
-  [Destination limits](../../destination.go) slow attempts during outages and
-  [restore concurrency in stages](../../destination_test.go). Tracked sends
+  Tracked sends
   [look up first](../../proofs/protocol/SendLookups.qnt) after an outage.
   [Ledger checks](../../tests/ledger_status_test.go) compare the IDs of work,
   skip and timer ledgers. They do not scan the contents.

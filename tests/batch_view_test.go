@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -375,49 +374,5 @@ func TestRunWithoutAViewSendsNothing(t *testing.T) {
 	eventually(t, "the group passes the deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
 	if got := b.events(); len(got) != 0 {
 		t.Errorf("the broker took %v, want nothing from a process that does not run the View", positions(got))
-	}
-}
-
-func TestAnUnavailableBrokerDoesNotSplitOrExhaustTheBatch(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newSingleShardFixture(t)
-	b := &broker{}
-	view := b.view(f.app, "outage", f.accounts, urdr.WithMaxRetries(0), urdr.WithDestination(urdr.NewDestination(1, 10000)))
-	f.migrate(t)
-	var last string
-	for i := range 4 {
-		d, err := f.deposit.Execute(ctx, depositReq(strconv.Itoa(i), 1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		last = d.Token
-	}
-	b.refusing(func(ms []accountDelivery) error {
-		if len(ms) != 4 {
-			t.Errorf("outage split a batch of four into %d", len(ms))
-			return nil
-		}
-		switch len(b.calls) {
-		case 1:
-			return connect.NewError(connect.CodeUnavailable, "connection down")
-		case 2:
-			return connect.NewError(connect.CodeResourceExhausted, "destination overloaded")
-		}
-		return nil
-	})
-	urdrtest.Run(t, f.app)
-	if err := view.Await(ctx, last); err != nil {
-		t.Fatal(err, view.Err())
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.calls) != 3 || len(b.taken) != 4 {
-		t.Fatalf("%d attempts, %d accepted", len(b.calls), len(b.taken))
-	}
-	for _, attempt := range b.calls {
-		if !slices.Equal(positions(attempt), positions(b.taken)) {
-			t.Errorf("changed order or identity")
-		}
 	}
 }

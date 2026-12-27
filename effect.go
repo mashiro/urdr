@@ -227,15 +227,10 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		// The request that was recorded first can be decided at any time. So it
 		// is the one of the effect, whatever this release sends.
 		saved := existing.GetSend()
-		elsewhere := remoteKey(saved) != remoteKey(send)
-		if elsewhere || !c.asked(saved, plain) {
+		if remoteKey(saved) != remoteKey(send) || !c.asked(saved, plain) {
 			slog.WarnContext(ctx, "urdr: a send goes on with the request that an earlier run began for the effect", "action", g.subscriber, "effect", a.names.both(stored), "destination", saved.GetDestination(), "command", saved.GetResend().GetOperation(), "position", a.position)
 		}
-		d, err := g.finish(ctx, saved)
-		if err != nil && elsewhere {
-			err = otherDestination{err}
-		}
-		return d, err
+		return g.finish(ctx, saved)
 	}
 	if err := c.prepare(ctx, send, plain); err != nil {
 		// The destination may be down, and this release need not ask it at all.
@@ -447,7 +442,7 @@ func (r *reactor) finishSends(ctx context.Context, position string, shard int, s
 		}
 		d, err := g.finish(ctx, send)
 		if err != nil {
-			return otherDestination{fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", r.app.effectName(send), err)}
+			return fmt.Errorf("finish the effect %q, which an earlier run began and the handler does not send now: %w", r.app.effectName(send), err)
 		}
 		if d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
 			slog.WarnContext(ctx, "urdr: a destination rejected a send that no handler makes any more", about...)

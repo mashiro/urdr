@@ -2007,21 +2007,15 @@ fails. Restore another backup or keep the storage isolated.
 
 ### A stalled destination
 
-Share one `urdr.Destination` per service in each process.
-A connection failure or overload pauses pulls for 250 ms. Each consecutive
-failed probe doubles the wait up to 10 seconds. Calls already running can
-finish. The next probe admits one call. After a successful round, the
-concurrency limit doubles up to the configured maximum. The attempt rate
-still applies. An outage consumes no event retry allowance. An outstanding
-grant is returned or its completed prefix acknowledged before waiting.
+A View or an Action tries each failed event again after a wait that doubles. An
+outage counts as a failure of the event, so do not set `WithMaxRetries` for a
+handler that calls a service which can be down.
 
-A process restart resets these counters. For a fleet budget, divide the
-rate among processes or enforce it at the service. Account for client
-retries and calls that continue after cancellation. Never repeat a payment
+Enforce a limit for all processes at the service. Account for client retries and calls that continue after cancellation. Never repeat a payment
 with an unknown result to test recovery. Query its status first.
 
-Separate unrelated destinations into different Actions. Without a
-destination limit, a failed handler can park enough streams to stall its shard.
+Separate unrelated destinations into different Actions. A failed handler
+can park enough streams to stall its shard.
 External read-model updates must be idempotent and commit their consumed position
 with their data where supported. They cannot use the event DB's transaction for
 atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive
