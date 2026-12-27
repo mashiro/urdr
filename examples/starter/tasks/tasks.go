@@ -99,12 +99,12 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		})
 
 	server := &Server{
-		// Everyone may change every task. Put your own checks, made with
-		// urdr.WithAuthorization, in place of WithoutAuthorization.
+		// Everyone may change every task. Pass your own checks to the commands,
+		// made with urdr.WithAuthorization.
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
-			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create, urdr.WithoutAuthorization),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, urdr.WithoutAuthorization),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, urdr.WithoutAuthorization),
+			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete),
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
@@ -113,8 +113,7 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		Tasks: tasks,
 	}
 	return app, urdr.Server{
-		// A client can send a command again after it lost the response.
-		Services: []urdr.ServeOption{tasksv1connect.ServeTaskServiceWithResend(server)},
+		Services: []urdr.ServeOption{tasksv1connect.ServeTaskService(server)},
 		Admin:    []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
 	}
 }

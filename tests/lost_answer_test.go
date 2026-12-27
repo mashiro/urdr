@@ -61,7 +61,7 @@ func TestACommandOutlivesALostAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 	req := withID(depositReq("11", 7), "one")
 	old, err := cmd.Execute(ctx, req)
 	if err != nil {
@@ -158,7 +158,7 @@ func TestMetadataReachesAnotherApp(t *testing.T) {
 	}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
+		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 
 	cmdCtx := urdr.WithActor(urdr.WithCorrelationID(ctx, "corr-42"), "alice")
 	out, err := cmd.Execute(cmdCtx, withID(depositReq("meta-1", 10), "cmd-meta-1"))

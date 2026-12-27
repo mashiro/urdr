@@ -20,21 +20,6 @@
 // expects the stream at (urdr.v1.expected_version). A field named as a mark
 // but without it is an error, unless the mark is false.
 //
-// A request with a command id also has a field of the type urdr.v1.Resend, and
-// its response one of the type urdr.v1.Decision, under any name:
-//
-//	message AddItemRequest {
-//	  string cart_id = 1 [(urdr.v1.stream) = {}];
-//	  string command_id = 2 [(urdr.v1.command_id) = true];
-//	  urdr.v1.Resend resend = 3;
-//	}
-//	message AddItemResponse {
-//	  urdr.v1.Decision decision = 1;
-//	}
-//
-// The generated client fills in the first and checks the second, so that a
-// request sent again never runs twice or on other streams.
-//
 // For each service with commands it writes, in the service's Go package,
 // for each command:
 //
@@ -50,12 +35,6 @@
 //     id when the response marks a field (urdr.v1.stream). For a command on
 //     two streams the version is the first stream's, and the response marks
 //     a field for each id, in the request's order, or none;
-//   - New<Service><RPC>Client, when the request has a command id: the client
-//     of the RPC that can safely send a request again (urdr.CommandClient). It
-//     takes the client of the server's urdr.v1.CommandService;
-//   - Serve<Service><RPC>, for the same RPCs: lets a server's CommandService
-//     serve the RPC (urdr.ServeCommands), and Forward<Service><RPC>, the same
-//     for a gateway in front of that server;
 //
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
@@ -70,10 +49,7 @@
 // Go package gets none, as Go adds methods only in a type's own package. It
 // writes code for the Opaque API: pass it default_api_level=API_OPAQUE too. For every service, with commands or not, it writes
 // Serve<Service>(implementation) in the service's Connect package
-// (<package>connect, as protoc-gen-connect-go names it), for App.Serve. When
-// Bind<Service>Commands is there and a command has an id, it also writes
-// Serve<Service>WithResend, which does what ServeCommands and each
-// Serve<Service><RPC> do together.
+// (<package>connect, as protoc-gen-connect-go names it), for App.Serve.
 //
 // A query RPC is marked too. Its request marks the stream whose state
 // answers it, or the string field holding the command token to wait for:
@@ -141,9 +117,7 @@ import (
 
 const (
 	urdrPkg    = protogen.GoImportPath("github.com/mashiro/urdr")
-	connectPkg = protogen.GoImportPath("github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect")
 	contextPkg = protogen.GoImportPath("context")
-	errorPkg   = protogen.GoImportPath("connectrpc.com/connect/v2")
 	protoPkg   = protogen.GoImportPath("google.golang.org/protobuf/proto")
 )
 
@@ -241,9 +215,6 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if c.commandID, err = markedField(m.Input, urdrv1.E_CommandId, protoreflect.StringKind); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := c.checkResend(); err != nil {
-			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
-		}
 		if c.expected, err = markedField(m.Input, urdrv1.E_ExpectedVersion, protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
@@ -263,47 +234,6 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		commands = append(commands, c)
 	}
 	return commands, nil
-}
-
-// checkResend requires the fields that make a command with an id safe to send
-// again: the client's record in the request, and the server's in the response.
-func (c *command) checkResend() error {
-	in, out := c.method.Input, c.method.Output
-	resend, err := onlyField(in, (*urdrv1.Resend)(nil))
-	if err != nil {
-		return err
-	}
-	answer, err := onlyField(out, (*urdrv1.Decision)(nil))
-	if err != nil {
-		return err
-	}
-	switch {
-	case c.commandID == nil && resend:
-		return fmt.Errorf("%s has a urdr.v1.Resend, which needs a field (urdr.v1.command_id)", in.Desc.FullName())
-	case c.commandID != nil && !resend:
-		return fmt.Errorf("%s has a command id, so it needs a field of the type urdr.v1.Resend (import \"urdr/v1/decision.proto\")", in.Desc.FullName())
-	case c.commandID != nil && !answer:
-		return fmt.Errorf("%s answers a command with an id, so it needs a field of the type urdr.v1.Decision (import \"urdr/v1/decision.proto\")", out.Desc.FullName())
-	}
-	return nil
-}
-
-// onlyField reports whether a message has a field of the type, which urdr
-// finds by it. Another field of the type, a list or a member of a oneof would
-// leave the one that urdr sets in doubt.
-func onlyField(msg *protogen.Message, typ proto.Message) (bool, error) {
-	name := typ.ProtoReflect().Descriptor().FullName()
-	found := false
-	for _, f := range msg.Fields {
-		if f.Message == nil || f.Message.Desc.FullName() != name {
-			continue
-		}
-		if found || f.Desc.IsList() || f.Oneof != nil && !f.Oneof.Desc.IsSynthetic() {
-			return false, fmt.Errorf("%s: a command's message has one plain field of the type %s", f.Desc.FullName(), name)
-		}
-		found = true
-	}
-	return found, nil
 }
 
 // readResponse finds the response's marked fields. They are set together, by
@@ -696,7 +626,6 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 		queries  []query
 	}
 	var services []service
-	resendable := map[*protogen.Service][]command{}
 	for _, s := range file.Services {
 		if err := checkMarkedRPCs(s); err != nil {
 			return err
@@ -716,14 +645,11 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 			return err
 		}
 		services = append(services, service{s, commands, queries})
-		if bindable(commands) {
-			resendable[s] = withID(commands)
-		}
 	}
 	// urdr's own services are served by urdr (ServeEvents, AdminServer),
 	// whose package the Connect package would import back.
 	if len(file.Services) > 0 && file.Desc.Package() != "urdr.v1" {
-		genServe(gen, file, resendable)
+		genServe(gen, file)
 	}
 	if err := checkMarkedMessages(gen, file); err != nil {
 		return err
@@ -932,9 +858,8 @@ func genUnion(g *protogen.GeneratedFile, file *protogen.File, u *protogen.Messag
 
 // genServe writes Serve<Service> for each service, beside the service's
 // Connect code (protoc-gen-connect-go's <package>connect package), whose
-// Register function it calls. A service with resendable commands also gets
-// Serve<Service>WithResend.
-func genServe(gen *protogen.Plugin, file *protogen.File, resendable map[*protogen.Service][]command) {
+// Register function it calls.
+func genServe(gen *protogen.Plugin, file *protogen.File) {
 	pkg := string(file.GoPackageName) + "connect"
 	dir, base := path.Split(file.GeneratedFilenamePrefix)
 	g := gen.NewGeneratedFile(path.Join(dir, pkg, base+".urdr.go"), protogen.GoImportPath(path.Join(string(file.GoImportPath), pkg)))
@@ -951,34 +876,7 @@ func genServe(gen *protogen.Plugin, file *protogen.File, resendable map[*protoge
 		g.P("return ", urdrPkg.Ident("Service"), "(Register", handler, ", svc)")
 		g.P("}")
 		g.P()
-		if commands := resendable[s]; len(commands) > 0 {
-			genServeWithResend(g, s, commands)
-		}
 	}
-}
-
-// genServeWithResend writes Serve<Service>WithResend. It asks the
-// implementation for its own methods, which may add to the embedded ones.
-func genServeWithResend(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
-	var types, methods []string
-	for _, c := range commands {
-		types = append(types, c.handlerType(g))
-		methods = append(methods, "svc."+c.method.GoName)
-	}
-	rpcs := s.GoName + "CommandRPCs"
-	g.P("// Serve", s.GoName, "WithResend is Serve", s.GoName, " that also lets the generated clients")
-	g.P("// send a command again after they lost the response (urdr.ServeCommands). The")
-	g.P("// implementation embeds ", s.GoName, "Commands from Bind", s.GoName, "Commands. Every command")
-	g.P("// with a command id needs urdr.WithAuthorization, or this panics: requests")
-	g.P("// arrive on the path of urdr's CommandService, so a check of the path in HTTP")
-	g.P("// middleware does not protect them.")
-	g.P("func Serve", s.GoName, "WithResend(svc interface {")
-	g.P(s.GoName, "Handler")
-	g.P(rpcs, "(", strings.Join(types, ", "), ") []", urdrPkg.Ident("CommandRPC"))
-	g.P("}) ", urdrPkg.Ident("HandlerOption"), " {")
-	g.P("return ", urdrPkg.Ident("Service"), "[", s.GoName, "Handler](Register", s.GoName, "Handler, svc, svc.", rpcs, "(", strings.Join(methods, ", "), ")...)")
-	g.P("}")
-	g.P()
 }
 
 // handlerType is the Go type that serves the command's RPC.
@@ -990,11 +888,6 @@ func (c command) handlerType(g *protogen.GeneratedFile) string {
 // each has a Respond<Service><RPC>.
 func bindable(commands []command) bool {
 	return !slices.ContainsFunc(commands, func(c command) bool { return c.version == nil || c.token == nil })
-}
-
-// withID returns the commands that a client can send again.
-func withID(commands []command) []command {
-	return slices.DeleteFunc(slices.Clone(commands), func(c command) bool { return c.commandID == nil })
 }
 
 func genCommand(g *protogen.GeneratedFile, c command) {
@@ -1045,8 +938,7 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if c.commandID != nil {
 		commandGetter, _ := c.commandID.MethodName("Get")
 		commandSetter, _ := c.commandID.MethodName("Set")
-		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")",
-			g.QualifiedGoIdent(urdrPkg.Ident("WithTargetRules"))+"[*"+req+"]("+strconv.Quote(targetRules(c))+")")
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")")
 	}
 	if c.expected != nil {
 		expectedGetter, _ := c.expected.MethodName("Get")
@@ -1073,7 +965,6 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 		genCommand1(g, c, idDoc, streamGetter, opts)
 	}
 	genRespond(g, c)
-	genClient(g, c)
 }
 
 // genCommand1 writes the constructors of a command on one stream.
@@ -1190,36 +1081,10 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 		m := c.method
 		g.P(m.GoName, "Handler ", c.handlerType(g))
 	}
-	resendable := withID(commands)
-	resend := bindable(commands) && len(resendable) > 0
-	var params, args []string
-	for _, c := range resendable {
-		param := lowerInitial(c.method.GoName) + "Handler"
-		params = append(params, param+" "+c.handlerType(g))
-		args = append(args, param)
-	}
-	rpcs := g.QualifiedGoIdent(urdrPkg.Ident("CommandRPC"))
-	if resend {
-		g.P()
-		g.P("// commandRPCs is set by Bind", name, ".")
-		g.P("commandRPCs func(", strings.Join(params, ", "), ") []", rpcs)
-	}
 	g.P("}")
 	g.P()
 	if bindable(commands) {
-		genBind(g, s, commands, params)
-	}
-	if resend {
-		g.P("// ", s.GoName, "CommandRPCs returns the RPCs for urdr.ServeCommands, served by the")
-		g.P("// handlers. Serve", s.GoName, "WithResend calls it with the methods of the service's")
-		g.P("// implementation. It panics without Bind", name, ".")
-		g.P("func (c ", name, ") ", s.GoName, "CommandRPCs(", strings.Join(params, ", "), ") []", rpcs, " {")
-		g.P("if c.commandRPCs == nil {")
-		g.P(`panic("urdr: `, name, ` does not come from Bind`, name, `")`)
-		g.P("}")
-		g.P("return c.commandRPCs(", strings.Join(args, ", "), ")")
-		g.P("}")
-		g.P()
+		genBind(g, s, commands)
 	}
 	for _, c := range commands {
 		m := c.method
@@ -1232,9 +1097,8 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 }
 
 // genBind writes Bind<Service>Commands, serving every command RPC with
-// Respond<Service><RPC>. handlers are the parameters of commandRPCs, for the
-// commands with an id.
-func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command, handlers []string) {
+// Respond<Service><RPC>.
+func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
 	name := s.GoName + "Commands"
 	var types, params, fields []string
 	for i, c := range commands {
@@ -1257,17 +1121,6 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command,
 	g.P("return ", name, "{")
 	for _, f := range fields {
 		g.P(f)
-	}
-	if len(handlers) > 0 {
-		rpcs := g.QualifiedGoIdent(urdrPkg.Ident("CommandRPC"))
-		g.P("commandRPCs: func(", strings.Join(handlers, ", "), ") []", rpcs, " {")
-		g.P("return []", rpcs, "{")
-		for _, c := range withID(commands) {
-			param := lowerInitial(c.method.GoName)
-			g.P("Serve", s.GoName, c.method.GoName, "(", param, "Command, ", param, "Handler),")
-		}
-		g.P("}")
-		g.P("},")
 	}
 	g.P("}")
 	g.P("}")
@@ -1398,64 +1251,4 @@ func lowerInitial(name string) string {
 		return name
 	}
 	return strings.ToLower(name[:n]) + name[n:]
-}
-
-// targetRules names the request's fields that hold the stream ids. A field
-// keeps its number when it is renamed.
-func targetRules(c command) string {
-	rules := "field " + strconv.Itoa(int(c.streamID.Desc.Number()))
-	if c.second != nil {
-		rules += "," + strconv.Itoa(int(c.second.Desc.Number()))
-	}
-	return rules
-}
-
-// genClient binds the clients of a command to the proto's declared command-id
-// field.
-func genClient(g *protogen.GeneratedFile, c command) {
-	if c.commandID == nil {
-		return
-	}
-	m := c.method
-	getter, _ := c.commandID.MethodName("Get")
-	setter, _ := c.commandID.MethodName("Set")
-	procedure := strconv.Quote(fmt.Sprintf("/%s/%s", c.service.Desc.FullName(), m.Desc.Name()))
-	request, response := []any{"*", m.Input.GoIdent}, []any{"*", m.Output.GoIdent}
-	types := slices.Concat([]any{"["}, request, []any{", "}, response, []any{"]"})
-	line := func(parts ...any) {
-		var out []any
-		for _, p := range parts {
-			if list, ok := p.([]any); ok {
-				out = append(out, list...)
-			} else {
-				out = append(out, p)
-			}
-		}
-		g.P(out...)
-	}
-	accessors := []any{"(*", m.Input.GoIdent, ").", getter, ", (*", m.Input.GoIdent, ").", setter}
-	rpc := c.service.GoName + m.GoName
-	name := "New" + rpc + "Client"
-	g.P("// ", name, " returns the client of the RPC that can send a request")
-	g.P("// again without running it twice. commands is the client of the server's")
-	g.P("// CommandService, which has to serve this RPC (Serve", rpc, ").")
-	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ") *", urdrPkg.Ident("CommandClient"), types, " {")
-	line("return ", urdrPkg.Ident("NewCommandClient"), types, "(", procedure, ", commands, ", accessors, ")")
-	g.P("}")
-	g.P()
-	name = "Serve" + rpc
-	g.P("// ", name, " lets the clients of the RPC send a request again. Pass it")
-	g.P("// to urdr.ServeCommands. handler is what serves the RPC and has to run")
-	g.P("// command, which needs urdr.WithAuthorization.")
-	line("func ", name, "[S any](command *", urdrPkg.Ident("Command"), "[S, ", request, "], handler ", urdrPkg.Ident("Handler"), types, ") ", urdrPkg.Ident("CommandRPC"), " {")
-	line("return ", urdrPkg.Ident("ServeCommand"), "(", procedure, ", command, handler)")
-	g.P("}")
-	g.P()
-	name = "Forward" + rpc
-	g.P("// ", name, " is Serve", rpc, " for a gateway. commands is the client of")
-	g.P("// the CommandService of the server that has the command. authorize checks the")
-	g.P("// callers of the gateway.")
-	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", authorize func(", contextPkg.Ident("Context"), ", ", request, ") *", errorPkg.Ident("Error"), ") ", urdrPkg.Ident("CommandRPC"), " {")
-	line("return ", urdrPkg.Ident("ForwardCommand"), types, "(", procedure, ", commands, authorize)")
-	g.P("}")
 }

@@ -2,30 +2,20 @@ package urdr_test
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
-	"math/rand/v2"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/decision"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -37,8 +27,8 @@ func wantMissed(t *testing.T, err error) {
 	if connect.CodeOf(err) != connect.CodeUnavailable || urdr.ReasonOf(err) != "EVENT_UNKNOWN" {
 		t.Errorf("the former release answered %v, and not that it misses an event", err)
 	}
-	if d, ok := urdr.DecisionOf(err); ok {
-		t.Errorf("the refusal has the decision %v", d)
+	if decision.Final(err) {
+		t.Error("the refusal counts as a decision")
 	}
 }
 
@@ -69,7 +59,7 @@ func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
 			_, _, err := former.accounts.State(ctx, "a")
 			ce, _ := errors.AsType[*connect.Error](err)
 			return ce
-		}), urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"))
+		}), urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 		former.start(t)
 		if _, err := former.deposit.Execute(ctx, depositReq("b", 1)); err != nil {
 			t.Fatal(err)
@@ -92,14 +82,6 @@ func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
 		wantMissed(t, err)
 		_, err = allowed.Execute(ctx, openWith("c", "", ""))
 		wantMissed(t, err)
-		// A client in the process finds no other release there.
-		client, start := testv1.NewAccountServiceOpenClient(urdr.NewCommandService(serveOpen(allowed).rpcs...)), time.Now()
-		_, err = client.Execute(ctx, openWith("c", "", "ada"))
-		wantMissed(t, err)
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("the client of the process looked for another release for %v", took)
-		}
-
 		// The new release decides the same request, and the former one has its
 		// outcome from then on. Other streams are not affected.
 		res, err := now.deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "a", CommandId: "k", Amount: mostMoney}.Build())
@@ -208,7 +190,7 @@ func TestAnUncertainCommandIsNotSentToAnotherRelease(t *testing.T) {
 			deposit := urdr.NewCommand(former.accounts, (*testv1.OpenRequest).GetAccountId, func(_ oldAccount, ctx context.Context, _ *testv1.OpenRequest) ([]*testv1.FormerAccountEvent, error) {
 				_, _, err := former.accounts.State(ctx, other)
 				return oldDeposit(1), err
-			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
+			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 			former.start(t)
 			now := open(nil)
 			// Both releases are to have the contract that the late commit needs.
@@ -282,7 +264,7 @@ func TestNoSnapshotMissesAnEvent(t *testing.T) {
 func oldLimiter(r *formerRelease) *urdr.Command[oldAccount, *testv1.OpenRequest] {
 	rows := urdr.RowsBy(byEmail(urdr.NewList(r.accounts, "empty", oldAccount.Empty)), (*testv1.OpenRequest).GetEmail)
 	return urdr.NewCommandWith(r.accounts, (*testv1.OpenRequest).GetAccountId, rows, oldAccount.OpenOneOf,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 }
 
 // The same for the former release, whose command commits on its own rows.
@@ -433,7 +415,7 @@ func testRowsOfUnknownEvents(t *testing.T, every uint64) {
 		// a0, a1 and a2 are empty. The rows of the former release lack a1.
 		_, err = now.open.Execute(ctx, openWith("a3", "", "ada"))
 		wantCode(t, err, connect.CodeFailedPrecondition)
-		if _, ok := urdr.DecisionOf(err); !ok {
+		if !decision.Rejected(err) {
 			t.Errorf("the new release did not decide: %v", err)
 		}
 	})
@@ -550,210 +532,6 @@ func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 			t.Error("after a release has made it ignorable:", err)
 		}
 	})
-}
-
-// balance passes every connection on to one of the servers. A client that keeps
-// its connection stays with that one.
-func balance(t *testing.T, servers []string) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	go func() {
-		for {
-			from, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer func() { _ = from.Close() }()
-				to, err := net.Dial("tcp", servers[rand.N(len(servers))])
-				if err != nil {
-					return
-				}
-				defer func() { _ = to.Close() }()
-				go func() {
-					_, _ = io.Copy(to, from)
-					_ = to.Close()
-				}()
-				_, _ = io.Copy(from, to)
-			}()
-		}
-	}()
-	return l.Addr().String()
-}
-
-// In a deployment, a client of the generated code finds the one server that knows
-// the event, also when it keeps its connections.
-func TestAClientFindsTheReleaseThatKnowsTheEvent(t *testing.T) {
-	for _, protocol := range []string{"http1", "http2"} {
-		t.Run(protocol, func(t *testing.T) {
-			t.Parallel()
-			ctx := awaitCtx(t)
-			db, another := testStore(t)
-			former := newFormerRelease(another())
-			openOld := urdr.NewCommand(former.accounts, (*testv1.OpenRequest).GetAccountId, func(oldAccount, context.Context, *testv1.OpenRequest) ([]*testv1.FormerAccountEvent, error) {
-				return oldDeposit(1), nil
-			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
-			former.start(t)
-			now := &deployment{fixture: newFixtureFor(db, another)}
-			openNow := urdr.NewCommand(urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(another()), "account"), (*testv1.OpenRequest).GetAccountId, func(Account, context.Context, *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
-				return urdr.Events(testv1.AccountEvent_builder{Withdrawn: &testv1.Withdrawn{}}.Build()), nil
-			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
-
-			var servers []string
-			var refused atomic.Int64
-			serve := func(app *urdr.App, s *commandServer) {
-				handler := app.Handler(urdrtestv1connect.ServeAccountService(s), urdr.ServeCommands(s.rpcs...))
-				srv := httptest.NewUnstartedServer(handler)
-				srv.EnableHTTP2 = protocol == "http2"
-				srv.StartTLS()
-				t.Cleanup(srv.Close)
-				servers = append(servers, srv.Listener.Addr().String())
-			}
-			old := serveOpen(openOld, func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
-				res, err := testv1.RespondAccountServiceOpen(openOld)(ctx, r)
-				if err != nil {
-					refused.Add(1)
-				}
-				return res, err
-			})
-			for range 9 {
-				serve(former.app, old)
-			}
-			serve(now.app, serveOpen(openNow))
-			at := "https://" + balance(t, servers)
-
-			const clients, accounts = 8, 10
-			for i := range accounts {
-				storeWithdrawal(t, now, fmt.Sprint("a", i), 1)
-			}
-			var wg sync.WaitGroup
-			for i := range clients {
-				wg.Go(func() {
-					transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: protocol == "http2"} //nolint:gosec // A server of this test.
-					defer transport.CloseIdleConnections()
-					conn := connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: transport}, at))
-					client := testv1.NewAccountServiceOpenClient(urdrv1connect.NewCommandServiceClient(conn))
-					for n := range 3 * accounts {
-						if _, err := client.Execute(ctx, openReq(fmt.Sprint("a", (i+n)%accounts), "")); err != nil {
-							t.Errorf("client %d, command %d: %v", i, n, err)
-						}
-					}
-				})
-			}
-			wg.Wait()
-			if refused.Load() == 0 {
-				t.Error("no command came to the former release")
-			}
-			t.Logf("the former release refused %d attempts of %d commands", refused.Load(), clients*3*accounts)
-		})
-	}
-}
-
-// When every process that knows the event has stopped, a client is told so at once, and
-// keeps its connection. Others go on as before.
-func TestAClientDoesNotLookForAReleaseThatDoesNotRun(t *testing.T) {
-	ctx := awaitCtx(t)
-	db, another := testStore(t)
-	former := newFormerRelease(another())
-	var refused atomic.Int64
-	openOld := urdr.NewCommand(former.accounts, (*testv1.OpenRequest).GetAccountId, func(oldAccount, context.Context, *testv1.OpenRequest) ([]*testv1.FormerAccountEvent, error) {
-		return oldDeposit(1), nil
-	}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
-	former.start(t)
-	now := &deployment{fixture: newFixtureFor(db, another)}
-	running, stop := context.WithCancel(ctx)
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		now.app.Run(running)
-	}()
-	storeWithdrawal(t, now, "a", 1)
-
-	service := serveOpen(openOld, func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
-		res, err := testv1.RespondAccountServiceOpen(openOld)(ctx, r)
-		if err != nil {
-			refused.Add(1)
-		}
-		return res, err
-	})
-	srv := httptest.NewUnstartedServer(former.app.Handler(urdrtestv1connect.ServeAccountService(service), urdr.ServeCommands(service.rpcs...)))
-	var connections atomic.Int64
-	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
-		if s == http.StateNew {
-			connections.Add(1)
-		}
-	}
-	srv.Start()
-	t.Cleanup(srv.Close)
-	client := testv1.NewAccountServiceOpenClient(urdrv1connect.NewCommandServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))))
-
-	// searches checks that the client asks again and again while a process knows the event.
-	searches := func() {
-		t.Helper()
-		const enough = 3
-		refused.Store(0)
-		asking, stop := context.WithCancel(ctx)
-		defer stop()
-		answer := make(chan error, 1)
-		go func() {
-			_, err := client.Execute(asking, openReq("a", ""))
-			answer <- err
-		}()
-		for refused.Load() < enough {
-			select {
-			case err := <-answer:
-				t.Fatalf("the client gave up after %d attempts: %v", refused.Load(), err)
-			default:
-				runtime.Gosched()
-			}
-		}
-		stop()
-		if err := <-answer; err == nil {
-			t.Error("a release that does not know the event has decided the command")
-		}
-	}
-	searches()
-
-	stop()
-	<-stopped
-	refused.Store(0)
-	connections.Store(0)
-	const commands = 5
-	for i := range commands {
-		_, err := client.Execute(ctx, openReq("a", ""))
-		if connect.CodeOf(err) != connect.CodeUnavailable || urdr.ReasonOf(err) != urdr.ReasonEventKnownNowhere {
-			t.Errorf("the client is told %v", err)
-		}
-		if _, err := client.Execute(ctx, openReq(fmt.Sprint("b", i), "")); err != nil {
-			t.Error(err)
-		}
-	}
-	if n := refused.Load(); n != commands {
-		t.Errorf("the client has asked %d times for %d commands", n, commands)
-	}
-	if n := connections.Load(); n > 1 {
-		t.Errorf("the client has made %d connections", n)
-	}
-
-	// A process that only serves has had no command yet.
-	serves := &deployment{fixture: newFixtureFor(db, another)}
-	t.Cleanup(func() { _ = serves.app.Close() })
-	serves.app.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	for {
-		out, err := serves.cell.ListProcesses(ctx, &v.ListProcessesRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(out.GetProcesses()) == 2 {
-			break
-		}
-		runtime.Gosched()
-	}
-	searches()
 }
 
 // An Action of the former release cannot send a command on such a stream. The

@@ -179,7 +179,7 @@ func TestAProcessThatStopsGivesItsScheduledCommandBack(t *testing.T) {
 					<-ctx.Done()
 					return limit{}, ctx.Err()
 				}, depositUpTo)
-			limitedDeposit(other, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+			limitedDeposit(other, (*testv1.LimitedDepositRequest).GetAccountId)
 			other.migrate(t)
 			if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
 				t.Fatal(err)

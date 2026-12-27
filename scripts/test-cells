@@ -90,7 +90,7 @@ run_suite() {
     if [[ $1 == foundationdb ]]; then
         start_fdb
         args=(./tests ./store/foundationdb . ./tools/fleet/fdbload)
-        required+=(TestRecovery TestResendAfterARestore TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
+        required+=(TestRecovery TestOutcomesAfterARestore TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
             TestNative TestNativeClaims
             TestMaxGrantAge TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
@@ -105,7 +105,7 @@ run_suite() {
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
             TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
-            TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestErasedProof TestIsolateWithDamagedControl
+            TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
             TestLostCopies TestExpiredGrantsOnFoundationDB

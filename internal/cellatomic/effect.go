@@ -39,7 +39,7 @@ func checkEffect(r *v.CommitDecisionRequest) error {
 	if !r.HasEffect() {
 		return nil
 	}
-	if r.GetPrepared() || r.GetEphemeralOutcome() || r.GetFiring() || r.GetEffect().GetPosition() == "" || !ValidName(r.GetEffect().GetProcessingId()) {
+	if r.GetEphemeralOutcome() || r.GetFiring() || r.GetEffect().GetPosition() == "" || !ValidName(r.GetEffect().GetProcessingId()) {
 		return invalid()
 	}
 	return nil

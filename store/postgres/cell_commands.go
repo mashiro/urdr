@@ -138,7 +138,7 @@ func (c *cell) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.Identit
 	if err := c.inEpoch(ctx); err != nil {
 		return nil, err
 	}
-	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.db.OutcomeRetention(), c.db.now()), nil
+	return v1.IdentityResponse_builder{Source: c.source, Epoch: c.tokens.Epoch()}.Build(), nil
 }
 
 // CommitDecision atomically validates a decision and records its outcome.
@@ -189,7 +189,7 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 	if out != nil {
 		return v1.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), nil
 	}
-	resp := v1.LookupDecisionResponse_builder{UndecidedCommandId: cellatomic.Undecided(r)}.Build()
+	resp := new(v1.LookupDecisionResponse)
 	if r.HasHistoryAfterVersion() {
 		h, err := c.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamType: ref.Type, StreamId: ref.ID, AfterVersion: r.GetHistoryAfterVersion(), SnapshotStateVersion: r.GetSnapshotStateVersion()}.Build())
 		if err != nil {

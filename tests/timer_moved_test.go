@@ -50,9 +50,9 @@ type scheduler func(ctx context.Context) error
 // stream that its own binding does not name.
 func TestADueCommandRunsOnTheStreamsOfTheReleaseThatRunsIt(t *testing.T) {
 	t.Parallel()
-	deposits := func(rules string, account func(*testv1.LimitedDepositRequest) string) func(*fixture) scheduler {
+	deposits := func(account func(*testv1.LimitedDepositRequest) string) func(*fixture) scheduler {
 		return func(f *fixture) scheduler {
-			c := limitedDeposit(f, rules, account)
+			c := limitedDeposit(f, account)
 			return func(ctx context.Context) error {
 				_, err := scheduleNew(ctx, c, "due", time.Now(), limitedReq("a", 5))
 				return err
@@ -71,17 +71,17 @@ func TestADueCommandRunsOnTheStreamsOfTheReleaseThatRunsIt(t *testing.T) {
 		}
 	}
 	forward := transfers(func(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
-		return transferTo(f, "1", (*testv1.TransferRequest).GetToId)
+		return newTransfer(f)
 	})
 	elsewhere := transfers(func(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
-		return transferTo(f, "2", func(*testv1.TransferRequest) string { return "c" })
+		return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, func(*testv1.TransferRequest) string { return "c" }, transfer)
 	})
 	reversed := transfers(func(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
 		return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetToId, f.accounts, (*testv1.TransferRequest).GetFromId,
 			func(s urdr.Both[Account, Account], ctx context.Context, r *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 				from, to, err := transfer(urdr.Both[Account, Account]{A: s.B, B: s.A}, ctx, r)
 				return to, from, err
-			}, urdr.WithTargetRules[*testv1.TransferRequest]("2"))
+			})
 	})
 	withdrawal := func(f *fixture) scheduler {
 		c := urdr.NewCommand(f.accounts, (*testv1.TransferRequest).GetFromId, func(_ Account, _ context.Context, r *testv1.TransferRequest) ([]*testv1.AccountEvent, error) {
@@ -97,9 +97,7 @@ func TestADueCommandRunsOnTheStreamsOfTheReleaseThatRunsIt(t *testing.T) {
 		former, next func(*fixture) scheduler
 		want         map[string]int64
 	}{
-		{"other rules for the same stream", deposits("1", account), deposits("2", account), map[string]int64{"a": 15}},
-		{"another stream", deposits("1", account), deposits("2", other), map[string]int64{"a": 10, "a-other": 5}},
-		{"another stream under the same rules", deposits("1", account), deposits("1", other), map[string]int64{"a": 10, "a-other": 5}},
+		{"another stream", deposits(account), deposits(other), map[string]int64{"a": 10, "a-other": 5}},
 		{"the streams in another order", forward, reversed, map[string]int64{"a": 5, "b": 5}},
 		{"another one of the two streams", forward, elsewhere, map[string]int64{"a": 5, "b": 0, "c": 5}},
 		{"a second stream", withdrawal, forward, map[string]int64{"a": 5, "b": 5}},
@@ -148,8 +146,8 @@ func (c *lostAnswers) LookupDecision(ctx context.Context, r *urdrv1.LookupDecisi
 func TestACommandThatAnotherReleaseDecidedDoesNotRunAgain(t *testing.T) {
 	t.Parallel()
 	former, next := twoReleases(t, func(c urdr.Cell) urdr.Cell { return &lostAnswers{Cell: c} })
-	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
-	limitedDeposit(next, "2", func(*testv1.LimitedDepositRequest) string { return "other" })
+	c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
+	limitedDeposit(next, func(*testv1.LimitedDepositRequest) string { return "other" })
 	next.migrate(t)
 	if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
 		t.Fatal(err)
@@ -172,7 +170,7 @@ func failingElsewhere(f *fixture, loads *atomic.Int32) {
 		func(context.Context, *testv1.LimitedDepositRequest) (limit, error) {
 			loads.Add(1)
 			return limit{}, outage
-		}, depositUpTo, urdr.WithTargetRules[*testv1.LimitedDepositRequest]("2"))
+		}, depositUpTo)
 }
 
 // The next release takes the command to its stream and is then rolled back
@@ -180,7 +178,7 @@ func failingElsewhere(f *fixture, loads *atomic.Int32) {
 func TestAMovedCommandGoesBackWithTheRelease(t *testing.T) {
 	t.Parallel()
 	former, next := twoReleases(t, nil)
-	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
 	var loads atomic.Int32
 	failingElsewhere(next, &loads)
 	next.migrate(t)
@@ -220,7 +218,7 @@ func TestARolledBackReleaseLeavesTheCommandToTheFormerOne(t *testing.T) {
 			urdr.NewCommand(f.accounts, (*testv1.TransferRequest).GetToId, pay)
 		}},
 		{"it knows the command ID", testv1.TransferRequest_builder{FromId: "a", ToId: "b", Amount: 5, CommandId: "id"}.Build(), func(f *fixture) {
-			urdr.NewCommandWith(f.accounts, other, never, payLater, urdr.WithTargetRules[*testv1.TransferRequest]("2"),
+			urdr.NewCommandWith(f.accounts, other, never, payLater,
 				urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
 		}},
 		{"it has another stream type", transferReq("a", "b", 5), func(f *fixture) {
@@ -257,7 +255,7 @@ func TestARolledBackReleaseLeavesTheCommandToTheFormerOne(t *testing.T) {
 func TestAMovedCommandEndsWithTheStreamItMovedTo(t *testing.T) {
 	t.Parallel()
 	former, next := twoReleases(t, nil)
-	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
 	var loads atomic.Int32
 	failingElsewhere(next, &loads)
 	next.migrate(t)
@@ -312,8 +310,8 @@ func TestTheRecordOfAMoveDoesNotExpire(t *testing.T) {
 	db, another := testCellStore(t, 1, time.Millisecond)
 	former := newFixtureFor(db, another)
 	next := newFixtureFor(db, func() urdr.Cell { return &lostAnswers{Cell: another()} })
-	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
-	limitedDeposit(next, "2", func(*testv1.LimitedDepositRequest) string { return "other" })
+	c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
+	limitedDeposit(next, func(*testv1.LimitedDepositRequest) string { return "other" })
 	former.migrate(t)
 	if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
 		t.Fatal(err)
@@ -336,7 +334,7 @@ func TestACommandThatMovedManyTimesStillRuns(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
-	c := limitedDeposit(f, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	c := limitedDeposit(f, (*testv1.LimitedDepositRequest).GetAccountId)
 	f.migrate(t)
 	if _, err := scheduleNew(ctx, c, "due", time.Now(), limitedReq("a", 5)); err != nil {
 		t.Fatal(err)
@@ -376,9 +374,9 @@ func TestACommandThatMovedManyTimesStillRuns(t *testing.T) {
 func TestTwoReleasesRunEachCommandOnce(t *testing.T) {
 	t.Parallel()
 	former, next := twoReleases(t, nil)
-	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+	c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
 	other := func(r *testv1.LimitedDepositRequest) string { return r.GetAccountId() + "-other" }
-	d := limitedDeposit(next, "2", other)
+	d := limitedDeposit(next, other)
 	next.migrate(t)
 	run(t, former.app)
 	run(t, next.app)
@@ -407,8 +405,8 @@ func TestARepeatedScheduleKeepsItsAnswerAcrossReleases(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	former, next := twoReleases(t, nil)
-	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
-	again := limitedDeposit(next, "2", func(*testv1.LimitedDepositRequest) string { return "other" })
+	c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
+	again := limitedDeposit(next, func(*testv1.LimitedDepositRequest) string { return "other" })
 	next.migrate(t)
 	due := time.Now().Add(time.Hour)
 	r, err := scheduleNew(ctx, c, "due", due, limitedReq("a", 5))
@@ -437,14 +435,14 @@ func (c withoutAck) Ack(ctx context.Context, r *urdrv1.AckRequest) (*urdrv1.AckR
 func TestAnEventSetsItsTimerAgainInAnotherRelease(t *testing.T) {
 	t.Parallel()
 	former, next := twoReleases(t, func(c urdr.Cell) urdr.Cell { return withoutAck{c} })
-	remind := func(f *fixture, rules string, account func(*testv1.LimitedDepositRequest) string) {
-		c := limitedDeposit(f, rules, account)
+	remind := func(f *fixture, account func(*testv1.LimitedDepositRequest) string) {
+		c := limitedDeposit(f, account)
 		urdr.On(urdr.NewAction(f.app, "remind"), f.accounts, (*testv1.AccountEvent).GetDeposited, "remind", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
 			return c.Schedule(ctx, a, "due", time.Now().Add(time.Hour), limitedReq(a.ID, 5))
 		})
 	}
-	remind(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
-	remind(next, "2", func(*testv1.LimitedDepositRequest) string { return "other" })
+	remind(former, (*testv1.LimitedDepositRequest).GetAccountId)
+	remind(next, func(*testv1.LimitedDepositRequest) string { return "other" })
 	next.migrate(t)
 	res := depositsToA(t, next, 10)
 	stop := run(t, former.app)
@@ -465,7 +463,7 @@ func TestAMovedCommandIsNotTakenForDecidedAfterARestore(t *testing.T) {
 		ctx := t.Context()
 		open := func() urdr.Cell { return r.cell }
 		former, next := newFixtureFor(nil, open), newFixtureFor(nil, open)
-		c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
+		c := limitedDeposit(former, (*testv1.LimitedDepositRequest).GetAccountId)
 		var loads atomic.Int32
 		failingElsewhere(next, &loads)
 		if _, err := scheduleNew(ctx, c, "due", time.Now(), limitedReq("a", 5)); err != nil {

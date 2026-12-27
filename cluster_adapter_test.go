@@ -20,6 +20,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -897,7 +898,7 @@ func TestRemoteRecordedRejection(t *testing.T) {
 	cmd := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, func(tasks.Task, context.Context, *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
 		calls++
 		return nil, rejection
-	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*task.CreateTaskRequest]("test"))
+	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
 	req := task.CreateTaskRequest_builder{TaskId: "1", CommandId: "key", Title: "first"}.Build()
 	var zero urdr.Result[tasks.Task]
 	for i := range 2 {
@@ -906,12 +907,8 @@ func TestRemoteRecordedRejection(t *testing.T) {
 		if !reflect.DeepEqual(res, zero) || !errors.As(err, &got) || got.Code() != rejection.Code() || got.Message() != rejection.Message() {
 			t.Fatalf("attempt %d = %+v, %v", i, res, err)
 		}
-		// The recorded details, and the Decision for a client.
-		if details := got.Details(); len(details) != 3 || !reflect.DeepEqual(details[:2], rejection.Details()) || details[2].Type != "urdr.v1.Decision" {
+		if details := got.Details(); !reflect.DeepEqual(details, rejection.Details()) || !decision.Rejected(err) {
 			t.Fatalf("attempt %d has the details %v", i, details)
-		}
-		if d, ok := urdr.DecisionOf(err); !ok || d.GetCommandId() != "key" || d.GetOutcome() != v1.Decision_OUTCOME_REJECTED {
-			t.Fatalf("attempt %d = %+v, %v", i, res, err)
 		}
 	}
 	if calls != 1 {
@@ -959,9 +956,9 @@ func TestRemoteRetryUsesCommittedPrefix(t *testing.T) {
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	stream.SnapshotEvery(2, "task-v1")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create,
-		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*task.CreateTaskRequest]("test"))
+		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
 	rename := urdr.NewCommand(stream, (*task.RenameTaskRequest).GetTaskId, tasks.Task.Rename,
-		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId), urdr.WithTargetRules[*task.RenameTaskRequest]("test"))
+		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId))
 	if _, err := create.Execute(t.Context(), task.CreateTaskRequest_builder{TaskId: "1", CommandId: "create", Title: "first"}.Build()); err != nil {
 		t.Fatal(err)
 	}

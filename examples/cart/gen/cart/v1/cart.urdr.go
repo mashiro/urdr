@@ -4,10 +4,8 @@
 package cartv1
 
 import (
-	v2 "connectrpc.com/connect/v2"
 	context "context"
 	urdr "github.com/mashiro/urdr"
-	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	proto "google.golang.org/protobuf/proto"
 )
 
@@ -16,13 +14,13 @@ import (
 // The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewCartServiceCreateCartCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *CreateCartRequest], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
-	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithTargetRules[*CreateCartRequest]("field 1"), urdr.WithNewID[*CreateCartRequest](urdr.NewID), urdr.WithNewStream[*CreateCartRequest]}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID), urdr.WithNewStream[*CreateCartRequest]}, urdrOpts...)...)
 }
 
 // NewCartServiceCreateCartCommandWith is NewCartServiceCreateCartCommand for a handler with an input, which load loads
 // before the command is decided (urdr.NewCommandWith).
 func NewCartServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CreateCartRequest, I], urdrDecide urdr.DecideWith[S, E, *CreateCartRequest, I], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
-	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithTargetRules[*CreateCartRequest]("field 1"), urdr.WithNewID[*CreateCartRequest](urdr.NewID), urdr.WithNewStream[*CreateCartRequest]}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID), urdr.WithNewStream[*CreateCartRequest]}, urdrOpts...)...)
 }
 
 // RespondCartServiceCreateCart makes the command the CreateCart RPC, answering with the stream's version
@@ -37,39 +35,18 @@ func RespondCartServiceCreateCart[S any](urdrCommand *urdr.Command[S, *CreateCar
 	})
 }
 
-// NewCartServiceCreateCartClient returns the client of the RPC that can send a request
-// again without running it twice. commands is the client of the server's
-// CommandService, which has to serve this RPC (ServeCartServiceCreateCart).
-func NewCartServiceCreateCartClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*CreateCartRequest, *CreateCartResponse] {
-	return urdr.NewCommandClient[*CreateCartRequest, *CreateCartResponse]("/cart.v1.CartService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
-}
-
-// ServeCartServiceCreateCart lets the clients of the RPC send a request again. Pass it
-// to urdr.ServeCommands. handler is what serves the RPC and has to run
-// command, which needs urdr.WithAuthorization.
-func ServeCartServiceCreateCart[S any](command *urdr.Command[S, *CreateCartRequest], handler urdr.Handler[*CreateCartRequest, *CreateCartResponse]) urdr.CommandRPC {
-	return urdr.ServeCommand("/cart.v1.CartService/CreateCart", command, handler)
-}
-
-// ForwardCartServiceCreateCart is ServeCartServiceCreateCart for a gateway. commands is the client of
-// the CommandService of the server that has the command. authorize checks the
-// callers of the gateway.
-func ForwardCartServiceCreateCart(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *CreateCartRequest) *v2.Error) urdr.CommandRPC {
-	return urdr.ForwardCommand[*CreateCartRequest, *CreateCartResponse]("/cart.v1.CartService/CreateCart", commands, authorize)
-}
-
 // NewCartServiceAddItemCommand binds AddItemRequest to the stream and the handler: the stream id is
 // its cart_id and its command id is its command_id. urdrOpts are the command's other options.
 // The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewCartServiceAddItemCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *AddItemRequest], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
-	return urdr.NewCommand(urdrStream, (*AddItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId), urdr.WithTargetRules[*AddItemRequest]("field 1")}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*AddItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)}, urdrOpts...)...)
 }
 
 // NewCartServiceAddItemCommandWith is NewCartServiceAddItemCommand for a handler with an input, which load loads
 // before the command is decided (urdr.NewCommandWith).
 func NewCartServiceAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*AddItemRequest, I], urdrDecide urdr.DecideWith[S, E, *AddItemRequest, I], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
-	return urdr.NewCommandWith(urdrStream, (*AddItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId), urdr.WithTargetRules[*AddItemRequest]("field 1")}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*AddItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)}, urdrOpts...)...)
 }
 
 // RespondCartServiceAddItem makes the command the AddItem RPC, answering with the stream's version
@@ -83,39 +60,18 @@ func RespondCartServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemReque
 	})
 }
 
-// NewCartServiceAddItemClient returns the client of the RPC that can send a request
-// again without running it twice. commands is the client of the server's
-// CommandService, which has to serve this RPC (ServeCartServiceAddItem).
-func NewCartServiceAddItemClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*AddItemRequest, *AddItemResponse] {
-	return urdr.NewCommandClient[*AddItemRequest, *AddItemResponse]("/cart.v1.CartService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
-}
-
-// ServeCartServiceAddItem lets the clients of the RPC send a request again. Pass it
-// to urdr.ServeCommands. handler is what serves the RPC and has to run
-// command, which needs urdr.WithAuthorization.
-func ServeCartServiceAddItem[S any](command *urdr.Command[S, *AddItemRequest], handler urdr.Handler[*AddItemRequest, *AddItemResponse]) urdr.CommandRPC {
-	return urdr.ServeCommand("/cart.v1.CartService/AddItem", command, handler)
-}
-
-// ForwardCartServiceAddItem is ServeCartServiceAddItem for a gateway. commands is the client of
-// the CommandService of the server that has the command. authorize checks the
-// callers of the gateway.
-func ForwardCartServiceAddItem(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *AddItemRequest) *v2.Error) urdr.CommandRPC {
-	return urdr.ForwardCommand[*AddItemRequest, *AddItemResponse]("/cart.v1.CartService/AddItem", commands, authorize)
-}
-
 // NewCartServiceRemoveItemCommand binds RemoveItemRequest to the stream and the handler: the stream id is
 // its cart_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
 // The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewCartServiceRemoveItemCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *RemoveItemRequest], urdrOpts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommand(urdrStream, (*RemoveItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId), urdr.WithTargetRules[*RemoveItemRequest]("field 1"), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*RemoveItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // NewCartServiceRemoveItemCommandWith is NewCartServiceRemoveItemCommand for a handler with an input, which load loads
 // before the command is decided (urdr.NewCommandWith).
 func NewCartServiceRemoveItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*RemoveItemRequest, I], urdrDecide urdr.DecideWith[S, E, *RemoveItemRequest, I], urdrOpts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommandWith(urdrStream, (*RemoveItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId), urdr.WithTargetRules[*RemoveItemRequest]("field 1"), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*RemoveItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // RespondCartServiceRemoveItem makes the command the RemoveItem RPC, answering with the stream's version
@@ -129,27 +85,6 @@ func RespondCartServiceRemoveItem[S any](urdrCommand *urdr.Command[S, *RemoveIte
 	})
 }
 
-// NewCartServiceRemoveItemClient returns the client of the RPC that can send a request
-// again without running it twice. commands is the client of the server's
-// CommandService, which has to serve this RPC (ServeCartServiceRemoveItem).
-func NewCartServiceRemoveItemClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*RemoveItemRequest, *RemoveItemResponse] {
-	return urdr.NewCommandClient[*RemoveItemRequest, *RemoveItemResponse]("/cart.v1.CartService/RemoveItem", commands, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId)
-}
-
-// ServeCartServiceRemoveItem lets the clients of the RPC send a request again. Pass it
-// to urdr.ServeCommands. handler is what serves the RPC and has to run
-// command, which needs urdr.WithAuthorization.
-func ServeCartServiceRemoveItem[S any](command *urdr.Command[S, *RemoveItemRequest], handler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) urdr.CommandRPC {
-	return urdr.ServeCommand("/cart.v1.CartService/RemoveItem", command, handler)
-}
-
-// ForwardCartServiceRemoveItem is ServeCartServiceRemoveItem for a gateway. commands is the client of
-// the CommandService of the server that has the command. authorize checks the
-// callers of the gateway.
-func ForwardCartServiceRemoveItem(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *RemoveItemRequest) *v2.Error) urdr.CommandRPC {
-	return urdr.ForwardCommand[*RemoveItemRequest, *RemoveItemResponse]("/cart.v1.CartService/RemoveItem", commands, authorize)
-}
-
 // CartServiceCommands serves the command RPCs of CartService with their handlers
 // (from Respond<Service><RPC>, or urdr.Respond). Embed it in the service's
 // implementation, which adds the queries.
@@ -157,9 +92,6 @@ type CartServiceCommands struct {
 	CreateCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse]
 	AddItemHandler    urdr.Handler[*AddItemRequest, *AddItemResponse]
 	RemoveItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]
-
-	// commandRPCs is set by BindCartServiceCommands.
-	commandRPCs func(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse], removeItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) []urdr.CommandRPC
 }
 
 // BindCartServiceCommands serves the command RPCs of CartService with the commands,
@@ -169,24 +101,7 @@ func BindCartServiceCommands[s1, s2, s3 any](createCartCommand *urdr.Command[s1,
 		CreateCartHandler: RespondCartServiceCreateCart(createCartCommand),
 		AddItemHandler:    RespondCartServiceAddItem(addItemCommand),
 		RemoveItemHandler: RespondCartServiceRemoveItem(removeItemCommand),
-		commandRPCs: func(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse], removeItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) []urdr.CommandRPC {
-			return []urdr.CommandRPC{
-				ServeCartServiceCreateCart(createCartCommand, createCartHandler),
-				ServeCartServiceAddItem(addItemCommand, addItemHandler),
-				ServeCartServiceRemoveItem(removeItemCommand, removeItemHandler),
-			}
-		},
 	}
-}
-
-// CartServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
-// handlers. ServeCartServiceWithResend calls it with the methods of the service's
-// implementation. It panics without BindCartServiceCommands.
-func (c CartServiceCommands) CartServiceCommandRPCs(createCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse], addItemHandler urdr.Handler[*AddItemRequest, *AddItemResponse], removeItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]) []urdr.CommandRPC {
-	if c.commandRPCs == nil {
-		panic("urdr: CartServiceCommands does not come from BindCartServiceCommands")
-	}
-	return c.commandRPCs(createCartHandler, addItemHandler, removeItemHandler)
 }
 
 // CreateCart serves the CreateCart RPC.

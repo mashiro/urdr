@@ -9,18 +9,13 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func TestNothingIsDecidedAfterItExpired(t *testing.T) {
+func TestTimeMakesACellForget(t *testing.T) {
 	t.Parallel()
-	celltest.RunDeadline(t, func(_ *testing.T, clock func() time.Time) celltest.Deadline {
+	celltest.RunClock(t, func(_ *testing.T, clock func() time.Time) celltest.Clocked {
 		c := urdrtest.NewCluster()
 		c.SetClock(clock)
-		return celltest.Deadline{Cell: c}
+		return celltest.Clocked{Cell: c}
 	})
-}
-
-func TestErasedProof(t *testing.T) {
-	c := urdrtest.NewCluster()
-	celltest.CheckErasedProof(t, c, c.ForgetOutcomes)
 }
 
 func TestARemovedHandlerFindsWhatItSent(t *testing.T) {

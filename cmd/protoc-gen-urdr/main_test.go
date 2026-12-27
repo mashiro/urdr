@@ -161,16 +161,12 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		// Open makes up an id (new_if_empty) and answers with it (account_id).
 		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
 		"urdrResponse.SetAccountId(urdrResult.ID)",
-		// A client knows only the command service, and a server names each RPC.
-		"func NewAccountServiceDepositClient(commands urdrv1connect.CommandServiceClient)",
-		"func ServeAccountServiceDeposit[S any](command *urdr.Command[S, *DepositRequest], handler urdr.Handler[*DepositRequest, *DepositResponse]) urdr.CommandRPC {",
-		"func ForwardAccountServiceDeposit(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *DepositRequest) *v2.Error) urdr.CommandRPC {",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 		// Withdraw names the version it expects (expected_version).
 		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
 		// Transfer decides on two streams, and makes up only the second's id.
-		"(*TransferRequest).SetCommandId), urdr.WithTargetRules[*TransferRequest](\"field 1,2\"), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)",
+		"(*TransferRequest).SetCommandId), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)",
 		"func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](" +
 			"urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest]",
 		"return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide,",
@@ -325,9 +321,7 @@ func TestResponseMarkErrors(t *testing.T) {
 			response := message(f, "OpenResponse")
 			response.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("coordinate")}}
 			for _, field := range response.Field {
-				if field.GetName() != "decision" {
-					field.OneofIndex = proto.Int32(0)
-				}
+				field.OneofIndex = proto.Int32(0)
 			}
 		}, "two marked fields are in the oneof coordinate"},
 		"a request's mark": {func(f *descriptorpb.FileDescriptorProto) {
@@ -414,39 +408,6 @@ func TestBindNamesItsParameters(t *testing.T) {
 	want := "func BindAccountServiceCommands[s1, s2, s3, s4a, s4b any](httpOpenCommand *urdr.Command[s1, *S1], "
 	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, want) {
 		t.Errorf("the generated code has no %q", want)
-	}
-}
-
-// TestAServiceServesItsCommandsForResending names each RPC once: the commands
-// remember what Bind got, and the server's own methods handle them.
-func TestAServiceServesItsCommandsForResending(t *testing.T) {
-	generated := func(edit func(*descriptorpb.FileDescriptorProto)) (code, connectCode string) {
-		t.Helper()
-		out, err := run(t, edit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out["internal/gen/urdrtest/v1/account.urdr.go"], out["internal/gen/urdrtest/v1/urdrtestv1connect/account.urdr.go"]
-	}
-	const with = "func ServeAccountServiceWithResend("
-	code, connectCode := generated(func(*descriptorpb.FileDescriptorProto) {})
-	if want := "ServeAccountServiceOpen(openCommand, openHandler)"; !strings.Contains(code, want) {
-		t.Errorf("the generated code has no %q", want)
-	}
-	for _, want := range []string{with, "svc.AccountServiceCommandRPCs(svc.Open, svc.Deposit, svc.Withdraw, svc.Transfer)"} {
-		if !strings.Contains(connectCode, want) {
-			t.Errorf("the generated Connect code has no %q", want)
-		}
-	}
-	// Without a Bind, nothing knows all of the commands.
-	code, connectCode = generated(func(f *descriptorpb.FileDescriptorProto) {
-		flag(f, "OpenResponse", "version", urdrv1.E_Version, proto.Bool(false))
-		flag(f, "OpenResponse", "token", urdrv1.E_Token, proto.Bool(false))
-		mark(f, "OpenResponse", "account_id", nil)
-		rename(field(f, "OpenResponse", "account_id"), "opened")
-	})
-	if strings.Contains(code, "AccountServiceCommandRPCs") || strings.Contains(connectCode, with) {
-		t.Error("a service without a Bind serves its commands for resending")
 	}
 }
 
@@ -583,7 +544,7 @@ func TestQueryOptionErrors(t *testing.T) {
 			flag(f, "ListAccountsRequest", "email", urdrv1.E_After, proto.Bool(true))
 		}, "ListAccountsRequest.email has a mark that a query with (urdr.v1.rows) does not take"},
 		"rows of a command": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "DepositResponse", "decision", urdrv1.E_Rows, proto.Bool(true))
+			flag(f, "DepositResponse", "token", urdrv1.E_Rows, proto.Bool(true))
 		}, "(urdr.v1.rows) is for a query's response"},
 		"a command and a query": {func(f *descriptorpb.FileDescriptorProto) {
 			markRPC(f, "Deposit", urdrv1.E_Query)
@@ -724,22 +685,6 @@ func TestTheSecondStreamsIDIsAnswered(t *testing.T) {
 	}
 }
 
-func TestClientConstructorsUseDeclaredCommandID(t *testing.T) {
-	files, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var all strings.Builder
-	for _, text := range files {
-		all.WriteString(text)
-	}
-	for _, want := range []string{"func NewAccountServiceDepositClient(", "(*DepositRequest).SetCommandId"} {
-		if !strings.Contains(all.String(), want) {
-			t.Errorf("missing generated client binding %q", want)
-		}
-	}
-}
-
 // Batch reads remain ordinary typed RPCs: GetMany needs no new annotation.
 func TestBatchQueryRemainsAnApplicationHandler(t *testing.T) {
 	out, err := runFile(t, "module=github.com/mashiro/urdr,default_api_level=API_OPAQUE", cartv1.File_cart_v1_cart_proto, func(*descriptorpb.FileDescriptorProto) {})
@@ -759,7 +704,6 @@ func TestMarkedRequestFieldsAreTheCommands(t *testing.T) {
 		rename(field(f, "WithdrawRequest", "command_id"), "request_key")
 		// The application's own fields, whatever their names say.
 		flag(f, "DepositRequest", "command_id", urdrv1.E_CommandId, proto.Bool(false))
-		drop(f, "DepositRequest", "resend")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -768,7 +712,6 @@ func TestMarkedRequestFieldsAreTheCommands(t *testing.T) {
 	for _, want := range []string{
 		"urdr.WithCommandID((*WithdrawRequest).GetRequestKey, (*WithdrawRequest).SetRequestKey)",
 		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
-		"func NewAccountServiceWithdrawClient(",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
@@ -818,78 +761,10 @@ func TestRequestMarkErrors(t *testing.T) {
 	}
 	// A stream's id may have any name.
 	if _, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		drop(f, "DepositRequest", "resend")
 		mark(f, "DepositRequest", "account_id", nil)
 		mark(f, "DepositRequest", "command_id", anyStream())
 	}); err != nil {
 		t.Error(err)
-	}
-}
-
-// A command with an id can only be sent again safely with both records.
-func TestACommandWithAnIDNeedsAResendAndADecision(t *testing.T) {
-	for name, tc := range map[string]struct {
-		edit func(*descriptorpb.FileDescriptorProto)
-		want string
-	}{
-		"no resend": {func(f *descriptorpb.FileDescriptorProto) {
-			drop(f, "DepositRequest", "resend")
-		}, "urdrtest.v1.DepositRequest has a command id, so it needs a field of the type urdr.v1.Resend"},
-		"no decision": {func(f *descriptorpb.FileDescriptorProto) {
-			drop(f, "DepositResponse", "decision")
-		}, "urdrtest.v1.DepositResponse answers a command with an id, so it needs a field of the type urdr.v1.Decision"},
-		"no command id": {func(f *descriptorpb.FileDescriptorProto) {
-			drop(f, "DepositRequest", "command_id")
-		}, "urdrtest.v1.DepositRequest has a urdr.v1.Resend, which needs a field (urdr.v1.command_id)"},
-		"a list": {func(f *descriptorpb.FileDescriptorProto) {
-			field(f, "DepositRequest", "resend").Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
-		}, "DepositRequest.resend: a command's message has one plain field of the type urdr.v1.Resend"},
-		"two": {func(f *descriptorpb.FileDescriptorProto) {
-			m := message(f, "DepositResponse")
-			second := proto.CloneOf(field(f, "DepositResponse", "decision"))
-			rename(second, "again")
-			second.Number = proto.Int32(100)
-			m.Field = append(m.Field, second)
-		}, "DepositResponse.again: a command's message has one plain field of the type urdr.v1.Decision"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := run(t, tc.edit)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("err = %v, want one saying %q", err, tc.want)
-			}
-		})
-	}
-}
-
-// The rules follow the numbers of the fields, which a request keeps when a
-// field is renamed.
-func TestTargetRulesFollowTheStreamFields(t *testing.T) {
-	const rules = `urdr.WithTargetRules[*DepositRequest]("field 1")`
-	for name, tc := range map[string]struct {
-		edit func(*descriptorpb.FileDescriptorProto)
-		same bool
-	}{
-		"renamed": {func(f *descriptorpb.FileDescriptorProto) { rename(field(f, "DepositRequest", "account_id"), "account") }, true},
-		"another field": {func(f *descriptorpb.FileDescriptorProto) {
-			mark(f, "DepositRequest", "account_id", nil)
-			rename(field(f, "DepositRequest", "account_id"), "former")
-			other := proto.CloneOf(field(f, "DepositRequest", "former"))
-			rename(other, "account_id")
-			other.Number = proto.Int32(100)
-			m := message(f, "DepositRequest")
-			m.Field = append(m.Field, other)
-			mark(f, "DepositRequest", "account_id", anyStream())
-		}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			out, err := run(t, tc.edit)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Contains(out["internal/gen/urdrtest/v1/account.urdr.go"], rules); got != tc.same {
-				t.Errorf("has %q: %v, want %v", rules, got, tc.same)
-			}
-		})
 	}
 }
 

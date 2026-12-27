@@ -219,33 +219,17 @@ and consistency.
    guaranteed. Record facts that must stay fixed in events, such as the amount
    on a payment receipt.
 
-**A resend never confuses its targets.** Ordinary calls can be resent too, so
-the generated client fixes the source, first epoch, command ID, operation
-identifier, version of the target rules and input in one resend record before
-sending. The rules include the target fields and rules such as `WithNewID` that
-derive a type and ID from an empty field. The server confirms that the same
-rules reproduce both targets in the same order before it looks up or decides.
-An old request that cannot be reproduced is rejected and never routed to
-another target by the current rules. The same applies to direct connections.
-The ID scope of an independent request that deliberately names another cart
-does not change.
+**A caller sends the same request again.** The caller chooses the ID once and
+repeats the same request under it after a lost answer. The first target owns the
+ID, so a change of how a command chooses its targets is a new RPC.
 
-**The caller learns whether a decision was made.** Go return values, generated
-Connect success responses and error details carry a common decision record,
-created only from a committed outcome of the target Cell. It contains the
-source, first epoch, first target, request ID, information for matching the
-operation and input, whether the request was accepted or rejected, and the
-committed versions. Authorized outcome lookups return a record with the same
-content. An arbitrary remote error is not forwarded as this record. The
-receiver adopts only a genuine record whose destination and request match.
-
-For example, a business rejection by `WithNewStream` and a `Unique` conflict
+A business rejection by `WithNewStream` and a `Unique` conflict
 can both be `AlreadyExists`. The latter is not recorded and can succeed later.
-If the record cannot be confirmed, do not treat the Connect code alone as a
-committed rejection. Reconcile with the same key. An ordinary authorization
+Do not treat the Connect code alone as a
+committed rejection. An ordinary authorization
 failure, a failure to load input and an expired deadline do not prove a
-rejection either. Timers and Actions use the same test. The retention
-conditions, including those for late resends, follow section 6.
+rejection either. Timers and Actions use a mark in the process that only a
+committed outcome gets.
 
 | Example operation | Result |
 | --- | --- |
@@ -255,8 +239,7 @@ conditions, including those for late resends, follow section 6.
 | The target ID is empty at creation | The rules of `WithNewID` reproduce the same target from the explicit command ID |
 
 Outcomes for explicit IDs are retained by default. When a retention period is
-set, a resend after it can become a new execution, so such IDs cannot be used
-unconditionally for the safe automatic resend described later. For a call
+set, a resend after it is a new execution. For a call
 without an ID, the internal ID is a temporary record for that same call. An ID
 must not be reused after its stream is deleted. `Unique` can serve to acquire a
 business order number once. It cannot replay a past rejection or keep treating
@@ -826,22 +809,11 @@ the operator compares the destinations with the restored log while the Actions
 are paused, and resumes them only after that.
 
 **The contract between resends and restores.** The epoch is never added to the
-outcome key in section 3.1 to allow a separate new execution. Generated clients
-fix the first target epoch together with the request. A caller that retries
-across calls saves the resend record in section 3.1. A request of an old epoch
-is only for queries, and it returns only an outcome whose authorization, input
-and recorded first epoch match. Old tokens are void and are not converted
-automatically to new ones. If no record exists, the answer is "outcome unknown
-because of recovery". The request is not executed again with the current epoch
-attached. If an existing outcome has a first epoch that differs from the current
-request, reconciliation is required.
-
-Telling a new request apart from one that lost its first epoch and whose outcome
-was rolled back requires a business record that a restore does not remove. For
-important calls, the information for a resend must be saved before the first
-send, and a resend without it is refused. Prevention of double execution cannot
-be promised when a client that lost this information issues the request again as
-a new operation.
+outcome key in section 3.1 to allow a separate new execution. An outcome that the
+backup has still answers a resend. A command whose outcome was rolled back runs
+again, as its events were rolled back too. Telling it apart from a new request
+requires a business record that a restore does not remove. Old tokens are void
+and are not converted automatically to new ones.
 
 ### 7.2 The scope of a failure and the operator's decision
 

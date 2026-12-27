@@ -114,11 +114,12 @@ func App(mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) {
 			shopv1.OrderServiceCommands
 			shopv1.OrderServiceQueries
 		}{
-			// Everyone may change every order here. Put your own check in its place.
+			// Everyone may change every order here. Pass your own check to the
+			// commands, made with urdr.WithAuthorization.
 			shopv1.BindOrderServiceCommands(
-				shopv1.NewOrderServicePlaceOrderCommandWith(orders, openOrders, Order.Place, urdr.WithoutAuthorization),
-				shopv1.NewOrderServiceConfirmOrderCommand(orders, Order.Confirm, urdr.WithoutAuthorization),
-				shopv1.NewOrderServiceCancelOrderCommand(orders, Order.Cancel, urdr.WithoutAuthorization),
+				shopv1.NewOrderServicePlaceOrderCommandWith(orders, openOrders, Order.Place),
+				shopv1.NewOrderServiceConfirmOrderCommand(orders, Order.Confirm),
+				shopv1.NewOrderServiceCancelOrderCommand(orders, Order.Cancel),
 			),
 			shopv1.BindOrderServiceQueries(
 				shopv1.NewOrderServiceGetOrderQuery(orders, Order.Get),
@@ -126,7 +127,7 @@ func App(mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) {
 			),
 		}
 		return app, urdr.Server{
-			Services: []urdr.ServeOption{shopv1connect.ServeOrderServiceWithResend(server)},
+			Services: []urdr.ServeOption{shopv1connect.ServeOrderService(server)},
 			Admin:    []urdr.AdminOption{urdr.AdminStreams(orders), urdr.ServeReflection(), admin.Console("/")},
 		}
 	}

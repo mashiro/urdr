@@ -92,13 +92,7 @@ outcomes after one hour or the configured retention, whichever is shorter (use `
 — positive values below 10s are raised to 10s, and after expiry a retried
 command with the same key executes again, so size retention above the longest
 time that callers retry; an outcome of `Send` also stays until its Action is done
-with the event; a [prepared
-request](API.md#sending-a-command-again) gets its stored result while present).
-Cleanup waits another minute for clock skew. To answer that a prepared
-request has expired, a lookup with no matching outcome declares a write
-conflict on the outcome key. A concurrent attempt for that ID must retry
-even if it skipped the outcome read on an empty stream or an index miss.
-Other IDs on a hot stream can commit without conflicting with that lookup.
+with the event).
 
 For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
@@ -143,12 +137,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-A prepared decision sets a permanent `proof` key in the first target's
-shard. Collection of outcomes leaves this key alone. It holds the committed
-versions, rejection bit and a checksum bound to the request fingerprint.
-The key omits the stream IDs and the value omits the response and token.
-
-Cell state uses the shard prefix of layout 61. A timer, its due index,
+Cell state uses the shard prefix of layout 62. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
@@ -337,7 +326,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 61, a durable source ID and 1–256 shards to the
+Open atomically binds layout 62, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

@@ -218,8 +218,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		g.index.confirm(ref, r.GetCommandId(), confirmed)
 	}
 	if err != nil {
-		earlier, err := g.refused(ctx, []store.StreamRef{ref}, r, err)
-		return cellatomic.One(earlier), err
+		return nil, err
 	}
 	if future == nil {
 		return out, nil
@@ -927,17 +926,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if key != nil {
 		out = v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
 		hash := sha256.Sum256(r.GetPayload())
-		// An empty head or a packet's index can save the read of a missing
-		// outcome. Still conflict with settled, which writes only this key.
-		if r.GetPrepared() && r.HasDecideBefore() {
-			if err := tx.AddReadConflictKey(key); err != nil {
-				return nil, err
-			}
-		}
-		expiresAt, err := g.outcomeExpiry(r)
-		if err != nil {
-			return nil, err
-		}
+		expiresAt := g.outcomeExpiry(r)
 		counts := [2]uint16{uint16(n)}
 		if r.HasEffect() {
 			raw, err = g.encodeEffect(r, counts, []uint64{out.GetVersion()}, expiresAt, expires, []store.StreamRef{ref})
@@ -948,7 +937,6 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, err
 		}
 		out.SetEpoch(g.log.Epoch())
-		g.saveProof(tx, r, []store.StreamRef{ref}, []uint64{out.GetVersion()})
 		if expiresAt > 0 {
 			home := cellatomic.Home(r, ref)
 			tx.Set(g.outcomeExpiryKey(g.shard(home), expiresAt, home, r.GetCommandId()), nil)
@@ -1044,18 +1032,13 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 func (g *gateway) tokenExpiry() time.Time { return commandtoken.Expiry(g.clockNow(), g.tokenLifetime) }
 
 // outcomeExpiry returns when the outcome of r expires, in Unix seconds, or 0
-// for never. The transaction has read by then that there is no outcome. That
-// read used an earlier time of the same clock, and a purge waits for cellatomic.ClockSkew.
-func (g *gateway) outcomeExpiry(r *v.CommitDecisionRequest) (int64, error) {
+// for never.
+func (g *gateway) outcomeExpiry(r *v.CommitDecisionRequest) int64 {
 	d := g.outcomeRetention
 	if r.GetEphemeralOutcome() && (d <= 0 || g.ephemeralRetention < d) {
 		d = g.ephemeralRetention
 	}
-	end, err := cellatomic.OutcomeExpiry(r, g.clockNow(), d)
-	if err != nil {
-		return 0, err
-	}
-	return unixCeil(end), nil
+	return unixCeil(cellatomic.OutcomeExpiry(r, g.clockNow(), d))
 }
 
 // unixCeil returns a time in whole seconds that is not earlier, and 0 for the
@@ -1076,10 +1059,7 @@ var eventDone = []byte{1}
 
 // PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
 // 256 index entries across log shards starting from a random shard. If
-// limit > 0, at most limit index entries are processed. An outcome goes only
-// when it has expired by every clock within cellatomic.ClockSkew, because a
-// process with a slower one may still decide a request that relies on it. That
-// of an effect goes only the second time that its handler is found to be done with
+// limit > 0, at most limit index entries are processed. The outcome of an effect goes only the second time that its handler is found to be done with
 // the event, or gone, after cellatomic.EffectGrace. A handler does not go back to
 // an event that it has passed, so a snapshot tells, and the workers never conflict
 // with this.
@@ -1103,7 +1083,7 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					batchLimit = rem
 				}
 			}
-			now := g.clockNow().Add(-cellatomic.ClockSkew)
+			now := g.clockNow()
 			res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
 				running := g.checkRunning(tx, j)
 				rng, err := fdb.PrefixRange(g.key(j, "outcome_exp"))

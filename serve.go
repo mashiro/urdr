@@ -74,8 +74,6 @@ type serveConfig struct {
 	hosts   []string
 	// ends are EndStreams'.
 	ends []context.Context
-	// commands are ServeCommands'.
-	commands []CommandRPC
 }
 
 type route struct {
@@ -109,12 +107,8 @@ func newAdminConfig(opts []AdminOption) serveConfig {
 // implementation, e.g.
 //
 //	urdr.Service(cartv1connect.RegisterCartServiceHandler, server)
-//
-// resend are RPCs of the service whose requests a client can send again, as
-// ServeCommands serves them.
-func Service[H any](register func(*connect.Server, H), impl H, resend ...CommandRPC) HandlerOption {
+func Service[H any](register func(*connect.Server, H), impl H) HandlerOption {
 	return func(c *serveConfig) {
-		c.commands = append(c.commands, resend...)
 		c.register = append(c.register, func(_ *App, s *connect.Server) { register(s, impl) })
 	}
 }
@@ -357,8 +351,6 @@ func RunWith(opts ...RunOption) ServeOption {
 // ignores AdminServer and RunWith.
 //
 // From its first request on, other processes know that this one runs, until Close.
-//
-// A client can send a command again only when ServeCommands names its RPC.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return a.attending(a.handler(newServeConfig(opts)))
 }
@@ -373,9 +365,6 @@ func (a *App) Procedures(opts ...ServeOption) []string {
 	srv := connect.NewServer()
 	for _, register := range c.register {
 		register(a, srv)
-	}
-	if len(c.commands) > 0 {
-		NewCommandService(c.commands...).Register(srv)
 	}
 	var procedures []string
 	for spec := range srv.Specs() {
@@ -418,15 +407,7 @@ func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 const compressMinBytes = 1024
 
 func (a *App) handler(c serveConfig) http.Handler {
-	interceptors := []connect.ServerInterceptor{vetted}
-	commands := NewCommandService(c.commands...)
-	if len(c.commands) > 0 {
-		interceptors = append(interceptors, commands.Interceptor())
-	} else {
-		interceptors = append(interceptors, plainCalls)
-	}
-	interceptors = append(interceptors, a.interceptors...)
-	interceptors = append(interceptors, c.interceptors...)
+	interceptors := slices.Concat(a.interceptors, c.interceptors)
 	for _, end := range c.ends {
 		interceptors = append(interceptors, endStreams(end))
 	}
@@ -436,10 +417,6 @@ func (a *App) handler(c serveConfig) http.Handler {
 	srv := connect.NewServer(interceptors...)
 	for _, register := range c.register {
 		register(a, srv)
-	}
-	if len(c.commands) > 0 {
-		commands.check(srv)
-		commands.Register(srv)
 	}
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv, connecthttp.WithCompressMinBytes(compressMinBytes))

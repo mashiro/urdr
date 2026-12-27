@@ -4,10 +4,8 @@
 package urdrtestv1
 
 import (
-	v2 "connectrpc.com/connect/v2"
 	context "context"
 	urdr "github.com/mashiro/urdr"
-	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	proto "google.golang.org/protobuf/proto"
 )
 
@@ -16,13 +14,13 @@ import (
 // The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *UserServiceCreateRequest], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommand(urdrStream, (*UserServiceCreateRequest).GetReset, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString), urdr.WithTargetRules[*UserServiceCreateRequest]("field 1")}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*UserServiceCreateRequest).GetReset, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)}, urdrOpts...)...)
 }
 
 // NewUserServiceCreateCommandWith is NewUserServiceCreateCommand for a handler with an input, which load loads
 // before the command is decided (urdr.NewCommandWith).
 func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*UserServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString), urdr.WithTargetRules[*UserServiceCreateRequest]("field 1")}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)}, urdrOpts...)...)
 }
 
 // RespondUserServiceCreate makes the command the Create RPC, answering with the stream's version
@@ -36,35 +34,11 @@ func RespondUserServiceCreate[S any](urdrCommand *urdr.Command[S, *UserServiceCr
 	})
 }
 
-// NewUserServiceCreateClient returns the client of the RPC that can send a request
-// again without running it twice. commands is the client of the server's
-// CommandService, which has to serve this RPC (ServeUserServiceCreate).
-func NewUserServiceCreateClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewCommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
-}
-
-// ServeUserServiceCreate lets the clients of the RPC send a request again. Pass it
-// to urdr.ServeCommands. handler is what serves the RPC and has to run
-// command, which needs urdr.WithAuthorization.
-func ServeUserServiceCreate[S any](command *urdr.Command[S, *UserServiceCreateRequest], handler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) urdr.CommandRPC {
-	return urdr.ServeCommand("/urdrtest.v1.UserService/Create", command, handler)
-}
-
-// ForwardUserServiceCreate is ServeUserServiceCreate for a gateway. commands is the client of
-// the CommandService of the server that has the command. authorize checks the
-// callers of the gateway.
-func ForwardUserServiceCreate(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *UserServiceCreateRequest) *v2.Error) urdr.CommandRPC {
-	return urdr.ForwardCommand[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, authorize)
-}
-
 // UserServiceCommands serves the command RPCs of UserService with their handlers
 // (from Respond<Service><RPC>, or urdr.Respond). Embed it in the service's
 // implementation, which adds the queries.
 type UserServiceCommands struct {
 	CreateHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]
-
-	// commandRPCs is set by BindUserServiceCommands.
-	commandRPCs func(createHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) []urdr.CommandRPC
 }
 
 // BindUserServiceCommands serves the command RPCs of UserService with the commands,
@@ -72,22 +46,7 @@ type UserServiceCommands struct {
 func BindUserServiceCommands[s1 any](createCommand *urdr.Command[s1, *UserServiceCreateRequest]) UserServiceCommands {
 	return UserServiceCommands{
 		CreateHandler: RespondUserServiceCreate(createCommand),
-		commandRPCs: func(createHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) []urdr.CommandRPC {
-			return []urdr.CommandRPC{
-				ServeUserServiceCreate(createCommand, createHandler),
-			}
-		},
 	}
-}
-
-// UserServiceCommandRPCs returns the RPCs for urdr.ServeCommands, served by the
-// handlers. ServeUserServiceWithResend calls it with the methods of the service's
-// implementation. It panics without BindUserServiceCommands.
-func (c UserServiceCommands) UserServiceCommandRPCs(createHandler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) []urdr.CommandRPC {
-	if c.commandRPCs == nil {
-		panic("urdr: UserServiceCommands does not come from BindUserServiceCommands")
-	}
-	return c.commandRPCs(createHandler)
 }
 
 // Create serves the Create RPC.

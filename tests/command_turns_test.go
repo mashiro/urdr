@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/decision"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
@@ -96,7 +97,7 @@ func TestCommandsOnOneStreamDecideInTurn(t *testing.T) {
 	} {
 		err := overloaded(execute)
 		wantCode(t, err, connect.CodeResourceExhausted)
-		if _, decided := urdr.DecisionOf(err); decided || urdr.ReasonOf(err) != urdr.ReasonOverloaded {
+		if decision.Rejected(err) || urdr.ReasonOf(err) != urdr.ReasonOverloaded {
 			t.Errorf("%s: %v, want an overload without a decision", name, err)
 		}
 	}
@@ -300,7 +301,7 @@ func TestAWaitingDuplicateGetsTheDecision(t *testing.T) {
 					func(s urdr.Both[Account, Account], _ context.Context, _ *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 						events, err := decide(s.A)
 						return events, nil, err
-					}, urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"))
+					}, urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
 				execute = func(ctx context.Context) error {
 					req := transferReq("a", "b", 1)
 					req.SetCommandId("k")

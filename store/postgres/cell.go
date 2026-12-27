@@ -220,13 +220,10 @@ func invalidCellRequest() error {
 	return connect.NewError(connect.CodeInvalidArgument, "invalid cell request")
 }
 
-// purgeOutcomesSQL leaves an expired outcome for another minute
-// (cellatomic.ClockSkew). A copy of its command that was in time
-// (outcomeClaimSQL) then finds it, also when the copy was slow. The time is
-// now(), because PostgreSQL searches no index for the volatile
-// clock_timestamp().
+// purgeOutcomesSQL compares with now(), because PostgreSQL searches no index for
+// the volatile clock_timestamp().
 const purgeOutcomesSQL = `DELETE FROM urdr_commands WHERE ctid = ANY(ARRAY(
- SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NULL LIMIT $1 FOR UPDATE SKIP LOCKED))`
+ SELECT ctid FROM urdr_commands WHERE expires_at <= now() AND processing_id IS NULL LIMIT $1 FOR UPDATE SKIP LOCKED))`
 
 // purgeOutcomes bounds cleanup work per call, including unkeyed retries.
 func (c *cell) purgeOutcomes(ctx context.Context) {
@@ -264,7 +261,7 @@ const maxPurgedEffects = 512
 // subscriber without a lane is no longer in the Cell, and will not ask. The events
 // are for the ones on a lane with parked streams.
 const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,event_shard,event_seq,processing_id FROM urdr_commands
- WHERE expires_at <= now() - interval '1 minute' AND processing_id IS NOT NULL LIMIT $1 FOR UPDATE SKIP LOCKED),
+ WHERE expires_at <= now() AND processing_id IS NOT NULL LIMIT $1 FOR UPDATE SKIP LOCKED),
  p AS (SELECT * FROM (SELECT processing_id,subscriber FROM urdr_processors UNION SELECT processing_id,subscriber FROM urdr_former_processors) p
  WHERE EXISTS (SELECT FROM urdr_grants WHERE name=p.subscriber))
  SELECT c.key,c.event_done,c.event_shard,coalesce(p.subscriber,''),

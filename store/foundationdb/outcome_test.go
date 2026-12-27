@@ -55,7 +55,7 @@ func TestPacketTokens(t *testing.T) {
 	}
 }
 
-func TestResendAfterARestore(t *testing.T) {
+func TestOutcomesAfterARestore(t *testing.T) {
 	s := newFDBStorage(t, 4)
 	open := func() urdr.Cell {
 		c, err := s.Open(t.Context())

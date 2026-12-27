@@ -876,11 +876,10 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 		_, err = c.LookupAtomic(ctx, both)
 		check(t, "LookupAtomic of "+what, err)
 		r.SetSource(source)
-		r.SetEpoch(c.Epoch())
 		_, err = c.LookupAtomic(ctx, both)
-		check(t, "LookupAtomic with epoch of "+what, err)
+		check(t, "LookupAtomic with the source of "+what, err)
 		_, err = c.LookupDecision(ctx, r)
-		check(t, "LookupDecision with epoch of "+what, err)
+		check(t, "LookupDecision with the source of "+what, err)
 	}
 	for _, value := range []string{"b", "unknown"} {
 		_, err := c.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: "name", Value: value}.Build())

@@ -27,7 +27,7 @@ func TestARemovedHandlerFindsWhatItSent(t *testing.T) {
 		ahead.setClock(clk.Now)
 		return celltest.ExpiringCell{Cell: g.client(), Expire: func() {
 			t.Helper()
-			clk.Add(cellatomic.EffectRecheck + cellatomic.ClockSkew + time.Second)
+			clk.Add(cellatomic.EffectRecheck + time.Second)
 			if _, err := ahead.PurgeExpiredOutcomes(t.Context(), 0); err != nil {
 				t.Fatal(err)
 			}

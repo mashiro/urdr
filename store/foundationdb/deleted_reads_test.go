@@ -15,6 +15,16 @@ import (
 // client.
 type packetCell struct{ direct }
 
+// direct commits without a packet.
+type direct struct {
+	urdr.Cell
+	g *gateway
+}
+
+func (d direct) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	return d.g.CommitDecision(ctx, r)
+}
+
 func (c packetCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	other := v.CommitDecisionRequest_builder{StreamType: r.GetStreamType(), StreamId: "neighbor-" + rand.Text(), Command: r.GetCommand(), CommandId: rand.Text(), Emission: r.GetEmission()}.Build()
 	out, errs := c.g.commitPacket(ctx, []*v.CommitDecisionRequest{other, r})

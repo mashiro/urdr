@@ -149,5 +149,5 @@ func (c *Command[S, C]) outcome(run attempt, out *v.CommitAtomicResponse) error 
 	if err != nil {
 		return err
 	}
-	return decision.Recorded(rejection, c.decision(run, out))
+	return decision.Recorded(rejection)
 }

@@ -11,10 +11,10 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/orders"
 	shopv1 "github.com/mashiro/urdr/examples/orders/gen/shop/v1"
 	"github.com/mashiro/urdr/examples/orders/gen/shop/v1/shopv1connect"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -84,17 +84,13 @@ func TestOrders(t *testing.T) {
 		t.Fatalf("after cancelling: %v", got)
 	}
 
-	// The generated client sends an order again after it lost the answer.
-	place := shopv1.NewOrderServicePlaceOrderClient(urdrv1connect.NewCommandServiceClient(conn))
-	prepared, err := place.Prepare(ctx, shopv1.PlaceOrderRequest_builder{Email: "b@example.com", TotalCents: 500}.Build())
+	// A client that lost the answer sends the same order again.
+	again := shopv1.PlaceOrderRequest_builder{CommandId: urdr.NewID(), Email: "b@example.com", TotalCents: 500}.Build()
+	first, err := c.PlaceOrder(ctx, again)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := place.Execute(ctx, prepared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again, err := place.Execute(ctx, prepared); err != nil || again.GetOrderId() != first.GetOrderId() {
+	if again, err := c.PlaceOrder(ctx, again); err != nil || again.GetOrderId() != first.GetOrderId() {
 		t.Errorf("placing again: %v, %v, want order %s", again, err, first.GetOrderId())
 	}
 

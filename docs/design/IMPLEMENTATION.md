@@ -14,14 +14,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   The example logs the notification key. [Redelivery](../../tests/group_test.go)
   exercises key stability after a lost acknowledgement.
 - [x] §3.1. [Command queues](../../tests/command_turns_test.go) bound
-  contention per target. [Prepared requests](../../resend.go) preserve
-  targets across deployments and distinguish a rejected command from an
-  unrecorded conflict. [Resend tests](../../tests/resend_test.go) cover
-  decisions on two streams and [Connect tests](../../tests/command_service_test.go)
-  cover authorization and a change of destination. [Deletion](../../celltest/token.go)
-  and the [decision proof](../../internal/cellatomic/proof.go) permit
-  reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
-  are reconciled under the original command ID, including after a restore.
+  contention per target. [Tests of repeated commands](../../tests/resend_test.go)
+  distinguish a rejected command from an unrecorded conflict.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).

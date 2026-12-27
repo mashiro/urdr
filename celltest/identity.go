@@ -45,8 +45,8 @@ func checkIdentity(t *testing.T, c urdr.Cell) {
 	pair := func(command, source, epoch string) *v.CommitAtomicRequest {
 		return v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision("p", command, source, epoch), decision("q", command, source, epoch)}}.Build()
 	}
-	lookup := func(stream, command, source, epoch string) *v.LookupDecisionRequest {
-		return v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: stream, Command: "add", CommandId: command, Source: source, Epoch: epoch}.Build()
+	lookup := func(stream, command, source string) *v.LookupDecisionRequest {
+		return v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: stream, Command: "add", CommandId: command, Source: source}.Build()
 	}
 
 	for _, other := range []struct{ name, source, epoch, reason string }{
@@ -58,15 +58,16 @@ func checkIdentity(t *testing.T, c urdr.Cell) {
 			wantReason(t, err, other.reason)
 			_, err = c.CommitAtomic(ctx, pair("early", other.source, other.epoch))
 			wantReason(t, err, other.reason)
-			_, err = c.LookupDecision(ctx, lookup("a", "early", other.source, other.epoch))
-			wantReason(t, err, other.reason)
-			_, err = c.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: lookup("p", "early", other.source, other.epoch), SecondStreamType: "cart", SecondStreamId: "q"}.Build())
-			wantReason(t, err, other.reason)
 			if h, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "a"}.Build()); err != nil || h.GetThroughVersion() != 0 {
 				t.Errorf("the refused command wrote: %v, %v", h, err)
 			}
 		})
 	}
+
+	_, err := c.LookupDecision(ctx, lookup("a", "early", "elsewhere"))
+	wantReason(t, err, cellatomic.SourceMismatchReason)
+	_, err = c.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: lookup("p", "early", "elsewhere"), SecondStreamType: "cart", SecondStreamId: "q"}.Build())
+	wantReason(t, err, cellatomic.SourceMismatchReason)
 
 	one, err := c.CommitDecision(ctx, decision("a", "k", id.GetSource(), id.GetEpoch()))
 	if err != nil || one.GetEpoch() != id.GetEpoch() {
@@ -76,17 +77,15 @@ func checkIdentity(t *testing.T, c urdr.Cell) {
 	if err != nil || both.GetEpoch() != id.GetEpoch() {
 		t.Fatal("commit of a pair", both, err)
 	}
-	// An outcome is found under any epoch, and says which one it is of. A
-	// commit of an ended epoch is refused even then.
-	for _, epoch := range []string{"", id.GetEpoch(), "ended"} {
-		found, err := c.LookupDecision(ctx, lookup("a", "k", id.GetSource(), epoch))
-		if err != nil || !found.HasOutcome() || found.GetOutcome().GetEpoch() != id.GetEpoch() {
-			t.Errorf("lookup in the epoch %q: %v, %v", epoch, found, err)
-		}
-		atomic, err := c.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: lookup("p", "k", id.GetSource(), epoch), SecondStreamType: "cart", SecondStreamId: "q"}.Build())
-		if err != nil || !atomic.HasOutcome() || atomic.GetOutcome().GetEpoch() != id.GetEpoch() {
-			t.Errorf("lookup of the pair in the epoch %q: %v, %v", epoch, atomic, err)
-		}
+	// An outcome says which epoch it is of. A commit of an ended epoch is refused
+	// even then.
+	found, err := c.LookupDecision(ctx, lookup("a", "k", id.GetSource()))
+	if err != nil || !found.HasOutcome() || found.GetOutcome().GetEpoch() != id.GetEpoch() {
+		t.Errorf("lookup: %v, %v", found, err)
+	}
+	atomic, err := c.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: lookup("p", "k", id.GetSource()), SecondStreamType: "cart", SecondStreamId: "q"}.Build())
+	if err != nil || !atomic.HasOutcome() || atomic.GetOutcome().GetEpoch() != id.GetEpoch() {
+		t.Errorf("lookup of the pair: %v, %v", atomic, err)
 	}
 	_, err = c.CommitDecision(ctx, decision("a", "k", id.GetSource(), "ended"))
 	wantReason(t, err, cellatomic.EpochEndedReason)

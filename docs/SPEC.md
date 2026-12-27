@@ -143,59 +143,17 @@ it commits. Ordinary calls retain their lookup order.
   gets the first result, including a rejection and its structured error
   details. An ordinary replay bypasses the loader and handler. The first
   stream scopes the ID. Reuse on that stream with a different command or
-  payload returns `InvalidArgument`. The recorded decision also answers a
-  lookup that does not run the command, with the same authorization, and
-  outlives the stream. Explicit IDs are retained forever
+  payload returns `InvalidArgument`. An ID whose outcome has expired is a new
+  command. Explicit IDs are retained forever
   by default. A positive duration has a ten-second minimum. The lifetime
   of an internal result is one hour or the configured duration if shorter.
-- **Decisions after deletion**. The same transaction as a prepared decision
-  records a permanent fingerprint, committed versions and rejection bit.
-  The fingerprint binds the epoch, ordered targets, operation, ID, input and
-  deadline within the Cell. After either target is deleted the authorized
-  lookup can still reconcile the exact request. It returns no token or
-  rejection body. A restore can lose this evidence with the decision.
-- **Sending a request again**: a request can be prepared before its first send.
-  It then holds the application's source, the epoch of its database, the
-  operation, the rules that choose the streams, the command id, a digest of
-  the input and, if the server forgets outcomes, the time until which it
-  decides the request. The server decides it only while all of these match,
-  and keeps the outcome of the request at least until that time. That includes
-  an outcome that the same command got before without being prepared, from
-  when the request finds it. The clocks of its processes may be one minute
-  apart. The time comes from the request and not from the retention of the
-  server that it reaches, so servers with different retentions decide the same
-  requests. Within that bound, no process decides a request that another one
-  reported as expired, also not with an attempt that began before and was held
-  up. A server that cannot make sure of that says so instead. It returns an
-  outcome that it still has to the request, and reports that there is none
-  only after it checked that it has forgotten none. After a restore a prepared
-  request can find the outcome that the backup kept. It is never decided in
-  the new epoch, and a missing outcome is reported as unknown. When the rules
-  differ, the server refuses the request and does not look on another stream.
-  A client asks the server for these values for each new request, or uses
-  values that the application fixed, and never changes them afterwards.
-  Preparing, looking up and executing such a request use their own service,
-  never the command's RPC. A server without the service decides nothing, no
-  server runs a command for a question, and no interceptor sees a question as
-  a success of the command. A prepared request that arrives on another RPC is
-  refused before any code of the application sees it. A server offers this
-  only for the commands that it names, which must have an authorization. All
-  three take that permission first. An interceptor or handler that changes
-  such a request makes the server refuse it before it decides. A request that
-  was not prepared is only deduplicated by its command id.
 - **Commands on one stream take turns** in one process. A limited number may
   wait for each stream. One more is refused before it loads its input. A copy
   of a request that waited for the first one gets the first one's outcome. A
   command that waited only for others does not look for an outcome again.
-- **What an error proves**: a rejection carries the record of its decision:
-  source, epoch, stream, command id, operation, input digest, outcome and
-  versions. Only an error whose record matches the request proves that the
-  command was rejected. A code alone proves nothing: a rejection by the
-  handler and a conflict over a unique value can both be `AlreadyExists`. A
-  server never passes on a record that it did not confirm.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →
-  `AlreadyExists`. Any other error from the handler is `Internal` and is
+  `AlreadyExists`, which is not recorded and can succeed later. Any other error from the handler is `Internal` and is
   not recorded under the command id.
 - **Authentication / authorization** is the application's, through Connect
   interceptors or `WithAuthorization`. For requests it runs on every
@@ -338,14 +296,11 @@ forgets it when the process stops, or after a minute without a renewal, by the c
 that the Cell uses for its grants. A refusal reads these records after the command was
 refused, and gives the reason `EVENT_KNOWN_NOWHERE` if no process knows the event. No
 decision depends on the records, and a commit goes on if its process cannot write one.
-A wrong record costs a client its search or makes it end early.
 
 An upcaster does not get an event that the release does not know, so it cannot hide one.
 
-A prepared request that is refused can be sent again to any process: its command ID
-keeps it from being decided twice. The generated client does so for up to ten seconds if
-a process runs that knows the event, and the server closes the connection that it
-answered on. A command without an ID is refused for this reason only if no commit of it
+A refused request with a command ID can be sent again to any process: the ID
+keeps it from being decided twice. A command without an ID is refused for this reason only if no commit of it
 may have gone through. Otherwise its outcome is unknown, and the error says so. A
 handler of an Action that meets such a refusal leaves its event to a worker of a later
 release. The failure names the event that the worker did not know, and each worker names
@@ -864,9 +819,3 @@ can consume committed events without accepting a database transaction.
 `Observe` delivers typed events at least once on a View. The application
 owns its writes and deduplicates by source-scoped position. `Stream.Replay`
 can reconstruct an index without rewinding live consumers.
-
-### Explicit RPC error contracts
-
-A typed forwarding helper lets an application explicitly adopt a trusted
-remote service's Connect code, message and details. This does not automatically
-expose every downstream error or supply retries.

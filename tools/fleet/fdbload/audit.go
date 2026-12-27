@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/decision"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
@@ -27,7 +28,7 @@ func response(err error) string {
 	if err == nil {
 		return "accepted"
 	}
-	if _, ok := urdr.DecisionOf(err); ok {
+	if decision.Rejected(err) {
 		return "rejected"
 	}
 	if urdr.ReasonOf(err) == urdr.ReasonOverloaded {

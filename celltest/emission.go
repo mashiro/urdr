@@ -44,7 +44,6 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"rows":           checkRows,
 		"rows-read":      checkRowReads,
 		"rows-read-race": checkRowReadRace,
-		"rows-prepared":  checkPreparedRowReads,
 		"rows-pages":     checkRowPages,
 		"rows-order":     checkRowOrder,
 		"rows-versions":  checkRowVersions,
@@ -76,8 +75,6 @@ type emissionCell struct {
 	state    *v.EmissionState
 	contract *v.EmissionContract
 	commands int
-	// prepared makes the decisions of decided those of prepared requests.
-	prepared bool
 }
 
 const (

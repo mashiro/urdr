@@ -77,68 +77,23 @@ PostgreSQL and verifies the resulting history.
 ### The client's side
 
 A client that sends a command with an id and receives no response or a
-transient error sends the same [prepared
-request](API.md#sending-a-command-again) again until it receives a decision, or
-looks the decision up. It saves the request before the first send if it must
+transient error [sends the same request
+again](API.md#sending-a-command-again) until it receives an answer. It saves the
+request before the first send if it must
 survive its own restart. Command ids are shared across clients (use UUIDs).
 Commands without an id are not deduplicated.
 
-`urdr.DecisionOf` tells whether an error is the recorded rejection. For any
-other error, `urdr.ReasonOf` says what to do:
+`urdr.ReasonOf` tells apart the errors that are no decision:
 
 | Reason | Cause | Action |
 | --- | --- | --- |
 | `TARGET_OVERLOADED` | More than `WithMaxQueued` commands wait for one stream in one process | Back off and send it again. If it lasts, the stream is hot: find what sends to it, or spread the work over more streams. More processes do not help |
-| `TARGET_RULES_CHANGED` | A deployment changed how requests choose their streams | Route the request to a server with the old rules. Keep one until these requests are settled |
-| `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
-| `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
-| `RESEND_UNDECIDED` | The time to decide the request ended less than a minute ago, or an earlier attempt may still decide it | Send the same request again later. If it lasts longer than a minute, look for a transaction on `urdr_commands` that does not end, and compare the clocks |
-| `RESEND_EXPIRED` | The server forgets outcomes, and no server decides the request any more | The same as for `OUTCOME_UNKNOWN` |
-| `REQUEST_CHANGED` | An interceptor or the RPC's handler changed the prepared request. Nothing was decided | Fix the server as in [API.md](API.md#sending-a-command-again), then send the same request again |
-| `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
+| `OUTCOME_UNKNOWN` | The database was restored while the command ran, and has no outcome of it | Compare the business data with the caller's. Send the command again only if the effect is missing |
+| `SOURCE_MISMATCH` | The server's Cell now holds another application's log | See [A Cell of another application](#a-cell-of-another-application) |
 | `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller. It does not prove that the refused request never ran, because an earlier outcome can have been forgotten and the id taken by another request since |
-| `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
+| `STREAM_DELETED` | A stream of the command was deleted | None |
 | `EVENT_UNKNOWN` | A later release has stored an event that this process does not know. This process cannot decide it | Finish the deployment, or see [Adding an event case](#adding-an-event-case) |
 | `EVENT_KNOWN_NOWHERE` | The same, and no running process knows the event | Deploy a release that has the event, and send the same request again |
-
-During a rolling deployment that changes the target rules, both versions
-refuse the prepared requests of the other. A new request is prepared by the
-server that answers the question, and another one may get the request. The
-client's retries reach the right one as long as it runs. Keep some servers of
-the old version until the clients have no errors with `TARGET_RULES_CHANGED`,
-or deploy such a change as a new RPC.
-
-Clients that prepare requests need servers that name their RPCs in
-`urdr.ServeCommands`. Deploy the servers first, wait until every one of them runs
-the new version, and then deploy the clients. A server without the service,
-also one that you roll back to, answers `Unimplemented` and decides nothing.
-The client does not fall back to the command's own RPC. While both versions
-run, it repeats the call for up to three seconds until it reaches a server with
-the service. That needs a load balancer that chooses a server for each request. One
-that chooses it for each connection can send every attempt to the same server. If
-the client still returns `Unimplemented`, send the same request again. If
-you roll back all servers, prepared requests wait until the new version is back.
-
-A client from before the service sends its prepared requests to the command's
-own RPC. A new server refuses them with `InvalidArgument` and decides nothing.
-Deploy such clients again, and settle what they had sent by comparing the
-business data. Their requests cannot be looked up by an old server.
-
-Before relying on a final expiry answer, upgrade every process that can
-decide a request. Drain older
-writers first. A writer that checks only the stream head can miss a
-concurrent expiry check on the outcome key.
-
-Keep these requirements in mind for every server that serves the service:
-
-- The clocks of all processes that use one Cell, of the Cell's servers and of a
-  PostgreSQL database are within one minute of each other. Outside of it, a request can be reported as
-  expired and still be decided by a process with a slow clock, or be decided
-  twice when an outcome is removed too early. Alert on clock offsets
-  well below one minute.
-- Checks by the path in HTTP middleware or a proxy see
-  `/urdr.v1.CommandService/…` for every command. Do not treat them as a check of
-  the command.
 
 ### Changing the outcome retention
 
@@ -147,19 +102,9 @@ needs no other step, and going back needs none either. Servers with different
 retentions decide the same requests:
 
 - An outcome keeps the time that was stored with it.
-- A prepared request brings the time until which it may be sent. The server that
-  decides it keeps the outcome at least until then, even if its own retention is
-  shorter.
-- A request that was prepared while the server forgot nothing has no such time.
-  Its outcome stays forever. So does every outcome that was recorded without a
-  retention.
+- An outcome that was recorded without a retention stays forever.
 
-A client with a [fixed contract](API.md#sending-a-command-again) goes on giving
-its requests the retention that the contract names. To make their outcomes expire
-with the new retention, ask for a new contract and configure it.
-
-A command that is sent without preparing it has only the retention of the server
-that decided it. Before you make the retention shorter, check that it is still
+Before you make the retention shorter, check that it is still
 longer than callers repeat such commands. This includes a handler that calls
 `Execute` with a command ID of its own. A `Send` needs
 it only if you
@@ -197,8 +142,8 @@ itself, because its events, tokens and checkpoints are of the first one.
 3. If the change is meant, such as a restore that rotated the source identity,
    stop all processes of the application, follow
    [Restoring an earlier state](#restoring-an-earlier-state), and start them.
-4. Requests that were prepared for the old source stay refused. Compare their
-   effect with the business data before you issue new ones.
+4. The other log has no outcomes of the commands that were sent before. Compare
+   their effect with the business data before you send them again.
 
 PostgreSQL reserves a command ID with a primary-key upsert inside the same
 transaction as its events and final outcome. Other transactions cannot see an
@@ -226,8 +171,7 @@ ends. The example restores its private index from history before serving.
 
 urdr distinguishes a domain decision from a failure to decide. A decision
 is recorded under the command's id and returned on every retry; a failure
-is not recorded. The code does not tell them apart. A recorded rejection
-carries a `urdr.v1.Decision`.
+is not recorded. The code does not tell them apart.
 
 | What happened | The client gets | Recorded under the id |
 | --- | --- | --- |
@@ -235,12 +179,6 @@ carries a `urdr.v1.Decision`.
 | The stream is not as the command requires (`WithExistingStream`, `WithNewStream`) | `NotFound` or `AlreadyExists` | Yes |
 | A loader failed before deciding, with any code | Its error | No |
 | Too many commands wait for the stream (`WithMaxQueued`). `Load` does not run | `ResourceExhausted`, `TARGET_OVERLOADED` | No |
-| The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
-| The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
-| The time to decide the prepared request is over by less than a minute, or an earlier attempt may still decide it, and it has no outcome | `FailedPrecondition`, `RESEND_UNDECIDED` | No |
-| The time to decide the prepared request is over for every server and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
-| An interceptor or the handler changed the prepared request | `InvalidArgument`, `REQUEST_CHANGED` | No |
-| The server does not name the command's RPC in `ServeCommands` | `Unimplemented` | No |
 | `urdr.Unique` claim collision | `AlreadyExists` | No |
 | A stream of the command was deleted | `FailedPrecondition` | No |
 | Handler returned a non-Connect error, or `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled`, `DeadlineExceeded` | `Internal` or that code | No |
@@ -495,7 +433,7 @@ audit.
 ### Operating fixed groups
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 61. On
+checks. Use a fresh FoundationDB domain and source for layout 62. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1069,20 +1007,6 @@ the sweep. A long history can extend cleanup. Deletion cannot retract events alr
 application or erase copies in its read models, caches or backups. The
 application deletes those, for example when a View gets an event that asks for it.
 
-### Reconciling a prepared command after deletion
-
-Keep the exact prepared request, including its original deadline. An
-authorized `Lookup` can confirm the decision after either stream is deleted,
-even after collection of the ordinary outcome. A missing proof cannot
-establish rejection. Stop and reconcile independently if the Cell has lost
-evidence in a restore. Repeating a command under a new ID can repeat the work.
-
-Account for one permanent record per prepared decision, including rejections.
-The Cell writes it in the outcome transaction. The key is a 32-byte digest
-and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 57 requires a
-new database. FoundationDB layout 61 requires a new domain and source.
-
 ### Cleaning up unique claims
 
 A bulk release or stream deletion invalidates the old claims when it
@@ -1134,7 +1058,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 57 and refuses a database of any other schema
+This version needs schema 58 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by` and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1154,7 +1078,6 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes, immutable request hashes and when each outcome may be forgotten |
-| `urdr_decision_proofs` | Permanent fingerprints and decisions for reconciling a prepared command after a deletion |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
 | `urdr_cell_state` | Versioned timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
@@ -1184,10 +1107,9 @@ which the event was committed. Only new events get the new epoch. Two restores
 of the same backup therefore never give two events one ID, as long as each
 restore gets an epoch that was never used before.
 
-A request [prepared](API.md#sending-a-command-again) before the restore can
-recover a retained decision. Otherwise it fails with `OUTCOME_UNKNOWN`.
-Give clients using a fixed contract the new epoch after reconciling their
-earlier requests.
+A command that is [sent again](API.md#sending-a-command-again) after the restore
+gets its outcome if the backup has it. Otherwise it runs again, because its
+events were lost too.
 
 Follow the steps for every restore of an event database, also for a failover
 that lost the last commits.
@@ -1646,18 +1568,10 @@ A new group name starts from history by default and can also build a
 separate destination while the old one serves reads. Never replay unrelated
 side effects such as charging a customer.
 
-### Batch query and forwarding boundaries
+### Batch query boundaries
 
 Limit key counts in proto and enforce authorization in the application.
 For a shared index, apply receipts and changes in one transaction.
-
-
-`Forward` makes a remote error's code, message and details public by explicit
-application choice. It preserves local causes for diagnostics but forwards no
-HTTP metadata and performs no automatic retry. A failed forwarded command can
-have an unknown outcome; send the same prepared request again. A forwarded
-rejection keeps its `Decision` only if it is of the request that was
-forwarded.
 
 ## FoundationDB audit and recovery
 

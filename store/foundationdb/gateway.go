@@ -387,7 +387,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 // Identity names the log and epoch that the Cell was opened on.
 func (g *gateway) Identity(ctx context.Context, _ *v.IdentityRequest) (*v.IdentityResponse, error) {
 	return read(ctx, g, func(fdb.ReadTransaction) (*v.IdentityResponse, error) {
-		return cellatomic.Identity(g.source, g.log.Epoch(), g.outcomeRetention, g.clockNow()), nil
+		return v.IdentityResponse_builder{Source: g.source, Epoch: g.log.Epoch()}.Build(), nil
 	})
 }
 
@@ -401,10 +401,8 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 
 	var t timing
 	defer func() { t.keep(ctx, timing.lookup) }()
-	var brief bool
-	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
-		brief = false
 		ref := streamRef(r)
 		j := g.shard(ref)
 		prior := tx.Get(g.streamKey("outcome", cellatomic.Home(r, ref), r.GetCommandId()))
@@ -419,11 +417,6 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		t.issued = time.Now()
 		data := prior.MustGet()
 		t.read = time.Now()
-		if cellatomic.WantsProof(r) && gone(head.MustGet()) {
-			if err := g.confirmErased(tx, r, []store.StreamRef{ref}); err != nil {
-				return nil, err
-			}
-		}
 		var out *v.CommitDecisionResponse
 		var err error
 		if r.HasEffect() {
@@ -431,21 +424,10 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 			decided, err = g.effect(tx, data, []store.StreamRef{ref}, r.GetCommand(), r.GetPayload())
 			out = cellatomic.One(decided)
 		} else {
-			out, err = g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
+			out, err = g.outcome(ref, data, r.GetCommand(), r.GetPayload())
 		}
 		if err == nil && out != nil && !r.HasEffect() && gone(head.MustGet()) {
-			return nil, cellatomic.Erased(r, out.GetEpoch(), []uint64{out.GetVersion()}, len(out.GetRejection()) > 0)
-		}
-		if err == nil && out == nil {
-			if cellatomic.WantsProof(r) && gone(head.MustGet()) {
-				return nil, cellatomic.Deleted()
-			}
-			if err = cellatomic.CheckEpoch(r, g.log.Epoch()); err == nil {
-				err = cellatomic.CheckLookupWindow(r, g.clockNow())
-			}
-		}
-		if err == nil && out != nil {
-			_, brief, err = heldUntil(data, r)
+			return nil, cellatomic.Deleted()
 		}
 		if err != nil || out != nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
@@ -485,23 +467,6 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		}
 		return v.LookupDecisionResponse_builder{History: page}.Build(), err
 	})
-	if err == nil && brief {
-		out, err := g.found(ctx, []store.StreamRef{streamRef(r)}, r)
-		if err != nil {
-			return nil, err
-		}
-		return v.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), nil
-	}
-	if cellatomic.ReasonOf(err) == cellatomic.ResendExpiredReason {
-		out, unsettled := g.settled(ctx, []store.StreamRef{streamRef(r)}, r)
-		if out != nil || unsettled != nil {
-			return v.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), unsettled
-		}
-	}
-	if err == nil && !resp.HasOutcome() {
-		resp.SetUndecidedCommandId(cellatomic.Undecided(r))
-	}
-	return resp, err
 }
 
 // decisionSize returns the serialized decision size excluding snapshots that
@@ -569,7 +534,7 @@ func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.T
 func valid(s string) bool { return cellatomic.ValidName(s) }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{61, source, shards}
+	config := tuple.Tuple{62, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

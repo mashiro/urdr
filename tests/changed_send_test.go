@@ -29,13 +29,12 @@ type sentResult struct {
 	id       string
 	version  uint64
 	adopted  bool
-	command  string
 	balance  int64
 	rejected connect.Code
 }
 
 func sentBy[S any](res urdr.Result[S], rejected *connect.Error, balance int64) sentResult {
-	out := sentResult{id: res.Type + "/" + res.ID, version: res.Version, adopted: res.Adopted, command: res.Decision.GetOperation(), balance: balance}
+	out := sentResult{id: res.Type + "/" + res.ID, version: res.Version, adopted: res.Adopted, balance: balance}
 	if rejected != nil {
 		out.rejected = rejected.Code()
 	}
@@ -77,7 +76,7 @@ func newSendingRelease(f *fixture, handle func(ctx context.Context, r *sendingRe
 	r := &sendingRelease{fixture: f, transfer: newTransfer(f), bonus: urdr.NewAction(f.app, "bonus")}
 	r.savings = urdr.NewCommand(savings, (*testv1.LimitedDepositRequest).GetAccountId, func(_ Account, _ context.Context, cmd *testv1.LimitedDepositRequest) ([]*testv1.AccountEvent, error) {
 		return urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: cmd.GetAmount()}.Build()}.Build()), nil
-	}, urdr.WithoutAuthorization)
+	})
 	urdr.On(r.bonus, f.accounts, (*testv1.AccountEvent).GetOpened, "bonus",
 		func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error { return handle(ctx, r, a) })
 	return r
@@ -89,15 +88,14 @@ func newSendingRelease(f *fixture, handle func(ctx context.Context, r *sendingRe
 // The send was decided, so it counts and the event goes on.
 func TestAReleaseThatChangesASendRepeatsNone(t *testing.T) {
 	t.Parallel()
-	const deposit, withdraw = "urdrtest.v1.DepositRequest", "urdrtest.v1.WithdrawRequest"
-	one := sentResult{id: "account/1", version: 2, command: deposit, balance: 1}
+	one := sentResult{id: "account/1", version: 2, balance: 1}
 	adopted := one
 	adopted.adopted = true
 	stateless := adopted
 	stateless.balance = 0
-	refused := sentResult{id: "account/1", version: 1, adopted: true, command: withdraw, rejected: connect.CodeFailedPrecondition}
-	saved := sentResult{id: "savings/9", version: 1, adopted: true, command: "urdrtest.v1.LimitedDepositRequest"}
-	pair := sentResult{id: "account/8", version: 2, adopted: true, command: "urdrtest.v1.TransferRequest", balance: 0}
+	refused := sentResult{id: "account/1", version: 1, adopted: true, rejected: connect.CodeFailedPrecondition}
+	saved := sentResult{id: "savings/9", version: 1, adopted: true}
+	pair := sentResult{id: "account/8", version: 2, adopted: true, balance: 0}
 	for name, c := range map[string]struct {
 		former, next sender
 		want         sentResult

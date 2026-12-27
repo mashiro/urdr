@@ -70,7 +70,6 @@ type database struct {
 	retention time.Duration
 	now       func() time.Time
 	outs      map[outcomeKey]savedOutcome
-	proofs    map[[32]byte][]byte
 	claims    map[cellatomic.Key]*claimGroup
 	groups    map[store.StreamRef]map[string]*claimGroup
 	rows      map[rowKey]madeRow
@@ -212,7 +211,6 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		deleted:  map[store.StreamRef]bool{},
 		snaps:    map[snapKey]*v1.StreamSnapshot{},
 		outs:     map[outcomeKey]savedOutcome{},
-		proofs:   map[[32]byte][]byte{},
 		claims:   make(map[cellatomic.Key]*claimGroup),
 		groups:   make(map[store.StreamRef]map[string]*claimGroup),
 		rows:     make(map[rowKey]madeRow),
@@ -382,7 +380,7 @@ func (c *Cluster) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.Iden
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	return cellatomic.Identity(c.source, c.Epoch(), c.keeps, c.now()), nil
+	return v1.IdentityResponse_builder{Source: c.source, Epoch: c.Epoch()}.Build(), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
@@ -401,20 +399,14 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := cellatomic.CheckSource(req, c.source); err != nil {
 		return nil, err
 	}
-	out, err := c.atomicOutcome(req, []store.StreamRef{ref}, req)
+	out, err := c.atomicOutcome(req, []store.StreamRef{ref})
 	if err != nil {
 		return nil, err
 	}
 	if out != nil {
 		return v1.LookupDecisionResponse_builder{Outcome: cellatomic.One(out)}.Build(), nil
 	}
-	if err := cellatomic.CheckEpoch(req, c.Epoch()); err != nil {
-		return nil, err
-	}
-	if err := cellatomic.CheckLookupWindow(req, c.now()); err != nil {
-		return nil, err
-	}
-	resp := v1.LookupDecisionResponse_builder{UndecidedCommandId: cellatomic.Undecided(req)}.Build()
+	resp := new(v1.LookupDecisionResponse)
 	if !req.HasHistoryAfterVersion() {
 		return resp, nil
 	}

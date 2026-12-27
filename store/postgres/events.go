@@ -36,9 +36,8 @@ type streamAppend struct {
 
 // appendRequest is what a command appends atomically.
 type appendRequest struct {
-	proofKey, proof []byte
-	Writes          []streamAppend
-	Uniques         []store.UniqueOp
+	Writes  []streamAppend
+	Uniques []store.UniqueOp
 	// Rows is the request whose rows go to the lists.
 	Rows *v.CommitAtomicRequest
 	// Outdated has the rows that the command does not make.
@@ -49,7 +48,6 @@ type appendRequest struct {
 	// already stored for its StateVersion, or not at all.
 	Snapshots    []store.SnapshotWrite
 	Outcome      *outcome
-	Prepared     bool
 	TraceContext string
 	Metadata     store.Metadata
 	// Emission is the version of the emission contract that allows the append.
@@ -71,7 +69,6 @@ type outcome struct {
 	// replay does not move it.
 	TokenExpires time.Time
 	Expires      time.Time
-	DecideBefore time.Time
 	// Source is set for an effect. The purge asks whether the handler has passed
 	// the event.
 	Source *effectSource
@@ -576,12 +573,7 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
 			if keyed {
-				o := a.Outcome
-				var second store.StreamRef
-				if len(o.Streams) == 2 {
-					second = o.Streams[1].Stream
-				}
-				batch.Queue(appendClaimSQL, o.Key, timeOrNull(o.DecideBefore), a.Prepared, o.Command, bytesOrEmpty(o.RequestHash), second.Type, second.ID)
+				batch.Queue(appendClaimSQL, a.Outcome.Key)
 			}
 			if a.Emission != 0 {
 				batch.Queue(checkEmission, shardsOf(shards), int64(a.Emission), keyed)
@@ -628,9 +620,6 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 			}
 			if keyed && len(writes) == 0 {
 				queueOutcome(batch, *a.Outcome)
-			}
-			if a.proof != nil {
-				batch.Queue("INSERT INTO urdr_decision_proofs (key, proof) SELECT $1,$2 WHERE "+appendGate, a.proofKey, a.proof)
 			}
 			queueUniques(batch, a.Uniques)
 			queueRows(batch, a.Rows)
@@ -886,69 +875,13 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 
 // outcomeClaimSQL reserves a key inside the outcome's transaction. An insert
 // avoids the broad predicate locks of reading an absent key before writing it.
-// The complete outcome replaces this reservation before commit.
-//
-// It reserves nothing once $2, the time before which the command must be
-// decided, has passed. An outcome that is kept until $2 is never replaced,
-// because the command may have waited for the row past that time.
-// A prepared request also keeps its own result while it is present. The
-// key identifies the first stream and the command ID. Compare the rest of
-// the request while holding the row, even for speculative execution. Nor does it
-// replace the outcome of an effect, whose event can still wait (purgeEffects).
-//
-// It reads the clock again when the row is in the index, and fails after $2.
-// Whoever finds no such row from then on, and none that is being written, knows
-// that no attempt commits (settled).
-const outcomeClaimSQL = `INSERT INTO urdr_commands (key) SELECT $1
- WHERE $2::timestamptz IS NULL OR $2 > clock_timestamp()
+// The complete outcome replaces this reservation before commit. An expired
+// outcome is replaced, but not that of an effect, whose event can still wait
+// (purgeEffects).
+const outcomeClaimSQL = `INSERT INTO urdr_commands (key) VALUES ($1)
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
  WHERE urdr_commands.expires_at <= clock_timestamp() AND urdr_commands.processing_id IS NULL
-  AND ($2::timestamptz IS NULL OR urdr_commands.expires_at < $2)
-  AND (NOT $3::bool OR (urdr_commands.command, urdr_commands.request_hash, urdr_commands.second_type, urdr_commands.second_id)
-    IS DISTINCT FROM ($4::text, $5::bytea, $6::text, $7::text))
- RETURNING CASE WHEN $2::timestamptz IS NULL OR $2 > clock_timestamp() THEN 'true' ELSE ('` + claimedLate + `' || key)::bool::text END AS claimed`
-
-// claimedLate begins what a claim fails with that came too late.
-const claimedLate = `urdr: the time to decide a command is over: `
-
-// settled returns the outcome under the key of a prepared request whose time
-// ended at before, or proves that no attempt commits one from now on.
-//
-// It claims the key as an attempt does, which waits for the end of an attempt
-// that has claimed it and fails without the right to write or on a standby, and
-// takes the claim back. A later attempt reads the clock after its claim, so it
-// is too late. The transaction is READ COMMITTED so that its last statement
-// sees what the claim waited for.
-func (s *database) settled(ctx context.Context, key string, before time.Time) (o outcome, found bool, err error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; " + lockChange + "; SELECT " + s.fenceSQL()})
-	if err != nil {
-		return o, false, fenced(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var over bool
-	if err := tx.QueryRow(ctx, `SELECT clock_timestamp() >= $1, set_config('lock_timeout', $2, true)`,
-		before.Add(cellatomic.ClockSkew), settleTimeout).Scan(&over, new(string)); err != nil {
-		return o, false, err
-	}
-	if !over {
-		return o, false, cellatomic.Unsettled()
-	}
-	claim, err := tx.Exec(ctx, `INSERT INTO urdr_commands (key) VALUES ($1) ON CONFLICT (key) DO NOTHING`, key)
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
-		return o, false, cellatomic.Unsettled()
-	}
-	if err != nil || claim.RowsAffected() == 1 {
-		return o, false, err
-	}
-	o, err = scanOutcome(tx.QueryRow(ctx, outcomeSQL+" AND "+s.inEpoch(), key))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return o, false, nil
-	}
-	return o, err == nil, err
-}
-
-// settleTimeout is how long settled waits for another attempt.
-const settleTimeout = "1s"
+ RETURNING 'true' AS claimed`
 
 func timeOrNull(t time.Time) *time.Time {
 	if t.IsZero() {

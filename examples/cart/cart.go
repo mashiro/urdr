@@ -134,11 +134,12 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 			return nil
 		})
 	server := &Server{
-		// Everyone may change every cart here. Put your own check in its place.
+		// Everyone may change every cart here. Pass your own check to the commands,
+		// made with urdr.WithAuthorization.
 		CartServiceCommands: cartv1.BindCartServiceCommands(
-			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create, urdr.WithoutAuthorization),
-			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem, urdr.WithoutAuthorization),
-			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem, urdr.WithoutAuthorization),
+			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
+			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
+			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 		),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
@@ -148,8 +149,7 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	}
 	return app, urdr.Server{
 		Services: []urdr.ServeOption{
-			// A client can send a command again after it lost the response.
-			cartv1connect.ServeCartServiceWithResend(server),
+			cartv1connect.ServeCartService(server),
 			urdr.ServeEvents(carts),
 		},
 		Admin:        []urdr.AdminOption{urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")},

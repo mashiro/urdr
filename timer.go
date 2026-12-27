@@ -121,9 +121,6 @@ func (c *cause) storeTimers(ctx context.Context) error {
 // scheduled fixes what a timer sends under an operation ID, and to which
 // streams. Its bytes are the same each time, so that the Cell can compare them.
 func (c *Command[S, C]) scheduled(ctx context.Context, operation string, cmd C, origin store.Origin) (*v.ScheduledRequest, []store.StreamRef, error) {
-	if err := unprepared(cmd); err != nil {
-		return nil, nil, err
-	}
 	refs, err := c.named(cmd, operation)
 	if err != nil {
 		return nil, nil, err

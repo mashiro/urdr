@@ -15,7 +15,6 @@ import (
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -128,17 +127,8 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 	if created.GetCartId() == "" || created.GetVersion() != 1 {
 		t.Fatalf("response = %v, want a cart id at version 1", created)
 	}
-	// The first response may get lost. The prepared request says which decision
-	// it asks for, whatever server gets it.
-	create := cartv1.NewCartServiceCreateCartClient(urdrv1connect.NewCommandServiceClient(conn))
-	saved, err := create.Prepare(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decided, err := create.Lookup(ctx, saved); err != nil || decided.GetStreamId() != created.GetCartId() {
-		t.Fatalf("lookup = %v, %v", decided, err)
-	}
-	again, err := create.Execute(ctx, saved)
+	// The first response may get lost. The client sends the same request again.
+	again, err := c.CreateCart(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}

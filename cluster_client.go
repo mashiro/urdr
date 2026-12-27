@@ -380,8 +380,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			EphemeralOutcome: ephemeral,
 			Source:           run.id.GetSource(),
 			Epoch:            run.id.GetEpoch(),
-			Prepared:         run.prepared,
-			DecideBefore:     run.decideBefore,
 			Firing:           run.firing,
 			Effect:           run.effect,
 		}.Build()
@@ -532,9 +530,6 @@ func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expect
 		req.SetHistoryAfterVersion(0)
 		found, err = c.app.cell.LookupDecision(ctx, req)
 	}
-	if err == nil {
-		err = run.answered(found.HasOutcome(), found.GetUndecidedCommandId())
-	}
 	if err != nil {
 		return nil, 0, nil, c.cellError(err)
 	}
@@ -625,9 +620,6 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 	}
 	observation.replayed = out.GetReplayed()
 	observation.version, observation.token = versions[0], out.GetToken()
-	if err := run.adopts(out.GetEpoch()); err != nil {
-		return zero, err
-	}
 	if err := c.outcome(run, out); err != nil {
 		return zero, err
 	}
@@ -637,9 +629,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 			return zero, err
 		}
 	}
-	res := result(refs, versions, observation.token, next)
-	res.Decision = c.decision(run, out)
-	return res, nil
+	return result(refs, versions, observation.token, next), nil
 }
 
 // stateAfter returns the state that a decided command left.
@@ -679,10 +669,6 @@ func (c *Command[S, C]) adopted(ctx context.Context, run attempt, out *v1.Commit
 	}
 	observation.replayed, observation.version, observation.token = true, versions[0], out.GetToken()
 	known := slices.EqualFunc(refs, run.refs, func(a, b store.StreamRef) bool { return a.Type == b.Type })
-	run.refs = refs
-	d := c.proof(run, out.GetEpoch(), versions, len(out.GetRejection()) > 0)
-	d.SetOperation(a.GetCommand())
-	d.SetInputDigest(nil) // It is not the one of this request.
 	var state S
 	if len(out.GetRejection()) == 0 && known {
 		var err error
@@ -694,7 +680,7 @@ func (c *Command[S, C]) adopted(ctx context.Context, run attempt, out *v1.Commit
 		slog.WarnContext(ctx, "urdr: a send got the outcome of a command on streams of other types, which was decided for the effect before", "command", c.name, "decided", a.GetCommand(), "stream", refs[0], "effect", run.key)
 	}
 	res := result(refs, versions, out.GetToken(), state)
-	res.Decision, res.Adopted = d, true
+	res.Adopted, res.decided = true, a.GetCommand()
 	if len(out.GetRejection()) == 0 {
 		return res, nil
 	}
@@ -702,7 +688,7 @@ func (c *Command[S, C]) adopted(ctx context.Context, run attempt, out *v1.Commit
 	if err != nil {
 		return Result[S]{}, err
 	}
-	return res, decision.Recorded(rejection, d)
+	return res, decision.Recorded(rejection)
 }
 
 func remotePause(ctx context.Context) bool { return remoteRetry(ctx, 1) }

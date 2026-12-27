@@ -57,10 +57,6 @@ type commandTrace struct {
 	span      trace.Span
 	replayed  bool
 	denied    bool
-	// missing is set for a lookup that finds no decision.
-	missing bool
-	// preparing is set for a question about the command's contract.
-	preparing bool
 	// waited is how long other commands of the process held the stream.
 	waited   time.Duration
 	stale    bool
@@ -81,14 +77,10 @@ func (c *commandTrace) outcome(err error) string {
 	switch {
 	case c.replayed:
 		return "replayed"
-	case c.missing:
-		return "undecided"
 	case c.denied && engine.IsDecision(connect.CodeOf(err)):
 		return "denied"
 	case c.stale:
 		return "stale"
-	case err == nil && c.preparing:
-		return "prepared"
 	case err == nil:
 		return "accepted"
 	case decision.Rejected(err):

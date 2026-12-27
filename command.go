@@ -71,8 +71,6 @@ type Command[S any, C proto.Message] struct {
 	newID        [2]func() string
 	expected     func(C) uint64
 	requires     [2]requirement
-	rules        string
-	unnamedRules bool
 	streams      func(C) []store.StreamRef
 	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, []caseSet, bool, error)
 	kept         []keptStream
@@ -109,15 +107,14 @@ type Result[S any] struct {
 	// State is the state after the command, a Both for a command on two
 	// streams.
 	State S
-	// Decision is the record of the command that the Cell committed. Respond
-	// puts it in the response. It is nil in urdrtest.React.
-	Decision *v.Decision
 	// Adopted is set by Send if another request was decided for the effect, as
 	// after a change of the handler. The effect happens once, so this is the
-	// outcome of that request, and the one of this call has not run. Decision
-	// names its command. The other fields are of its streams. State is empty if
-	// they are of other types than the ones of this command.
+	// outcome of that request, and the one of this call has not run. The other
+	// fields are of its streams. State is empty if they are of other types than
+	// the ones of this command.
 	Adopted bool
+	// decided is the name of the command that was decided for an adopted effect.
+	decided string
 }
 
 // CommandOption configures a command.
@@ -146,7 +143,6 @@ type CommandOptions[C proto.Message] struct {
 	newID        [2]func() string
 	expected     func(C) uint64
 	requires     [2]requirement
-	targetRules  []string
 }
 
 // requirement is what a command requires of a stream before it decides.
@@ -340,11 +336,6 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	c.authorize = o.authorize
 	c.commandID = o.commandID
 	c.setCommandID = o.setCommandID
-	c.rules = targetRules(types, c.newID, o.targetRules)
-	c.unnamedRules = len(o.targetRules) == 0
-	if c.unnamedRules && c.commandID != nil && decision.HasResend(msg.Descriptor()) {
-		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so its command must name how it chooses its streams (WithTargetRules)", c.name))
-	}
 	decode := func(s store.Scheduled) (C, error) {
 		m := msg.New().Interface().(C)
 		return m, proto.Unmarshal(s.Data, m)
@@ -382,34 +373,21 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 // Handler serves a command or query RPC.
 type Handler[C, R proto.Message] func(ctx context.Context, req C) (R, error)
 
-// Respond wraps a Command into a Connect Handler using respond. It puts the
-// command's Decision in the response's field for one. A request with a
-// urdr.v1.Resend field needs a response with a urdr.v1.Decision field.
+// Respond wraps a Command into a Connect Handler using respond.
 func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]) R) Handler[C, R] {
 	var zero R
-	response := zero.ProtoReflect().Descriptor()
-	var request C
-	if decision.HasResend(request.ProtoReflect().Descriptor()) && !decision.HasDecision(response) {
-		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so %s needs a field for the urdr.v1.Decision", c.name, response.FullName()))
-	}
 	return func(ctx context.Context, req C) (R, error) {
 		res, err := c.Execute(ctx, req)
 		if err != nil {
 			return zero, err
 		}
-		out := respond(res)
-		if out.ProtoReflect().IsValid() {
-			decision.Set(out, res.Decision)
-		}
-		return out, nil
+		return respond(res), nil
 	}
 }
 
-// Execute runs the command and returns its Result. DecisionOf tells whether an
-// error is the command's recorded rejection. For any other error the outcome
-// is not known, or the command was not decided. Try again with the same
-// request, prepared beforehand (Prepare), or after any wait when it has no
-// command id and the code is Aborted or Unavailable.
+// Execute runs the command and returns its Result. When the code of an error is
+// Unavailable, send the same request with the same command id again. If the
+// command was decided before, that returns its outcome, a rejection included.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
@@ -501,15 +479,10 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 			return Result[S]{}, err
 		}
 	}
-	if run, err = c.begin(ctx, cmd, run); err != nil {
+	if run.id, err = c.app.identity(ctx); err != nil {
 		return Result[S]{}, err
 	}
-	var out Result[S]
-	if run.queryOnly {
-		out, err = c.query(ctx, run, &observation)
-	} else {
-		out, err = c.executeRemote(ctx, cmd, run, expected, meta, traceparent(ctx), authorizeOnce, denial, &observation)
-	}
+	out, err := c.executeRemote(ctx, cmd, run, expected, meta, traceparent(ctx), authorizeOnce, denial, &observation)
 	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
 		for _, ref := range refs {
 			c.app.cache.forgetStream(ref)
@@ -581,8 +554,8 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // from the handler, with ActionContext.Effect as its command ID.
 //
 // rejected is the command's own refusal, for the handler to act on: ignoring it
-// loses it. Return err for urdr to retry the event. It is any error without a
-// recorded decision (DecisionOf), so also the conflict of a Unique claim, a
+// loses it. Return err for urdr to retry the event. It is any error that is
+// not recorded, so also the conflict of a Unique claim, a
 // failed Load or a deleted stream.
 func (c *Command[S, C]) Send(ctx context.Context, a ActionContext, effect string, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	return c.send(ctx, a, effect, nil, cmd)
@@ -595,9 +568,6 @@ func (c *Command[S, C]) SendItem(ctx context.Context, a ActionContext, effect, i
 }
 
 func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string, item *string, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	if err := unprepared(cmd); err != nil {
-		return Result[S]{}, nil, err
-	}
 	if !cellatomic.ValidName(effect) {
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name")
 	}
@@ -700,7 +670,7 @@ func settled[R any](res R, err error) (R, *connect.Error, error) {
 func (c *Command[S, C]) SendAccepted(ctx context.Context, a ActionContext, effect string, cmd C) error {
 	res, rejected, err := c.Send(ctx, a, effect, cmd)
 	if rejected != nil && res.Adopted {
-		return Skip(fmt.Errorf("urdr: %s did not run, because %s was rejected for the effect %q before (use a new effect name to have it decided again): %w", c.name, res.Decision.GetOperation(), effect, rejected))
+		return Skip(fmt.Errorf("urdr: %s did not run, because %s was rejected for the effect %q before (use a new effect name to have it decided again): %w", c.name, res.decided, effect, rejected))
 	}
 	return accepted(c.name, rejected, err)
 }

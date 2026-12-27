@@ -33,9 +33,9 @@ var feeDue = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 func newWelcome() welcome {
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
-	withdraw := urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw, urdr.WithTargetRules[*testv1.WithdrawRequest]("test"))
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	withdraw := urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
 		urdr.WithNewID[*testv1.OpenRequest](func() string { return "new" }))
 	r := urdr.NewAction(app, "welcome")
 	urdr.On(r, accounts, (*testv1.AccountEvent).GetOpened, "welcome", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Opened) error {
@@ -138,7 +138,7 @@ func TestReactFailsACommandNamingNoStream(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	reactor := urdr.NewAction(app, "r")
 	var rejected *connect.Error
 	var err error
@@ -353,8 +353,8 @@ func TestScheduleRefusesACommandWithoutAStream(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
 		urdr.WithNewID[*testv1.OpenRequest](urdr.NewID))
 	r := urdr.NewAction(app, "timers")
 	reacting.OnEvery(r, accounts, "timers", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {

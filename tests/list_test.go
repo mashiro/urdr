@@ -76,7 +76,7 @@ func TestAListHasEveryCommandThatReturned(t *testing.T) {
 		transfer := urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, (*testv1.TransferRequest).GetToId,
 			func(_ urdr.Both[Account, Account], _ context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 				return urdr.Events(testv1.Withdrawn_builder{Amount: cmd.GetAmount()}.AccountEvent()), urdr.Events(testv1.Deposited_builder{Amount: cmd.GetAmount()}.AccountEvent()), nil
-			}, urdr.WithoutAuthorization)
+			})
 		wantPages(t, list.Page)
 		must := func(_ any, err error) {
 			t.Helper()
@@ -270,7 +270,7 @@ func TestARowOfAStateThatApplyChangesInPlace(t *testing.T) {
 	accounts := testv1.NewAccountStream[tally](app)
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, func(_ tally, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
 		return urdr.Events(testv1.Deposited_builder{Amount: cmd.GetAmount()}.AccountEvent()), nil
-	}, urdr.WithoutAuthorization)
+	})
 	list := urdr.NewList(accounts, "accounts", func(t tally, id string) *accountRow {
 		return testv1.ListedAccount_builder{Email: id, Balance: t.Deposits["all"]}.Build()
 	})

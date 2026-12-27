@@ -2,7 +2,6 @@ package foundationdb
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"slices"
@@ -207,9 +206,8 @@ func (o *savedOutcome) expired(now time.Time) bool { return o.expires > 0 && now
 
 // decodeOutcome returns the outcome that raw holds under a command ID, or nil
 // for none. It must be of the command, or the ID was reused. An expired one
-// counts only for the prepared request that it is of, which gets it for as
-// long as it is there.
-func (g *gateway) decodeOutcome(raw []byte, command string, digest []byte, prepared bool) (*savedOutcome, error) {
+// does not count.
+func (g *gateway) decodeOutcome(raw []byte, command string, digest []byte) (*savedOutcome, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -217,58 +215,13 @@ func (g *gateway) decodeOutcome(raw []byte, command string, digest []byte, prepa
 	if err != nil {
 		return nil, err
 	}
-	same := o.command == command && bytes.Equal(o.digest, digest)
-	if (!same || !prepared) && o.expired(g.clockNow()) {
+	if o.expired(g.clockNow()) {
 		return nil, nil
 	}
-	if !same {
+	if o.command != command || !bytes.Equal(o.digest, digest) {
 		return nil, cellatomic.ReusedID()
 	}
 	return o, nil
-}
-
-// settled returns the outcome of a prepared request whose time is over, or nil
-// when no attempt commits one from now on.
-//
-// Only an attempt for this outcome must restart. Every attempt checks the
-// outcome key for conflicts before it decides. An attempt with a later
-// read version checks the clock after the deadline on every server within
-// cellatomic.ClockSkew.
-func (g *gateway) settled(ctx context.Context, refs []store.StreamRef, r *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
-	type result struct{ out *v.CommitAtomicResponse }
-	res, err := mutate(ctx, g, func(tx fdb.Transaction) (*result, error) {
-		key := g.streamKey("outcome", refs[0], r.GetCommandId())
-		raw := tx.Get(key).MustGet()
-		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
-		if err == nil && out != nil {
-			for _, ref := range refs {
-				if gone(tx.Get(g.streamKey("head", ref)).MustGet()) {
-					return nil, cellatomic.Erased(r, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
-				}
-			}
-		}
-		if err != nil || out != nil {
-			return &result{out}, err
-		}
-		return &result{}, tx.AddWriteConflictKey(key)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return res.out, nil
-}
-
-// refused ends a commit that failed with err. One that came too late gets the
-// outcome of an earlier attempt, or the error once there can be none.
-func (g *gateway) refused(ctx context.Context, refs []store.StreamRef, f *v.CommitDecisionRequest, err error) (*v.CommitAtomicResponse, error) {
-	if cellatomic.ReasonOf(err) != cellatomic.ResendExpiredReason {
-		return nil, err
-	}
-	out, unsettled := g.settled(ctx, refs, v.LookupDecisionRequest_builder{Command: f.GetCommand(), CommandId: f.GetCommandId(), Payload: f.GetPayload()}.Build())
-	if out != nil || unsettled != nil {
-		return out, unsettled
-	}
-	return nil, err
 }
 
 // token returns the token that the command was first answered with.
@@ -347,9 +300,9 @@ func (g *gateway) effect(tx fdb.ReadTransaction, raw []byte, refs []store.Stream
 	return out, nil
 }
 
-func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, payload []byte, prepared bool) (*v.CommitDecisionResponse, error) {
+func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, payload []byte) (*v.CommitDecisionResponse, error) {
 	hash := sha256.Sum256(payload)
-	o, err := g.decodeOutcome(raw, command, hash[:], prepared)
+	o, err := g.decodeOutcome(raw, command, hash[:])
 	if err != nil || o == nil {
 		return nil, err
 	}
@@ -374,93 +327,11 @@ func (g *gateway) replay(tx fdb.Transaction, ref store.StreamRef, head, raw []by
 		out, err := g.effect(tx, raw, []store.StreamRef{ref}, r.GetCommand(), r.GetPayload())
 		return cellatomic.One(out), err
 	}
-	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload(), r.GetPrepared())
+	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload())
 	if err == nil && out != nil && gone(head) {
 		return nil, cellatomic.Deleted()
 	}
-	if err == nil && out != nil {
-		_, err = g.hold(tx, ref, raw, r.GetCommandId(), r)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// heldUntil returns when the outcome in raw expires once the request r has found
-// it, in Unix seconds or 0 for never, and whether that is later than now
-// (cellatomic.Held).
-func heldUntil(raw []byte, r cellatomic.PreparedWindow) (until int64, later bool, err error) {
-	o, err := parseOutcome(raw)
-	if err != nil || o.expires == 0 {
-		return 0, false, err
-	}
-	end, later := cellatomic.Held(r, time.Unix(o.expires, 0))
-	return unixCeil(end), later, nil
-}
-
-// hold keeps the outcome in raw, which the prepared request r has found, and
-// tells whether it had to write. ref is the stream of the outcome.
-func (g *gateway) hold(tx fdb.Transaction, ref store.StreamRef, raw []byte, commandID string, r cellatomic.PreparedWindow) (bool, error) {
-	until, later, err := heldUntil(raw, r)
-	if err != nil || !later {
-		return false, err
-	}
-	fields, err := tuple.Unpack(raw[12:])
-	if err != nil {
-		return false, gap()
-	}
-	j := g.shard(ref)
-	tx.Clear(g.outcomeExpiryKey(j, fields[6].(int64), ref, commandID))
-	fields[6] = until
-	tx.Set(g.streamKeyAt(j, "outcome", ref, commandID), append(raw[:12:12], fields.Pack()...))
-	if until > 0 {
-		tx.Set(g.outcomeExpiryKey(j, until, ref, commandID), nil)
-	}
-	return true, nil
-}
-
-// found returns the outcome that a lookup of a prepared request has read, once
-// the Cell keeps it. A lookup writes only for that.
-func (g *gateway) found(ctx context.Context, refs []store.StreamRef, r *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
-	return mutate(ctx, g, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
-		raw := tx.Get(g.streamKey("outcome", refs[0], r.GetCommandId())).MustGet()
-		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
-		if err != nil {
-			return nil, err
-		}
-		if out == nil {
-			return nil, cellatomic.NotHeld()
-		}
-		for _, ref := range refs {
-			if gone(tx.Get(g.streamKey("head", ref)).MustGet()) {
-				return nil, cellatomic.Erased(r, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
-			}
-		}
-		if _, err := g.hold(tx, refs[0], raw, r.GetCommandId(), r); err != nil {
-			return nil, err
-		}
-		return out, nil
-	})
-}
-
-// saveProof belongs to the transaction that writes the outcome. The proof
-// has neither a purge index nor a key that contains a stream ID.
-func (g *gateway) saveProof(tx fdb.Transaction, r *v.CommitDecisionRequest, refs []store.StreamRef, versions []uint64) {
-	if !r.GetPrepared() {
-		return
-	}
-	k := cellatomic.ProofKey(r, g.log.Epoch(), refs)
-	tx.Set(g.key(g.shard(refs[0]), "proof", k[:]), cellatomic.Proof(k, versions, len(r.GetRejection()) > 0))
-}
-
-func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionRequest, refs []store.StreamRef) error {
-	k := cellatomic.ProofKey(r, r.GetEpoch(), refs)
-	data := tx.Get(g.key(g.shard(refs[0]), "proof", k[:])).MustGet()
-	if data == nil {
-		return nil
-	}
-	return cellatomic.ConfirmErased(r, refs, data)
+	return out, err
 }
 
 // effectsDone reports for each effect whether nobody handles its event again. That

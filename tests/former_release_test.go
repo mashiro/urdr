@@ -180,7 +180,7 @@ func newFormerReleaseOf(cell urdr.Cell, rules string, opts ...func(*oldStream)) 
 	}
 	return &formerRelease{app: app, accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, oldAccount.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"), urdr.WithoutAuthorization)}
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))}
 }
 
 // start registers the release, as a process that starts does.

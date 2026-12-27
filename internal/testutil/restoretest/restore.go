@@ -1,16 +1,15 @@
-// Package restoretest checks prepared requests across a new epoch of a
+// Package restoretest checks the outcomes of commands across a new epoch of a
 // database.
 package restoretest
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/recovery"
 )
@@ -58,26 +57,16 @@ func Check(t *testing.T, cell urdr.Cell, startEpoch func() urdr.Cell) {
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	deposit := func(id string, amount int64) *testv1.DepositRequest {
-		t.Helper()
-		r, err := c.deposit.Prepare(ctx, testv1.DepositRequest_builder{AccountId: id, Amount: amount}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
+	deposit := func(id, command string, amount int64) *testv1.DepositRequest {
+		return testv1.DepositRequest_builder{AccountId: id, Amount: amount, CommandId: command}.Build()
 	}
-	accepted, rejected, unsent := deposit("a", 5), deposit("a", -1), deposit("unsent", 5)
-	pair, err := c.transfer.Prepare(ctx, testv1.TransferRequest_builder{FromId: "a", Amount: 2}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
+	accepted, rejected, unsent := deposit("a", "accepted", 5), deposit("a", "rejected", -1), deposit("unsent", "unsent", 5)
+	pair := testv1.TransferRequest_builder{FromId: "a", ToId: "b", Amount: 2, CommandId: "pair"}.Build()
 	one, err := c.deposit.Execute(ctx, accepted)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.deposit.Execute(ctx, rejected)
-	refused, ok := urdr.DecisionOf(err)
-	if !ok {
+	if _, err := c.deposit.Execute(ctx, rejected); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal("the rejection", err)
 	}
 	two, err := c.transfer.Execute(ctx, pair)
@@ -93,45 +82,25 @@ func Check(t *testing.T, cell urdr.Cell, startEpoch func() urdr.Cell) {
 	}
 	for range 2 {
 		again, err := c.deposit.Execute(ctx, accepted)
-		if err != nil || again.Token != one.Token || !proto.Equal(again.Decision, one.Decision) {
+		if err != nil || again.Token != one.Token || again.Version != one.Version {
 			t.Errorf("the accepted request again: %+v, %v, want %+v", again, err, one)
 		}
-		_, err = c.deposit.Execute(ctx, rejected)
-		if d, ok := urdr.DecisionOf(err); !ok || !proto.Equal(d, refused) || connect.CodeOf(err) != connect.CodeInvalidArgument {
-			t.Errorf("the rejected request again: %v, want its decision %v", err, refused)
+		if _, err = c.deposit.Execute(ctx, rejected); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("the rejected request again: %v, want the same rejection", err)
 		}
 		both, err := c.transfer.Execute(ctx, pair)
-		if err != nil || both.IDs[1] != two.IDs[1] || !proto.Equal(both.Decision, two.Decision) {
+		if err != nil || both.Token != two.Token || !slices.Equal(both.IDs, two.IDs) || !slices.Equal(both.Versions, two.Versions) {
 			t.Errorf("the request on two streams again: %+v, %v, want %+v", both, err, two)
 		}
-		if d, err := c.transfer.Lookup(ctx, pair); err != nil || !proto.Equal(d, two.Decision) {
-			t.Errorf("lookup: %v, %v, want %v", d, err, two.Decision)
-		}
-		if _, err := c.deposit.Execute(ctx, unsent); urdr.ReasonOf(err) != urdr.ReasonOutcomeUnknown {
-			t.Errorf("a request without an outcome: %v, want %s", err, urdr.ReasonOutcomeUnknown)
-		}
 	}
-	for id, want := range map[string]uint64{"a": 2, "unsent": 0} {
+	// The new epoch takes new requests.
+	if res, err := c.deposit.Execute(ctx, unsent); err != nil || res.Version != 1 {
+		t.Errorf("a request without an outcome: %+v, %v", res, err)
+	}
+	for id, want := range map[string]uint64{"a": 2, "b": 1, "unsent": 1} {
 		if _, version, err := c.accounts.State(ctx, id); err != nil || version != want {
 			t.Errorf("%s is at version %d, %v, want %d", id, version, err, want)
 		}
-	}
-
-	// The new epoch takes new requests. One with the ID of an old outcome does
-	// not adopt it.
-	fresh := deposit("a", 1)
-	if fresh.GetResend().GetEpoch() == accepted.GetResend().GetEpoch() || fresh.GetResend().GetSource() != accepted.GetResend().GetSource() {
-		t.Errorf("a new request has %v, want a new epoch of the same source", fresh.GetResend())
-	}
-	if res, err := c.deposit.Execute(ctx, fresh); err != nil || res.Version != 3 || res.Decision.GetOutcome() != urdrv1.Decision_OUTCOME_ACCEPTED {
-		t.Errorf("a new request: %+v, %v", res, err)
-	}
-	collides, err := c.deposit.Prepare(ctx, testv1.DepositRequest_builder{AccountId: "a", Amount: 5, CommandId: accepted.GetCommandId()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.deposit.Execute(ctx, collides); urdr.ReasonOf(err) != urdr.ReasonOutcomeOfOtherEpoch {
-		t.Errorf("a new request with an old ID: %v, want %s", err, urdr.ReasonOutcomeOfOtherEpoch)
 	}
 }
 

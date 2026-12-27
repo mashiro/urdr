@@ -138,7 +138,7 @@ func (e *reactionEffects) Send(command string, message proto.Message, refs []sto
 
 // recordedAs is a command's rejection as if the Cell had recorded it.
 func recordedAs(command string, err *connect.Error) error {
-	return decision.Recorded(err, v.Decision_builder{Operation: command, Outcome: v.Decision_OUTCOME_REJECTED}.Build())
+	return decision.Recorded(err)
 }
 
 // ReactOption configures React.

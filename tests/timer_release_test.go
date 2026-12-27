@@ -18,10 +18,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func limitedDeposit(f *fixture, rules string, account func(*testv1.LimitedDepositRequest) string) *urdr.Command[Account, *testv1.LimitedDepositRequest] {
+func limitedDeposit(f *fixture, account func(*testv1.LimitedDepositRequest) string) *urdr.Command[Account, *testv1.LimitedDepositRequest] {
 	return urdr.NewCommandWith(f.accounts, account,
 		func(context.Context, *testv1.LimitedDepositRequest) (limit, error) { return limit{Max: 1 << 40}, nil }, depositUpTo,
-		urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.LimitedDepositRequest](rules))
+		urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 }
 
 // While a release is rolled out, processes that do not have a command find it
@@ -32,7 +32,7 @@ func TestADueCommandWaitsForAReleaseThatCanRunIt(t *testing.T) {
 	ctx := t.Context()
 	db, another := testCellStore(t, 1, time.Hour)
 	next, old := newFixtureFor(db, another), newFixtureFor(db, another)
-	added := limitedDeposit(next, "current", (*testv1.LimitedDepositRequest).GetAccountId)
+	added := limitedDeposit(next, (*testv1.LimitedDepositRequest).GetAccountId)
 	next.migrate(t)
 	// More than one page of the due queue, all before the other command.
 	const waiting = 101
