@@ -11,13 +11,11 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
-	"github.com/mashiro/urdr/subscriber"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// A reaction's idempotency key for an effect is the same on every retry,
-// differs between events and effects, and is the one a subscriber gets for
-// the event.
+// A reaction's idempotency key for an effect is the same on every retry and
+// differs between events and effects.
 func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
@@ -48,12 +46,7 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	}
 	urdrtest.Settle(t, f.app)
 
-	stream, err := eventClient(t, f).Subscribe(ctx, &urdrv1.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
-	events := receive(t, stream, 3)
+	events := received(t, watch(t, adminClient(t, f), urdrv1.WatchEventsRequest_builder{Latest: 3}.Build()), 3)
 	mu.Lock()
 	defer mu.Unlock()
 	seen := map[string]bool{}
@@ -63,12 +56,6 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 		if len(k) < 2 || len(slices.Compact(slices.Clone(k))) != 1 {
 			t.Errorf("event %s: keys %v, want the same on every try", e.GetPosition(), k)
 			continue
-		}
-		if got := subscriber.IdempotencyKey(e, "receipt"); got != k[0] {
-			t.Errorf("event %s: subscriber key %s, want the reaction's %s", e.GetPosition(), got, k[0])
-		}
-		if subscriber.IdempotencyKey(e, "sms") == k[0] {
-			t.Errorf("event %s: another effect has the same key", e.GetPosition())
 		}
 		if seen[k[0]] {
 			t.Errorf("event %s: key %s is another event's too", e.GetPosition(), k[0])

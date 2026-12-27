@@ -320,14 +320,6 @@ func (b Cancelled_builder) OrderEvent() *OrderEvent {
 // OrderStreamType is the stream type of the events in OrderEvent.
 const OrderStreamType = "order"
 
-// The events of OrderEvent by the names a subscriber asks for them with
-// (subscriber.Events).
-const (
-	OrderEvent_Placed_name    = "order.placed"
-	OrderEvent_Confirmed_name = "order.confirmed"
-	OrderEvent_Cancelled_name = "order.cancelled"
-)
-
 // NewOrderStream registers the stream type "order" with the state S (urdr.NewStream).
 func NewOrderStream[S urdr.State[S, *OrderEvent]](urdrApp *urdr.App) *urdr.Stream[S, *OrderEvent] {
 	return urdr.NewStream[S, *OrderEvent](urdrApp, OrderStreamType)

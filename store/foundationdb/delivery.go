@@ -718,9 +718,6 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 			return nil, invalid()
 		}
 	}
-	if err := g.checkResume(ctx, r.GetResumePositions()); err != nil {
-		return nil, err
-	}
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {

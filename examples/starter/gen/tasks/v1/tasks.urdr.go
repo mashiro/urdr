@@ -320,14 +320,6 @@ func (b Completed_builder) TaskEvent() *TaskEvent {
 // TaskStreamType is the stream type of the events in TaskEvent.
 const TaskStreamType = "task"
 
-// The events of TaskEvent by the names a subscriber asks for them with
-// (subscriber.Events).
-const (
-	TaskEvent_Created_name   = "task.created"
-	TaskEvent_Renamed_name   = "task.renamed"
-	TaskEvent_Completed_name = "task.completed"
-)
-
 // NewTaskStream registers the stream type "task" with the state S (urdr.NewStream).
 func NewTaskStream[S urdr.State[S, *TaskEvent]](urdrApp *urdr.App) *urdr.Stream[S, *TaskEvent] {
 	return urdr.NewStream[S, *TaskEvent](urdrApp, TaskStreamType)

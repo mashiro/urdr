@@ -113,8 +113,7 @@ export const query: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
  * event), for protoc-gen-urdr to write a method on each event wrapping it
  * in the union, and what stream_type adds. The events need no field for
  * the stream's id, their version or their time: urdr stores these with each
- * event and hands them to the reader beside it (urdr.Envelope, and
- * urdr.v1.Event for other services).
+ * event and hands them to the reader beside it (urdr.Envelope).
  *
  * @generated from extension: urdr.v1.EventsOptions events = 369840;
  */

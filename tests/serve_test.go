@@ -18,25 +18,21 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 )
 
-// subscribePastTheEnd calls EventService.Subscribe on the server after a
-// cursor that does not exist, which the service refuses once the
-// interceptors have run.
-func subscribePastTheEnd(ctx context.Context, t *testing.T, srv *httptest.Server) {
+// openAccount calls the application's Open RPC on the server.
+func openAccount(ctx context.Context, t *testing.T, srv *httptest.Server) {
 	t.Helper()
-	client := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: "unknown"}.Build())
-	if err != nil {
+	client := urdrtestv1connect.NewAccountServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	if _, err := client.Open(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stream.Close() }()
-	_, err = stream.Receive()
-	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
 // freeAddr returns a local address nothing listens on.
@@ -180,15 +176,15 @@ func TestHandlerServesTheServicesThroughTheInterceptors(t *testing.T) {
 			return next(ctx, spec, stream)
 		}
 	}
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Interceptors(count)))
+	srv := httptest.NewServer(f.app.Handler(urdrtestv1connect.ServeAccountService(serveOpen(f.open)), urdr.Interceptors(count)))
 	t.Cleanup(srv.Close)
-	subscribePastTheEnd(ctx, t, srv)
+	openAccount(ctx, t, srv)
 	if calls.Load() != 1 {
 		t.Errorf("the interceptor ran %d times, want 1", calls.Load())
 	}
 }
 
-// TestSmallMessagesAreSentUncompressed subscribes as a client accepting
+// TestSmallMessagesAreSentUncompressed watches as a client accepting
 // gzip and reads the first message's envelope: an event is small enough
 // to go uncompressed.
 func TestSmallMessagesAreSentUncompressed(t *testing.T) {
@@ -199,12 +195,15 @@ func TestSmallMessagesAreSentUncompressed(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts)))
+	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
 	t.Cleanup(srv.Close)
-	// An empty SubscribeRequest in a Connect streaming envelope: no flags
-	// and a length of 0.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/"+urdrv1connect.EventServiceName+"/Subscribe",
-		bytes.NewReader(make([]byte, 5)))
+	msg, err := proto.Marshal(urdrv1.WatchEventsRequest_builder{Latest: 1}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The request in a Connect streaming envelope: no flags and its length.
+	body := append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(msg))), msg...)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+urdrv1connect.AdminServiceWatchEventsProcedure, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,64 +226,56 @@ func TestSmallMessagesAreSentUncompressed(t *testing.T) {
 	}
 }
 
+// endless is an application's service whose stream lasts as long as its client.
+type endless struct {
+	urdrv1connect.UnimplementedAdminServiceHandler
+}
+
+func (endless) WatchEvents(ctx context.Context, _ *urdrv1.WatchEventsRequest, stream urdrv1connect.AdminServiceWatchEventsServerStream) error {
+	if err := stream.Send(&urdrv1.WatchEventsResponse{}); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
+}
+
 func TestEndStreamsEndsTheStreamsServedAndRefusesNewOnes(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
-	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
 	end, stop := context.WithCancel(context.Background())
 	defer stop()
 	// The first never ends: each EndStreams ends the streams on its own.
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.EndStreams(context.Background()), urdr.EndStreams(end)))
+	srv := httptest.NewServer(f.app.Handler(urdr.Service[urdrv1connect.AdminServiceHandler](urdrv1connect.RegisterAdminServiceHandler, endless{}),
+		urdr.EndStreams(context.Background()), urdr.EndStreams(end)))
 	t.Cleanup(srv.Close)
-	events := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 	adminSrv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts), urdr.EndStreams(end)))
 	t.Cleanup(adminSrv.Close)
-	adminClient := adminClientAt(adminSrv.URL)
+	client, adminClient := adminClientAt(srv.URL), adminClientAt(adminSrv.URL)
 
-	subscription, err := events.Subscribe(ctx, &urdrv1.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
+	streams := []urdrv1connect.AdminServiceWatchEventsClientStream{
+		watch(t, client, &urdrv1.WatchEventsRequest{}), watch(t, adminClient, &urdrv1.WatchEventsRequest{}),
 	}
-	defer func() { _ = subscription.Close() }()
-	receive(t, subscription, 1)
-	watch, err := adminClient.WatchEvents(ctx, &urdrv1.WatchEventsRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = watch.Close() }()
-	if _, err := watch.Receive(); err != nil {
-		t.Fatal(err)
+	for _, stream := range streams {
+		if _, err := stream.Receive(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	stop()
-	for {
-		_, err := subscription.Receive()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("the subscription ended with %v, want its end", err)
-		}
-	}
-	for {
-		_, err := watch.Receive()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("the watch ended with %v, want its end", err)
+	for i, stream := range streams {
+		for {
+			_, err := stream.Receive()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("stream %d ended with %v, want its end", i, err)
+			}
 		}
 	}
-	again, err := events.Subscribe(ctx, &urdrv1.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = again.Close() }()
-	_, err = again.Receive()
+	_, err := watch(t, client, &urdrv1.WatchEventsRequest{}).Receive()
 	wantCode(t, err, connect.CodeUnavailable)
 	if _, err := adminClient.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
 		t.Errorf("GetStatus after the end = %v, want an answer", err)
@@ -295,7 +286,7 @@ func TestProceduresNamesTheRPCsHandlerServes(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	got := f.app.Procedures(
-		urdr.ServeEvents(f.accounts),
+		urdrtestv1connect.ServeAccountService(serveOpen(f.open)),
 		urdr.ServeReflection(),
 		urdr.HTTP("/hook", http.NotFoundHandler()),
 		urdr.AdminServer("127.0.0.1:0"),
@@ -303,7 +294,13 @@ func TestProceduresNamesTheRPCsHandlerServes(t *testing.T) {
 	want := []string{
 		"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
 		"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
-		urdrv1connect.EventServiceSubscribeProcedure,
+		urdrtestv1connect.AccountServiceDepositProcedure,
+		urdrtestv1connect.AccountServiceGetAccountProcedure,
+		urdrtestv1connect.AccountServiceListAccountsProcedure,
+		urdrtestv1connect.AccountServiceListLedgerProcedure,
+		urdrtestv1connect.AccountServiceOpenProcedure,
+		urdrtestv1connect.AccountServiceTransferProcedure,
+		urdrtestv1connect.AccountServiceWithdrawProcedure,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Procedures = %q, want %q", got, want)

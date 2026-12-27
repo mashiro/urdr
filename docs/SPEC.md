@@ -228,7 +228,7 @@ it commits. Ordinary calls retain their lookup order.
     and refuses a changed, partial or foreign one, one from before a
     restore, and one whose query period is over. Event positions include
     the source too, but are not tokens.
-  - Subscription `Cursor` is an opaque shard-watermark token encoding the
+  - The cursor of an admin watch is an opaque shard-watermark token encoding the
     last position seen per shard, its source and the current epoch.
 - **Concurrency**. The Cell can commit independent shard writes without
   serializing them on a global counter. Logical shards share CPU, network
@@ -834,10 +834,6 @@ release wait in the same way before activation.
   ledger does not know. Only a command that the ledger shows to be neither fired
   nor canceled can be rebooked after a restore, under a new ID. An ID from an
   earlier epoch never runs again.
-- **Subscriptions**: other services follow events over `EventService.Subscribe`
-  using an opaque shard-vector `cursor`, optionally filtering by stream
-  types, event cases, or specific `shards` for parallel downstream
-  consumption.
 
 - **Destination failures**. A View or Action with `WithDestination`
   shares its attempt budget with all users of the same `Destination` in
@@ -861,8 +857,7 @@ upcaster changes.
 ## 8. Telemetry and Operations
 
 - OpenTelemetry spans and metrics via the `otel` extension (trace context
-  propagates from commands into Actions, timers, and
-  subscriptions).
+  propagates from commands into Actions and timers).
 - The in-app and standalone consoles use the Cell registry for stream
   types, event unions, groups and commands. The registry and
   the record of what operators did use versioned state. They read failures through
@@ -977,8 +972,7 @@ result or timer change commits before Ack under a deterministic key. The standal
 group descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after
-the same shard cuts. External subscribers go through the replay audit
-gate. Stream listings use storage order, which can group IDs by shard.
+the same shard cuts. Stream listings use storage order, which can group IDs by shard.
 
 The experimental [stamped layout](FDB_DELIVERY.md) assumes the writer
 preserves all committed events. Its wait checks the target and subscriber
@@ -998,7 +992,7 @@ once. A rejection counts only with its recorded decision. Business rejections re
 failures remain pending and retry. There is no atomic cross-cell commit.
 
 Applications route requests between independent shops. Tokens and
-subscription cursors identify their source database and reject a different source.
+watch cursors identify their source database and reject a different source.
 Application storage is independent of the Cell. An application
 can consume committed events without accepting a database transaction.
 `Observe` delivers typed events at least once on a View. The application

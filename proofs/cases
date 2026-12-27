@@ -42,8 +42,6 @@ AuditAge-age damage
 AuditAge-expiry age
 AuditAge-normal 40 damage age
 AuditAge-renewal damage
-Checkpoint-early processed
-Checkpoint-normal 496 processed
 ClaimAudit-absent won
 ClaimAudit-both unique
 ClaimAudit-lost known

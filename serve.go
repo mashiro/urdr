@@ -37,9 +37,9 @@ type ServeOption interface{ applyServe(*serveConfig) }
 type AdminOption interface{ applyAdmin(*serveConfig) }
 
 // HandlerOption is what both the application's server and the admin server
-// serve: a service, the events of streams, gRPC reflection, a plain HTTP
-// handler, interceptors, middleware, WithoutValidation or EndStreams. It is
-// a ServeOption and an AdminOption.
+// serve: a service, gRPC reflection, a plain HTTP handler, interceptors,
+// middleware, WithoutValidation or EndStreams. It is a ServeOption and an
+// AdminOption.
 type HandlerOption func(*serveConfig)
 
 func (o HandlerOption) applyServe(c *serveConfig) { o(c) }
@@ -119,15 +119,6 @@ func Service[H any](register func(*connect.Server, H), impl H, resend ...Command
 	}
 }
 
-// ServeEvents serves the streams' events to other services (EventService).
-func ServeEvents(streams ...Exposed) HandlerOption {
-	return func(c *serveConfig) {
-		c.register = append(c.register, func(app *App, s *connect.Server) {
-			urdrv1connect.RegisterEventServiceHandler(s, NewEventService(app, streams...))
-		})
-	}
-}
-
 // AdminServer makes Serve serve the operations on Views, Actions
 // (AdminService) on a second address, apart from the application's
 // services, with what the options name beside it: AdminStreams, AllowHosts,
@@ -166,11 +157,10 @@ func AllowHosts(names ...string) AdminOption {
 // ServeReflection serves gRPC server reflection (grpc.reflection.v1 and
 // v1alpha): the services served, and the protos of every type compiled into
 // the program, so that grpcurl, buf curl and the urdr command can call the
-// services and decode their messages, the events in AdminService's and
-// EventService's responses among them, without a copy of the protos. Its
-// RPC streams both ways, so it needs HTTP/2, which Serve speaks
-// unencrypted, as does AdminServer. It goes through the interceptors like
-// every RPC; serve it only to those who may see every type, e.g. inside
+// services and decode their messages, the events in AdminService's responses
+// among them, without a copy of the protos. Its RPC streams both ways, so it
+// needs HTTP/2, which Serve speaks unencrypted, as does AdminServer. It goes
+// through the interceptors like every RPC; serve it only to those who may see every type, e.g. inside
 // AdminServer.
 func ServeReflection() HandlerOption {
 	return func(c *serveConfig) {
@@ -191,9 +181,9 @@ func WithoutValidation() HandlerOption {
 }
 
 // EndStreams ends the server-streaming and bidirectional RPCs being served
-// once ctx ends, canceling their contexts (urdr's Subscribe and WatchEvents
-// then end as if they had come to their end), and refuses those started
-// after it with Unavailable. It is for a server whose shutdown does not end
+// once ctx ends, canceling their contexts (urdr's WatchEvents then ends as if
+// it had come to its end), and refuses those started after it with
+// Unavailable. It is for a server whose shutdown does not end
 // its requests' contexts, as an http.Server's Shutdown does not, and waits
 // for them: one of another framework's, or of your own. Serve ends the
 // admin server's streams without it. It panics on a nil context.
@@ -413,7 +403,7 @@ func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 
 // compressMinBytes is the size below which a message is sent
 // uncompressed, whatever the client accepts: compressing a small message,
-// such as each event of a subscription, costs more CPU than the bytes it
+// such as each event of a watch, costs more CPU than the bytes it
 // saves.
 const compressMinBytes = 1024
 
@@ -537,7 +527,7 @@ func newHTTPServer(h http.Handler) *http.Server {
 // addresses before starting anything, and returns the error if one cannot
 // be listened on or an extension fails to start.
 // Once ctx ends or Close is called, it stops accepting requests, waits up to 10 seconds for
-// those in flight (and closes the rest, e.g. Subscribe streams), stops
+// those in flight (and closes the rest, e.g. WatchEvents streams), stops
 // Run, stops the extensions, and returns nil; if a server fails, it stops
 // the other the same way and returns the error.
 //

@@ -65,7 +65,6 @@ neither stream advances and the command ID remains available.
 | Storage setup or registration | The last committed configuration and subscriber positions | Repeat migration and registration before serving |
 | After Pull or renewal, before the response reaches a worker | A grant that may have no worker | Another worker can take it after expiry |
 | After an append and before any Pull | The log and updated shard count | Subscribers find the events on their next Pull |
-| A subscriber, after handling an event and before saving its `cursor` | The subscriber's own store decides | It resubscribes from its saved `cursor` and handles the event again |
 
 A timer that is moved or canceled after its firing was committed still runs
 its command. The firing is a record of its own, so its end leaves the timer
@@ -1147,8 +1146,6 @@ including paused subscribers and names left by older releases. It also
 checks groups registered in the calling App even if they have never
 started. Pausing or resuming another App's group before its first start
 leaves its starting position undecided, so it does not block deletion.
-An external reader with only a subscription cursor has no stored progress
-to check.
 During an upgrade, update all processes that delete streams before relying on
 this check. An old implementation can
 still delete events after checking only the calling App's groups.
@@ -1483,7 +1480,7 @@ What the new epoch does to things from before it:
 | --- | --- |
 | Event positions, receipts and `caused_by` | Stay valid. A position of an event that the restore removed is refused with `InvalidArgument`. |
 | [Command tokens](API.md#command-tokens) | Refused with `InvalidArgument`. |
-| Cursors of subscriptions, watches and replays | Refused with `InvalidArgument`. `subscriber.Run` returns the error. |
+| Cursors of watches | Refused with `InvalidArgument`. |
 | Grants | Revoked. |
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
 | The emission contract | Kept. A change that was running at the time of the backup is running again, and its events stay closed. Complete it with the same ID, or abort it. |
@@ -1603,7 +1600,7 @@ no new event for a state in memory. Commands, queries, handlers and changes of
 the emission contract get `Aborted`. This is no business decision, so nothing
 records it as one. `Check` and `/readyz` fail. Restart the process. The Cell
 itself answers `FailedPrecondition` with the reason `DATABASE_RESTORED`, which
-also reaches callers of the subscription and admin services. An App waiting
+also reaches callers of the admin service. An App waiting
 for a follower with `Await` returns `Aborted` with the same reason.
 
 A command that is under way in an old process stores nothing in the restored
@@ -1632,9 +1629,8 @@ only callers outside can still have input from before.
 
 An old process can receive a token, cursor or position that a new one issued,
 for example through a load balancer. The old process returns
-`DATABASE_RESTORED`. The token or cursor may still be valid.
-`subscriber.Run` keeps its cursor and tries again. A caller of `Await`
-should do the same with its token.
+`DATABASE_RESTORED`. The token or cursor may still be valid. A caller of
+`Await` should keep its token and try again.
 
 On PostgreSQL, `Isolate` waits for transactions that are already writing.
 Later writers wait behind it. Each write either commits in the old epoch

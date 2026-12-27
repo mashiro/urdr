@@ -47,7 +47,7 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	}
 }
 
-func TestSubscriptionsAndAdminRejectOtherDatabasePositions(t *testing.T) {
+func TestAdminRejectsOtherDatabasePositions(t *testing.T) {
 	a, b := newFixture(t), newFixture(t)
 	a.migrate(t)
 	b.migrate(t)
@@ -59,20 +59,9 @@ func TestSubscriptionsAndAdminRejectOtherDatabasePositions(t *testing.T) {
 	if _, err := b.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := eventClient(t, a).Subscribe(ctx, &urdrv1.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg, err := sub.Receive()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = sub.Close()
-	other, err := eventClient(t, b).Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: msg.GetCursor()}.Build())
-	if err == nil {
-		defer func() { _ = other.Close() }()
-		_, err = other.Receive()
-	}
+	stream := watch(t, adminClient(t, a), urdrv1.WatchEventsRequest_builder{Latest: 1}.Build())
+	_, cursor := wantWatched(t, stream, endOf(t, first.Token))
+	_, err = watch(t, adminClient(t, b), urdrv1.WatchEventsRequest_builder{Cursor: cursor}.Build()).Receive()
 	wantCode(t, err, connect.CodeInvalidArgument)
 	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, first.Token)}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)

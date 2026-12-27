@@ -204,18 +204,6 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	if err != nil || next.GetEvent().GetEvent().GetPosition() != third {
 		t.Fatal(next, err)
 	}
-	server := httptest.NewServer(app.Handler(urdr.ServeEvents(stream)))
-	defer server.Close()
-	external := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(server.Client(), server.URL)))
-	sub, err := external.Subscribe(ctx, v.SubscribeRequest_builder{Cursor: latest.GetCursor()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sub.Close() }()
-	published, err := sub.Receive()
-	if err != nil || published.GetEvent().GetPosition() != third {
-		t.Fatal(published, err)
-	}
 }
 
 func cellReactions(t *testing.T, c urdr.Cell) {

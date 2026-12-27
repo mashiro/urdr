@@ -145,7 +145,7 @@ func (a *standalone) State(context.Context, string, string, uint64) (string, str
 
 // OpenWatch follows operator reads from the requested cut.
 func (a *standalone) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
-	tail := celltail.New(a.cell, true, nil)
+	tail := celltail.New(a.cell)
 	records, err := tail.Open(ctx, r.GetCursor(), r.GetLatest())
 	return records, tail.Cursor(), tail.Follow, err
 }

@@ -813,8 +813,7 @@ for a field that means something else.
 - `Serve<Service>` in `<pkg>connect`, and `Serve<Service>WithResend` when
   `Bind<Service>Commands` is there and a command marks its ID
 - Event wrapper helpers on `(urdr.v1.events)` unions. With a `stream_type`,
-  also `New<Stream>Stream`, the constant `<Stream>StreamType` and a constant
-  for each event's name, such as `CartEvent_ItemAdded_name`. `<Stream>` is
+  also `New<Stream>Stream` and the constant `<Stream>StreamType`. `<Stream>` is
   the union's name without its ending `Event`
 
 The marked fields of a response must be distinct and outside the same
@@ -1022,7 +1021,7 @@ type Envelope[E proto.Message] struct {
 ```
 
 An event's own message needs no field for the stream's ID, the version or the
-time: read them here. Other services find them in `urdr.v1.Event` (§7). A
+time: read them here. Send with an event what another service needs of them. A
 `ClaimUnique` callback runs before the event is stored, so it gets only `Type`,
 `ID`, `Version` and `Event`.
 
@@ -1254,28 +1253,10 @@ work still happens later. Views and Actions are `urdr.Awaiter`s, so
 `urdr.AwaitQuery(view, (*Req).GetAfter, handler)` answers a query after the
 events were handled.
 
-## 7. Other services following the events
+## 7. Sending events to other services
 
-- **`EventService` (`urdr.ServeEvents`)**: exposes streams (raw or
-  translated with `urdr.Expose` and guarded with `urdr.Authorized`) over
-  Connect streaming RPC `urdr.v1.EventService/Subscribe`.
-  - Subscribers pass an opaque `string cursor` (empty starts from the
-    beginning) and optional `repeated uint32 shards` to fan out across
-    consumer workers.
-  - Each `SubscribeResponse` carries either an `event` (with `position`)
-    or a checkpoint, plus an updated opaque `cursor`.
-- **Go client (`subscriber`)**:
-  ```go
-  err := subscriber.Run(ctx, client, checkpoint,
-    subscriber.Of(func(ctx context.Context, e *urdrv1.Event, ev *cartv1.CartEvent) error {
-        return nil
-    }),
-    subscriber.Events(cartv1.CartEvent_ItemAdded_name),
-    subscriber.Shards(0, 1, 2, 3), // optional shard subset
-  )
-  ```
-  `subscriber.Checkpoint` loads and saves the opaque `string` cursor.
-  `subscriber.IdempotencyKey(e, effect)` matches `Envelope.IdempotencyKey`.
+A View sends the events to another service or a broker, with a client that the
+application chooses.
 
 ### Sending events to Kafka or Redis
 
@@ -1330,7 +1311,7 @@ partition, in order.
 
 - **Upcasting**: `stream.Upcast("2", func(e E) E { ... })` transforms older
   event cases once on every read (commands, queries,
-  Views, Actions, subscriptions) while leaving stored bytes immutable. The first
+  Views, Actions) while leaving stored bytes immutable. The first
   argument is the version of the function, a name of up to 255 bytes. Change
   it with the function. Kept state and snapshots of another version are not
   used. If the stream type has events, the new version needs a
@@ -1987,7 +1968,7 @@ need them — never in `urdr` or `store`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -1998,7 +1979,6 @@ need them — never in `urdr` or `store`.
 | `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/urdrtest` | Unit and integration testing helpers |
 | `github.com/mashiro/urdr/httpjson` | Plain HTTP+JSON adapter for external web frameworks |
-| `github.com/mashiro/urdr/subscriber` | Go client for `EventService` with opaque shard cursors |
 | `github.com/mashiro/urdr/admin` | Embedded web console, `Standalone`, `Serve`, `BasicAuth`, `AuthFunc` |
 | `github.com/mashiro/urdr/otel` | OpenTelemetry SDK extension |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | Code generator for command/query wiring and event unions |
@@ -2037,8 +2017,8 @@ subscriber grants and inspection. The operational methods use the generated
   `InvalidArgument`, wherever a request uses one. Before it refuses a position
   or a token because of the epoch, it makes sure that its own epoch is still the
   one of the storage, and otherwise returns `DATABASE_RESTORED`. It must accept
-  a `caused_by` of any other storage. `CaptureReplay` and `ReadLatest` check
-  every position in `resume_positions` before they read the log.
+  a `caused_by` of any other storage. `ReadLatest` checks every position in
+  `resume_positions` before it reads the log.
 - A decision checks each stream's expected version and deletion marker,
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
@@ -2052,7 +2032,7 @@ subscriber grants and inspection. The operational methods use the generated
 - History, inspection, replay and delivery pages can end early at a
   byte limit. Follow the continuation position or version even when
   fewer events arrive than requested. The last replay page continues at the
-  requested end. `Stream.Replay`, subscriptions and watches stop with
+  requested end. `Stream.Replay` and watches stop with
   `DataLoss` before they use a page that repeats or reorders events, passes
   the end, names another shard or does not advance. They cannot see that a
   page leaves out an event, because keys have gaps.
@@ -2703,8 +2683,7 @@ its first grant.
 activity, pause and resume, and the streams named by `AdminStreams`.
 `ListStreams` follows storage order. Pass `next_id` as `after_id` for the
 next page. `WatchEvents` starts at the captured ends of all shards and can
-send the latest events first. `ServeEvents` uses audited replay to deliver
-events to external consumers. Operator reads can access the log during a delivery audit halt.
+send the latest events first. Operator reads can access the log during a delivery audit halt.
 
 An App runs one `PullDelivery` loop per View or Action by default.
 This subscriber RPC returns the grant, its control generation, any recorded
@@ -2807,8 +2786,8 @@ once on the App, with `urdr.NewStream` or its generated function. A type name mu
 valid UTF-8, at most 512 bytes and free of NUL bytes. Registering the
 same type twice on one App panics. To add a type, register it when
 building the App and reopen the same database.
-Only types registered on that App can be exposed through its admin server
-or subscriptions. The standalone console uses the App registrations
+Only types registered on that App can be exposed through its admin server.
+The standalone console uses the App registrations
 recorded in the Cell.
 Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
@@ -2970,20 +2949,20 @@ deduplicate by `Delivery.Position`.
 `Delivery.Position` is the permanent ID of an event. It names the database's
 source, the epoch in which the event was committed, the shard and the place in
 the shard. Every way to see the event gives the same position: delivery, replay,
-subscriptions, the admin API and `caused_by`. A restore of the database starts another epoch, and
+the admin API and `caused_by`. A restore of the database starts another epoch, and
 only events committed afterwards have it. Treat positions as opaque, including
 failure positions. Compare them with `Cell.ComparePositions`, which orders two
 events of one shard. Never order epochs. Positions and cursors have a checksum,
 so a value that was cut or changed by accident is refused. The checksum is no
-signature, and a position gives no right to read an event. A subscription
-therefore lets the Cell check every position in its cursor before it sends an
-event, including those of shards that it leaves out. This takes no extra call.
+signature, and a position gives no right to read an event. A watch of
+the admin API therefore lets the Cell check every position in its cursor before it
+sends an event. This takes no extra call.
 It refuses a key that the storage could not have issued and an event that a
 restore removed, but does not look for each event, which may have been deleted
 since.
 
-Command tokens and subscription cursors also hold the source and an epoch.
-`Await` and subscriptions reject what another database issued with
+Command tokens and the cursors of watches also hold the source and an epoch.
+`Await` and watches reject what another database issued with
 `InvalidArgument`, and also what they issued before a
 [restore](OPERATIONS.md#restoring-an-earlier-state). Separate read-model
 databases need their own durable consumed-source checkpoints; local `Await` is
@@ -2998,12 +2977,11 @@ send it again when the process was restarted. Only a process of the current
 epoch says `COMMAND_TOKEN_RESTORED` or `CURSOR_RESTORED`. Accepted requests need
 no extra call.
 
-A running subscription ends with `DataLoss` when a shard ends before the position
+A running watch ends with `DataLoss` when a shard ends before the position
 that its cursor has there, or has no end any more. It sends no event that it
-finds after that. When `subscriber.Run` connects again with such a cursor, it
-returns `InvalidArgument`. Deleting a stream does not move the end of its shard.
-A shard that never had events and one that a subscription leaves out and that is
-not in its cursor cause no error.
+finds after that. A new watch with such a cursor gets `InvalidArgument`.
+Deleting a stream does not move the end of its shard. A shard that never had
+events causes no error.
 
 ### Tracked Views
 
@@ -3340,7 +3318,7 @@ The domain of these reasons is `urdr`. The errors reach a caller of a generated
 query with an `after` token, so a browser can read them too. A cursor from
 before a restore has the reason `CURSOR_RESTORED`. When the process must reopen
 the Cell, commands, queries and `Await` return `Aborted` with `DATABASE_RESTORED`.
-The Cell, event subscription and admin event reads return `FailedPrecondition`
+The Cell and the admin event reads return `FailedPrecondition`
 with that reason. An App that got work of a handler from before a restore
 returns `Aborted` with `EMISSION_RESTORED`. A tracked View
 from before a restore gives `FailedPrecondition` with `VIEW_RESTORED`.

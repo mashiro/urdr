@@ -70,13 +70,9 @@ func TestAddStreamType(t *testing.T) {
 			t.Fatal(state, want, err)
 		}
 	}
-	sub, err := eventClient(t, f, f.accounts, savings).Subscribe(ctx, &v.SubscribeRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sub.Close() }()
+	sub := watch(t, operatorClient(t, f.app, urdr.AdminStreams(f.accounts, savings)), v.WatchEventsRequest_builder{Latest: 3}.Build())
 	want := map[string]string{first: "account", endOf(t, second.Token): "account", endOf(t, added.Token): "savings"}
-	for _, ev := range receive(t, sub, 3) {
+	for _, ev := range received(t, sub, 3) {
 		if typ, ok := want[ev.GetPosition()]; !ok || typ != ev.GetStreamType() {
 			t.Fatal(ev)
 		}
