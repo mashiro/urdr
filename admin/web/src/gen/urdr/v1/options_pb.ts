@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYsMkWIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLHJFiABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYsckWIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGLLJFiABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYs8kWIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtMkWIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtckWIAEoCFIFdG9rZW46OQoHYXBwbGllZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYuskWIAEoCFIHYXBwbGllZDozCgRyb3dzEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxi7yRYgASgIUgRyb3dzOi8KAmJ5Eh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxi8yRYgASgIUgJieUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYsMkWIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLHJFiABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYsckWIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGLLJFiABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYs8kWIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtMkWIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtckWIAEoCFIFdG9rZW46MwoEcm93cxIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYu8kWIAEoCFIEcm93czovCgJieRIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYvMkWIAEoCFICYnlCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr writes an event union.
@@ -182,17 +182,6 @@ export const token: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 8);
 
 /**
- * In a query's request without a stream, marks the string field that holds
- * the token of the command whose events a tracked View must have applied
- * (urdr.AppliedQuery). It is another promise than after's, which only waits
- * until a View or an Action has passed the events.
- *
- * @generated from extension: bool applied = 369850;
- */
-export const applied: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
-  extDesc(file_urdr_v1_options, 9);
-
-/**
  * In a query's response, marks the repeated field for the rows of a list
  * (urdr.NewList), whose message is the row. The query answers a page, so the
  * request has the fields page_size (int32) and page_token (string), and the
@@ -201,7 +190,7 @@ export const applied: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
  * @generated from extension: bool rows = 369851;
  */
 export const rows: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
-  extDesc(file_urdr_v1_options, 10);
+  extDesc(file_urdr_v1_options, 9);
 
 /**
  * In the request of a query with rows, marks the field that holds the value to
@@ -210,5 +199,5 @@ export const rows: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
  * @generated from extension: bool by = 369852;
  */
 export const by: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
-  extDesc(file_urdr_v1_options, 11);
+  extDesc(file_urdr_v1_options, 10);
 

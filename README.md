@@ -45,11 +45,6 @@ You can also pass a Cell directly to `urdr.New`.
   `receipts/postgres` implements them for PostgreSQL. See
   [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
-- **[Tracked Views](docs/API.md#tracked-views)** commit each update together with
-  evidence of it in the application's database. A query can wait for that
-  evidence and read in the snapshot that proves it. An Action can wait
-  for it too, and another generation of the View can take over while commands go
-  on.
 - **Queries** read stream state or application data. A query can wait
   for a View or an Action to handle the events of a command.
 - **[Actions](docs/API.md#6-reacting-to-events)** do everything else that follows
@@ -310,7 +305,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `store/` — storage values and the PostgreSQL and FoundationDB adapters.
 - `celltest/` — shared tests of the `urdr.Cell` contract.
 - `publish/` — broker relay contract (`publish/kafka`, `publish/redis`).
-- `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
+- `receipts/` — receipts of `ApplyOnce` (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.
 - `otel/` — OpenTelemetry SDK extension.

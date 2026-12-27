@@ -216,10 +216,6 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			start++
 		}
 	}
-	unmet := b.r.unmetWaits(ctx, records)
-	if ctx.Err() != nil {
-		return start, ctx.Err()
-	}
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
 	work := ctx
@@ -240,18 +236,6 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		}
 		if work.Err() != nil {
 			return i, nil
-		}
-		if views := unmet[rec.Position]; views != nil {
-			ready, blocked, err := b.wait(work, rec, views)
-			if work.Err() != nil || blocked {
-				return i, nil
-			}
-			if err != nil {
-				return i, err
-			}
-			if !ready {
-				continue
-			}
 		}
 		var c *cause
 		apply := func() error {

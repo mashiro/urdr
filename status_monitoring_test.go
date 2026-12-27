@@ -45,14 +45,9 @@ func (c troubledCell) ReadAudit(context.Context, *v.ReadAuditRequest) (*v.ReadAu
 }
 
 func (c troubledCell) ReadOperations(context.Context, *v.ReadOperationsRequest) (*v.ReadOperationsResponse, error) {
-	at := func(ago time.Duration) *timestamppb.Timestamp { return timestamppb.New(c.since.Add(-ago)) }
-	omission := func(id string, ago time.Duration) *v.ViewOmission {
-		return v.ViewOmission_builder{OperationId: id, View: "list", Stage: v.ViewOmission_STAGE_RESERVED, BegunAt: at(ago)}.Build()
-	}
-	return v.ReadOperationsResponse_builder{
-		ViewSwitch: v.ViewSwitch_builder{Id: "secret-switch", Number: 7, View: "list", Stage: v.ViewSwitch_STAGE_PREPARED, BegunAt: at(0)}.Build(),
-		Omissions:  []*v.ViewOmission{omission("secret-1", time.Hour), omission("secret-2", 0)},
-	}.Build(), nil
+	return v.ReadOperationsResponse_builder{Change: v.EmissionOperation_builder{
+		Id: "secret-change", Number: 7, Stage: v.EmissionOperation_STAGE_CLOSED, BegunAt: timestamppb.New(c.since),
+	}.Build()}.Build(), nil
 }
 
 func TestStatusTellsWhatIsUnresolved(t *testing.T) {
@@ -78,11 +73,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	if want := (ops.Audit{State: ops.AuditStale, SucceededAt: since, ExpiresAt: since}); st.Audit != want {
 		t.Errorf("audit = %+v, want %+v", st.Audit, want)
 	}
-	operations := []ops.Operation{
-		{Kind: ops.OperationViewOmission, ID: "secret-1", Stage: ops.StageReserved, View: "list", BegunAt: since.Add(-time.Hour)},
-		{Kind: ops.OperationViewSwitch, ID: "secret-switch", Stage: ops.StagePrepared, Number: 7, View: "list", BegunAt: since},
-		{Kind: ops.OperationViewOmission, ID: "secret-2", Stage: ops.StageReserved, View: "list", BegunAt: since},
-	}
+	operations := []ops.Operation{{Kind: ops.OperationEmissionChange, ID: "secret-change", Stage: ops.StageCut, Number: 7, BegunAt: since}}
 	if !reflect.DeepEqual(st.Operations, operations) {
 		t.Errorf("operations = %+v, want %+v", st.Operations, operations)
 	}
@@ -93,7 +84,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.GetAudit().GetState() != v.AuditStatus_STATE_STALE || len(res.GetOperations()) != 3 || res.GetOperations()[1].GetNumber() != 7 ||
+	if res.GetAudit().GetState() != v.AuditStatus_STATE_STALE || len(res.GetOperations()) != 1 || res.GetOperations()[0].GetNumber() != 7 ||
 		len(res.GetReactors()) != 1 || res.GetReactors()[0].GetOperatorSkips() != 5 || res.GetReactors()[0].GetOldest() != "secret-position" {
 		t.Errorf("the admin server has %v", res)
 	}
@@ -109,17 +100,16 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		observe(t, rm, seen)
 	}
 	for name, want := range map[string]float64{
-		"urdr.parked.full{urdr.reactor=mail}":                                              2,
-		"urdr.waiting{urdr.reactor=mail}":                                                  3,
-		"urdr.sends.unknown{urdr.reactor=mail}":                                            4,
-		"urdr.operator.skips{urdr.reactor=mail}":                                           5,
-		"urdr.frozen{urdr.reactor=mail}":                                                   1,
-		"urdr.ledger{urdr.ledger.kind=timers,urdr.ledger.state=required}":                  1,
-		"urdr.audit{urdr.audit.state=fresh}":                                               0,
-		"urdr.audit{urdr.audit.state=stale}":                                               1,
-		"urdr.audit{urdr.audit.state=damaged}":                                             0,
-		"urdr.operations{urdr.operation.kind=view_omission,urdr.operation.stage=reserved}": 2,
-		"urdr.operations{urdr.operation.kind=view_switch,urdr.operation.stage=prepared}":   1,
+		"urdr.parked.full{urdr.reactor=mail}":                                           2,
+		"urdr.waiting{urdr.reactor=mail}":                                               3,
+		"urdr.sends.unknown{urdr.reactor=mail}":                                         4,
+		"urdr.operator.skips{urdr.reactor=mail}":                                        5,
+		"urdr.frozen{urdr.reactor=mail}":                                                1,
+		"urdr.ledger{urdr.ledger.kind=timers,urdr.ledger.state=required}":               1,
+		"urdr.audit{urdr.audit.state=fresh}":                                            0,
+		"urdr.audit{urdr.audit.state=stale}":                                            1,
+		"urdr.audit{urdr.audit.state=damaged}":                                          0,
+		"urdr.operations{urdr.operation.kind=emission_change,urdr.operation.stage=cut}": 1,
 	} {
 		if got, ok := seen[name]; !ok || got != want {
 			t.Errorf("%s = %v, %v; want %v", name, got, ok, want)
@@ -130,14 +120,14 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		"urdr.waiting.duration{urdr.reactor=mail}":       60,
 		"urdr.sends.unknown.duration{urdr.reactor=mail}": 60,
 		"urdr.audit.age{}": 60,
-		"urdr.operations.duration{urdr.operation.kind=view_omission,urdr.operation.stage=reserved}": 3660,
+		"urdr.operations.duration{urdr.operation.kind=emission_change,urdr.operation.stage=cut}": 60,
 	} {
 		if got := seen[name]; got < least || got > least+60 {
 			t.Errorf("%s = %v, want about %v", name, got, least)
 		}
 	}
 	for name := range seen {
-		if strings.Contains(name, "secret") || strings.Contains(name, "list") {
+		if strings.Contains(name, "secret") {
 			t.Errorf("a label has a value of the application: %s", name)
 		}
 	}

@@ -16,7 +16,8 @@ new counterexamples and consistency between the two documents.
 The identifiers below are SHA-256 prefixes of the original Japanese
 documents. The English edition in this directory preserves their section
 numbers. Its wording, links and implementation status differ from the
-originals, so its files have different digests.
+originals, so its files have different digests. Findings about parts that were
+removed since then are left out here.
 
 | Round | Design | Evidence | Outcome |
 | --- | --- | --- | --- |
@@ -38,10 +39,6 @@ originals, so its files have different digests.
   for a delayed first send, a rejection arriving first and divergent
   requests after reconstruction. Specify authority to reconcile without
   sending. Prevent skips from discarding unresolved sends.
-- **Views and erasure.** Reject dependencies on evidence that cannot be
-  produced outside the start range or after retirement. Distinguish a
-  concurrent commit of an old batch from a new delivery. Record preparation
-  in an external ledger before deciding irreversibly to erase data.
 - **Timers and handoff.** Give direct schedules a reservation ID and a
   generation. Test late cancellations, scheduling again after restore,
   and reading and collecting a Step after its owner changes.
@@ -51,10 +48,6 @@ originals, so its files have different digests.
 
 ## Round 2
 
-- **Loss of the published View.** An Action that no worker has claimed
-  can still depend on publication. Allow an isolated rebuild of the same
-  View contract, independent validation and publication, followed by
-  transfer of the dependency.
 - **Sends and skips.** Revoke the grant in the transaction that checks
   for unresolved sends. Reject a late reservation. Separate recovery of
   lost attempts and divergent histories from reconciliation of attempts
@@ -66,11 +59,6 @@ originals, so its files have different digests.
 ## Round 3
 
 - **Reconciliation and retry.** Store how the targets were selected.
-  If another Cell might erase a target, retain evidence for reconciliation
-  alone or defer erasure until resolution is confirmed.
-- **Views.** Specify which applications a baseline can prove. Before
-  erasing an order, check other orders that depend on the same View.
-  Include generations retained solely for evidence in the erasure plan.
 - **Restore and reservations.** Reconcile cancellations, replacements
   and operational decisions to give up that occurred after the recovery
   point. Show operators which committed reservations survive a skip.
@@ -81,44 +69,33 @@ originals, so its files have different digests.
 
 ## Round 4
 
-- **Restoring both databases after a View skip.** Keep the preparation
-  and result of an operator decision in a ledger that survives rollback.
-  Restore the prohibition before reusing a generation. Keep the generation
-  closed while the outcome is unknown.
-- **Stronger publication requirements.** A delayed first send may still
-  arrive under the previous contract. Apply a stronger requirement only
-  where prior exposure can be ruled out.
+- **Stronger requirements.** A delayed first send may still arrive under the
+  previous contract. Apply a stronger requirement only where prior exposure
+  can be ruled out.
 
 ## Round 5
 
-The evidence suggested that only Actions requiring publication had to
-declare the generation they depended on. The corrected criteria require a
-generation even when an Action waits only for application. Publication adds
-a further condition. Both issues from round four were resolved.
+Both issues from round four were resolved.
 
 ## Round 6
 
-All three reviewers confirmed that the dependency rule agreed with
-sections 7.2, 7.3 and 8.1. They reported no remaining issues with the
-design or its acceptance criteria.
+All three reviewers reported no remaining issues with the design or its
+acceptance criteria.
 
 ## Small ordering checks
 
 After the first two rounds, the review enumerated the orders permitted by
-the dependencies in four small scenarios. Each row shows a failure possible
+the dependencies in small scenarios. Each row shows a failure possible
 with a guard removed and the number of orders examined with the guard in
 place. None of the corrected orders reached the failure.
 
 | Guard | Failing order without the guard | Orders checked |
 | --- | --- | ---: |
-| View prohibition | Forbid the update, release later work, cancel the order, then let a late creation restore it. | 4 |
 | Cancellation by reservation ID | Retry schedule A, cancel A, schedule B, then let a delayed cancellation of A remove B. | 8 |
-| Recoverable erasure intent | Decide to erase in the Cell, then restore an earlier backup before recording the decision externally. The intent disappears. | 4 |
 | Operator skip and effect reservation | Commit a skip, then let a worker that already reacquired the event reserve its first send. | 3 |
 
-The first three scenarios used four operations each and the last used
-three. Each commit was atomic. The restore check tracked only whether a
-record existed at each stage. These checks did not model the network,
+The first scenario used four operations and the second used three.
+Each commit was atomic. These checks did not model the network,
 database isolation, progress or the full system state space.
 
 ## Source revisions

@@ -180,43 +180,8 @@ type CellEmission interface {
 	// AbortEmission opens the events again under the former contract.
 	AbortEmission(context.Context, *v.AbortEmissionRequest) (*v.AbortEmissionResponse, error)
 
-	// The next calls move the public generation of a tracked View. A switch is
-	// an operation like a change of the contract, so only one of either runs at a
-	// time. The application's database decides whether the new generation becomes
-	// public. The caller reads that decision before it calls Activate or Abort.
-
-	// ReadView returns which generation of a View the Cell lets become public,
-	// and what depends on it.
-	ReadView(context.Context, *v.ReadViewRequest) (*v.ReadViewResponse, error)
-	// BeginViewSwitch closes the events of the Actions that need the public
-	// generation, and stops both generations at one position on every shard.
-	// Repeating a call returns the operation.
-	BeginViewSwitch(context.Context, *v.BeginViewSwitchRequest) (*v.BeginViewSwitchResponse, error)
-	// PrepareViewSwitch records that everything up to the cut is done.
-	// FailedPrecondition while a generation or an Action still has work.
-	PrepareViewSwitch(context.Context, *v.PrepareViewSwitchRequest) (*v.PrepareViewSwitchResponse, error)
-	// ActivateViewSwitch follows a committed publication. The Actions depend on
-	// the new generation from then on, and all work goes on.
-	ActivateViewSwitch(context.Context, *v.ActivateViewSwitchRequest) (*v.ActivateViewSwitchResponse, error)
-	// AbortViewSwitch follows a committed abort. All work goes on as before.
-	AbortViewSwitch(context.Context, *v.AbortViewSwitchRequest) (*v.AbortViewSwitchResponse, error)
-	// RetireView ends a generation for good. FailedPrecondition for the one that
-	// the Actions depend on.
-	RetireView(context.Context, *v.RetireViewRequest) (*v.RetireViewResponse, error)
-
 	// ReadOperations returns the operations that began and have not ended.
 	ReadOperations(context.Context, *v.ReadOperationsRequest) (*v.ReadOperationsResponse, error)
-
-	// ReserveOmission keeps switches and new dependencies of a View out while an
-	// operator rules out one of its updates. FailedPrecondition while a switch
-	// runs, for a generation that is not the serving one, and while an Action
-	// that depends on the View is not done with the event. A repeated call
-	// returns the reservation as it is, also after its end, and never makes
-	// another one.
-	ReserveOmission(context.Context, *v.ReserveOmissionRequest) (*v.ReserveOmissionResponse, error)
-	// ReleaseOmission ends the reservation as completed or aborted. Repeating the
-	// same end succeeds.
-	ReleaseOmission(context.Context, *v.ReleaseOmissionRequest) (*v.ReleaseOmissionResponse, error)
 }
 
 // CellState stores versioned steps, timers and operator state, one shard per

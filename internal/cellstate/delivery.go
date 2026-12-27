@@ -32,9 +32,6 @@ func Delivery(grant *v.PullResponse, generation uint64, failures []*v.StateEntry
 		if err := Decode(failure, &f); err != nil {
 			return nil, err
 		}
-		if f.Reserved() {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "a View omission is awaiting confirmation")
-		}
 		if f.active(generation) {
 			d.Failures = append(d.Failures, f.message(generation))
 		}
@@ -54,7 +51,6 @@ func Delivery(grant *v.PullResponse, generation uint64, failures []*v.StateEntry
 // a shard. A parked stream has its own, with Stream and Next.
 type Failure struct {
 	Case             string `json:",omitempty"`
-	Reservation      string `json:",omitempty"`
 	Generation       uint64
 	Position, Error  string
 	Since, UpdatedAt time.Time
@@ -66,8 +62,7 @@ type Failure struct {
 	// the event has waited since, and zero if it is Since.
 	Unread  int       `json:",omitempty"`
 	Counted time.Time `json:",omitzero"`
-	// Waits counts the checks of an event that waits for a View or for another
-	// process. It has not failed since, and Since is when it began to wait. It keeps
+	// Waits counts the checks of an event that waits for another process. It has not failed since, and Since is when it began to wait. It keeps
 	// the failures before that, which began at FailedSince.
 	Waits       int       `json:",omitempty"`
 	FailedSince time.Time `json:",omitzero"`
@@ -82,8 +77,7 @@ type Failure struct {
 	// an earlier event, of a stream that was parked before.
 	Skipped []string `json:",omitempty"`
 	// ByOperator holds the ones among Skipped that an operator skipped. A worker
-	// gave up on the others, or their update turned out to be applied, or another
-	// subscriber skipped them.
+	// gave up on the others, or another subscriber skipped them.
 	ByOperator []string `json:",omitempty"`
 	// Stream has unread events from version Next. Without an Error it is
 	// catching up.
@@ -193,10 +187,6 @@ func ReadFailure(ctx context.Context, c Storage, r *v.ReadFailureRequest) (*v.Re
 	}
 	return out.Build(), nil
 }
-
-// Reserved reports a pending operator decision on this failure. A new
-// worker generation must not restart this event until the decision commits.
-func (f Failure) Reserved() bool { return f.Reservation != "" }
 
 // active reports a failure of the current generation that nobody skipped.
 func (f Failure) active(generation uint64) bool {

@@ -10,14 +10,12 @@ import (
 // types have no methods for them, because an application does not call them
 // while it handles commands and events.
 type (
-	appAccess          = operator.Access[operator.App]
-	groupAccess        = operator.Access[operator.Group]
-	remoteAccess       = operator.Access[operator.Remote]
-	viewAccess[Tx any] = operator.ViewAccess[Tx]
+	appAccess    = operator.Access[operator.App]
+	groupAccess  = operator.Access[operator.Group]
+	remoteAccess = operator.Access[operator.Remote]
 
 	appOperator                        struct{ *App }
 	remoteOperator[C, R proto.Message] struct{ *RemoteCommand[C, R] }
-	viewOperator[Tx any]               struct{ *TrackedView[Tx] }
 )
 
 func (r *reactor) operated() groupAccess { return func() operator.Group { return r } }

@@ -17,7 +17,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
-	"github.com/mashiro/urdr/store"
 )
 
 // View delivers events to an application-owned projection.
@@ -150,7 +149,6 @@ func (a ActionContext) effect(name, item string, variant uint64) string {
 type ActionOption func(*actionOptions)
 
 type actionOptions struct {
-	waits    []viewWait
 	optional bool
 	timersOf string
 	// storedName and storedEffects are of WithStoredName and WithStoredEffect.
@@ -218,8 +216,7 @@ func WithStoredEffect(name, stored string) ActionOption {
 
 // On registers a handler for one event case. processingID identifies the
 // same work in every deployment of this Cell. Return nil only after the
-// destination confirms the effect. Delivery is at least once. WithPublicView and
-// WithAppliedView make the handler wait for a View.
+// destination confirms the effect. Delivery is at least once.
 func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...ActionOption) {
 	if fn == nil {
 		panic("urdr: invalid action handler")
@@ -260,14 +257,6 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 	handlers := r.contract.GetHandlers()
 	registered := handlers[len(handlers)-1]
 	registered.SetOptionalProcessing(o.optional)
-	r.addWaits(stream.typ, o.waits, func(rec store.Record) bool {
-		if r.prohibited(rec.Position, processingID) {
-			return false
-		}
-		// An event that this release cannot read fails in the handler.
-		e, err := stream.decode(rec)
-		return err == nil && get(e).ProtoReflect().IsValid()
-	})
 	react(r, stream, cases, func(ctx context.Context, re reaction[E]) error {
 		if r.prohibited(re.Position, processingID) {
 			return nil
@@ -344,7 +333,7 @@ func (r *reactor) addGroupHandler(typ string, cases []string, processingID, time
 		return
 	}
 	r.app.register("adding a handler to " + r.name)
-	if r.batch != nil && r.bind == nil {
+	if r.batch != nil {
 		panic("urdr: a batch observer needs its own group")
 	}
 	if r.contract.GetView() && len(r.handlers[typ]) > 0 {

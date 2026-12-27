@@ -20,6 +20,8 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
+var errLostSkip = errors.New("lost operator reply")
+
 type interruptedSkip struct {
 	recovery.SkipDirectory
 	lose atomic.Bool
@@ -271,4 +273,15 @@ func skipLedgerID(t *testing.T, ledger recovery.ActionSkipLedger) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// onCell runs a test on a migrated Cell.
+func onCell(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
+	t.Helper()
+	_, open := testStore(t)
+	cell := open()
+	if err := cell.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	test(t, cell)
 }

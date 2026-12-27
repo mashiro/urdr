@@ -78,7 +78,7 @@ func isEventUnknown(err error) bool {
 // may leave out an ignorable event that the process does not know.
 func (a *App) canHandle(contract *v.EmissionContract, need string) bool {
 	n, ok := cellatomic.ParseEventNeed(need)
-	return ok && (a.knowsEvent(n.Type, n.Number) || !n.Code && emission.Case(contract, n.Type, n.Number).GetIgnorable())
+	return ok && (a.knowsEvent(n.Type, n.Number) || emission.Case(contract, n.Type, n.Number).GetIgnorable())
 }
 
 func (a *App) knowsEvent(typ string, number int32) bool {

@@ -18,7 +18,7 @@ type LedgerIdentity func(context.Context) (string, error)
 type LedgerProbe struct {
 	// Work returns the work ledger that this process uses for a group, or nil.
 	Work func(reactor string) LedgerIdentity
-	// Skips returns the ledger of Action skips or View omissions.
+	// Skips returns the ledger of Action skips.
 	Skips func(reactor string) LedgerIdentity
 
 	mu   sync.Mutex

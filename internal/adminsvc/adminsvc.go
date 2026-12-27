@@ -492,7 +492,6 @@ func (s *Service) outcome(ctx context.Context, sc store.Scheduled, at *engine.Mo
 }
 
 var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
-	cellstate.RequestViewApplied:    urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
 	cellstate.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
 	cellstate.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
 	cellstate.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
@@ -503,7 +502,6 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
 	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
 	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
-	cellstate.RequestViewSwitch:     urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {

@@ -25,11 +25,10 @@ import (
 type RequestKind string
 
 const (
-	RequestViewApplied RequestKind = "view_applied"
-	RequestResume      RequestKind = "resume"
-	RequestSkipFailed  RequestKind = "skip_failed"
-	RequestPause       RequestKind = "pause"
-	RequestUnschedule  RequestKind = "unschedule"
+	RequestResume     RequestKind = "resume"
+	RequestSkipFailed RequestKind = "skip_failed"
+	RequestPause      RequestKind = "pause"
+	RequestUnschedule RequestKind = "unschedule"
 	// RequestGiveUpFiring ends the attempts of a committed firing.
 	RequestGiveUpFiring RequestKind = "give_up_firing"
 	// RequestRebook ends an operation from before a restore.
@@ -41,7 +40,6 @@ const (
 	// The operations of several stages have a request for each stage.
 	RequestEmissionChange RequestKind = "emission_change"
 	RequestGroupHandover  RequestKind = "group_handover"
-	RequestViewSwitch     RequestKind = "view_switch"
 )
 
 // Request is what an operator did, as recorded when it was done.
@@ -245,15 +243,7 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 		if slices.ContainsFunc(lanes, func(o Owner) bool { return o.Frozen }) {
 			return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q changes hands: wait for the change to end, or abort it", r.GetSubscriber())
 		}
-		if id := r.GetOmissionContract(); id != "" {
-			g, err := registered(r.GetSubscriber(), contract, lanes)
-			if err != nil {
-				return err
-			}
-			if g.GetSkipLedger() == "" || !g.GetView() || g.GetGeneration() == "" || ContractID(g) != id {
-				return ProtectedGroup()
-			}
-		} else if contract.GetVersion() != 0 {
+		if contract.GetVersion() != 0 {
 			g, err := registered(r.GetSubscriber(), contract, lanes)
 			if err != nil {
 				return err
@@ -293,7 +283,7 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 	if err := Decode(old, &f); err != nil {
 		return err
 	}
-	if key != Failing(name) && key != ParkedKey(name, f.Stream) || f.Position == "" || f.Case == "" || f.Reserved() || f.skips(f.Position) {
+	if key != Failing(name) && key != ParkedKey(name, f.Stream) || f.Position == "" || f.Case == "" || f.skips(f.Position) {
 		return ProtectedGroup()
 	}
 	ids := skippable(g, f)
@@ -353,13 +343,8 @@ func SourceNotStarted(name string) error {
 	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name), sourceNotStartedReason)
 }
 
-// ViewNotStarted refuses a group that waits for a View without a position.
-func ViewNotStarted(name, view string) error {
-	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "%q waits for the View %q, of which no generation has started", name, view), sourceNotStartedReason)
-}
-
-// WaitsForSource reports whether err is that of SourceNotStarted or
-// ViewNotStarted. Another process may start what is missing.
+// WaitsForSource reports whether err is that of SourceNotStarted. Another
+// process may start the source.
 func WaitsForSource(err error) bool { return cellatomic.HasReason(err, sourceNotStartedReason) }
 
 // prefix is where all requests are that the filter can select.

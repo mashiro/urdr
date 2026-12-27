@@ -184,7 +184,6 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 				return nil, err
 			}
 		}
-		delta.Revoke = delta.Revoke || f.Reserved()
 		if key == Failing(name) {
 			failed := e != nil
 			delta.Failed, delta.BlockedUntil, delta.BlockedNeeds = &failed, f.RetryAt, f.needs()
@@ -227,7 +226,7 @@ func (d *DeliveryChange) Repair(slots []Slot) {
 	d.Drop = append(d.Drop, slots...)
 	d.Parked -= len(d.Damaged)
 	for _, s := range slots {
-		if s.Group != "" && s.Group != reservedGroup {
+		if s.Group != "" {
 			if d.Needs == nil {
 				d.Needs = map[string]int{}
 			}

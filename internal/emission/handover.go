@@ -154,8 +154,6 @@ func (m *move) check() error {
 		return conflict("%q must keep its Action work ledger", m.name())
 	case !keepsSkips(m.from, now):
 		return conflict("%q must keep its skip ledger", m.name())
-	case m.from.GetGeneration() != now.GetGeneration():
-		return conflict("%q has its data in another place of the application's database, which a handover does not change", m.name())
 	case len(m.change.GetSplit()) == 0:
 		return nil
 	case m.from.GetView() || m.from.GetShardOrder() || now.GetShardOrder():
@@ -181,6 +179,12 @@ func (m *move) check() error {
 		}
 	}
 	return nil
+}
+
+// keepsSkips tells whether a contract has the skip ledger of the one before it.
+// Another ledger, even an empty one, hides the skips of the first.
+func keepsSkips(from, to *v.GroupContract) bool {
+	return from.GetSkipLedger() == "" || to.GetSkipLedger() == from.GetSkipLedger()
 }
 
 // together refuses to separate handlers that change the same timers. A timer has
@@ -267,7 +271,7 @@ func (h handover) required(p *plan, active, declared *v.EmissionContract, ended 
 		}
 	}
 	for _, m := range h {
-		if err := m.compatible(p, active); err != nil {
+		if err := m.compatible(); err != nil {
 			return nil, err
 		}
 		if err := m.optional(active, named); err != nil {
@@ -361,10 +365,8 @@ func (m *move) optional(active *v.EmissionContract, named endings) error {
 	return nil
 }
 
-// compatible tells whether the new handlers can take the unread events. Only
-// the operation itself can change how stored events are converted: it waits
-// until the former owner has handled all of them.
-func (m *move) compatible(p *plan, active *v.EmissionContract) error {
+// compatible tells whether the new handlers can take the unread events.
+func (m *move) compatible() error {
 	for _, old := range m.from.GetHandlers() {
 		_, now := m.next(old.GetProcessingId(), old.GetStreamType())
 		if now == nil {
@@ -376,14 +378,6 @@ func (m *move) compatible(p *plan, active *v.EmissionContract) error {
 		if old.GetEventUnion() != now.GetEventUnion() {
 			return conflict("%q reads the stream type %q as %s, and the new contract as %s", m.name(), old.GetStreamType(), old.GetEventUnion(), now.GetEventUnion())
 		}
-		if old.GetConversion() == now.GetConversion() {
-			continue
-		}
-		before, after := find(active, old.GetStreamType()), find(p.contract, old.GetStreamType())
-		if before.GetConversion() != old.GetConversion() || after.GetConversion() != now.GetConversion() || before == nil {
-			return conflict("%q reads the stream type %q with the upcaster version %q, and the new contract with %q, which the emission contract does not change here", m.name(), old.GetStreamType(), old.GetConversion(), now.GetConversion())
-		}
-		p.wait(m.name())
 	}
 	return nil
 }
@@ -494,13 +488,6 @@ func settled(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
 		} else if open {
 			return waiting("%q has sent a request without a known outcome: only the release that sent it can finish the event", name)
 		}
-		if from.GetSkipLedger() != "" {
-			if pending, err := omitting(tx, name, len(op.GetCut())); err != nil {
-				return err
-			} else if pending {
-				return waiting("an operator omits an event of %q, which only the contract that it began under can finish", name)
-			}
-		}
 		if from.GetShardOrder() || !g.GetChange().GetContract().GetShardOrder() {
 			continue
 		}
@@ -515,28 +502,6 @@ func settled(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
 		}
 	}
 	return nil
-}
-
-// omitting tells whether a View has an omission without a result.
-func omitting(tx Tx, name string, shards int) (bool, error) {
-	for j := range shards {
-		for after := ""; ; {
-			entries, err := tx.State(j, cellstate.Failing(name), after, movePage)
-			if err != nil {
-				return false, err
-			}
-			for _, e := range entries {
-				if reserved, err := cellstate.ReservedEntry(e, name); err != nil || reserved {
-					return reserved, err
-				}
-				after = e.GetKey()
-			}
-			if len(entries) < movePage {
-				break
-			}
-		}
-	}
-	return false, nil
 }
 
 // fork starts the groups that split off, where the frozen ones are.
@@ -702,7 +667,7 @@ func (h handover) install(tx Tx, next *v.EmissionContract) error {
 			}
 		}
 	}
-	return h.moveWaits(tx)
+	return nil
 }
 
 // giveUp frees the processing IDs of work that a group without the handler kept

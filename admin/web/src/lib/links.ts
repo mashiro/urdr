@@ -18,7 +18,7 @@ export const links = {
 	// streamList is the list of a type's streams whose ids begin with prefix.
 	streamList: (type: string, prefix?: string) => resolve('/streams') + query({ type, prefix }),
 	event: (position: string) => resolve('/events/[position]', { position: encodeURIComponent(position) }),
-	// requests lists what was requested of a reactor or a View, or for one
+	// requests lists what was requested of a reactor, or for one
 	// operation, or all.
 	requests: (name?: string, operation?: string) => resolve('/requests') + query({ name, operation }),
 	// scheduled lists the timers of a reactor, of a processing ID, or all.

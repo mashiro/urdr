@@ -39,18 +39,12 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"mixed":       checkSplitMixed,
 		"ownerless":   checkOwnerlessWork,
 		"view":        checkReplaceView,
-		"conversion":  checkHandoverConversion,
 		"timers":      checkSharedTimers,
 		"durability":  checkHandoverDurability,
 		"reconcile":   checkReconcileDuringFreeze,
 		"optional":    checkHandoverOptional,
-		"omission":    checkHandoverOmission,
 		"release":     checkHandoverRelease,
 		"retries":     checkSplitRetries,
-		"waits":       checkHandoverWaits,
-		"waits-end":   checkHandoverWaitsEnd,
-		"waits-add":   checkHandoverWaitsAdd,
-		"waits-view":  checkHandoverWaitsView,
 		"status":      checkHandoverStatus,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -772,7 +766,6 @@ func checkHandoverRefusals(t *testing.T, e *handoverCell) {
 	e.must(e.start("taken", action(1, on("other", "paid"))))
 	view := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{on("", "paid")}}.Build()
 	e.must(e.start("totals", view))
-	e.must(e.start("totals@v1", generation("one", "paid")))
 	if _, err := e.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "reactor"}.Build()); err != nil {
 		t.Fatal(err)
 	}
@@ -784,8 +777,6 @@ func checkHandoverRefusals(t *testing.T, e *handoverCell) {
 	union, typ := on("ship", "paid"), on("ship", "paid")
 	union.SetEventUnion("shop.v2.OrderEvent")
 	typ.SetStreamType("cart")
-	converted := on("ship", "paid")
-	converted.SetConversion("2")
 	sharded := action(1, on("mail", "placed"))
 	sharded.SetShardOrder(true)
 	for what, r := range map[string]struct {
@@ -795,9 +786,7 @@ func checkHandoverRefusals(t *testing.T, e *handoverCell) {
 		"a group that has not started":       {replace("none", one), connect.CodeFailedPrecondition},
 		"a relay":                            {replace("reactor", one), connect.CodeFailedPrecondition},
 		"an Action that becomes a View":      {replace("orders", view), connect.CodeFailedPrecondition},
-		"a View with its data elsewhere":     {replace("totals@v1", generation("other", "paid")), connect.CodeFailedPrecondition},
 		"another event union":                {replace("orders", action(2, union, on("mail", "placed"))), connect.CodeFailedPrecondition},
-		"another conversion":                 {replace("orders", action(2, converted, on("mail", "placed"))), connect.CodeFailedPrecondition},
 		"another stream type":                {replace("orders", action(2, typ, on("mail", "placed"))), connect.CodeFailedPrecondition},
 		"a handler that is left out":         {replace("orders", action(2, on("ship", "paid"))), connect.CodeFailedPrecondition},
 		"a processing ID of another group":   {replace("orders", action(2, on("ship", "paid"), on("mail", "placed"), on("other", "paid"))), connect.CodeFailedPrecondition},
@@ -970,30 +959,6 @@ func checkReplaceView(t *testing.T, e *handoverCell) {
 	e.must(e.start("totals", two))
 	e.place("a", 2, paid)
 	e.wantHandled("totals", two, map[string]string{"a": "3"})
-}
-
-// checkHandoverConversion gives a group a new upcaster with the operation that
-// installs it. The former owner handles the events that it can read.
-func checkHandoverConversion(t *testing.T, e *handoverCell) {
-	one := action(1, on("ship", "paid"))
-	e.must(e.start("orders", one))
-	e.place("a", 0, paid)
-	next := orders(func(o *v.EmissionType) { o.SetConversion("v2") })
-	converted := on("ship", "paid")
-	converted.SetConversion("v2")
-	two := action(2, converted)
-	op := e.mustMove("convert", declare(next), replace("orders", two))
-	if !slices.Equal(op.GetDraining(), []string{"orders"}) {
-		t.Fatal(op)
-	}
-	e.want("an event with the former conversion", e.commit(e.order(orders(), "a", 1, paid)), emission.IsClosed)
-	_, err := e.freeze(op)
-	e.want("a freeze before the last event of the former conversion", err, emission.IsDraining)
-	e.wantHandled("orders", one, map[string]string{"a": "1"})
-	e.finish(op)
-	e.must(e.start("orders", two))
-	e.must(e.commit(e.order(next, "a", 1, paid)))
-	e.wantHandled("orders", two, map[string]string{"a": "2"})
 }
 
 // checkRestoredHandover restores a Cell while it waits for a worker of the

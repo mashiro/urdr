@@ -4,8 +4,6 @@ import { RunningOperation_Kind as Kind, RunningOperation_Stage as Stage } from '
 const kinds: Record<Kind, string> = {
 	[Kind.UNSPECIFIED]: 'Unknown',
 	[Kind.EMISSION_CHANGE]: 'Emission change',
-	[Kind.VIEW_SWITCH]: 'View switch',
-	[Kind.VIEW_OMISSION]: 'View omission',
 	[Kind.GROUP_HANDOVER]: 'Handover'
 };
 
@@ -13,8 +11,6 @@ const stages: Record<Stage, [name: string, about: string]> = {
 	[Stage.UNSPECIFIED]: ['unknown', 'A newer version of urdr runs it.'],
 	[Stage.CLOSING]: ['closing', 'The affected events are closed. The cut is not known yet.'],
 	[Stage.CUT]: ['cut', 'The cut is known. The reactors finish the work before it.'],
-	[Stage.PREPARED]: ['prepared', 'The application compares and publishes the new generation.'],
-	[Stage.RESERVED]: ['reserved', 'The update may have been left out already. Run the omission again with its ID.'],
 	[Stage.FREEZING]: ['freezing', 'The reactors get no new events. Their workers finish what they have.'],
 	[Stage.FROZEN]: ['frozen', 'No worker has events. What the reactors parked is copied to the ones that split off.'],
 	[Stage.MOVED]: ['moved', 'Everything is copied. The reactors stand still until the operation ends.'],

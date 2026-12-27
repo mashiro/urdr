@@ -81,8 +81,8 @@ func TestWhatAWorkerCanHandle(t *testing.T) {
 		return v.EmissionType_builder{StreamType: "order", Cases: []*v.EmissionCase{v.EmissionCase_builder{Name: "opened", Number: 1}.Build()}}.Build()
 	}}}
 	for need, want := range map[string]bool{
-		"order/1": true, "order/1/code": true, "order/1/other": true, "order/1/code/other": true,
-		"order/7": true, "order/7/code": false, "order/7/other": true, "order/7/code/other": false,
+		"order/1": true, "order/1/other": true,
+		"order/7": true, "order/7/other": true,
 		"order/8": false, "order/8/other": false, "order/1/later": false, "order": false, "": false,
 	} {
 		if got := app.canHandle(contract, need); got != want {
@@ -97,19 +97,17 @@ func TestWhatAnEventWaitsFor(t *testing.T) {
 	rec := store.Record{Position: "p", Stream: store.StreamRef{Type: "order", ID: "1"}}
 	for name, c := range map[string]struct {
 		id, source string
-		code       bool
 		needs      string
 		elsewhere  bool
 	}{
 		"the same stream": {id: "1", source: "here", needs: "order/7"},
-		"a View":          {id: "1", source: "here", code: true, needs: "order/7/code"},
 		"another stream":  {id: "2", source: "here", needs: "order/7/other", elsewhere: true},
 		"a list":          {source: "here", needs: "order/7"},
 		"a stream of a Cell of another application": {id: "2", source: "there"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := cellBatch{r: r, parked: map[store.StreamRef]bool{}}
-			cause := cellatomic.EventUnknown(connect.NewError(connect.CodeUnavailable, "unknown"), cellatomic.EventNeed{Type: "order", Number: 7, Code: c.code}, c.id, c.source)
+			cause := cellatomic.EventUnknown(connect.NewError(connect.CodeUnavailable, "unknown"), cellatomic.EventNeed{Type: "order", Number: 7}, c.id, c.source)
 			b.room = 1
 			if blocked, err := b.failed(t.Context(), rec, errors.Join(cause), false); blocked || err != nil || len(b.park) != 1 {
 				t.Fatal(blocked, err, b.park)

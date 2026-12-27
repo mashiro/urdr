@@ -26,10 +26,8 @@ func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
 //     return Aborted when the restore interrupted a command.
 //   - Work that a handler or a schedule took before the restore and does through
 //     an App that was opened after it.
-//   - A generation of a tracked View. Its tables can hold events that are gone.
-//     Rebuild the View as a new generation (ops.BeginRebuild).
 func BeforeRestore(err error) bool {
-	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err) || emission.IsRestored(err) || cellatomic.IsViewRestored(err)
+	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err) || emission.IsRestored(err)
 }
 
 // undecided keeps a restore from looking like a decision. The storage refuses a

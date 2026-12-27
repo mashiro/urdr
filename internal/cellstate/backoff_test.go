@@ -6,7 +6,6 @@ import (
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 func TestBackoffDoublesAndSpreads(t *testing.T) {
@@ -156,28 +155,5 @@ func TestAWaitDoesNotCountForGivingUp(t *testing.T) {
 		if m := step(s.after, s.event); m.GetFailures() != s.failures || m.GetSinceMicros() != s.since || m.GetCountedMicros() != s.counted {
 			t.Errorf("after %v: %v, want %+v", s.after, m, s)
 		}
-	}
-}
-
-// Nobody retries a stream about which an operator decides, also no worker that knows the
-// event that it waits for. The lane must not promise one.
-func TestAReservedStreamIsDueForNobody(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0).UTC()
-	f := Failure{Stream: store.StreamRef{Type: "order", ID: "1"}, Next: 1, Generation: 1, Position: "p", Needs: "order/7", Waits: 1, Since: now, Reservation: "r"}
-	key := ParkedKey("mail", f.Stream)
-	entry := v.StateEntry_builder{Key: key, Version: 1, Value: Put(key, f, Any).GetValue()}.Build()
-	changes, err := DeliveryChanges(nil, map[string]*v.StateEntry{key: entry})
-	if err != nil {
-		t.Fatal(err)
-	}
-	knows := []string{"order/7"}
-	lane := changes["mail"].Apply(Lane{}, now)
-	index := Index(nil).Change(changes["mail"])
-	lane.RetryAt = index.RetryAt(2, now)
-	if _, retry := lane.Ready(false, now, knows); retry {
-		t.Error("the lane is due")
-	}
-	if due, err := Retry(knows, 2, now, index.First); err != nil || len(due) != 0 {
-		t.Errorf("due: %v %v", due, err)
 	}
 }

@@ -33,7 +33,6 @@ const (
 	tokenExpiredReason   = "COMMAND_TOKEN_EXPIRED"
 	tokenRestoredReason  = "COMMAND_TOKEN_RESTORED"
 	cursorRestoredReason = "CURSOR_RESTORED"
-	viewRestoredReason   = "VIEW_RESTORED"
 )
 
 // TokenExpired is the error for a genuine token after its query period.
@@ -59,13 +58,6 @@ func CursorRestored() *connect.Error {
 
 // IsCursorRestored reports whether err is CursorRestored, also from an RPC.
 func IsCursorRestored(err error) bool { return HasReason(err, cursorRestoredReason) }
-
-// ViewRestored adds to err that the evidence of a tracked View and the Cell are
-// on different sides of a restore.
-func ViewRestored(err *connect.Error) *connect.Error { return WithReason(err, viewRestoredReason) }
-
-// IsViewRestored reports whether err is from ViewRestored, also from an RPC.
-func IsViewRestored(err error) bool { return HasReason(err, viewRestoredReason) }
 
 // WithReason adds a detail that tells err from others of its code, also
 // across an RPC.
@@ -107,24 +99,15 @@ func UnknownEvent(err error) (need EventNeed, id, source string) {
 type EventNeed struct {
 	Type   string
 	Number int32
-	// Code says that the worker has to handle the event itself. It is not enough that a
-	// decision may leave out the event.
-	Code bool
 	// Other says that another stream has the event.
 	Other bool
 }
 
-const (
-	needCode  = "/code"
-	needOther = "/other"
-)
+const needOther = "/other"
 
 // String returns the name of the need (ParkedEvent.needs).
 func (n EventNeed) String() string {
 	name := n.Type + "/" + strconv.Itoa(int(n.Number))
-	if n.Code {
-		name += needCode
-	}
 	if n.Other {
 		name += needOther
 	}
@@ -134,7 +117,6 @@ func (n EventNeed) String() string {
 // ParseEventNeed reads the name of a need. It can be of a release with other names.
 func ParseEventNeed(name string) (n EventNeed, ok bool) {
 	name, n.Other = strings.CutSuffix(name, needOther)
-	name, n.Code = strings.CutSuffix(name, needCode)
 	i := strings.LastIndexByte(name, '/')
 	if i < 0 {
 		return EventNeed{}, false
@@ -148,7 +130,6 @@ func ParseEventNeed(name string) (n EventNeed, ok bool) {
 }
 
 // infoOf finds a specific detail, or the first one when want is empty.
-// A refusal of a View can also say that it predates a restore.
 func infoOf(err error, want string) *errdetails.ErrorInfo {
 	var ce *connect.Error
 	if !errors.As(err, &ce) {

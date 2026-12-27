@@ -56,7 +56,7 @@ type Outstanding struct {
 	// next failure stops the shard. The first of them has since FullSince.
 	FullShards int
 	FullSince  time.Time
-	// Waiting is how many events wait for a View or a later release.
+	// Waiting is how many events wait for a later release.
 	Waiting      int
 	WaitingSince time.Time
 	// UnknownSends is how many tracked sends have no recorded decision. That
@@ -65,8 +65,8 @@ type Outstanding struct {
 	UnknownSends uint64
 	UnknownSince time.Time
 	// OperatorSkips is how many events an operator skipped and an
-	// acknowledgement has passed. A skip that has not taken effect, one after
-	// WithGiveUpAfter and an update that turned out to be applied do not count.
+	// acknowledgement has passed. A skip that has not taken effect and one after
+	// WithGiveUpAfter do not count.
 	OperatorSkips uint64
 	// Frozen tells that a handover keeps the group from new events until the
 	// operation ends (ops.Status.Operations).
@@ -168,7 +168,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 	parked := count("urdr.parked", "Streams that wait for a failed event of theirs.")
 	full := count("urdr.parked.full", "Shards with as many parked streams as the group allows.")
 	fullFor := seconds("urdr.parked.full.duration", "How long the first of these shards has been full.")
-	waiting := count("urdr.waiting", "Events that wait for a View or for a process of a later release.")
+	waiting := count("urdr.waiting", "Events that wait for a process of a later release.")
 	waitingFor := seconds("urdr.waiting.duration", "How long the first of these events has waited.")
 	unknown := count("urdr.sends.unknown", "Tracked sends without a recorded decision, with those on their way.")
 	unknownFor := seconds("urdr.sends.unknown.duration", "How long ago the first of these sends began.")

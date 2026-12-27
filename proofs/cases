@@ -14,24 +14,6 @@ ActionSteps-normal 10 fenced stable kept
 ActionSteps-overwrite stable
 ActionSteps-rename kept
 ActionSteps-stale fenced
-Applied-again once
-Applied-candidate truthful
-Applied-claim whole
-Applied-direct truthful
-Applied-early truthful
-Applied-first truthful
-Applied-last truthful
-Applied-leak truthful
-Applied-normal 65596 once together whole accepted truthful published
-Applied-order truthful
-Applied-overwrite together
-Applied-place whole
-Applied-premature published
-Applied-public truthful
-Applied-refused accepted
-Applied-separate together
-Applied-unpublished truthful
-Applied-wait truthful
 ArchivedDecisions-absent confirmed
 ArchivedDecisions-actor identified
 ArchivedDecisions-early expired
@@ -71,14 +53,6 @@ Deletion-park clean
 Deletion-retry fresh
 Deletion-seen clean
 Deletion-start kept
-Dependencies-beside served
-Dependencies-drain fresh
-Dependencies-during served
-Dependencies-early needed
-Dependencies-keep exact
-Dependencies-names needed
-Dependencies-normal 691 needed served fresh exact
-Dependencies-open fresh
 Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
@@ -192,9 +166,8 @@ Handover-drop returned
 Handover-early kept
 Handover-effect finished
 Handover-grant stopped
-Handover-normal 6635 stopped alone finished kept returned named
+Handover-normal 4808 stopped alone finished kept returned named
 Handover-number named
-Handover-omission finished
 Handover-page kept
 Handover-pull alone
 Handover-recheck finished
@@ -303,13 +276,6 @@ MovedWork-name follows
 MovedWork-normal 64 bound stable fenced follows original
 MovedWork-pending fenced
 MovedWork-strict follows
-Omissions-early intent
-Omissions-erase winner
-Omissions-late winner
-Omissions-live revoked
-Omissions-normal 13 closed revoked intent winner confirmed
-Omissions-release confirmed
-Omissions-retry closed
 OperationHistory-apart recorded
 OperationHistory-clock ordered
 OperationHistory-normal 433 recorded ordered
@@ -340,20 +306,6 @@ Queries-apart current
 Queries-normal 7351 current
 Queries-query current
 Queries-tail current
-RecoverOmissions-conflict consistent
-RecoverOmissions-copy truthful
-RecoverOmissions-drop kept
-RecoverOmissions-early kept
-RecoverOmissions-live live
-RecoverOmissions-missing complete
-RecoverOmissions-normal 612 known kept truthful consistent complete guarded reachable live decided released followed
-RecoverOmissions-publish followed
-RecoverOmissions-stuck released
-RecoverOmissions-swap kept
-RecoverOmissions-uncertain decided
-RecoverOmissions-unknown known
-RecoverOmissions-unmarked guarded
-RecoverOmissions-waiting reachable
 Relay-ack prefix
 Relay-batch ordered
 Relay-normal 16 ordered prefix
@@ -389,13 +341,6 @@ Resend-unheld once
 Resend-unsettled final
 Resend-vague honest
 Resend-wait final
-Reservations-again once
-Reservations-beside alone
-Reservations-depend needed
-Reservations-during alone
-Reservations-normal 93 once told alone needed
-Reservations-past needed
-Reservations-unasked needed
 Restore-check stable
 Restore-early stable
 Restore-fence covered
@@ -411,9 +356,7 @@ RestoredSends-gone gone
 RestoredSends-never once
 RestoredSends-normal 202 once goes permanent gone
 RestoredSends-owner once
-RunningOperations-normal 270 reserved dated
-RunningOperations-release reserved
-RunningOperations-repeat reserved
+RunningOperations-normal 27 dated
 RunningOperations-stage dated
 SendLookups-failure answered
 SendLookups-normal 7 answered needed
@@ -444,15 +387,6 @@ StepTypes-counted kept
 StepTypes-misread right
 StepTypes-normal 26 once kept right
 StepTypes-passed kept
-Switches-blind evident
-Switches-forget final
-Switches-guess final
-Switches-hasty final
-Switches-late compared
-Switches-looked left
-Switches-normal 252155 final agreed compared left evident
-Switches-open left
-Switches-unlimited compared
 TimerLedger-chain once
 TimerLedger-early once
 TimerLedger-forget once
@@ -494,14 +428,6 @@ UnknownEvents-rows informed
 UnknownEvents-shared informed
 UnknownEvents-unopened informed
 UnknownEvents-unversioned informed
-Views-back obeyed
-Views-claim settled
-Views-early truthful
-Views-normal 153104 truthful settled withheld obeyed
-Views-publish withheld
-Views-recheck truthful
-Views-reuse truthful
-Views-running settled
 WorkAdoption-invent honest
 WorkAdoption-loose strict
 WorkAdoption-normal 39 settled honest readable strict

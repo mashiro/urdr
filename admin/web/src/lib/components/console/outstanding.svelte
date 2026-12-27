@@ -16,7 +16,7 @@ passed. It shows only what there is. -->
 	const all = $derived<(Row | '' | 0 | 0n | undefined)[]>([
 		p.oldest && { label: 'Oldest unresolved event', term: 'oldest', value: p.oldest, href: links.event(p.oldest), since: p.oldestAt, what: 'stored' },
 		p.fullShards && { label: 'Shards with full parking', term: 'fullShards', value: count(p.fullShards), since: p.fullSince, what: 'the first since' },
-		p.waiting && { label: 'Events waiting for a View', value: count(p.waiting), since: p.waitingSince, what: 'the first since' },
+		p.waiting && { label: 'Events waiting for a later release', value: count(p.waiting), since: p.waitingSince, what: 'the first since' },
 		p.unknownSends && { label: 'Sends without a decision', term: 'unknownSends', value: count(p.unknownSends), since: p.unknownSince, what: 'the first began' },
 		p.operatorSkips && { label: 'Skipped by operators', term: 'operatorSkips', value: count(p.operatorSkips), href: links.requests(p.name) }
 	]);
