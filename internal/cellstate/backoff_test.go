@@ -66,6 +66,7 @@ func TestAnEventWaitsForAWorkerThatKnowsIt(t *testing.T) {
 		skipped bool
 		knows   []string
 		after   time.Duration
+		waiting int
 		no      bool
 	}{
 		"unknown":                  {event: v.ParkedEvent_builder{Needs: needs}, after: 1000 * time.Hour, no: true},
@@ -74,6 +75,8 @@ func TestAnEventWaitsForAWorkerThatKnowsIt(t *testing.T) {
 		"elsewhere, known":         {event: v.ParkedEvent_builder{Needs: needs, Elsewhere: true}, knows: []string{needs}},
 		"elsewhere, before a time": {event: v.ParkedEvent_builder{Needs: needs, Elsewhere: true}, after: elsewherePause - 1, no: true},
 		"elsewhere, after it":      {event: v.ParkedEvent_builder{Needs: needs, Elsewhere: true}, after: elsewherePause},
+		"elsewhere, among many":    {event: v.ParkedEvent_builder{Needs: needs, Elsewhere: true}, waiting: 1000, after: 1000*elsewhereSpace - 1, no: true},
+		"elsewhere, after many":    {event: v.ParkedEvent_builder{Needs: needs, Elsewhere: true}, waiting: 1000, after: 1000 * elsewhereSpace},
 		"skipped":                  {event: v.ParkedEvent_builder{Needs: needs}, skipped: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -81,7 +84,7 @@ func TestAnEventWaitsForAWorkerThatKnowsIt(t *testing.T) {
 			read := func(string) (*v.ClusterRecord, error) {
 				return v.ClusterRecord_builder{StreamType: "order", StreamId: "1", Version: 1, Event: &v.DecidedEvent{}}.Build(), nil
 			}
-			f, err := (Settlement{Now: now, Generation: 1}).failure(read, Failure{}, c.event.Build())
+			f, err := (Settlement{Now: now, Generation: 1, Needs: map[string]int{needs: c.waiting, "order/8/other": 5000}}).failure(read, Failure{}, c.event.Build())
 			if err != nil {
 				t.Fatal(err)
 			}

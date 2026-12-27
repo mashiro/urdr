@@ -349,10 +349,18 @@ refused for this reason only if no commit of it may have gone through. Otherwise
 outcome is unknown, and the error says so. A handler of an Action that meets such a
 refusal leaves its event to a worker of a later release. The failure names the event
 that the worker did not know, and each worker names the ones it knows, so the Cell
-offers the retry to a worker that knows it, and at once. A worker that is behind gets
-the event only after 30 seconds, and only if the unknown event is of another stream,
-because that one can be deleted. It counts as no failure and is never given up. A scheduled command is
-tried again two seconds after each refusal, which is no attempt.
+offers the retry to a worker that knows it, and at once. A decision of an Action can
+leave out an event that is declared ignorable, so its worker counts such an event as
+known. A tracked View has to apply every event that it takes, so its worker knows only
+those in its own code. A worker that names an event and still cannot handle what waits
+for it stops naming it until the emission contract changes or it handles one of the
+others. A worker that is behind gets
+the event only if the unknown event is of another stream, because that one can be
+deleted. It does after 30 seconds. When more than 240 streams of a shard wait for the
+same event of other streams, it does after 125 milliseconds for each of them, so these
+tries take a bounded part of the time however many wait. When one of them succeeds, the
+worker asks for the others at once. It counts as no failure and is never given up.
+A scheduled command is tried again two seconds after each refusal, which is no attempt.
 
 **Changing.** An App that starts adds what cannot contradict a stored event: a
 new stream type, a new event case, and the processing required for them. While

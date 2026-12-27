@@ -308,11 +308,13 @@ message ParkedEvent {
   // (AckRequest.max_retries) nor counts for giving up on it.
   bool unread_step = 71;
   // With waiting: the event waits for a process that knows an event which this one does
-  // not. This names it, by stream type and number. Only a worker with that name in
-  // PullDeliveryRequest.knows gets the event again.
+  // not. This names it, and whether the event is of another stream. The Cell does not
+  // read the name. Only a worker with it in PullDeliveryRequest.knows gets the event
+  // again.
   string needs = 72;
   // The unknown event is of another stream. That one can be deleted, so every worker
-  // gets the event again after a while.
+  // gets the event again after a while. The more events of the lane wait with the
+  // same name, the longer that is.
   bool elsewhere = 73;
 }
 message AckResponse {}
@@ -438,6 +440,8 @@ message DeliveryFailure {
   // Since when the failures count for giving up on the event, without the time
   // that it waited. Zero while the last one does not (ParkedEvent.unread_step) and while the event waits.
   int64 counted_micros = 71;
+  // ParkedEvent.needs of the event.
+  string needs = 72;
 }
 
 message ReadFailureRequest {
@@ -490,8 +494,8 @@ message PullDeliveryRequest {
   // A random ID that the caller uses for this call alone. With it, the caller can
   // release a grant that it never learned of.
   string request_id = 5;
-  // Those of the names in PullDeliveryResponse.needs whose event the worker knows. It
-  // gets what waits for them.
+  // Those of the names in PullDeliveryResponse.needs whose event the worker knows, or of
+  // which it has handled one. It gets what waits for them.
   repeated string knows = 6;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;

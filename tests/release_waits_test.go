@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
@@ -195,4 +196,72 @@ func testWorkBesideANewEvent(t *testing.T, releases func(former urdr.Cell, now *
 			}
 		}
 	})
+}
+
+// retriedCell counts how often a worker got each event again that had failed.
+type retriedCell struct {
+	urdr.Cell
+	mu    *sync.Mutex
+	again map[string]int
+}
+
+func (c retriedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	out, err := c.Cell.PullDelivery(ctx, r)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, f := range out.GetFailures() {
+		c.again[f.GetPosition()]++
+	}
+	return out, err
+}
+
+// A View of every case has to handle the event, although a decision may ignore it.
+// So the former release does not get it again and again.
+func TestAViewWaitsForAnIgnorableEvent(t *testing.T) {
+	for name, converts := range map[string]bool{"every case": false, "an upcaster": true} {
+		t.Run(name, func(t *testing.T) {
+			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				retried := retriedCell{mu: new(sync.Mutex), again: map[string]int{}}
+				cell := open(func(c urdr.Cell) urdr.Cell { retried.Cell = c; return retried }).cell
+				now := open(nil)
+				urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
+				former := newFormerRelease(cell)
+				var cases []urdr.ProjectOption[*testv1.FormerAccountEvent]
+				if converts {
+					former = newConvertingRelease(cell)
+					now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
+					cases = append(cases, urdr.WithCase((*testv1.FormerAccountEvent).GetDeposited))
+				}
+				trail := &auditTrail{versions: map[string][]uint64{}, changed: make(chan struct{})}
+				view := urdr.NewTrackedView(former.app, "audit", "v1", bothReleases{newBooks(t)})
+				urdr.ProjectBatch(view, former.accounts, func(_ context.Context, _ pgx.Tx, batch []urdr.Envelope[*testv1.FormerAccountEvent]) error {
+					for _, e := range batch {
+						trail.add(e.ID, e.Version)
+					}
+					return nil
+				}, cases...)
+				former.start(t)
+				runs(t, former.app)
+				storeWithdrawal(t, now, "new", 1)
+				trail.wait(t, "new", 1, 5*time.Second)
+				// The shard takes turns with what a worker can retry.
+				for i := range 40 {
+					id := fmt.Sprint(i)
+					if _, err := former.deposit.Execute(awaitCtx(t), depositReq(id, 1)); err != nil {
+						t.Fatal(err)
+					}
+					trail.wait(t, id, 1, 5*time.Second)
+				}
+				s, err := ops.ReadStatus(awaitCtx(t), former.app)
+				if err != nil || s.Groups[0].Parked != 1 {
+					t.Errorf("the status shows %+v, %v, want one stream that waits", s.Groups, err)
+				}
+				retried.mu.Lock()
+				defer retried.mu.Unlock()
+				for position, n := range retried.again {
+					t.Errorf("the former release got the event at %s again %d times", position, n)
+				}
+			})
+		})
+	}
 }

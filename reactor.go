@@ -206,10 +206,14 @@ func WithHandlerVersion(n int) GroupOption {
 	return func(r *reactor) { r.version = uint64(n) }
 }
 
-// eventNames is a set of cellatomic.EventName.
+// eventNames is a set of names of a cellatomic.EventNeed.
 type eventNames struct {
 	mu    sync.Mutex
 	names []string // Sorted, and replaced as a whole.
+	// dropped are the ones that the process could not handle under this version of the
+	// emission contract.
+	dropped map[string]bool
+	version uint64
 }
 
 func (s *eventNames) all() []string {
@@ -218,10 +222,49 @@ func (s *eventNames) all() []string {
 	return s.names
 }
 
-// add returns whether one of the names is new.
-func (s *eventNames) add(names []string) bool {
+// under goes on with a version of the emission contract. What the process can handle may
+// be different then.
+func (s *eventNames) under(version uint64) {
+	if version > s.version {
+		s.version, s.dropped = version, nil
+	}
+}
+
+// drop takes a name out for as long as the contract stays the same. The process said that
+// it can handle what waits for the event, and it could not. Without this, it would get
+// that again at once, and nothing else.
+func (s *eventNames) drop(name string, version uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.under(version); version < s.version {
+		return
+	}
+	if s.dropped == nil {
+		s.dropped = map[string]bool{}
+	}
+	s.dropped[name] = true
+	s.names = slices.DeleteFunc(slices.Clone(s.names), func(n string) bool { return n == name })
+}
+
+// learn adds the name of what the process has just handled, also when it was dropped.
+func (s *eventNames) learn(name string, version uint64) {
+	s.mu.Lock()
+	if s.under(version); version == s.version {
+		delete(s.dropped, name)
+	}
+	s.mu.Unlock()
+	s.add([]string{name}, version)
+}
+
+// add returns whether one of the names is new. The process judges them by this version of
+// the contract.
+func (s *eventNames) add(names []string, version uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.under(version); version < s.version {
+		return false
+	}
+	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return s.dropped[n] })
 	next := slices.Concat(s.names, names)
 	slices.Sort(next)
 	next = slices.Compact(next)

@@ -47,6 +47,7 @@ type cellBatch struct {
 	// failures are what the grant retries, by position.
 	failures   map[string]*v.DeliveryFailure
 	generation uint64
+	contract   uint64
 	cutoff     time.Time
 	halfway    time.Time
 	parked     map[store.StreamRef]bool
@@ -82,9 +83,10 @@ type eventErr struct {
 
 // deliverCell handles each event of a grant once. A failure parks its stream
 // and the other streams go on. When no more streams may be parked, the grant
-// ends before the failed event and the shard waits.
-func (r *reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) (cellProgress, error) {
-	b := cellBatch{r: r, shard: records[0].Shard, records: records, room: int(delivery.GetParkRoom()), parked: map[store.StreamRef]bool{}, failures: map[string]*v.DeliveryFailure{}, generation: delivery.GetGeneration()}
+// ends before the failed event and the shard waits. contract is the version of the
+// emission contract that the grant was pulled under.
+func (r *reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse, contract uint64) (cellProgress, error) {
+	b := cellBatch{r: r, shard: records[0].Shard, records: records, room: int(delivery.GetParkRoom()), parked: map[store.StreamRef]bool{}, failures: map[string]*v.DeliveryFailure{}, generation: delivery.GetGeneration(), contract: contract}
 	for _, f := range delivery.GetFailures() {
 		b.failures[f.GetPosition()] = f
 	}
@@ -123,6 +125,13 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	}
 	if err != nil {
 		return cellProgress{}, err
+	}
+	for _, rec := range active[:n] {
+		// The reason why it waited has gone, for example with a deleted stream. What waits
+		// for the same reason need not wait for its own time.
+		if needs := b.failures[rec.Position].GetNeeds(); needs != "" && !b.parked[rec.Stream] {
+			r.knows.learn(needs, contract)
+		}
 	}
 	done := cellProgress{park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
 	at := func(pos string) int {
@@ -296,11 +305,13 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, u
 		// The event did not fail. A process of the release that knows the other event
 		// can take it, so nobody counts this or gives up.
 		event := v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), Waiting: true}
-		if !isRemote(cause) { // Otherwise a server of another application is behind.
-			var id string
-			event.Needs, id = cellatomic.UnknownEvent(cause)
-			typ, _, _ := cellatomic.ParseEventName(event.Needs)
-			event.Elsewhere = rec.Stream != store.StreamRef{Type: typ, ID: id}
+		// Otherwise another application is behind, and the time tells when it goes on.
+		if need, id, source := cellatomic.UnknownEvent(cause); !isRemote(cause) && source == b.r.app.source {
+			// Only the contract tells what the rows of a list lack. A process that learns
+			// from it that it can go on says so.
+			need.Other = id != "" && rec.Stream != store.StreamRef{Type: need.Type, ID: id}
+			event.Needs, event.Elsewhere = need.String(), need.Other
+			b.r.knows.drop(event.Needs, b.contract)
 		}
 		return b.parkEvent(rec, event.Build()), nil
 	}

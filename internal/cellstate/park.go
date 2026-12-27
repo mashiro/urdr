@@ -145,7 +145,9 @@ type CatchUp struct {
 // Settlement is what a Cell knows when it accepts an acknowledgement. The
 // caller holds the lane, so no other grant or skip can interleave.
 type Settlement struct {
-	Effects    PendingEffects
+	Effects PendingEffects
+	// Needs is Lane.Needs.
+	Needs      map[string]int
 	Name       string
 	Generation uint64
 	Now        time.Time
@@ -246,8 +248,9 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		// The operator can have skipped the event during this grant.
 		if f.Position != "" && !old.skips(f.Position) {
 			f.Skipped, f.ByOperator, f.Stopped = ahead, old.byOperator(ahead), false
-			if f.RetryAt.IsZero() {
-				// The deletion of the stream does not end the wait of the shard.
+			if f.RetryAt.IsZero() || f.Needs != "" {
+				// The deletion of the stream does not end the wait of the shard, and the
+				// shard does not wait for the parked streams.
 				f.RetryAt = s.Now.Add(elsewherePause).Truncate(time.Microsecond)
 			}
 			return append(changes, Put(Failing(s.Name), f, Any)), nil
@@ -515,7 +518,7 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 		case f.Needs == "":
 			f.RetryAt = s.Now.Add(waitBackoff(f.Waits)).Truncate(time.Microsecond)
 		case p.GetElsewhere():
-			f.RetryAt = s.Now.Add(elsewherePause).Truncate(time.Microsecond)
+			f.RetryAt = s.Now.Add(elsewhereBackoff(s.Needs[f.Needs])).Truncate(time.Microsecond)
 		}
 		return f, nil
 	}

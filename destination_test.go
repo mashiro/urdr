@@ -81,7 +81,7 @@ func TestRateLimitReturnsTheGrantWithoutReportingAHandlerFailure(t *testing.T) {
 		t.Fatal("reached handler while at capacity")
 		return 0, nil
 	}}
-	progress, err := r.deliverCell(t.Context(), []store.Record{{Position: "a"}}, &v.PullDeliveryResponse{})
+	progress, err := r.deliverCell(t.Context(), []store.Record{{Position: "a"}}, &v.PullDeliveryResponse{}, 0)
 	if err != nil || !progress.none || len(progress.errs) != 0 || progress.through != "" {
 		t.Fatalf("progress %+v, error %v", progress, err)
 	}

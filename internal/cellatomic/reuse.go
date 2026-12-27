@@ -89,28 +89,62 @@ func HasReason(err error, reason string) bool {
 func ReasonOf(err error) string { return infoOf(err, "").GetReason() }
 
 // EventUnknown marks an error that comes from an event which the release does not know.
-// event is its EventName. id is the stream that has it, or empty for a list.
-func EventUnknown(err *connect.Error, event, id string) *connect.Error {
-	return withInfo(err, EventUnknownReason, map[string]string{"event": event, "stream": id})
+// need.Other stays unset, because only the caller knows. id is the stream that has the
+// event, or empty for a list. source is of the Cell.
+func EventUnknown(err *connect.Error, need EventNeed, id, source string) *connect.Error {
+	return withInfo(err, EventUnknownReason, map[string]string{"event": need.String(), "stream": id, "source": source})
 }
 
 // UnknownEvent returns what EventUnknown added to err.
-func UnknownEvent(err error) (event, id string) {
+func UnknownEvent(err error) (need EventNeed, id, source string) {
 	more := infoOf(err, EventUnknownReason).GetMetadata()
-	return more["event"], more["stream"]
+	need, _ = ParseEventNeed(more["event"])
+	return need, more["stream"], more["source"]
 }
 
-// EventName names an event of a stream type by its number.
-func EventName(typ string, number int32) string { return typ + "/" + strconv.Itoa(int(number)) }
+// EventNeed is what an event of a group waits for: a worker that knows another event, of
+// this stream type and with this number.
+type EventNeed struct {
+	Type   string
+	Number int32
+	// Code says that the worker has to handle the event itself. It is not enough that a
+	// decision may leave out the event.
+	Code bool
+	// Other says that another stream has the event.
+	Other bool
+}
 
-// ParseEventName reads an EventName.
-func ParseEventName(name string) (typ string, number int32, ok bool) {
+const (
+	needCode  = "/code"
+	needOther = "/other"
+)
+
+// String returns the name of the need (ParkedEvent.needs).
+func (n EventNeed) String() string {
+	name := n.Type + "/" + strconv.Itoa(int(n.Number))
+	if n.Code {
+		name += needCode
+	}
+	if n.Other {
+		name += needOther
+	}
+	return name
+}
+
+// ParseEventNeed reads the name of a need. It can be of a release with other names.
+func ParseEventNeed(name string) (n EventNeed, ok bool) {
+	name, n.Other = strings.CutSuffix(name, needOther)
+	name, n.Code = strings.CutSuffix(name, needCode)
 	i := strings.LastIndexByte(name, '/')
 	if i < 0 {
-		return "", 0, false
+		return EventNeed{}, false
 	}
-	n, err := strconv.ParseInt(name[i+1:], 10, 32)
-	return name[:i], int32(n), err == nil
+	number, err := strconv.ParseInt(name[i+1:], 10, 32)
+	if err != nil {
+		return EventNeed{}, false
+	}
+	n.Type, n.Number = name[:i], int32(number)
+	return n, true
 }
 
 // infoOf finds a specific detail, or the first one when want is empty.

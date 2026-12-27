@@ -61,27 +61,31 @@ func (a *App) eventUnknown(ctx context.Context, typ string, number int32, c *v.E
 	unknown := func(who string) *connect.Error {
 		return connect.Errorf(connect.CodeUnavailable, "this release does not know the event %s of the stream type %q, which %s: %s", name, typ, where, who)
 	}
-	event := cellatomic.EventName(typ, number)
+	event := cellatomic.EventNeed{Type: typ, Number: number}
 	if a.workIn(ctx).epoch == "" && a.nobodyKnows(ctx, typ, number) {
 		// The first reason is the one that the caller sees (ReasonOf).
 		err := cellatomic.WithReason(unknown("no running process does, and the command can be decided once a release runs that has the event"), cellatomic.EventKnownNowhereReason)
-		return cellatomic.EventUnknown(err, event, id)
+		return cellatomic.EventUnknown(err, event, id, a.source)
 	}
-	return cellatomic.EventUnknown(unknown("a process of the release that stores the event can decide the command"), event, id)
+	return cellatomic.EventUnknown(unknown("a process of the release that stores the event can decide the command"), event, id, a.source)
 }
 
 func isEventUnknown(err error) bool {
 	return cellatomic.HasReason(err, cellatomic.EventUnknownReason)
 }
 
-// knowsEvent tells whether this process can handle what waits for the event. It can
-// also be one that it does not know but may leave out.
-func (a *App) knowsEvent(contract *v.EmissionContract, event string) bool {
-	typ, number, ok := cellatomic.ParseEventName(event)
-	return ok && (emission.Case(contract, typ, number).GetIgnorable() || slices.ContainsFunc(a.emits, func(declare func() *v.EmissionType) bool {
+// canHandle tells whether this process can handle what waits with this need. A decision
+// may leave out an ignorable event that the process does not know.
+func (a *App) canHandle(contract *v.EmissionContract, need string) bool {
+	n, ok := cellatomic.ParseEventNeed(need)
+	return ok && (a.knowsEvent(n.Type, n.Number) || !n.Code && emission.Case(contract, n.Type, n.Number).GetIgnorable())
+}
+
+func (a *App) knowsEvent(typ string, number int32) bool {
+	return slices.ContainsFunc(a.emits, func(declare func() *v.EmissionType) bool {
 		t := declare()
 		return t.GetStreamType() == typ && slices.ContainsFunc(t.GetCases(), func(c *v.EmissionCase) bool { return c.GetNumber() == number })
-	}))
+	})
 }
 
 func isRemote(err error) bool {

@@ -97,6 +97,7 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 	m := v.DeliveryFailure_builder{StreamType: f.Stream.Type, StreamId: f.Stream.ID, Version: f.Next}
 	if f.Position != "" && !f.skips(f.Position) {
 		m.Position, m.Error, m.Failures, m.Waiting = f.Position, f.Error, uint32(f.Failures), f.Waits > 0
+		m.Needs = f.Needs
 		m.SinceMicros, m.UpdatedMicros = f.Since.UnixMicro(), f.UpdatedAt.UnixMicro()
 		switch {
 		case f.Waits > 0: // Only the next failure tells how long it waited.

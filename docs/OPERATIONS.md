@@ -875,8 +875,10 @@ A process of an old release can meet a case that it does not know:
   to prepare.
 - **The View takes every case, or its stream has an upcaster.** The View may need
   the event, for example after the upcaster of the later release has converted
-  it. The stream waits for a process of the later release. The other streams of
-  the shard go on, however many wait so. `Applied` and queries with
+  it. The stream waits for a process of the later release, also when the event is
+  declared `urdr.Ignorable`. The other streams of the shard go on, however many wait so.
+  `ops.ListParked` shows each of them with `Waiting` and the name of the event.
+  `Applied` and queries with
   the event's token return `FailedPrecondition` in that process.
 
 So for the second kind deploy the readers before anybody writes the case:

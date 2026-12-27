@@ -1053,7 +1053,12 @@ func checkParkLaterRelease(t *testing.T, c urdr.Cell) {
 	p.add(b, 1)
 	p.acked(behind("b1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(b, 1)}})
 	p.acked(behind("b1"), v.AckRequest_builder{})
-	p.acked(p.granted(2, "a1"), v.AckRequest_builder{})
+	retry := p.granted(2, "a1")
+	// It tells what the event waited for, so the worker can ask for the others.
+	if got := retry.GetFailures(); len(got) != 1 || got[0].GetNeeds() != laterEvent {
+		t.Fatalf("the retry comes with %v", got)
+	}
+	p.acked(retry, v.AckRequest_builder{})
 	p.progress(0, 0)
 
 	// The same without room to park.

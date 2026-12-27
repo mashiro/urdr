@@ -1208,7 +1208,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	learned := r.knows.add(slices.DeleteFunc(delivery.GetNeeds(), func(event string) bool { return !r.app.knowsEvent(view.contract, event) }))
+	learned := r.knows.add(slices.DeleteFunc(delivery.GetNeeds(), func(event string) bool { return !r.app.canHandle(view.contract, event) }), view.version)
 	batch := delivery.GetGrant()
 	var records []store.Record
 	for _, rec := range batch.GetRecords() {
@@ -1265,7 +1265,7 @@ func (r *reactor) pull(ctx context.Context) error {
 		return grantID
 	}}
 	batchCtx = context.WithValue(batchCtx, deliveryGrantKey{}, grant)
-	progress, runErr := r.deliverCell(batchCtx, records, delivery)
+	progress, runErr := r.deliverCell(batchCtx, records, delivery, view.version)
 	stopRenew()
 	cancelBatch()
 	if progress.revoked {

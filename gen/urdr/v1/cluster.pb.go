@@ -3278,11 +3278,13 @@ type ParkedEvent_builder struct {
 	// (AckRequest.max_retries) nor counts for giving up on it.
 	UnreadStep bool
 	// With waiting: the event waits for a process that knows an event which this one does
-	// not. This names it, by stream type and number. Only a worker with that name in
-	// PullDeliveryRequest.knows gets the event again.
+	// not. This names it, and whether the event is of another stream. The Cell does not
+	// read the name. Only a worker with it in PullDeliveryRequest.knows gets the event
+	// again.
 	Needs string
 	// The unknown event is of another stream. That one can be deleted, so every worker
-	// gets the event again after a while.
+	// gets the event again after a while. The more events of the lane wait with the
+	// same name, the longer that is.
 	Elsewhere bool
 }
 
@@ -4171,6 +4173,7 @@ type DeliveryFailure struct {
 	xxx_hidden_RetryMicros   int64                  `protobuf:"varint,9,opt,name=retry_micros,json=retryMicros,proto3"`
 	xxx_hidden_Waiting       bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
 	xxx_hidden_CountedMicros int64                  `protobuf:"varint,71,opt,name=counted_micros,json=countedMicros,proto3"`
+	xxx_hidden_Needs         string                 `protobuf:"bytes,72,opt,name=needs,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -4277,6 +4280,13 @@ func (x *DeliveryFailure) GetCountedMicros() int64 {
 	return 0
 }
 
+func (x *DeliveryFailure) GetNeeds() string {
+	if x != nil {
+		return x.xxx_hidden_Needs
+	}
+	return ""
+}
+
 func (x *DeliveryFailure) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -4321,6 +4331,10 @@ func (x *DeliveryFailure) SetCountedMicros(v int64) {
 	x.xxx_hidden_CountedMicros = v
 }
 
+func (x *DeliveryFailure) SetNeeds(v string) {
+	x.xxx_hidden_Needs = v
+}
+
 type DeliveryFailure_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4347,6 +4361,8 @@ type DeliveryFailure_builder struct {
 	// Since when the failures count for giving up on the event, without the time
 	// that it waited. Zero while the last one does not (ParkedEvent.unread_step) and while the event waits.
 	CountedMicros int64
+	// ParkedEvent.needs of the event.
+	Needs string
 }
 
 func (b0 DeliveryFailure_builder) Build() *DeliveryFailure {
@@ -4364,6 +4380,7 @@ func (b0 DeliveryFailure_builder) Build() *DeliveryFailure {
 	x.xxx_hidden_RetryMicros = b.RetryMicros
 	x.xxx_hidden_Waiting = b.Waiting
 	x.xxx_hidden_CountedMicros = b.CountedMicros
+	x.xxx_hidden_Needs = b.Needs
 	return m0
 }
 
@@ -5001,8 +5018,8 @@ type PullDeliveryRequest_builder struct {
 	// A random ID that the caller uses for this call alone. With it, the caller can
 	// release a grant that it never learned of.
 	RequestId string
-	// Those of the names in PullDeliveryResponse.needs whose event the worker knows. It
-	// gets what waits for them.
+	// Those of the names in PullDeliveryResponse.needs whose event the worker knows, or of
+	// which it has handled one. It gets what waits for them.
 	Knows []string
 	// Aborted when the contract has another version or the source another epoch.
 	Emission *EmissionPermit
@@ -12371,7 +12388,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x12ReadReplayResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12#\n" +
 	"\rnext_position\x18\x02 \x01(\tR\fnextPosition\x12\x12\n" +
-	"\x04done\x18\x03 \x01(\bR\x04done\"\xe5\x02\n" +
+	"\x04done\x18\x03 \x01(\bR\x04done\"\xfb\x02\n" +
 	"\x0fDeliveryFailure\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -12384,7 +12401,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x0eupdated_micros\x18\b \x01(\x03R\rupdatedMicros\x12!\n" +
 	"\fretry_micros\x18\t \x01(\x03R\vretryMicros\x12\x18\n" +
 	"\awaiting\x18F \x01(\bR\awaiting\x12%\n" +
-	"\x0ecounted_micros\x18G \x01(\x03R\rcountedMicros\"U\n" +
+	"\x0ecounted_micros\x18G \x01(\x03R\rcountedMicros\x12\x14\n" +
+	"\x05needs\x18H \x01(\tR\x05needs\"U\n" +
 	"\x12ReadFailureRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
