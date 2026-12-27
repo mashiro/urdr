@@ -3,7 +3,6 @@ package celltest
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
@@ -30,7 +28,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("keys", func(t *testing.T) { checkKeys(t, open(t)) })
 	t.Run("delete-busy", func(t *testing.T) { checkDeleteBusy(t, open(t)) })
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
-	t.Run("delete-steps", func(t *testing.T) { cellDeleteSteps(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
 	t.Run("delete-followed", func(t *testing.T) { checkFollowDeleted(t, open(t)) })
@@ -38,16 +35,15 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("handover", func(t *testing.T) { runHandover(t, open) })
 	t.Run("operations", func(t *testing.T) { checkOperations(t, open(t)) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
-	t.Run("action-step", func(t *testing.T) { checkActionStep(t, open(t)) })
 	t.Run("action-skip-required", func(t *testing.T) { checkActionSkip(t, open(t), true) })
 	t.Run("action-skip", func(t *testing.T) { checkActionSkip(t, open(t), false) })
 	t.Run("effect-outcomes", func(t *testing.T) { checkEffectOutcomes(t, open(t)) })
 	t.Run("effect-of-no-event", func(t *testing.T) { checkEffectOfNoEvent(t, open(t)) })
 	t.Run("effect-without-mark", func(t *testing.T) { checkEffectWithoutMark(t, open(t)) })
 	t.Run("effect-outcome-races", func(t *testing.T) { checkEffectOutcomeRaces(t, open(t)) })
-	t.Run("delivered", func(t *testing.T) { checkDelivered(t, open(t)) })
 	t.Run("timers", func(t *testing.T) { checkTimers(t, open(t)) })
 	t.Run("timer-races", func(t *testing.T) { checkTimerRaces(t, open(t)) })
+	t.Run("timer-grants", func(t *testing.T) { checkTimerGrants(t, open(t)) })
 	t.Run("timer-skips", func(t *testing.T) { checkTimerSkips(t, open(t)) })
 	t.Run("timer-ledger", func(t *testing.T) { checkTimerLedger(t, open(t)) })
 	t.Run("release", func(t *testing.T) { checkRelease(t, open(t)) })
@@ -65,7 +61,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("park-turns", func(t *testing.T) { checkParkTurns(t, open(t)) })
 	t.Run("park-behind", func(t *testing.T) { checkBlockedStays(t, open(t)) })
 	t.Run("park-pair", func(t *testing.T) { checkParkedPair(t, open(t)) })
-	t.Run("park-unread-step", func(t *testing.T) { checkParkUnreadStep(t, open(t)) })
 	t.Run("park-later-release", func(t *testing.T) { checkParkLaterRelease(t, open(t)) })
 	t.Run("park-later-room", func(t *testing.T) { checkParkLaterRoom(t, open(t)) })
 	t.Run("park-many", func(t *testing.T) { checkParkMany(t, open(t)) })
@@ -294,20 +289,6 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	if err != nil || got.GetRecord().GetCausedBy() != cause {
 		t.Errorf("the cause became %q, %v; want %q", got.GetRecord().GetCausedBy(), err, cause)
 	}
-	// Random text, so that a storage cannot make the key smaller. Names of other
-	// characters can take more bytes than these.
-	text := func(n int) string {
-		var b strings.Builder
-		for b.Len() < n {
-			b.WriteString(rand.Text())
-		}
-		return b.String()[:n]
-	}
-	longest := store.Position{Source: text(store.MaxSource), Epoch: text(store.MaxEpoch), Shard: store.MaxShards - 1, Key: text(store.MaxKey)}.String()
-	step := cellstate.StepPrefix(text(512), longest) + text(store.MaxStepName)
-	if err := cellstate.Apply(ctx, c, 0, cellstate.Put(step, true, 0)); err != nil {
-		t.Errorf("the state key of a step with %d bytes: %v", len(step), err)
-	}
 }
 
 func checkDelivery(t *testing.T, c urdr.Cell, token string) {
@@ -466,7 +447,7 @@ func checkState(t *testing.T, c urdr.Cell) {
 		}
 		return res.GetEntries()
 	}
-	if got := get(0, "step/b")[0]; got.GetVersion() != 0 || got.GetKey() != "step/b" {
+	if got := get(0, "note/b")[0]; got.GetVersion() != 0 || got.GetKey() != "note/b" {
 		t.Fatal(got)
 	}
 	// State from before a restore. The code differs from the one of a version
@@ -476,13 +457,13 @@ func checkState(t *testing.T, c urdr.Cell) {
 		t.Fatal(err)
 	}
 	from := func(epoch string) error {
-		_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{put("step/epoch", nil, 0)}, SourceEpoch: epoch}.Build())
+		_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{put("note/epoch", nil, 0)}, SourceEpoch: epoch}.Build())
 		return err
 	}
 	if err := from("other"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !emission.IsRestored(err) {
 		t.Fatal(err)
 	}
-	if got := get(0, "step/epoch")[0]; got.GetVersion() != 0 {
+	if got := get(0, "note/epoch")[0]; got.GetVersion() != 0 {
 		t.Fatal(got)
 	}
 	if err := from(info.GetSourceEpoch()); err != nil {
@@ -490,38 +471,38 @@ func checkState(t *testing.T, c urdr.Cell) {
 	}
 	large := make([]byte, 150000)
 	large[149999] = 9
-	if err := apply(put("step/b", large, 0), put("step/a", nil, -1), put("step/z", nil, 0)); err != nil {
+	if err := apply(put("note/b", large, 0), put("note/a", nil, -1), put("note/z", nil, 0)); err != nil {
 		t.Fatal(err)
 	}
 	large[0] = 5
-	if err := apply(put("step/c", nil, 0), put("step/b", nil, 0)); connect.CodeOf(err) != connect.CodeAborted {
+	if err := apply(put("note/c", nil, 0), put("note/b", nil, 0)); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatal(err)
 	}
-	got := get(0, "step/c", "step/b", "step/z")
+	got := get(0, "note/c", "note/b", "note/z")
 	if got[0].GetVersion() != 0 || got[1].GetVersion() != 1 || len(got[1].GetValue()) != 150000 || got[1].GetValue()[0] != 0 || got[1].GetValue()[149999] != 9 || got[2].GetVersion() != 1 {
 		t.Fatal("atomic state change or large value mismatch")
 	}
-	for _, after := range []string{"", "step/a"} {
-		out, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "step/", After: after, Limit: 1}.Build())
-		if err != nil || len(out.GetEntries()) != 1 || out.GetEntries()[0].GetKey() <= after || out.GetEntries()[0].GetKey() > "step/b" {
+	for _, after := range []string{"", "note/a"} {
+		out, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "note/", After: after, Limit: 1}.Build())
+		if err != nil || len(out.GetEntries()) != 1 || out.GetEntries()[0].GetKey() <= after || out.GetEntries()[0].GetKey() > "note/b" {
 			t.Fatal(out, err)
 		}
 	}
-	if c.Shards() > 1 && get(1, "step/b")[0].GetVersion() != 0 {
+	if c.Shards() > 1 && get(1, "note/b")[0].GetVersion() != 0 {
 		t.Fatal("state crossed shards")
 	}
 	errs := make(chan error, 2)
 	for range 2 {
-		go func() { errs <- apply(put("step/b", []byte{2}, 1)) }()
+		go func() { errs <- apply(put("note/b", []byte{2}, 1)) }()
 	}
 	a, b := <-errs, <-errs
 	if a == nil {
 		a, b = b, a
 	}
-	if b != nil || connect.CodeOf(a) != connect.CodeAborted || get(0, "step/b")[0].GetVersion() != 2 {
+	if b != nil || connect.CodeOf(a) != connect.CodeAborted || get(0, "note/b")[0].GetVersion() != 2 {
 		t.Fatal(a, b)
 	}
-	if err := apply(v.StateChange_builder{Key: "step/b", Delete: true, IfVersion: 2}.Build()); err != nil || get(0, "step/b")[0].GetVersion() != 0 {
+	if err := apply(v.StateChange_builder{Key: "note/b", Delete: true, IfVersion: 2}.Build()); err != nil || get(0, "note/b")[0].GetVersion() != 0 {
 		t.Fatal(err)
 	}
 	if _, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(c.Shards()), Limit: 1}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {

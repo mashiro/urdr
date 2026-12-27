@@ -283,9 +283,8 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 	}
 }
 
-// The next start decides which steps of unacknowledged events stay. A worker
-// that starts deletes those of the events that the subscriber has passed.
-func TestClearedLaneKeepsStepsOfItsNewRange(t *testing.T) {
+// The next start decides which events the subscriber has passed.
+func TestClearedLanePassesWhatItsNewStartSkips(t *testing.T) {
 	yes := true
 	for name, tt := range map[string]struct {
 		start v.StartSubscriberRequest_builder

@@ -241,7 +241,6 @@ func TestCopyEntry(t *testing.T) {
 		Failing("orders"):           Failing("mail/s"),
 		ParkedKey("orders", stream): ParkedKey("mail/s", stream),
 		Failing("orders-2"):         "",
-		StepRoot("orders") + "x":    "",
 	} {
 		f := Failure{Generation: 1, Position: "p", Error: "no", Failures: 3, Next: 7}
 		data, err := json.Marshal(f)

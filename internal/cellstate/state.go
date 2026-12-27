@@ -68,9 +68,6 @@ func Update(current map[string]*v.StateEntry, r *v.ApplyStateRequest) (map[strin
 	next := map[string]*v.StateEntry{}
 	for _, change := range r.GetChanges() {
 		k := change.GetKey()
-		if strings.HasPrefix(k, ActionStepPrefix) && !change.GetDelete() {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "Action steps require a delivery grant")
-		}
 		old, ok := next[k]
 		if !ok {
 			old = current[k]

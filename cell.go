@@ -184,19 +184,11 @@ type CellEmission interface {
 	ReadOperations(context.Context, *v.ReadOperationsRequest) (*v.ReadOperationsResponse, error)
 }
 
-// CellState stores versioned steps, timers and operator state, one shard per
-// call.
+// CellState stores versioned timers and operator state, one shard per call.
 type CellState interface {
 	GetState(context.Context, *v.GetStateRequest) (*v.GetStateResponse, error)
 	ScanState(context.Context, *v.ScanStateRequest) (*v.ScanStateResponse, error)
 	ApplyState(context.Context, *v.ApplyStateRequest) (*v.ApplyStateResponse, error)
-	// ApplyDelivery changes the steps of an event that a Reactor handles, in the
-	// transaction that checks its grant. FailedPrecondition once the grant is not
-	// valid any more, and Aborted when an entry has another version, as for
-	// ApplyState. RecordEffect records the steps of an Action.
-	ApplyDelivery(context.Context, *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error)
-	// RecordEffect orders the result of a step against revocation of the grant.
-	RecordEffect(context.Context, *v.RecordEffectRequest) (*v.RecordEffectResponse, error)
 	// ChangeTimer changes one timer, its due index and the record of the change together.
 	// ApplyState refuses these entries.
 	ChangeTimer(context.Context, *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error)

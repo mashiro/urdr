@@ -1,10 +1,10 @@
 // One failed event, an optional handler and possibly a
 // required handler after it. Two successive grants cover this event.
-// The Cell serializes each write with revocation, including a timer on
-// another shard. Expiry abstracts a crash or a failure followed by release.
+// The Cell serializes the timer that a handler sets with revocation, although it
+// is on another shard. Expiry abstracts a crash or a failure followed by release.
 // Actual timer firing and calls of other systems are outside this model.
 module Reservation {
-  pure val kinds = Set("step", "timer")
+  pure val kinds = Set("timer")
   type Event = {
     fault: str, required: bool, issued: int, grant: int, status: str,
     optionalDone: bool, requiredDone: bool,
@@ -111,8 +111,8 @@ module Reservation {
     .then(doRequired).then(acknowledge).expect(safety and s.status == "passed")
   run timerAfterSkipTest = initial("none", false).then(write(1, "timer"))
     .then(expire).then(reacquire).then(skipEvent).expect(safety and not(noWitness))
-  run lateStepTest = initial("race", false).then(expire).then(reacquire)
-    .then(skipEvent).then(write(2, "step")).expect(not(writesFenced))
+  run lateTimerTest = initial("race", false).then(expire).then(reacquire)
+    .then(skipEvent).then(write(2, "timer")).expect(not(writesFenced))
   run staleTimerTest = initial("grant", false).then(expire).then(reacquire)
     .then(write(1, "timer")).expect(not(writesFenced))
 }

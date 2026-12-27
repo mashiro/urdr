@@ -33,7 +33,7 @@ func crashCellApp(c urdr.Cell, path string) (*fixture, *urdr.Action) {
 		if r.ID != "a" {
 			return nil
 		}
-		if err := urdr.Step(ctx, r.A, "mail", func(context.Context) error { return mail(path, r.Position) }); err != nil {
+		if err := mail(path, r.Position); err != nil {
 			return err
 		}
 		return f.deposit.Schedule(ctx, r.A, "bonus", time.Now(), depositReq("b", 1))
@@ -68,7 +68,7 @@ func crashCellBeforeAck(t *testing.T) {
 	}
 	urdrtest.Settle(t, f.app)
 	b, n, err := f.accounts.StateAt(ctx, "b", 0)
-	if err != nil || n != 1 || b.Balance != 1 || len(mails(t, child.mails)) != 1 {
+	if err != nil || n != 1 || b.Balance != 1 || len(mails(t, child.mails)) != 2 {
 		t.Fatal(b, n, err)
 	}
 }

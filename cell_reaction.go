@@ -193,7 +193,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			slog.WarnContext(ctx, "urdr: a batch failed; handling its events one at a time", "reactor", b.r.name, "events", len(records), "err", err)
 		}
 		if alone && start < len(records) {
-			if blocked, err := b.failed(ctx, records[start], err, false); blocked || err != nil {
+			if blocked, err := b.failed(ctx, records[start], err); blocked || err != nil {
 				return start, err
 			}
 			start++
@@ -239,7 +239,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			if work.Err() != nil {
 				return i, nil
 			}
-			if blocked, err := b.failed(ctx, rec, err, c != nil && c.unreadStep); blocked || err != nil {
+			if blocked, err := b.failed(ctx, rec, err); blocked || err != nil {
 				return i, err
 			}
 			continue
@@ -259,9 +259,8 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 }
 
 // failed parks the stream of a failed event, gives up on the event, or reports
-// that the shard has to wait for it. unreadStep tells that the release failed and
-// not the event, so nobody gives up on it.
-func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, unreadStep bool) (blocked bool, err error) {
+// that the shard has to wait for it.
+func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (blocked bool, err error) {
 	pos := rec.Position
 	if errors.As(cause, new(skipError)) {
 		slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", b.r.name, "position", pos, "err", cause)
@@ -282,7 +281,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, u
 		}
 		return b.parkEvent(rec, event.Build()), nil
 	}
-	if d, counted := b.r.giveUpAfter, b.failures[pos].GetCountedMicros(); d > 0 && !unreadStep && counted != 0 && time.Since(time.UnixMicro(counted)) >= d {
+	if d, counted := b.r.giveUpAfter, b.failures[pos].GetCountedMicros(); d > 0 && counted != 0 && time.Since(time.UnixMicro(counted)) >= d {
 		gone, err := b.giveUp(ctx, rec)
 		if err != nil {
 			return false, err
@@ -300,7 +299,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, u
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})
-	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), UnreadStep: unreadStep}.Build()), nil
+	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()), nil
 }
 
 // parkEvent parks the stream of an event, or reports that the shard has to wait

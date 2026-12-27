@@ -225,15 +225,12 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	r := urdr.NewAction(app, "react/once")
-	var calls, steps atomic.Int32
+	var calls atomic.Int32
 	reacting.OnEvery(r, stream, "react/once", func(ctx context.Context, re reacting.Event[*load.CartEvent]) error {
 		if re.ID != "src" {
 			return nil
 		}
 		call := calls.Add(1)
-		if err := urdr.Step(ctx, re.A, "pay", func(context.Context) error { steps.Add(1); return nil }); err != nil {
-			return err
-		}
 		_, rej, err := command.Send(ctx, re.A, "command", load.AddItemRequest_builder{CartId: "dst", Sku: "tea", Quantity: 3}.Build())
 		if err != nil {
 			return err
@@ -257,8 +254,8 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	if err := r.Await(ctx, out.Token); err != nil {
 		t.Fatal(err)
 	}
-	if steps.Load() != 1 || calls.Load() != 2 {
-		t.Fatal(steps.Load(), calls.Load())
+	if calls.Load() != 2 {
+		t.Fatal(calls.Load())
 	}
 	state, n, err := stream.StateAt(ctx, "dst", 0)
 	if err != nil || n != 1 || state.Lines["tea"] != 3 {
@@ -301,8 +298,8 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 	}
 }
 
-// cellRedelivery fails the second event of one grant. The handler only has
-// the reaction and an external effect, and no access to the storage client.
+// cellRedelivery fails the second event of one grant. The handler has no access
+// to the storage client.
 func cellRedelivery(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
@@ -310,11 +307,11 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	reactor := urdr.NewAction(app, "redelivery", urdr.WithWorkers(1))
-	var first, second, effects atomic.Int32
+	var first, second atomic.Int32
 	reacting.OnEvery(reactor, stream, "redelivery", func(ctx context.Context, r reacting.Event[*load.CartEvent]) error {
 		if r.Version == 1 {
 			first.Add(1)
-			return urdr.Step(ctx, r.A, "pay", func(context.Context) error { effects.Add(1); return nil })
+			return nil
 		}
 		if second.Add(1) == 1 {
 			return errors.New("offline")
@@ -336,8 +333,8 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 	if err := reactor.Await(ctx, token); err != nil {
 		t.Fatal(err)
 	}
-	if first.Load() != 1 || second.Load() != 2 || effects.Load() != 1 {
-		t.Fatal(first.Load(), second.Load(), effects.Load())
+	if first.Load() != 1 || second.Load() != 2 {
+		t.Fatal(first.Load(), second.Load())
 	}
 }
 

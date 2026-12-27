@@ -58,7 +58,7 @@ func (b *busyShard) goesOn() {
 			_, err := b.StartSubscriber(soon, v.StartSubscriberRequest_builder{Subscriber: "index", FromNow: new(true)}.Build())
 			return err
 		},
-		"step": func() error { return b.step(soon, "other", "good") },
+		"state change": func() error { return b.note(soon) },
 	} {
 		if err := work(); err != nil {
 			b.t.Errorf("%s: %v", name, err)
@@ -583,10 +583,6 @@ func tableWriters() map[string]tableWriter {
 		"another deletion ends a parked stream": {
 			prepare: func(b *busyShard) error { return b.park("worse") },
 			other:   remove("worse"),
-		},
-		"another deletion collects steps": {
-			prepare: func(b *busyShard) error { return errors.Join(b.add("done", 1), b.step(b.t.Context(), "other", "done")) },
-			other:   remove("done"),
 		},
 	}
 }

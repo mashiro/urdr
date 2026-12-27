@@ -29,8 +29,7 @@ For [application startup](API.md#choosing-a-database-by-import), use
 Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
 `WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
-The App supports Actions, steps,
-timers and the admin service. The standalone console reads the Cell
+The App supports Actions, timers and the admin service. The standalone console reads the Cell
 registry and the record of what operators did.
 
 A single App can issue independent cart and task commands with the same
@@ -149,12 +148,11 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 60. A timer, its due index,
+Cell state uses the shard prefix of layout 61. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
-timers needs. Steps and
-failures live on the event shard. A pause or resume updates the subscriber
+timers needs. Failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
@@ -322,18 +320,8 @@ its exact key without event data. Audits count these tombstones and reject
 missing or misplaced ones. Replay and delivery advance across them without
 passing them to handlers.
 
-Later transactions visit the steps of the shard, 32 at a time, and erase those
-whose event is a tombstone. They read the steps without conflict tracking,
-because Actions record steps of other streams all the time. The last one
-removes the directory and cursor and clears the high bit. Repeat an interrupted
-deletion to finish it.
-
-A worker can still hold an event of the stream and record a step of it. That
-transaction also reads the log row of the event, in parallel with the step, and
-conflicts with its removal. A step that commits first is there when the cleanup
-visits the steps. A later one is dropped, though the call succeeds and the
-handler gets its result. So no step of the stream is left once the deletion
-has succeeded, and none comes back.
+The transaction after the last row removes the directory and cursor and clears the
+high bit. Repeat an interrupted deletion to finish it.
 
 ## Stored events
 
@@ -349,7 +337,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 60, a durable source ID and 1–256 shards to the
+Open atomically binds layout 61, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,
@@ -416,7 +404,7 @@ past the 90-second validity window, delivery RPCs return retryable
 integrity failure writes a halt to the cell's audit key and the stop mark
 to the control record of every shard in one transaction, so `Check()`
 (`/readyz`), `CommitDecision`, and all delivery RPCs fail with `DataLoss`.
-Steps, timers and other state do not change either. A successful audit only
+Timers and other state do not change either. A successful audit only
 extends the audit key and never touches a control record. A corrupt
 subscriber `lane` is isolated by marking only that subscriber lane halted
 without halting cell writes, unrelated subscribers or the subscriber's other

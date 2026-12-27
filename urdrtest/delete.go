@@ -68,16 +68,9 @@ func (c *Cluster) unpark(ref store.StreamRef) (out []*v.StateChange) {
 // sweep removes the contents of a stream for good.
 func (c *Cluster) sweep(ref store.StreamRef) {
 	j := store.Shard(ref, c.shards)
-	gone := map[string]bool{}
 	for _, rec := range c.streams[ref] {
 		pos := rec.GetPosition()
-		gone[pos] = true
 		c.logs[j][c.sequence(rec)-1] = v.ClusterRecord_builder{Position: pos}.Build()
-	}
-	for key := range c.state[int32(j)] {
-		if gone[cellstate.StepPosition(key)] {
-			delete(c.state[int32(j)], key)
-		}
 	}
 	for k := range c.snaps {
 		if k.stream == ref {

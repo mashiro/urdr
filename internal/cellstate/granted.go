@@ -16,9 +16,6 @@ type Granted struct {
 	// ContractID is what the lane names, and Contract the entry of ContractKey.
 	ContractID string
 	Contract   *v.StateEntry
-	// Paused tells whether an operator paused the lane. The holder of a grant
-	// may still acknowledge it.
-	Paused bool
 	// Failure is the entry of FailureKey.
 	Failure *v.StateEntry
 	// Event is nil once it was deleted.
@@ -69,22 +66,6 @@ func (g Granted) handler(processingID string) (*v.GroupHandler, error) {
 		}
 	}
 	return nil, connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
-}
-
-// CheckEffect allows a step only to the handler that it names, for an
-// event that was not skipped, while the lane runs.
-func (g Granted) CheckEffect(r *v.RecordEffectRequest) error {
-	if g.Paused {
-		return connect.NewError(connect.CodeAborted, "stale or expired grant")
-	}
-	h, err := g.handler(r.GetStep().GetProcessingId())
-	if err != nil {
-		return err
-	}
-	if h == nil {
-		return connect.NewError(connect.CodeFailedPrecondition, "a step requires an Action")
-	}
-	return g.skipped(r.GetStep().GetPosition())
 }
 
 // TimerCause returns the event that a reaction changes the timer for, if its

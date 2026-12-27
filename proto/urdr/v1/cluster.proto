@@ -268,19 +268,15 @@ message ParkedEvent {
   string error = 2;
   // The event waits for a process that can handle it. The error says for what. It does not count as a failed attempt.
   bool waiting = 70;
-  // Another release recorded a step of the handler in a form that this one
-  // cannot read. The failure is not of the event, so it neither ends its retries
-  // (AckRequest.max_retries) nor counts for giving up on it.
-  bool unread_step = 71;
   // With waiting: the event waits for a process that knows an event which this one does
   // not. This names it, and whether the event is of another stream. The Cell does not
   // read the name. Only a worker with it in PullDeliveryRequest.knows gets the event
   // again.
-  string needs = 72;
+  string needs = 71;
   // The unknown event is of another stream. That one can be deleted, so every worker
   // gets the event again after a while. The more events of the lane wait with the
   // same name, the longer that is.
-  bool elsewhere = 73;
+  bool elsewhere = 72;
 }
 message AckResponse {}
 message PassedRequest {
@@ -368,7 +364,7 @@ message DeliveryFailure {
   // leaves such an event out.
   bool waiting = 70;
   // Since when the failures count for giving up on the event, without the time
-  // that it waited. Zero while the last one does not (ParkedEvent.unread_step) and while the event waits.
+  // that it waited. Zero while the event waits.
   int64 counted_micros = 71;
   // ParkedEvent.needs of the event.
   string needs = 72;
@@ -749,29 +745,6 @@ message TimerBooking {
   string rebooked_epoch = 6;
 }
 
-// ActionStep identifies one durable choice. An absent value reads the
-// result without reserving it. An empty value records an empty result.
-message ActionStep {
-  string position = 1;
-  string processing_id = 2;
-  string name = 3;
-  optional bytes item = 4;
-  string result_type = 5;
-  optional bytes value = 6;
-}
-
-message RecordEffectRequest {
-  string subscriber = 1;
-  string grant_id = 2;
-  string source_epoch = 3;
-  ActionStep step = 4;
-}
-
-message RecordEffectResponse {
-  // A step request returns the stored choice, or no value for a miss.
-  optional bytes step_value = 1;
-}
-
 message StateEntry {
   string key = 1;
   bytes value = 2;
@@ -832,19 +805,6 @@ message ApplyStateRequest {
   string source_epoch = 30;
 }
 message ApplyStateResponse {}
-
-message ApplyDeliveryRequest {
-  // The epoch of the grant. The call fails with FailedPrecondition after a
-  // restore.
-  string source_epoch = 1;
-  string subscriber = 2;
-  string grant_id = 3;
-  // The event. Its shard holds the steps.
-  string position = 4;
-  // Apply all in order, or none.
-  repeated StateChange changes = 5;
-}
-message ApplyDeliveryResponse {}
 
 message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;

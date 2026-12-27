@@ -252,18 +252,9 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	if n := countState(t, c.cell, "failing/"); n != 0 {
 		t.Errorf("%d failures remain", n)
 	}
-	// Acknowledgement precedes cleanup. A restart also finishes cleanup
-	// interrupted by SIGKILL after a successful Ack.
-	eventually(t, "all acknowledged steps are removed", func() bool {
-		return countState(t, c.cell, "step/") == 0
-	})
 	receipts := map[string]bool{}
 	for _, m := range mails(t, c.mails) {
 		receipts[m] = true
-	}
-	notices := map[string]bool{}
-	for _, m := range mails(t, noticesPath(c.mails)) {
-		notices[m] = true
 	}
 	audits := map[string]bool{}
 	for _, m := range mails(t, auditsPath(c.mails)) {
@@ -285,9 +276,6 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 				}
 				if !audits[e.Position] {
 					t.Errorf("the deposit at %s was passed by the group that takes the deposits alone", e.Position)
-				}
-				if !notices[e.IdempotencyKey("notice")] {
-					t.Errorf("the step of the deposit at %s was not done", e.Position)
 				}
 			}
 		}

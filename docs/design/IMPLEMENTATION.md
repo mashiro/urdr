@@ -77,7 +77,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   groups on all three Cells, as stages of an [emission
   change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
   stop at every stage and cover late workers and calls, parked streams across
-  pages, rollback with closed events and a restore in between. Steps, timers
+  pages, rollback with closed events and a restore in between. Timers
   and effects stay with their processing ID.
   [Further tests](../../celltest/handover_rules.go) refuse a split of a shared
   timer, make the former owner finish pending skips and sends, and turn
@@ -86,11 +86,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
   check. A split cannot be joined again.
 - [x] §§6.1–6.2. An Action calls another application with the
-  [key of the effect](../../effect.go) as the ID
+  [key of the effect](../../group.go) as the ID
   ([tests](../../tests/effect_test.go)).
-  [Action steps](../../step.go) preserve a typed choice under the
-  processing ID. An event [waits](../../proofs/protocol/StepTypes.qnt) for a
-  release that reads the type ([tests](../../tests/step_release_test.go)). [Recovery tests](../../step_recovery_test.go) cover lost Ack.
 - [x] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and

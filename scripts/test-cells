@@ -86,7 +86,7 @@ scripts/install-fdb-client
 run_suite() {
     export URDR_TEST_CELL=$1
     local args=(./tests)
-    local required=(TestHandlerDecidesOnTheStreamsState TestActionUsesFirstStepResult)
+    local required=(TestHandlerDecidesOnTheStreamsState)
     if [[ $1 == foundationdb ]]; then
         start_fdb
         args=(./tests ./store/foundationdb . ./tools/fleet/fdbload)
@@ -98,9 +98,9 @@ run_suite() {
             TestClearedLaneForgetsItsFormerRange TestClearedLaneRetriesFailures TestDamagedStartHaltsTheLane
             TestRewrittenLaneIsDamaged TestAuditAcceptsEveryStart TestStartRecordOutlivesTheLanes
             TestClearedReactorWaitsForItsRegistration TestClearedGroupGoesOnWithItsOtherShard
-            TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
+            TestClearedLanePassesWhatItsNewStartSkips TestRunningReactorWaitsAfterItsLanesAreCleared
             TestRunningViewGoesOnBesideAClearedLane
-            TestPullGoesOnAfterADamagedLane TestDeleteResumesStepSweep
+            TestPullGoesOnAfterADamagedLane TestDeleteResumesItsSweep
             TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
@@ -111,7 +111,7 @@ run_suite() {
             TestLostCopies TestExpiredGrantsOnFoundationDB
             TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
             TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult
-            TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
+            TestDeletionLeavesTheCountHigh
             TestDeletionRemovesALongFailure
             TestDeletionBesideAClearedLane TestARestoreStopsADeletion
             TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
@@ -125,7 +125,7 @@ run_suite() {
     if [[ $1 == memory ]]; then
         # A Cell in memory ends with its process.
         skip+='|TestACommandCommittedBeforeACrashIsReplayed|TestACrashInsideACommandLeavesNothingOfIt'
-        skip+='|TestRestartForgetsStepsAfterConfirmedAck|TestAReactionCutShortByACrashIsReactedToAgain'
+        skip+='|TestAReactionCutShortByACrashIsReactedToAgain'
         skip+='|TestABatchPublishedBeforeACrashIsPublishedAgain|TestATimersCommandCommittedBeforeACrashRunsOnce'
     fi
     echo "Testing $1"

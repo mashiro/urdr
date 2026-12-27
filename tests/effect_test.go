@@ -90,7 +90,7 @@ func TestOneHandlerSendsOneEffect(t *testing.T) {
 	}
 }
 
-// TestAResumedActionGoesOnAfterARestore has an Action that chooses and sends. It
+// TestAResumedActionGoesOnAfterARestore has an Action that sends. It
 // failed for one event before the restore, and did not begin with another one.
 // Once an operator resumes it, both are done, and each sends once.
 func TestAResumedActionGoesOnAfterARestore(t *testing.T) {
@@ -104,10 +104,7 @@ func TestAResumedActionGoesOnAfterARestore(t *testing.T) {
 				if a.ID != "source" {
 					return nil
 				}
-				target, err := urdr.StepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) { return depositReq("target", e.GetAmount()), nil })
-				if err == nil {
-					err = f.deposit.SendAccepted(ctx, a, "credit", target)
-				}
+				err := f.deposit.SendAccepted(ctx, a, "credit", depositReq("target", e.GetAmount()))
 				if err == nil && end != nil {
 					err = end
 				}

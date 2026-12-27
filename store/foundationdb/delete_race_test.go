@@ -276,8 +276,8 @@ func (c *raceCell) gone(others ...string) {
 	}
 }
 
-// Every attempt to delete meets a write to each lane of the shard, a new
-// event, or a step. None of them may hold back the deletion. The delete-busy
+// Every attempt to delete meets a write to each lane of the shard or a new
+// event. Neither may hold back the deletion. The delete-busy
 // case of celltest puts load on a shard and can pass by chance without this.
 func TestDeletionPassesBusyWorkers(t *testing.T) {
 	for name, work := range map[string]func(*raceCell, *gateway, int) error{
@@ -302,16 +302,10 @@ func TestDeletionPassesBusyWorkers(t *testing.T) {
 			c.versions["live"]++
 			return err
 		},
-		"steps": func(c *raceCell, g *gateway, attempt int) error {
-			key := cellstate.StepPrefix("reader", c.position) + fmt.Sprint(attempt)
-			_, err := g.ApplyState(c.t.Context(), v.ApplyStateRequest_builder{Changes: []*v.StateChange{cellstate.Put(key, "x", 0)}}.Build())
-			return err
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newRaceCell(t)
-			// The steps are of another stream.
-			c.position = c.add("live")
+			c.add("live")
 			g, busy := c.other(), c.other()
 			db := &rival{Transactor: g.db, action: func(attempt int) error { return work(c, busy, attempt) }}
 			g.db = db
@@ -568,119 +562,15 @@ func TestDeletionGoesOnAfterAnUnknownResult(t *testing.T) {
 	})
 }
 
-// A worker can record a step of an event until it notices the deletion, or after
-// its lease ran out. It may fail or stop then, and never clean up. No such step
-// may be left once the deletion returned.
-func TestDeletionLeavesNoStep(t *testing.T) {
-	put := func(c *raceCell, g *gateway, name, position, step string) {
-		c.t.Helper()
-		key := cellstate.StepPrefix(name, position) + step
-		value := strings.Repeat("x", 2*maxValue) // It takes several rows.
-		if _, err := g.ApplyState(c.t.Context(), v.ApplyStateRequest_builder{Changes: []*v.StateChange{cellstate.Put(key, value, 0)}}.Build()); err != nil {
-			c.t.Fatal(err)
-		}
-	}
-	// only expects the steps of the event at position, and no rows of others.
-	only := func(c *raceCell, position string, want int) {
-		c.t.Helper()
-		page, err := c.ScanState(c.t.Context(), v.ScanStateRequest_builder{Prefix: "step/", Limit: 1000}.Build())
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		for _, e := range page.GetEntries() {
-			if cellstate.StepPosition(e.GetKey()) != position {
-				c.t.Errorf("step %s is left", e.GetKey())
-			}
-		}
-		if n := len(page.GetEntries()); n != want {
-			c.t.Errorf("%d steps are left, want %d", n, want)
-		}
-		if err := c.Audit(c.t.Context()); err != nil {
-			c.t.Error(err)
-		}
-	}
-	t.Run("during the deletion", func(t *testing.T) {
-		c := newRaceCell(t)
-		live := c.add("live")
-		// The cleanup needs more than one page.
-		for i := range deletePage + 1 {
-			key := cellstate.StepPrefix("mail", live) + fmt.Sprintf("%03d", i)
-			if err := cellstate.Apply(t.Context(), c.client(), 0, cellstate.Put(key, "x", 0)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		g, other := c.other(), c.other()
-		db := &rival{Transactor: g.db}
-		steps := 0
-		db.action = func(attempt int) error {
-			// The names come before and after the steps of the page.
-			for _, name := range []string{"a", "mail", "z"} {
-				put(c, other, name, c.position, fmt.Sprint(attempt))
-				steps++
-			}
-			return nil
-		}
-		g.db = db
-		if _, err := g.DeleteStream(t.Context(), goneRequest()); err != nil {
-			t.Fatal(err)
-		}
-		if db.attempts != db.committed || db.committed < 4 {
-			t.Errorf("%d attempts for %d transactions, want no conflict and several pages", db.attempts, db.committed)
-		}
-		only(c, live, deletePage+1)
-		put(c, other, "mail", c.position, "late")
-		only(c, live, deletePage+1)
-		for i := range steps/3 + 1 {
-			for _, name := range []string{"a", "mail", "z"} {
-				if n := c.rows(cellstate.StepPrefix(name, c.position) + fmt.Sprint(i)); n != 0 {
-					t.Errorf("step %d of %s keeps %d rows", i, name, n)
-				}
-			}
-		}
-	})
-	t.Run("written across the deletion", func(t *testing.T) {
-		c := newRaceCell(t)
-		g, writer := c.other(), c.other()
-		db := &rival{Transactor: writer.db, action: func(attempt int) error {
-			if attempt > 1 {
-				return nil
-			}
-			_, err := g.DeleteStream(t.Context(), goneRequest())
-			return err
-		}}
-		writer.db = db
-		put(c, writer, "mail", c.position, "sent")
-		if db.attempts < 2 {
-			t.Errorf("%d attempts, want a retry", db.attempts)
-		}
-		only(c, "", 0)
-	})
-}
-
 // A restore refuses every transaction of an old process, also one that has read
 // everything before it. A process of the new epoch finishes the deletion.
 func TestARestoreStopsADeletion(t *testing.T) {
-	put := func(c *raceCell, g *gateway, value string) error {
-		key := cellstate.StepPrefix("mail", c.position) + "sent"
-		return cellstate.Apply(c.t.Context(), g.client(), 0, cellstate.Put(key, value, cellstate.Any))
-	}
-	step := func(c *raceCell, g *gateway) int {
-		c.t.Helper()
-		out, err := g.ScanState(c.t.Context(), v.ScanStateRequest_builder{Prefix: "step/", Limit: 10}.Build())
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		return len(out.GetEntries())
-	}
 	storage := func(c *raceCell) fdbStorage {
 		return fdbStorage{t: c.t, file: baseCluster, domain: c.domain, shards: 1, copies: new(int), epochs: recovery.EpochDirectory(c.t.TempDir())}
 	}
-	for stage, name := range []string{"check", "events", "steps"} {
+	for stage, name := range []string{"check", "events", "end"} {
 		t.Run(name, func(t *testing.T) {
 			c := newRaceCell(t)
-			if err := put(c, c.gateway, "kept"); err != nil {
-				t.Fatal(err)
-			}
 			g := c.other()
 			db := &rival{Transactor: g.db}
 			db.action = func(int) error {
@@ -694,30 +584,21 @@ func TestARestoreStopsADeletion(t *testing.T) {
 				t.Fatalf("deletion = %v after %d transactions, want a refusal after %d", err, db.committed, stage)
 			}
 			next := storage(c).gateway(t)
-			if n := step(c, next); n != 1 {
-				t.Fatalf("%d steps, want the refused deletion to leave 1", n)
-			}
 			if err := next.Audit(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := next.DeleteStream(t.Context(), goneRequest()); err != nil {
 				t.Fatal(err)
 			}
-			if err := put(c, c.gateway, "stale"); !cellatomic.IsRestored(err) {
-				t.Error("a step of the old process:", err)
-			}
-			if err := put(c, next, "late"); err != nil {
-				t.Error(err)
-			}
-			if n := step(c, next); n != 0 {
-				t.Errorf("%d steps are left", n)
+			if _, err := next.ReadEvent(t.Context(), v.ReadEventRequest_builder{Position: c.position}.Build()); connect.CodeOf(err) != connect.CodeNotFound {
+				t.Errorf("the deleted event = %v, want NotFound", err)
 			}
 			if err := next.Audit(t.Context()); err != nil {
 				t.Error(err)
 			}
 		})
 	}
-	t.Run("a step", func(t *testing.T) {
+	t.Run("a state change", func(t *testing.T) {
 		c := newRaceCell(t)
 		g := c.other()
 		db := &rival{Transactor: g.db, action: func(attempt int) error {
@@ -727,11 +608,11 @@ func TestARestoreStopsADeletion(t *testing.T) {
 			return nil
 		}}
 		g.db = db
-		if err := put(c, g, "sent"); !cellatomic.IsRestored(err) || db.committed != 0 {
-			t.Errorf("a step across the restore: %v, %d transactions", err, db.committed)
+		if err := cellstate.Apply(t.Context(), g.client(), 0, cellstate.Put("note", "sent", cellstate.Any)); !cellatomic.IsRestored(err) || db.committed != 0 {
+			t.Errorf("a change across the restore: %v, %d transactions", err, db.committed)
 		}
-		if n := step(c, storage(c).gateway(t)); n != 0 {
-			t.Errorf("%d steps, want none", n)
+		if n := c.rows("note"); n != 0 {
+			t.Errorf("%d rows, want none", n)
 		}
 	})
 }

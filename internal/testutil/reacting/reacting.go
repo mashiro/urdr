@@ -16,7 +16,7 @@ import (
 // Event is what a handler of OnEvery gets.
 type Event[E proto.Message] struct {
 	urdr.Envelope[E]
-	// A is the context to send, schedule and run steps with.
+	// A is the context to send and schedule with.
 	A urdr.ActionContext
 }
 

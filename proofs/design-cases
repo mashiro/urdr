@@ -8,9 +8,9 @@ AuditRecovery 89 0 10
 Checkout 93 0 4
 Command 302 0 5
 Delivery 520 4 5
-Gate 1950 4 10
-Handoff 60 3 5
-Reservation 146 4 4
+Gate 1560 4 9
+Handoff 32 3 4
+Reservation 56 4 4
 Retry 85 3 8
 Rollback 462 3 6
 TimerQueue 576 2 5

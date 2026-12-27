@@ -9,11 +9,6 @@ ActionSkips-race pinned
 ActionSkips-standby pinned
 ActionSkips-swap prohibited
 ActionSkips-unknown known
-ActionSteps-early kept
-ActionSteps-normal 10 fenced stable kept
-ActionSteps-overwrite stable
-ActionSteps-rename kept
-ActionSteps-stale fenced
 AuditAge-age damage
 AuditAge-expiry age
 AuditAge-normal 40 damage age
@@ -234,11 +229,10 @@ OperationHistory-apart recorded
 OperationHistory-clock ordered
 OperationHistory-normal 433 recorded ordered
 OperationHistory-repeat recorded
-OptionalSkip-again closed
 OptionalSkip-grant revoked
 OptionalSkip-history known
 OptionalSkip-mixed optional
-OptionalSkip-normal 10 optional revoked known closed
+OptionalSkip-normal 5 optional revoked known
 OutcomeKeys-head independent
 OutcomeKeys-missing final
 OutcomeKeys-normal 17 final independent retained
@@ -317,11 +311,6 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
-StepTypes-again once
-StepTypes-counted kept
-StepTypes-misread right
-StepTypes-normal 26 once kept right
-StepTypes-passed kept
 TimerLedger-chain once
 TimerLedger-early once
 TimerLedger-forget once

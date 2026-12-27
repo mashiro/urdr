@@ -769,8 +769,6 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 
 	wg.Go(func() { a.record(ctx, c) })
-	running := slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return !c.has(r) })
-	wg.Go(func() { a.recoverActionSteps(ctx, running...) })
 
 	if len(a.uniques) > 0 {
 		wg.Go(func() { a.runUniqueSweep(ctx) })
@@ -785,7 +783,6 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 				wg.Go(func() {
 					if r.standBy(ctx) {
 						r.startWorkers(ctx, &wg)
-						a.recoverActionSteps(ctx, r)
 					}
 				})
 			}
@@ -1226,7 +1223,6 @@ func (r *reactor) pull(ctx context.Context) error {
 	}
 	if r.superseded.Swap(false) {
 		slog.InfoContext(ctx, "urdr: the group is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
-		r.app.recoverActionSteps(ctx, r)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
 		if !learned { // Otherwise the next pull can get what waits.
@@ -1245,7 +1241,7 @@ func (r *reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
-	grant := &deliveryGrant{owner: r, cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+	grant := &deliveryGrant{subscriber: r.name, id: func() string {
 		grantMu.Lock()
 		defer grantMu.Unlock()
 		return grantID
@@ -1284,7 +1280,10 @@ func (r *reactor) pull(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return r.settled(ctx, grant, records, delivery, progress)
+		if progress.skips > 0 {
+			r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
+		}
+		return nil
 	}
 	err = end(settle)
 	// Whoever sees an error here finds the failure in the status too.
@@ -1295,25 +1294,6 @@ func (r *reactor) pull(ctx context.Context) error {
 		r.retries.Go(ctx, remoteGrantLease, end)
 	}
 	return err
-}
-
-// settled removes what the Cell kept for the retries of events that have passed.
-func (r *reactor) settled(ctx context.Context, grant *deliveryGrant, records []store.Record, delivery *v1.PullDeliveryResponse, progress cellProgress) error {
-	if progress.skips > 0 {
-		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
-	}
-	if r.contract == nil || r.contract.GetView() {
-		return nil
-	}
-	if err := grant.collect(ctx, r); err != nil {
-		return err
-	}
-	for _, i := range delivery.GetSkipped() {
-		if err := r.collectSkipped(ctx, records[i].Position); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // handedOver tells whether an operation gave the group to another release, whose

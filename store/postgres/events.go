@@ -772,10 +772,8 @@ func (s *database) recordedNow() time.Time {
 // lockOutWriters lets the running transactions that write what a deletion reads
 // end and keeps out the next ones. Locking rows instead would not do: a worker
 // that changes a lane while the deletion waits for it fails the deletion once
-// more, and a new step on an index page that the deletion read conflicts with
-// it even if the step is of another stream. The mode also keeps out workers that
-// have only locked their lane, which would otherwise deadlock with the deletion.
-// Reads go on.
+// more. The mode also keeps out workers that have only locked their lane, which
+// would otherwise deadlock with the deletion. Reads go on.
 //
 // Every transaction that writes several of these tables takes them in this
 // order: a worker its lane before its state, and a deletion both before the
@@ -801,9 +799,6 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 	shard := s.shard(stream)
 	return s.runTxLocking(ctx, lockOutWriters, func(tx pgx.Tx) error {
 		if err := check(tx); err != nil {
-			return err
-		}
-		if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
 			return err
 		}
 		var batch pgx.Batch

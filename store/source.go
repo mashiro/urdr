@@ -46,9 +46,7 @@ const (
 	MaxEpoch = epochLength
 	// MaxKey is the largest number of bytes in the key of a position. With
 	// MaxSource it keeps the text of a position near a thousand characters.
-	// That text becomes part of other keys, whose length a database limits: a
-	// receipt is one position, and the state key of a step has one between the
-	// names of the group and the step.
+	// That text becomes part of other keys, whose length a database limits.
 	MaxKey = 255
 )
 

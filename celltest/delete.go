@@ -2,7 +2,6 @@ package celltest
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/permit"
@@ -71,22 +69,11 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if err := cart.Delete(ctx, "gone"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "retired") {
 		t.Fatalf("delete with another subscriber behind = %v, want FailedPrecondition naming retired", err)
 	}
-	j, err := c.ShardOf(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	step := cellstate.StepPrefix("retired", first) + "receipt"
-	if err := cellstate.Apply(ctx, c, j, v.StateChange_builder{Key: step, Value: make([]byte, 72000)}.Build()); err != nil {
-		t.Fatal(err)
-	}
 	if err := cart.Delete(ctx, "gone", urdr.WithIgnoredSubscribers("retired")); err != nil {
 		t.Fatal(err)
 	}
 	if err := cart.Delete(ctx, "gone"); err != nil {
 		t.Fatal(err)
-	}
-	if res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{step}}.Build()); err != nil || res.GetEntries()[0].GetVersion() != 0 {
-		t.Fatal("orphaned step", err)
 	}
 	if _, ok, err := owner.Lookup(ctx, "tea"); ok || err != nil {
 		t.Fatal(ok, err)
@@ -282,58 +269,9 @@ func cellDeleteRace(t *testing.T, c urdr.Cell) {
 	t.Fatalf("write = %v, delete = %v, history = %v", w, d, out)
 }
 
-// cellDeleteSteps records steps of an event without a pause, also after the
-// deletion of its stream, as workers do that have not noticed it. They must not
-// hold back the deletion. None of the steps may be left, because nothing cleans
-// up for a handler that fails or a process that stops.
-func cellDeleteSteps(t *testing.T, c urdr.Cell) {
-	t.Helper()
-	ctx := t.Context()
-	if err := c.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 20 {
-		id := fmt.Sprint("gone", i)
-		out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: id, Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "item"}.Build()}}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		position := tokens.End(t, out.GetToken())
-		j, err := c.ShardOf(position)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var deleted atomic.Bool
-		var workers sync.WaitGroup
-		for w := range 4 {
-			workers.Go(func() {
-				for n, last := 0, false; !last; n++ {
-					last = deleted.Load()
-					key := cellstate.StepPrefix("mail", position) + fmt.Sprint(w, "-", n)
-					if err := cellstate.Apply(ctx, c, j, cellstate.Put(key, "sent", 0)); err != nil {
-						t.Error("step:", err)
-						return
-					}
-				}
-			})
-		}
-		_, err = c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: id}.Build())
-		deleted.Store(true)
-		workers.Wait()
-		if err != nil {
-			t.Fatal(err)
-		}
-		left, err := cellstate.Scan(ctx, c, j, cellstate.StepPrefix("mail", position), "", 100)
-		if err != nil || len(left) != 0 {
-			t.Fatalf("%d steps of a deleted event are left, %v", len(left), err)
-		}
-	}
-}
-
 // checkDeleteBusy deletes parked streams while each subscriber keeps retrying
-// them and records steps of another stream, commands write to their shard and
-// an operator skips a failure there. The other streams of the shard lose
-// nothing.
+// them, commands write to their shard and an operator skips a failure there. The
+// other streams of the shard lose nothing.
 func checkDeleteBusy(t *testing.T, c urdr.Cell) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -367,10 +305,6 @@ func checkDeleteBusy(t *testing.T, c urdr.Cell) {
 					switch {
 					case rec.GetStreamId() == live:
 						handled[i] = append(handled[i], rec.GetVersion())
-						step := cellstate.Put(cellstate.StepPrefix(name, rec.GetPosition())+"mailed", "x", cellstate.Any)
-						if err := cellstate.Apply(ctx, c, 0, step); err != nil {
-							t.Error("step:", err)
-						}
 					case !mended.Load() && !slices.Contains(d.GetSkipped(), uint32(n)):
 						r.Park = append(r.Park, v.ParkedEvent_builder{Position: rec.GetPosition(), Error: "no address"}.Build())
 					}

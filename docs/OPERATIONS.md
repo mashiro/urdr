@@ -39,8 +39,7 @@ outcome is discovered. Never perform external writes from that decision.
 
 A process can stop at any point: killed, out of memory, or the machine
 losing power. A command's events, outcome, snapshot and unique changes
-commit together in a Cell. Handling an event, saving a step, changing a
-timer and acknowledging the grant can each finish at different times.
+commit together in a Cell. Handling an event, changing a timer and acknowledging the grant can each finish at different times.
 
 For a two-stream command on a Cell, retry with the same ordered stream
 IDs, command ID and payload. The first stream owns the outcome. Reversing
@@ -58,9 +57,8 @@ neither stream advances and the command ID remains available.
 | A command before commit | No events, unique claims or outcome | Retry with the same command ID |
 | A command after commit | Events, unique claims and outcome | Retry with the same ID to get the saved outcome |
 | A View after writing but before acknowledgement | Progress may lag the destination | Deduplicate each redelivered position |
-| An Action before Ack | Sent commands, saved steps and any timer changes already committed | The grant can be redelivered after expiry. Saved outcomes and step results can be reused |
-| A step after its external effect but before saving its result | No step result | Run again with a stable effect key and a destination receipt |
-| After Ack and before cleanup | A committed checkpoint and possibly obsolete steps | The worker proceeds from the checkpoint and checks for leftover steps on restart |
+| An Action before Ack | Sent commands and any timer changes already committed | The grant can be redelivered after expiry. Saved outcomes answer the commands again |
+| An Action after an external effect but before Ack | Nothing about the effect | The handler runs again with the same effect key, which the destination deduplicates |
 | A timer's command after commit and before its firing ends | A saved outcome and a committed firing | After a minute another process tries it under the same command ID and finds the outcome |
 | Storage setup or registration | The last committed configuration and subscriber positions | Repeat migration and registration before serving |
 | After Pull or renewal, before the response reaches a worker | A grant that may have no worker | Another worker can take it after expiry |
@@ -262,21 +260,7 @@ that started at the beginning and has yet to acknowledge an event.
 A worker that approaches the renewal deadline acknowledges the completed
 prefix. Await can then finish for those events while the next event is still
 pending. A crash before Ack leaves the whole grant eligible for redelivery after
-expiry. Deduplicate external effects by position. A completed step can
-be reused on redelivery, but a crash between the effect and saving the
-step can repeat it. A crash after Ack can leave unused step records.
-An Action reads a step through the Cell before computing it and makes a
-second call to record a new result. After Ack it checks passage and the
-owner's contract before removing the result. At startup an App with active
-Actions also scans Action steps once per shard to retry cleanup after a
-lost Ack. Results for parked events remain. If a restore lost a result for
-an inherited event, stop and reconcile the choice against independent
-evidence. A missing record does not prove the callback never ran.
-
-A retired Action or an interrupted scan can leave records until an owner of the
-processing ID runs again or the stream is deleted. See
-[Steps after a deletion](#steps-after-a-deletion) for workers that are still
-running then.
+expiry. Deduplicate external effects by position.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name and every reservation costs a persistent record. Canceling or
@@ -332,7 +316,7 @@ behind them on the shard wait until this ends.
 
 During a rollout, what only the new release has waits until it starts.
 
-A PostgreSQL Cell refuses a database containing legacy steps, timers,
+A PostgreSQL Cell refuses a database containing legacy timers,
 scheduled commands, failures, skips or operator requests. Keep such a
 database with its original application. There is no automatic conversion.
 
@@ -359,10 +343,6 @@ event, its error and the next retry.
   event waits for a process of the release that stores it, and that one takes it at the
   next retry. If you went back to the older release, it waits until the later one runs
   again.
-- If the error says that a step was recorded with another type of result, the
-  release is wrong and not the event. Go back, or deploy one that
-  [keeps the type](API.md#changing-a-step). The event waits for it, also with
-  `WithGiveUpAfter` and `WithMaxRetries`.
 - If the event can never succeed and every handler of its case is
   [optional](API.md#6-reacting-to-events), skip it with
   `urdr skip <name> --event <position>`. The stream goes on after it, and the
@@ -515,7 +495,7 @@ audit.
 ### Operating fixed groups
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 60. On
+checks. Use a fresh FoundationDB domain and source for layout 61. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -1026,14 +1006,13 @@ conflicts with it:
 | --- | --- | --- |
 | Commands with events, on every shard | Go on. Those on the stream itself can wait, and those that also read another stream or decide on a list wait while it commits | Wait until the attempt ends |
 | Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the attempt ends |
-| Steps, schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
+| Schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
 | Commands without events, such as rejections | Go on until the stream is removed, and wait while the deletion commits | The same |
 | Queries and other reads | Go on | Go on |
 
 After a conflict, the deletion locks `urdr_grants`, `urdr_cell_state` and
 `urdr_streams`. It first waits for the transactions that already write them,
 and other writers wait behind it. It then usually takes some milliseconds.
-Uncollected steps on the shard make it longer.
 
 Two limits bound how long an attempt holds up other work. They apply to the
 transactions of the deletion only, and a shorter limit that you set for the
@@ -1086,8 +1065,7 @@ Stop those commands and repeat the deletion.
 FoundationDB hides the stream and releases claims before cleaning up
 the log. If a timeout interrupts a deletion, repeat it with the same
 ID to finish cleanup. A subsequent deletion on that shard also resumes
-the sweep. A large backlog of uncollected steps or a long history can
-extend cleanup. Deletion cannot retract events already delivered to an
+the sweep. A long history can extend cleanup. Deletion cannot retract events already delivered to an
 application or erase copies in its read models, caches or backups. The
 application deletes those, for example when a View gets an event that asks for it.
 
@@ -1102,25 +1080,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 56 requires a
-new database. FoundationDB layout 60 requires a new domain and source.
-
-### Steps after a deletion
-
-A deletion erases the steps recorded for the stream. A worker of an ignored
-subscriber can still hold an event of it, and so can any worker whose lease ran
-out. Its handler goes on and can finish another step. The Cell does not store
-that step, and the handler gets its result without noticing. So no step of the
-stream is left once the deletion has succeeded, even if the handler then fails
-or its process stops. The side effect of the step has still happened.
-
-Workers that record steps of the stream without a pause do not hold back its
-deletion. On PostgreSQL they can make it conflict, and the next attempt then
-keeps them out as described [above](#deleting-a-stream-through-a-cell).
-
-On FoundationDB, steps can remain after an interrupted deletion until it is
-repeated. That includes a deletion that a restore refused, and one that a backup
-has only in part. Repeat it in a process that opened the restored domain.
+retention does not remove these records. PostgreSQL schema 57 requires a
+new database. FoundationDB layout 61 requires a new domain and source.
 
 ### Cleaning up unique claims
 
@@ -1146,9 +1107,9 @@ Views, Actions and relays deliver events **at least once**. Use:
   the name) to make external API calls idempotent across retries and backup
   restores. After a restore, a new event in the place of a removed one has
   another key.
-- **`urdr.Step`** to checkpoint each external side effect's result under
-  `(position, processing ID, step name)` so a partial failure does not repeat
-  earlier steps.
+
+Do one external side effect in one handler, so that the failure of a second one does
+not repeat it.
 
 When inspecting or skipping an event, copy the complete position
 from `urdr status`, `urdr parked` or `urdr requests`. A position from another source is rejected.
@@ -1173,9 +1134,9 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 56 and refuses a database of any other schema
+This version needs schema 57 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
-`caused_by`, steps and failures, are written another way, and there is no
+`caused_by` and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
 that wrote it. FoundationDB refuses a domain of another layout the same way.
 
@@ -1195,7 +1156,7 @@ ahead of its data.
 | `urdr_commands` | Command deduplication outcomes, immutable request hashes and when each outcome may be forgotten |
 | `urdr_decision_proofs` | Permanent fingerprints and decisions for reconciling a prepared command after a deletion |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
-| `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
+| `urdr_cell_state` | Versioned timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_emission` | Per-shard epoch and version of the [emission contract](API.md#emission-contract) |
@@ -1262,7 +1223,7 @@ that lost the last commits.
    | --- | --- |
    | `deletions` | Which streams were deleted after the backup? They are back. Look at your own records and delete them again in step 7. |
    | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
-   | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
+   | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. |
    | `schedules` | Which scheduled commands were added, ran or were canceled after the backup? |
    | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. |
 
@@ -1460,9 +1421,9 @@ is carried out.
 
 A handler from before the restore can also use another App, which was opened
 after it in the same process. That App refuses the work with `Aborted` if it can
-tell where it comes from: commands, timers, steps, `ScheduleAt` and
+tell where it comes from: commands, timers, `ScheduleAt` and
 `Unschedule`. It knows it through the context of the handler, and for `Send`,
-`SendAccepted`, `Schedule` and `Step` also through the event that
+`SendAccepted` and `Schedule` also through the event that
 is passed to them. It cannot know it in these cases:
 
 - A handler calls `Execute` or `ScheduleAt` with a context that does not come
@@ -1572,8 +1533,7 @@ A busy shard is limited by its handler and commit rate. More loops cannot
 divide that shard between simultaneous grants.
 
 State writes compare versions in `urdr_cell_state`. A timer change and
-its due index commit together on the shard selected by the timer name. A step
-saves the first result for its position and name. These writes happen
+its due index commit together on the shard selected by the timer name. These writes happen
 before acknowledgement. The scheduler and registry also use this pool.
 
 The load server accepts `REPORT_WRITERS` to configure its application pool.
@@ -1587,7 +1547,7 @@ hot shard. Monitor lag and commit latency on both databases.
 
 Each cell has its own database, event log, local admin API/console, and recovery
 boundary. There is no combined cross-cell admin console in this release. Group
-failures, pauses, retries, and step results expose remote work through existing
+failures, pauses and retries expose remote work through existing
 operational APIs and telemetry. Inspect the destination as well as the source.
 
 An Action calls another application at least once, with
@@ -1608,7 +1568,7 @@ like any other redelivery:
 - A handler calls another application again under the same ID. A destination that
   still has the outcome returns it and does nothing twice, but it refuses a request
   with other contents. Without the outcome it carries out the request again.
-- A `Step` whose result the restore removed runs again and can choose something else.
+- A handler that computes something new on each run can choose something else.
 
 So compare the destinations with the log before you resume the Action, as in
 [the last step](#restoring-an-earlier-state) of a restore.
@@ -1846,13 +1806,6 @@ parked streams and skips of the former lane, so an event skipped before can
 be delivered again. A skip between the two steps fails with
 `FailedPrecondition`.
 
-The new start determines which recorded steps the Action keeps. An Ack
-normally leads to step cleanup, but a crash between Ack and cleanup can
-leave a step behind. If the new start delivers the event again, the Action
-reuses any surviving steps and skips their side effects. This applies to
-`FromBeginning`. Startup cleanup removes steps for events the
-new start leaves out, such as earlier events with `FromNow`.
-
 Until that start, no worker receives a cleared shard, not even one that was
 left running, and a grant from before the clearing cannot be acknowledged.
 The start record tells a cleared lane from a new subscriber, also when all
@@ -1901,7 +1854,7 @@ If an audit finds shard log or directory corruption, it writes a halt for the
 current epoch to `("audit", domain, source)`. The same transaction sets the
 stop mark in the control record `(domain bytes, shard, "emission")` of every
 shard. `Check()` (`/readyz`), `CommitDecision`, and all delivery RPCs fail with
-`DataLoss`, and so do changes of steps and timers. A write that has read its
+`DataLoss`, and so do changes of timers. A write that has read its
 control record before the halt does not commit after it. An audit that
 succeeds, a change of the emission contract and a new release never clear the
 mark. Clearing the audit key alone does not open the Cell. Never edit this key

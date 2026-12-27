@@ -15,13 +15,19 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+type deliveryGrantKey struct{}
+
+// deliveryGrant is the current grant of the delivery that a handler runs in.
+// The Cell checks it with the timers that the handler sets.
+type deliveryGrant struct {
+	subscriber string
+	id         func() string
+}
+
 // timer checks a call of Schedule or Cancel, and returns its timer.
-func (c *Command[S, C]) timer(ctx context.Context, a ActionContext, id, what string) (store.TimerName, error) {
+func (c *Command[S, C]) timer(a ActionContext, id string) (store.TimerName, error) {
 	if a.c == nil {
 		panic("urdr: a timer needs the ActionContext of an Action's handler (urdrtest.React runs a handler in a test)")
-	}
-	if err := outsideSteps(ctx, what); err != nil {
-		return store.TimerName{}, err
 	}
 	if id == "" {
 		return store.TimerName{}, connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
@@ -63,7 +69,7 @@ func (a ActionContext) declare(name store.TimerName, sc *v.ScheduledRequest) {
 // it. A command that names no stream id and has no
 // WithNewID is InvalidArgument at once.
 func (c *Command[S, C]) Schedule(ctx context.Context, a ActionContext, id string, at time.Time, cmd C) error {
-	name, err := c.timer(ctx, a, id, "Schedule")
+	name, err := c.timer(a, id)
 	if err != nil {
 		return err
 	}
@@ -80,8 +86,8 @@ func (c *Command[S, C]) Schedule(ctx context.Context, a ActionContext, id string
 // Cancel cancels the timer that Schedule sets under id. It takes effect also
 // when an earlier event of the stream schedules the timer later. It does not
 // stop a command whose firing is committed.
-func (c *Command[S, C]) Cancel(ctx context.Context, a ActionContext, id string) error {
-	name, err := c.timer(ctx, a, id, "Cancel")
+func (c *Command[S, C]) Cancel(_ context.Context, a ActionContext, id string) error {
+	name, err := c.timer(a, id)
 	if err != nil {
 		return err
 	}

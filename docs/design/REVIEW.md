@@ -40,8 +40,7 @@ removed since then are left out here.
   requests after reconstruction. Specify authority to reconcile without
   sending. Prevent skips from discarding unresolved sends.
 - **Timers and handoff.** Give direct schedules a reservation ID and a
-  generation. Test late cancellations, scheduling again after restore,
-  and reading and collecting a Step after its owner changes.
+  generation. Test late cancellations and scheduling again after restore.
 - **Measurements.** Count additional reads in `CommitDecision`. Separate
   the submitted batch size from the actual transaction size. Record use
   of a read hint for each attempt.

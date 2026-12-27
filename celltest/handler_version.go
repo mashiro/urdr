@@ -121,7 +121,7 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 	code("renewing a revoked grant", err, connect.CodeAborted)
 	code("acknowledging a revoked grant", ack(sub, held, ""), connect.CodeAborted)
 	code("acknowledging part of a revoked grant", ack(sub, held, held.GetRecords()[0].GetPosition()), connect.CodeAborted)
-	_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(shard), Subscriber: sub, Generation: proto.Uint64(before), Changes: []*v.StateChange{cellstate.Put("step/old", "x", 0)}}.Build())
+	_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(shard), Subscriber: sub, Generation: proto.Uint64(before), Changes: []*v.StateChange{cellstate.Put("note/old", "x", 0)}}.Build())
 	code("an old change", err, connect.CodeAborted)
 	for pos, want := range map[string]bool{head: true, last: false} {
 		if res, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: sub, Position: pos}.Build()); err != nil || res.GetPassed() != want {

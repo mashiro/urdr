@@ -431,39 +431,3 @@ func TestAnOperatorGivesUpOnAFiring(t *testing.T) {
 		t.Errorf("%d commands are left", got)
 	}
 }
-
-// A committed timer may lose its answer. Redelivery runs the Action again
-// under a fresh grant but must schedule the choice saved by the first grant.
-func TestActionStepFixesATimerAcrossLostAnswers(t *testing.T) {
-	t.Parallel()
-	f, cell := losingTimers(t)
-	cell.left.Store(1)
-	var deliveries, choices atomic.Int32
-	action := urdr.NewAction(f.app, "orders")
-	urdr.On(action, f.accounts, (*testv1.AccountEvent).GetDeposited, "remind", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
-		deliveries.Add(1)
-		cmd, err := urdr.StepResult(ctx, a, "amount", func(ctx context.Context) (*testv1.DepositRequest, error) {
-			if err := f.deposit.Schedule(ctx, a, "nested", a.RecordedAt.Add(time.Hour), depositReq("bad", 1)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-				return nil, errors.New("nested schedule did not fail")
-			}
-			return depositReq("target", int64(choices.Add(1))), nil
-		})
-		if err != nil {
-			return err
-		}
-		return f.deposit.Schedule(ctx, a, "once", a.RecordedAt.Add(time.Hour), cmd)
-	})
-	f.migrate(t)
-	run(t, f.app)
-	out := depositsToA(t, f, 1)
-	if err := action.Await(awaitCtx(t), out.Token); err != nil {
-		t.Fatal(err, action.Err())
-	}
-	if deliveries.Load() < 2 || choices.Load() != 1 {
-		t.Fatalf("%d deliveries and %d choices", deliveries.Load(), choices.Load())
-	}
-	got := timers(t, f.cell)
-	if len(got) != 1 || amount(t, got["remind/urdrtest.v1.DepositRequest/once"]) != 1 {
-		t.Fatalf("timers: %v", got)
-	}
-}

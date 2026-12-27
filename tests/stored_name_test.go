@@ -35,7 +35,7 @@ func (n namedRelease) shown(stored string) string {
 	return n.prefix + stored
 }
 
-var namedEffects = []string{"charge", "receipt", "copy", "share", "notice"}
+var namedEffects = []string{"copy", "share", "notice"}
 
 // did is what the runs of a handler did, in all releases.
 type did struct {
@@ -75,16 +75,6 @@ func (n namedRelease) register(f *fixture, d *did, end func(context.Context) err
 		if !strings.HasPrefix(a.ID, "source") {
 			return nil
 		}
-		if err := urdr.Step(ctx, a, name("charge"), func(context.Context) error { d.add("charge " + a.ID); return nil }); err != nil {
-			return err
-		}
-		receipt, err := urdr.StepResult(ctx, a, name("receipt"), func(context.Context) (*testv1.Receipt, error) {
-			d.add("receipt " + a.ID)
-			return testv1.Receipt_builder{Id: "of " + n.prefix}.Build(), nil
-		}, urdr.WithStepItem(""))
-		if err != nil {
-			return err
-		}
 		if _, _, err := f.deposit.Send(ctx, a, name("copy"), depositReq("copy", 1)); err != nil {
 			return err
 		}
@@ -96,7 +86,7 @@ func (n namedRelease) register(f *fixture, d *did, end func(context.Context) err
 		if err := f.deposit.Schedule(ctx, a, "bonus/"+a.ID, time.Now().Add(time.Hour), depositReq("bonus", 1)); err != nil {
 			return err
 		}
-		d.add("done " + a.ID + " with receipt " + receipt.GetId() + " and " + a.Effect(name("notice")) + a.ItemEffect(name("notice"), "x"))
+		d.add("done " + a.ID + " with " + a.Effect(name("notice")) + a.ItemEffect(name("notice"), "x"))
 		return end(ctx)
 	}, opts...)
 	urdr.On(action, f.accounts, (*testv1.AccountEvent).GetWithdrawn, name("cancel"), func(ctx context.Context, a urdr.ActionContext, _ *testv1.Withdrawn) error {
@@ -164,9 +154,8 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 					t.Errorf("%s has %d, want %d", id, got, want)
 				}
 			}
-			got := all.sorted()
-			if got = slices.Compact(got); len(got) != 3 {
-				t.Errorf("the handlers did %q, want one charge, one receipt and the same keys", got)
+			if got := slices.Compact(all.sorted()); len(got) != 1 {
+				t.Errorf("the handlers did %q, want the same keys", got)
 			}
 			for _, by := range []string{"", "pay"} {
 				if n := scheduledOf(t, next.app, by); len(n) != 1 || n[0].GetProcessingId() != "pay" || n[0].GetHandlerName() != c.next.shown("pay") {

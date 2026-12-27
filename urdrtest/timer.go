@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
@@ -29,7 +30,7 @@ func (c *Cluster) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.
 		return cellstate.Entries(keys, c.state[int32(j)]), nil
 	}}
 	if change := r.GetReaction(); change != nil {
-		_, granted, err := c.granted(change.GetSubscriber(), change.GetGrantId(), change.GetPosition())
+		granted, err := c.granted(change.GetSubscriber(), change.GetGrantId(), change.GetPosition())
 		if err != nil {
 			return nil, err
 		}
@@ -41,4 +42,24 @@ func (c *Cluster) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.
 		_, err := c.applyState(w)
 		return err
 	})
+}
+
+// granted reads what allows the holder of a grant to act on one of its events.
+func (c *Cluster) granted(name, id, pos string) (out cellstate.Granted, err error) {
+	k, ok := c.grants[id]
+	l := c.lanes[k]
+	if !ok || k.subscriber != name || l == nil || l.active == nil || l.active.id != id || !time.Now().Before(l.active.expires) {
+		return out, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	after, end := l.ack, l.active.end
+	if len(l.active.catchUps) > 0 {
+		after, end = 0, l.ack
+	}
+	out = cellstate.Granted{
+		Subscriber: name, ContractID: l.contract, Contract: c.state[0][cellstate.ContractKey(name)],
+		CatchUps: l.active.catchUps,
+	}
+	out.Event, err = c.reader(k.shard, after, end)(pos)
+	out.Failure = c.state[int32(k.shard)][cellstate.FailureKey(name, out.CatchUps, out.Event)]
+	return out, err
 }

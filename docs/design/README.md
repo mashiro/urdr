@@ -366,7 +366,7 @@ detected, the audit's stop mark and the stop bits of all shards are updated in
 the same transaction. Only configurations where all shards fit within the limit
 are allowed. A write that used an old hint also conflicts and sees the stop
 when it retries. The same stop condition applies to acquiring and changing
-grants, Ack, Step and timers. Extending the audit deadline does not touch these
+grants, Ack and timers. Extending the audit deadline does not touch these
 bits, and neither a contract change nor a new deployment clears them. Damage to
 a single lane stays confined to that lane.
 
@@ -478,7 +478,7 @@ after a handover.
 
 An operator skip or automatic give-up revokes any grant that contains the target
 and commits the mark in the same transaction. That transaction is serialized
-with Step and timer changes. The Cell does not know which calls the handler has
+with timer changes. The Cell does not know which calls the handler has
 made, so look at the destination before a skip.
 
 A skip does not roll back communication already sent or timer changes already
@@ -574,7 +574,7 @@ making processing required uses the following procedure.
    old writer is either included in C or its transaction conflicts. Unrelated
    types are not stopped.
 2. **Drain or hand over.** Let the current owner acquire work through C. Check
-   work that is not yet acquired, running or parked, along with Steps and timers. Required work must be
+   work that is not yet acquired, running or parked, along with timers. Required work must be
    resolved or moved to an owner that continues equivalent processing. If
    completion needs emission that is closed, prepare a compatible owner or
    abort. New obligations start after C as a rule. Removing a requirement needs
@@ -584,7 +584,7 @@ making processing required uses the following procedure.
    and existing effects.
 3. **Freeze.** Stop new grants and renewals, and wait for acknowledgements of
    existing grants until they expire. Advance the fence so that late
-   acknowledgements, failure records, Steps, timer changes and effect
+   acknowledgements, failure records, timer changes and effect
    reservations are rejected. Check again, including whatever committed just
    before. Only a compatible change that keeps the range of obligations and can
    take over all unfinished work may start from this stage without stopping
@@ -610,7 +610,7 @@ area. Unprocessed work
 before the progress position is not discarded until the side that must execute
 it has resolved the park. Each page leaves a point to resume from. If another
 operation conflicts during the copy, the state is checked again.
-Steps, effects and timers are referenced by stable processing ID, which avoids
+Effects and timers are referenced by stable processing ID, which avoids
 copying the entire history. Both contracts and the references are switched at
 once. The old state is collected after the new owner is confirmed to have
 passed.
@@ -627,7 +627,7 @@ processing ID, and that the delivering side still holds unexpired authority and
 ownership. The generation given to the current `ApplyState` is not enough. Both
 direct implementations and HTTP get dedicated conditional operations, so that an
 old protocol cannot leave out the check. These are additional reads for
-processing that uses Steps, timers and similar features. This transaction does
+processing that uses timers. This transaction does
 not extend to an application database or an external API.
 
 <a id="effects"></a>
@@ -661,12 +661,9 @@ A destination that has forgotten the ID carries out the call again. So it has to
 keep its IDs for longer than an Action can be stopped or an event can wait. After a
 longer stop, compare its records with the log before the Action goes on.
 
-`Step` lets a retry reuse a computed result. A crash before the record, or
-concurrent execution, can repeat the work. The key is
-`(eventID, persistent processing ID, Step name, item ID if needed)`. The
-result type is fixed, and a type mismatch stops processing. The first write
-wins, and the loser uses the winner's value. The key does not change across a
-Split, and the record is collected once its owner has passed the event.
+A handler makes one call to the outside. With two, a failure of the second one repeats
+the first one. When later work needs the answer, the handler records it with a
+command, and the handler of that event goes on.
 
 ### 6.3 One name, one order and one firing for each timer
 
@@ -786,8 +783,7 @@ never run at the same time.
 4. **Reconcile external deliveries.** Examine also what was recorded before the
    restore point and first sent after it. Search the destination and records
    that are never rolled back for sends from events that the restore removed.
-   The absence of a Step in the Cell is not grounds for treating something as
-   unsent. An individual operation that cannot be reconciled is `Unknown`, and a
+   An individual operation that cannot be reconciled is `Unknown`, and a
    range that cannot even be enumerated stops sending. Reservations that may
    already have fired are treated the same way.
 
@@ -879,7 +875,7 @@ reconciliation.
 | Number of shards S, number of running subscriptions G | Emission control O(S), and progress and the search for work O(G×S). | The number of shards is chosen at creation. Resharding without downtime is out of scope. Also measure empty reads, audits and the release of waits |
 | Parking | By default at most 16×G×S parked heads. Stop positions, unconsumed skip marks and wait information add to this | Keeps no copy of later events. The amount of operation history grows separately |
 | View | Keeping the latest version is proportional to the number of streams. Increments and receipts are proportional to the number of events | Remove the receipts of a name that no longer runs. Measure contention on popular aggregate rows |
-| Actions, timers and administration | Unfinished Steps, last changes, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
+| Actions, timers and administration | Last changes, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
 
 FoundationDB keeps a structure in which several streams of one shard can commit
 independently. No shared counter that orders everything is added. Before adding

@@ -217,11 +217,8 @@ work could resume and which work must stay stopped.
   destination rights stay the same. Unconsumed skip marks and parked streams are
   not lost. An
   acknowledgement under an old grant fails, and so does a rewrite of a
-  reservation on another shard, a Step or an effect. After the resume, there is
-  always exactly one owner. Stop after a Step that cannot be reproduced has
-  committed. Even if the old Group passes first, the new owner can obtain the
-  same value without recomputing it. The value is not collected before the new
-  owner passes, and a type mismatch stops the work.
+  reservation on another shard or an effect. After the resume, there is
+  always exactly one owner.
 - **Copying progress and parked streams.** Park A1, advance through B1 and then
   copy with `FromRelay`. A1 changes from not passed to passed, and B1 stays
   out of range throughout. The result is the same after a restart, and a whole
@@ -230,8 +227,8 @@ work could resume and which work must stay stopped.
   handler, which is optional, fails, and a required handler comes later. No
   operator skip, automatic give-up or Split bypasses the required handler. If
   only the optional handler returns `urdr.Skip`, the later handlers are called.
-- **Step and skip.** Insert an operator skip before a worker records a Step. The
-  Step and timer changes under the old grant fail.
+- **Timer and skip.** Insert an operator skip before a worker sets a timer. The
+  change under the old grant fails.
 
 #### Sends, reservations and business decisions
 
@@ -457,15 +454,13 @@ parallelism the default.
 
 ## 6. Design choices and research
 
-Three choices shape how the proposal handles retries and projections.
+Two choices shape how the proposal handles retries and projections.
 
 - Hold later events of a failed stream and retain its first unprocessed
   position. Reread the rest from the stream index.
 - Define order across redelivery and overtaking. Assignment to a worker
   alone cannot establish that order. A strict relay stops at the first
   unresolved event.
-- Reuse recorded step results. If a crash occurs before the result is
-  recorded, reconcile acceptance with the destination independently.
 
 The following papers informed the boundaries of the proposal.
 

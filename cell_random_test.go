@@ -407,7 +407,7 @@ func (r *randomCalls) deleteStream() randomOp {
 
 // changeState writes what a group and an operator keep for a delivery.
 func (r *randomCalls) changeState() randomOp {
-	subscriber, at, kind := pick(r.Rand, randomSubscribers...), r.IntN(1000), r.IntN(3)
+	subscriber, at, kind := pick(r.Rand, randomSubscribers...), r.IntN(1000), r.IntN(2)
 	expected, generation := int64(r.IntN(3)-1), r.Uint64N(3)
 	remove, fenced := r.oneIn(4), r.oneIn(2)
 	return randomOp{fmt.Sprint("state of ", subscriber, " at ", at, " kind ", kind, " expected ", expected, " remove ", remove, " fenced ", fenced, " by ", generation), func(ctx context.Context, c *comparedCell) string {
@@ -423,8 +423,6 @@ func (r *randomCalls) changeState() randomOp {
 			key, value = cellstate.Failing(subscriber), cellstate.Failure{Skipped: []string{position}}
 		case 1:
 			key, value = cellstate.Failing(subscriber), cellstate.Failure{Position: position, Error: "f", Generation: generation}
-		case 2:
-			key, value = cellstate.StepPrefix(subscriber, position)+"one", "x"
 		}
 		change := cellstate.Put(key, value, expected)
 		if remove {
@@ -492,7 +490,7 @@ func (c *comparedCell) contents(ctx context.Context) string {
 	}
 	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 5}.Build())
 	fmt.Fprintln(&b, "\nlatest", resultCode(err), len(latest.GetRecords()))
-	for _, prefix := range []string{"failing/", "inherited/", "step/"} {
+	for _, prefix := range []string{"failing/", "inherited/"} {
 		state, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: prefix, Limit: 1000}.Build())
 		fmt.Fprintln(&b, prefix, resultCode(err), len(state.GetEntries()))
 	}

@@ -306,6 +306,49 @@ func source(t *testing.T, c urdr.Cell) string {
 	return id.GetSource()
 }
 
+// checkTimerGrants changes timers with a grant that does not cover them: for an
+// event outside of it, and in the name of another subscriber.
+func checkTimerGrants(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	p := newParker(t, c, "events", 2)
+	a, b := p.streams[0], p.streams[1]
+	contracts, grants := map[string]string{}, map[string]string{}
+	for _, name := range []string{"orders", "mails"} {
+		group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
+			v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: name}.Build(),
+		}}.Build()
+		sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		contracts[name] = sub.GetContractId()
+	}
+	p.add(a, 1)
+	for name, contract := range contracts {
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: contract}.Build())
+		if err != nil || len(d.GetGrant().GetRecords()) != 1 {
+			t.Fatal(d, err)
+		}
+		grants[name] = d.GetGrant().GetGrantId()
+	}
+	p.add(b, 1)
+	change := func(name, grant, position string) error {
+		_, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{
+			SourceEpoch: c.Epoch(),
+			Timer:       cellstate.NameMessage(store.TimerName{Kind: store.TimerOfAction, Owner: name, Command: "add", ID: "late"}),
+			Reaction: v.TimerReaction_builder{
+				Subscriber: name, GrantId: grant, Position: position, ProcessingId: name, Schedule: scheduledRequest("a", time.Now().Add(time.Hour)),
+			}.Build(),
+		}.Build())
+		return err
+	}
+	wantCode(t, "a timer for an event outside the grant", change("orders", grants["orders"], p.at[b][0]), connect.CodeInvalidArgument)
+	wantCode(t, "a timer with the grant of another subscriber", change("orders", grants["mails"], p.at[a][0]), connect.CodeAborted)
+	if err := change("orders", grants["orders"], p.at[a][0]); err != nil {
+		t.Error("a timer under the grant of its event:", err)
+	}
+}
+
 // checkTimerSkips skips a failed event while its handlers still change timers.
 // A worker that lost its grant to the skip can neither schedule nor cancel, and
 // the skip leaves a timer of an earlier event alone.

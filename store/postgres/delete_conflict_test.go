@@ -153,15 +153,9 @@ func (b *busyShard) reject() error {
 	return err
 }
 
-// step records a step of a handler for the first event of a stream.
-func (b *busyShard) step(ctx context.Context, subscriber, id string) error {
-	page, err := b.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: id, Limit: 1}.Build())
-	if err != nil {
-		return err
-	}
-	pos := page.GetRecords()[0].GetPosition()
-	_, err = b.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{cellstate.Put(cellstate.StepRoot(subscriber)+pos+"/"+rand.Text(), "done", 0)}}.Build())
-	return err
+// note writes a state entry that has nothing to do with the deletion.
+func (b *busyShard) note(ctx context.Context) error {
+	return cellstate.Apply(ctx, b, 0, cellstate.Put("note/"+rand.Text(), "done", 0))
 }
 
 func (b *busyShard) add(id string, events int) error {
@@ -372,8 +366,8 @@ func TestDeletionFinishesWhileItsShardIsBusy(t *testing.T) {
 			}
 		},
 		// PostgreSQL fails an attempt only if both commit during it, in this order.
-		"a handler records a step before a command is rejected": func(b *busyShard) {
-			if err := errors.Join(b.step(b.t.Context(), "other", "good"), b.reject()); err != nil {
+		"a worker writes its state before a command is rejected": func(b *busyShard) {
+			if err := errors.Join(b.note(b.t.Context()), b.reject()); err != nil {
 				b.t.Error(err)
 			}
 		},

@@ -109,7 +109,7 @@ func TestWhatAnEventWaitsFor(t *testing.T) {
 			b := cellBatch{r: r, parked: map[store.StreamRef]bool{}}
 			cause := cellatomic.EventUnknown(connect.NewError(connect.CodeUnavailable, "unknown"), cellatomic.EventNeed{Type: "order", Number: 7}, c.id, c.source)
 			b.room = 1
-			if blocked, err := b.failed(t.Context(), rec, errors.Join(cause), false); blocked || err != nil || len(b.park) != 1 {
+			if blocked, err := b.failed(t.Context(), rec, errors.Join(cause)); blocked || err != nil || len(b.park) != 1 {
 				t.Fatal(blocked, err, b.park)
 			}
 			if got := b.park[0]; got.GetNeeds() != c.needs || got.GetElsewhere() != c.elsewhere || !got.GetWaiting() {

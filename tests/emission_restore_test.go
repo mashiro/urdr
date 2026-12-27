@@ -66,11 +66,6 @@ func (c *restoredWorkCell) ApplyState(ctx context.Context, r *v.ApplyStateReques
 	return out, c.wrote(err)
 }
 
-func (c *restoredWorkCell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
-	out, err := c.Cell.ApplyDelivery(ctx, r)
-	return out, c.wrote(err)
-}
-
 func (c *restoredWorkCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	out, err := c.Cell.Ack(ctx, r)
 	return out, c.wrote(err)
@@ -358,9 +353,6 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			_, err := w.deposit.Unschedule(ctx, w.kept, depositReq("kept", 1))
 			return err
 		})},
-		"step": {prepare: react(func(ctx context.Context, _ *work, _ *fixture, r reaction) error {
-			return urdr.Step(ctx, r.A, "pay", func(context.Context) error { return nil })
-		})},
 		"timer": {silent: true, prepare: func(_ *testing.T, w *work) {
 			reacting.OnEvery(urdr.NewAction(w.app, "book"), w.accounts, "book", func(ctx context.Context, r reaction) error {
 				w.reopen()
@@ -433,15 +425,6 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 				schedules, err := cellstate.Schedules(t.Context(), after.cell, store.ScheduleFilter{})
 				if err != nil || len(schedules) != 1+tc.schedules {
 					t.Errorf("the restored Cell has the schedules %v, %v, want %d", schedules, err, 1+tc.schedules)
-				}
-				var steps int
-				for j := range after.cell.Shards() {
-					if err := cellstate.Walk(t.Context(), after.cell, j, cellstate.StepRoot("book"), func(*v.StateEntry) error { steps++; return nil }); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if steps != 0 {
-					t.Errorf("the restored Cell has %d steps of an event that it may not have", steps)
 				}
 				if got := accountBalance(t, after.cell, "booked"); got != 0 {
 					t.Errorf("the restored Cell has the booking %d of an event that it may not have", got)

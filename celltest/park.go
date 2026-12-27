@@ -227,40 +227,6 @@ func (p *parker) pause(paused bool) {
 // tick moves a fake clock, which gives an operator's request its identity.
 func (p *parker) tick() { time.Sleep(10 * time.Microsecond) }
 
-// checkParkUnreadStep fails an event because the release cannot read a recorded
-// step. These failures wait longer and longer like others, but end no retries,
-// and only the ones after them count for giving up.
-func checkParkUnreadStep(t *testing.T, c urdr.Cell) {
-	t.Helper()
-	p := newParker(t, c, "unread", 1)
-	a := p.streams[0]
-	p.add(a, 1)
-	unread := p.fails(a, 1)
-	unread.SetUnreadStep(true)
-	d := p.granted(1, "a1")
-	since := int64(0)
-	for i, step := range []struct {
-		event   *v.ParkedEvent
-		counted bool
-	}{{p.fails(a, 1), true}, {unread, false}, {unread, false}, {unread, false}, {p.fails(a, 1), true}} {
-		p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{step.event}, MaxRetries: new(uint32(1)), MaxBackoffMillis: 1})
-		d = p.granted(1, "a1")
-		f := failureOf(d)
-		if i == 0 {
-			since = f.GetSinceMicros()
-		}
-		counted := f.GetCountedMicros()
-		if f.GetFailures() != uint32(i+1) || f.GetSinceMicros() != since || (counted != 0) != step.counted || i == 0 && counted != since || i > 0 && counted != 0 && counted <= since {
-			t.Fatalf("after failure %d: %v", i+1, f)
-		}
-	}
-	counted := failureOf(d).GetCountedMicros()
-	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}, MaxRetries: new(uint32(1)), MaxBackoffMillis: 1})
-	if got := p.listed(p.sub); len(got) != 1 || got[0].GetRetryMicros() != 0 || got[0].GetCountedMicros() != counted {
-		t.Fatalf("the retries of the event itself do not end: %v", got)
-	}
-}
-
 func checkPark(t *testing.T, c urdr.Cell) {
 	t.Helper()
 	p := newParker(t, c, "park", 3)

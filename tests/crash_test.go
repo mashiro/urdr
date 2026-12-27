@@ -53,8 +53,6 @@ const (
 	crashAfterReaction = "after-reaction"
 	// After setting the timer, before acknowledging delivery.
 	crashInProgress = "in-progress"
-	// After the Cell confirms Ack, before the worker forgets the steps.
-	crashAfterAck = "after-ack"
 	// After a bonus timer's command commits, before it is cleared.
 	crashTimerAfterCommit = "timer-after-commit"
 	// After the relay's Publisher took a batch, before the relay's
@@ -76,8 +74,7 @@ func TestMain(m *testing.M) {
 // a mailer reacting to each deposit on an
 // account named without a dash by depositing as much on copy-<id> (a
 // command it sends), mailing a receipt (a line in a file, outside the
-// database), mailing a notice as a step (a line in another file) and
-// setting a timer to deposit 1 on bonus-<id> (later, unless bonusAfter
+// database) and setting a timer to deposit 1 on bonus-<id> (later, unless bonusAfter
 // is 0); a withdrawal cancels the timer. A relay
 // publishes every event's ID as a line in a file beside the mailer's.
 type crashApp struct {
@@ -113,12 +110,6 @@ func newCrashApp(s urdr.Cell, mails string, bonusAfter time.Duration, crash func
 			if err := mail(mails, r.IdempotencyKey("receipt")); err != nil {
 				return err
 			}
-			// The same as a step, which is recorded once it is done.
-			if err := urdr.Step(ctx, r.A, "notice", func(context.Context) error {
-				return mail(noticesPath(mails), r.IdempotencyKey("notice"))
-			}); err != nil {
-				return err
-			}
 			if err := a.deposit.Schedule(ctx, r.A, "bonus/"+r.ID, r.RecordedAt.Add(bonusAfter), depositReq("bonus-"+r.ID, 1)); err != nil {
 				return err
 			}
@@ -138,10 +129,6 @@ func newCrashApp(s urdr.Cell, mails string, bonusAfter time.Duration, crash func
 	urdr.Publish(urdr.NewRelay(app, "outbox", filePublisher{path: publishedPath(mails), crash: crash}), a.accounts)
 	return a
 }
-
-// noticesPath is the file the mailer's step writes to, beside the
-// mailer's.
-func noticesPath(mails string) string { return mails + ".notices" }
 
 // auditsPath is the file the auditor writes to, beside the mailer's.
 func auditsPath(mails string) string { return mails + ".audits" }
@@ -222,11 +209,7 @@ func (s crashCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, er
 	if r.GetSubscriber() == "mailer" {
 		s.crash(crashInProgress)
 	}
-	out, err := s.Cell.Ack(ctx, r)
-	if err == nil && r.GetSubscriber() == "mailer" {
-		s.crash(crashAfterAck)
-	}
-	return out, err
+	return s.Cell.Ack(ctx, r)
 }
 
 // runCrashChild runs the application as the point at needs, until it
@@ -269,7 +252,7 @@ func runCrashChild(at string) {
 		}
 	case crashUnderLoad:
 		err = runLoad(ctx, a, os.Getenv(envCrashRound), os.Getenv(envCrashLog))
-	case crashAfterReaction, crashInProgress, crashAfterAck, crashTimerAfterCommit, crashAfterPublish:
+	case crashAfterReaction, crashInProgress, crashTimerAfterCommit, crashAfterPublish:
 		if _, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c0")); err == nil {
 			a.app.Run(ctx)
 		}
@@ -437,29 +420,10 @@ func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 	}
 }
 
-func TestRestartForgetsStepsAfterConfirmedAck(t *testing.T) {
-	t.Parallel()
-	c := newCrashed(t)
-	c.crash(t, crashAfterAck)
-	if got := countState(t, c.cell, "step/"); got != 1 {
-		t.Fatalf("recorded steps at crash = %d, want 1", got)
-	}
-	a := c.app(time.Hour)
-	urdrtest.Run(t, a.app)
-	urdrtest.Settle(t, a.app)
-	eventually(t, "the acknowledged step is removed", func() bool {
-		return countState(t, c.cell, "step/") == 0
-	})
-	if got := len(mails(t, c.mails)); got != 1 {
-		t.Errorf("receipt count after restart = %d, want 1", got)
-	}
-}
-
 // A reaction cut short by its process stopping, after its side effects
 // and before its progress is stored, or while it is stored, is reacted to
 // again: its external side effect is repeated with the same idempotency
-// key, the one it did as a step is not, the command it sent runs once,
-// and its timer is set once.
+// key, the command it sent runs once, and its timer is set once.
 func TestAReactionCutShortByACrashIsReactedToAgain(t *testing.T) {
 	t.Parallel()
 	for _, at := range []string{crashAfterReaction, crashInProgress} {
@@ -481,10 +445,6 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	if got := len(timers(t, c.cell)); got != 0 && at == crashAfterReaction {
 		t.Errorf("scheduled = %d, want nothing stored for the reaction", got)
 	}
-	// The step is recorded, though the reaction's progress is not.
-	if notices, steps := mails(t, noticesPath(c.mails)), countState(t, c.cell, "step/"); len(notices) != 1 || steps != 1 {
-		t.Fatalf("notices %v and %d steps recorded, want the reaction's one step", notices, steps)
-	}
 	a := c.app(time.Hour)
 	urdrtest.Run(t, a.app)
 	urdrtest.Settle(t, a.app)
@@ -499,13 +459,6 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	}
 	if c.events(t, "copy-a") != 1 || c.balance(t, "copy-a") != 5 {
 		t.Errorf("copy-a: %d events, balance %d; want the command sent once", c.events(t, "copy-a"), c.balance(t, "copy-a"))
-	}
-	// The step is not done again, and is forgotten with the progress.
-	if got := mails(t, noticesPath(c.mails)); len(got) != 1 || got[0] != history.Events[0].IdempotencyKey("notice") {
-		t.Errorf("notices = %v, want the one the step sent before the crash", got)
-	}
-	if got := countState(t, c.cell, "step/"); got != 0 {
-		t.Errorf("%d steps are recorded once the reaction succeeded, want none", got)
 	}
 	bonus := timers(t, c.cell)["mailer/urdrtest.v1.DepositRequest/bonus/a"]
 	if want := cellstate.TimerOperation(cellstate.NameMessage(bonus.Timer), history.Events[0].Position); bonus.Key != want || len(timers(t, c.cell)) != 1 {

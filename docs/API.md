@@ -1058,8 +1058,8 @@ read the actor with `urdr.ActorFrom(ctx)`.
     asks for the state at its event's or its command's version in the
     process that appended it reads nothing. The latest state is always
     read.
-  - `carts.Delete(ctx, id)` deletes events, snapshots, unique claims and
-    recorded steps. Every subscriber started in the Cell must have passed
+  - `carts.Delete(ctx, id)` deletes events, snapshots and unique
+    claims. Every subscriber started in the Cell must have passed
     the stream's last event, including subscribers of other Apps. The
     calling App's own subscribers count even before they start. If one is behind,
     deletion fails with `FailedPrecondition` listing up to five unread
@@ -1091,9 +1091,7 @@ fulfilment := urdr.NewAction(app, "fulfilment", urdr.WithWorkers(8))
 
 urdr.On(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, "charge-order",
 	func(ctx context.Context, a urdr.ActionContext, placed *orderv1.Placed) error {
-		receipt, err := urdr.StepResult(ctx, a, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
-			return payments.Charge(ctx, a.Effect("charge"), placed.GetTotal())
-		})
+		receipt, err := payments.Charge(ctx, a.Effect("charge"), placed.GetTotal())
 		if err != nil {
 			return err
 		}
@@ -1125,29 +1123,25 @@ urdr.On(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, "charge-order",
   ```
 
 A handler can run again for the same event, after an error or a crash. There
-are four ways to act from one. Each takes a name that is the same on every
+are three ways to act from one. Each takes a name that is the same on every
 run. Make the names constants of up to 512 bytes.
 
 | To | Use | On a repeated run |
 | --- | --- | --- |
 | Call another system or application | `a.Effect(name)` as its idempotency key | The system sees the same key |
-| Keep a result or a choice | `urdr.Step`, `urdr.StepResult` | The recorded result is returned |
 | Run a command of this App | `cmd.Send`, `cmd.SendAccepted` | The first outcome is returned |
 | Do something later | `cmd.Schedule`, `cmd.Cancel` | The first change stays |
 
 To use one name for several items of an event, pass an item that is the same on
-every run, such as a SKU: `a.ItemEffect`, `urdr.WithStepItem` and
-`cmd.SendItem`. The item can be any string from the event, also an empty
+every run, such as a SKU: `a.ItemEffect` and `cmd.SendItem`. The item can be any string from the event, also an empty
 one. Do not use a loop index that may change on retry.
 
-- **Steps.** `urdr.StepResult(ctx, a, name, fn)` runs `fn` and records the
-  message it returns. `urdr.Step` is for work that returns only an error. The
-  first successful write fixes the result, even if two attempts compute
-  different ones. The function can still run twice when the process stops
-  before that write, so give external writes a key too. Keep sends, timers and
-  other steps outside of the function. The recorded step must fit in 64 KiB. It
-  is removed once the event was passed. The type of the result is stored with it.
-  See [Changing a step](#changing-a-step) before you change it.
+- **One request to the outside for each handler.** With two, the first one runs
+  again when the second one fails. If later work needs the answer, record it with a
+  command, as above. Another handler takes the event of that command and goes on, for
+  example with the mail that has the receipt. The same holds for one event with many
+  recipients: when the last one fails, a handler that asks all of them itself asks
+  them all again. Send one command for each with `cmd.SendItem` instead.
 - **Commands.** `cmd.Send(ctx, a, effect, req)` returns
   `(result, rejected, err)`. The command ID derives from the event, the
   processing ID and the effect. An effect happens once for an event, also if you
@@ -1185,9 +1179,7 @@ one. Do not use a loop index that may change on retry.
   `WithMaxRetries(n)` leaves a parked stream to an operator after `n`
   failed retries. An event at which the shard itself waits is always
   retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
-- Both count from the start again after a failure in which the release could not
-  read a [step](#changing-a-step). `WithGiveUpAfter` also starts after a wait for a
-  View.
+- `WithGiveUpAfter` does not count the time that an event waits for a View.
 - An event is work that has to be done, unless its handler has
   `urdr.WithOptionalProcessing()`. Such a handler can return `urdr.Skip(err)`
   for an event that can never succeed. The Action logs `err` and goes on as
@@ -1488,14 +1480,12 @@ stopped. Each gets the streams that `billing` had parked.
   grants have run out, and activates the new owner. The group handles nothing
   meanwhile, but events are stored as usual unless something else in the change
   closes them. It takes one lease at most after a worker has crashed.
-- A worker of the former release that goes on later cannot acknowledge, record
-  a step, or change a timer. It cannot be kept from a request that
+- A worker of the former release that goes on later cannot acknowledge or
+  change a timer. It cannot be kept from a request that
   it has already sent, so the destination still has to deduplicate.
 - A skip that is recorded goes with the group. New skips are refused from the
   moment that `Complete` stops the grants until the new owner is active.
-- Results of steps and timers belong to the processing ID and go with
-  it. The new release reuses a recorded result for a parked event, so the step
-  has to keep its name and type.
+- Timers belong to the processing ID and go with it.
 - Handlers that share timers through `WithTimersOf` stay in one Action.
   `ops.BeginEmissionChange` refuses a split that separates them, because the owner
   of a timer checks the order of its changes in one group.
@@ -1520,8 +1510,8 @@ work then, and takes it up again if an operation gives the group back.
 
 #### Renaming a handler or an effect
 
-The Cell finds the work of a handler by its processing ID, and an effect or a step
-by its name. To give them other names in the code, tell urdr the stored ones:
+The Cell finds the work of a handler by its processing ID, and an effect by its
+name. To give them other names in the code, tell urdr the stored ones:
 
 ```go
 urdr.On(orderMail, orders, (*orderv1.OrderEvent).GetPlaced, "order-confirmation", confirm,
@@ -1529,8 +1519,8 @@ urdr.On(orderMail, orders, (*orderv1.OrderEvent).GetPlaced, "order-confirmation"
 	urdr.WithStoredEffect("confirmation", "mail-sent"))
 ```
 
-In `confirm`, `a.Effect("confirmation")`, a send or a step with that name is then
-what `mail-sent` was in the former release. The registration does not change, so
+In `confirm`, `a.Effect("confirmation")` or a send with that name is then what
+`mail-sent` was in the former release. The registration does not change, so
 this needs no operation. Releases with the old and the new names can run together,
 and you can go back. Timers go on too, and `WithTimersOf` takes the new name of
 their handler. The Action keeps its own name.
@@ -1542,90 +1532,13 @@ their handler. The Action keeps its own name.
 - Keep `WithStoredEffect` too. Without it the effect is a new one. An event that an
   earlier release began then does it again, and a system that you gave
   `a.Effect(name)` sees a new key.
-- No other handler, and no other effect or step of the handler, can use a stored
-  name. Registration panics, and so does a call with the stored name of a renamed
-  effect. An effect and a step with the same name are renamed together.
+- No other handler, and no other effect of the handler, can use a stored name.
+  Registration panics, and so does a call with the stored name of a renamed effect.
 - Logs, `urdr scheduled` and the console show both names. The
   operations of package `ops` take the stored one.
 
 This is only for a change of the name. To have a rejected command decided again,
 give the send a new effect name without `WithStoredEffect`.
-
-#### Changing a step
-
-A release can find a step that another one has recorded, before or after it: they
-run together during an update, and you can go back. So the message that
-`urdr.StepResult` records is a stored format, like an event. Keep its type **for
-good**, however much the handler changes. A message that you rename or move to
-another package has another type.
-
-- **The handler needs another message.** Go on recording the former one. Convert to
-  it in the function, and from it afterwards:
-
-  ```go
-  receipt, err := urdr.StepResult(ctx, a, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
-  	charge, err := payments.Charge(ctx, a.Effect("charge"), placed.GetTotal())
-  	return receiptOf(charge), err
-  })
-  if err != nil {
-  	return err
-  }
-  charge := chargeOf(receipt)
-  ```
-
-- **The handler needs one more field.** Add it to the same message, under the rules
-  for any protobuf message. A step of a former release has it empty. Decide what
-  that means: use a default, or ask the other system again with the same key.
-- **The handler needs the result no more.** Keep `urdr.StepResult` and ignore what
-  it returns. Do not change it to `urdr.Step`.
-- **The handler needs a result of an `urdr.Step`.** Keep the `Step`, which has left
-  no result. Get it with a `StepResult` of another name, from the other system with
-  the same idempotency key:
-
-  ```go
-  if err := urdr.Step(ctx, a, "charge", charge); err != nil {
-  	return err
-  }
-  receipt, err := urdr.StepResult(ctx, a, "receipt", func(ctx context.Context) (*paymentv1.Receipt, error) {
-  	return payments.Receipt(ctx, a.Effect("charge"))
-  })
-  ```
-
-If a release does change the type, `StepResult` fails for the events with a step of
-the other one. The error names the step and both types. Nothing runs again, and the
-event is not lost: it waits, whatever the handler returns and also with
-`WithGiveUpAfter` or `WithMaxRetries`. Only an operator can skip it. Go back, or
-deploy a release that keeps the recorded type, and the event goes on.
-
-The wrong release may have recorded steps in its own type. The release that
-replaces it must then read both. When `StepResult` fails with
-`FailedPrecondition`, call it again with the same name and the wrong type. Its
-function only returns the first error. It runs when no step is recorded, so the
-error was the one of the other system:
-
-```go
-receipt, err := urdr.StepResult(ctx, a, "charge", charge)
-if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-	var wrong *paymentv1.Charge
-	wrong, err = urdr.StepResult(ctx, a, "charge", func(context.Context) (*paymentv1.Charge, error) { return nil, err })
-	receipt = receiptOf(wrong)
-}
-if err != nil {
-	return err
-}
-```
-
-The type of a step is not part of the registration, so no start can refuse the
-change. Find it in the tests of the application. For each step that a former release
-records, run the handler on that record:
-
-```go
-got := urdrtest.React(t, fulfilment, orders, placed,
-	urdrtest.RecordedResult("charge", paymentv1.Receipt_builder{Id: "receipt-1"}.Build()))
-if got.Err != nil {
-	t.Fatal(got.Err) // Another type than the recorded one.
-}
-```
 
 ## 9. Telemetry, Status, and Administration
 
@@ -1880,8 +1793,7 @@ app := urdr.New(cell,
   options `urdrtest.WithActor`, `urdrtest.WithNow`, `urdrtest.WithID`,
   `urdrtest.WithIDs`, `urdrtest.Upcast`.
 - **Pure View and Action tests (no database)**:
-  `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
-  `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
+  `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Sent`, `urdrtest.ThenSent`,
   `urdrtest.Scheduled`, `urdrtest.Canceled`. For a handler that takes the
   state, `urdrtest.WithHistory(events...)` gives the earlier events of the
   stream.
@@ -1927,7 +1839,7 @@ app := urdr.New(cell,
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
-| Sending a command, running a step or setting a timer outside of an Action's handler | compiler (`ActionContext`) |
+| Sending a command or setting a timer outside of an Action's handler | compiler (`ActionContext`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
 
 ## 12. Packages
@@ -1985,8 +1897,7 @@ subscriber grants and inspection. The operational methods use the generated
   `store.MaxEpoch` (13) and a key at most `store.MaxKey` (255). The longest
   position then has about 1,000 characters and the longest cursor about
   360,000. A position becomes part of other keys, whose length a database
-  limits. A receipt is one position. The state key of a step holds one between
-  two digests. A client refuses a Cell or a position beyond these limits. An
+  limits. A client refuses a Cell or a position beyond these limits. An
   adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
@@ -2032,8 +1943,8 @@ subscriber grants and inspection. The operational methods use the generated
   A snapshot is usable only with the requested state version. Reading a
   replayed result pins the fold to the original versions.
 - State entries have versions. One conditional write applies a list of
-  changes on one shard together. A missing entry has version zero. Step
-  results, timers and the record of what operators did use these entries.
+  changes on one shard together. A missing entry has version zero.
+  Timers and the record of what operators did use these entries.
 - Each Cell chooses how to keep failures. `Ack` records them, and
   `PullDelivery` returns the one that a grant retries. `ReadFailure` returns
   the first one for the status, and `ListParked` pages through the parked
@@ -2608,9 +2519,9 @@ Gateway supplies pages.
 `State` / `StateAt` read the current state or a particular version. Apps
 support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
-`Relay.Await`), Actions (`Command.Send`, `Step`), and `Await`.
+`Relay.Await`), Actions (`Command.Send`), and `Await`.
 `ops.ReadStatus`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
-subscriber's progress. A Cell supports administration, steps,
+subscriber's progress. A Cell supports administration,
 commands, timers, unique claims and commands on any two streams of that Cell. Use a new
 subscriber name to consume the log from the beginning.
 
@@ -2768,8 +2679,8 @@ Both databases support single-stream commands
 (`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,
 `Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
-services, as [The Cell contract](#the-cell-contract) lists. A Cell also runs Actions with `Command.Send`, `Step` and
-`StepResult`. Timers, `WithGiveUpAfter` and skipping are
+services, as [The Cell contract](#the-cell-contract) lists. A Cell also runs Actions with
+`Command.Send`. Timers, `WithGiveUpAfter` and skipping are
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
 Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`

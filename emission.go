@@ -271,16 +271,11 @@ func (a *App) refuseFormer(ctx context.Context) error {
 	return nil
 }
 
-// epochState writes state that comes from one epoch. The Cell refuses it after a
+// epochState changes timers that come from one epoch. The Cell refuses them after a
 // restore, and undecided tells the caller.
 type epochState struct {
 	Cell
 	epoch string
-}
-
-func (c epochState) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
-	r.SetSourceEpoch(c.epoch)
-	return c.Cell.ApplyState(ctx, r)
 }
 
 func (c epochState) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
@@ -288,7 +283,7 @@ func (c epochState) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*
 	return c.Cell.ChangeTimer(ctx, r)
 }
 
-// stateIn returns the Cell for state that ctx writes: under the epoch of its
+// stateIn returns the Cell for timers that ctx changes: under the epoch of its
 // work, or else under the one of this App.
 func (a *App) stateIn(ctx context.Context) epochState {
 	return epochState{a.cell, cmp.Or(a.workIn(ctx).epoch, a.cell.Epoch())}

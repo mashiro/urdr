@@ -43,17 +43,6 @@ type RegistryEntry struct {
 	LastSeenAt  time.Time
 }
 
-// MaxStepName is the maximum length of a reaction step name.
-const MaxStepName = 500
-
-// Step is a recorded reaction step result.
-type Step struct {
-	Reactor string
-	Name    string
-	Type    string
-	Data    []byte
-}
-
 // TimerKind is what owns a timer. Each kind is a namespace of its own.
 type TimerKind string
 

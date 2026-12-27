@@ -500,8 +500,8 @@ func WithIgnoredSubscribers(names ...string) DeleteOption {
 	return func(o *deleteOptions) { o.ignored = append(o.ignored, names...) }
 }
 
-// Delete permanently deletes a stream's events, snapshots, unique claims, and
-// steps once every started subscriber in the Cell and every group registered
+// Delete permanently deletes a stream's events, snapshots and unique claims
+// once every started subscriber in the Cell and every group registered
 // in this App has passed its last event, subject to WithIgnoredSubscribers.
 //
 // It deletes in the Cell alone. Delete what the application keeps elsewhere, such

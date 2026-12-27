@@ -148,9 +148,8 @@ func TestAWaitDoesNotCountForGivingUp(t *testing.T) {
 		{2*time.Hour + 2*time.Minute, v.ParkedEvent_builder{}, 3, at(0), at(2 * time.Hour)},
 		{3 * time.Hour, v.ParkedEvent_builder{Waiting: true}, 3, at(3 * time.Hour), 0},
 		{4 * time.Hour, v.ParkedEvent_builder{}, 4, at(0), at(3 * time.Hour)},
-		{5 * time.Hour, v.ParkedEvent_builder{UnreadStep: true}, 5, at(0), 0},
-		{6 * time.Hour, v.ParkedEvent_builder{Waiting: true}, 5, at(6 * time.Hour), 0},
-		{7 * time.Hour, v.ParkedEvent_builder{}, 6, at(0), at(7 * time.Hour)},
+		{6 * time.Hour, v.ParkedEvent_builder{Waiting: true}, 4, at(6 * time.Hour), 0},
+		{7 * time.Hour, v.ParkedEvent_builder{}, 5, at(0), at(4 * time.Hour)},
 	} {
 		if m := step(s.after, s.event); m.GetFailures() != s.failures || m.GetSinceMicros() != s.since || m.GetCountedMicros() != s.counted {
 			t.Errorf("after %v: %v, want %+v", s.after, m, s)

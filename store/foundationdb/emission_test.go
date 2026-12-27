@@ -121,7 +121,7 @@ func TestHaltConflictsWithEveryChange(t *testing.T) {
 		return err
 	}
 	pulled := func(c *emissionCell, ctx context.Context) error { return errors.Join(audit(c, ctx), pull(c, ctx)) }
-	change := []*v.StateChange{v.StateChange_builder{Key: "step/a", Value: []byte("a")}.Build()}
+	change := []*v.StateChange{v.StateChange_builder{Key: "note/a", Value: []byte("a")}.Build()}
 	claim := func(command string, version uint64, u *v.UniqueChange) *v.CommitAtomicRequest {
 		return v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision("claims", command, version, 1)}, Uniques: []*v.UniqueChange{u}}.Build()
 	}

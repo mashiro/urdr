@@ -3,7 +3,6 @@ package cellstate
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -48,11 +47,8 @@ type Failure struct {
 	Since, UpdatedAt time.Time
 	// Failures counts them in a row on this event.
 	Failures int `json:",omitempty"`
-	// Unread is how many of them there were up to the last one of a step that
-	// the release could not read (ParkedEvent.unread_step). The ones after it
-	// are of the event, and Counted is when they began. It is later by the time that
-	// the event has waited since, and zero if it is Since.
-	Unread  int       `json:",omitempty"`
+	// Counted is when they began, later by the time that the event has waited
+	// since. It is zero if that is Since.
 	Counted time.Time `json:",omitzero"`
 	// Waits counts the checks of an event that waits for another process. It has not failed since, and Since is when it began to wait. It keeps
 	// the failures before that, which began at FailedSince.
@@ -89,7 +85,7 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 		case f.Waits > 0: // Only the next failure tells how long it waited.
 		case !f.Counted.IsZero():
 			m.CountedMicros = f.Counted.UnixMicro()
-		case f.Unread == 0:
+		default:
 			m.CountedMicros = m.SinceMicros
 		}
 	}
@@ -107,12 +103,6 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 
 // Failing is the key of the failure that stops this subscriber on a shard.
 func Failing(name string) string { return "failing/" + Component(name) }
-
-// StepRoot groups the steps a group may need to recover on restart.
-func StepRoot(name string) string { return "step/" + Component(name) + "/" }
-
-// StepPrefix groups completed effects of one event.
-func StepPrefix(name, pos string) string { return StepRoot(name) + pos + "/" }
 
 // failureAt reads the failure at pos, or the first one of the current
 // generation when pos is empty. A named one can be older: it is listed until
@@ -274,47 +264,4 @@ func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSki
 		}
 		pos = f.Position
 	}
-}
-
-// ForgetSteps removes effects only after acknowledgement.
-func ForgetSteps(ctx context.Context, c Storage, name, pos string) error {
-	j, err := c.ShardOf(pos)
-	if err != nil {
-		return err
-	}
-	prefix := StepPrefix(name, pos)
-	for {
-		entries, err := Scan(ctx, c, j, prefix, "", 128)
-		if err != nil {
-			return err
-		}
-		var changes []*v.StateChange
-		for _, e := range entries {
-			changes = append(changes, Delete(e.GetKey(), int64(e.GetVersion())))
-		}
-		if err := Apply(ctx, c, j, changes...); err != nil {
-			return err
-		}
-		if len(entries) < 128 {
-			return nil
-		}
-	}
-}
-
-// StepPosition extracts the scoped event position from a recorded step.
-// A retired group may have left effects behind after acknowledging.
-func StepPosition(key string) string {
-	rest, ok := strings.CutPrefix(key, "step/")
-	if !ok {
-		return ""
-	}
-	_, rest, ok = strings.Cut(rest, "/")
-	if !ok {
-		return ""
-	}
-	pos, _, ok := strings.Cut(rest, "/")
-	if !ok {
-		return ""
-	}
-	return pos
 }

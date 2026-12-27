@@ -64,9 +64,9 @@ const clearDelivery = `DELETE FROM urdr_cell_state s USING unnest($1::int2[]) c(
  WHERE s.shard=c.shard AND (s.key=k.key OR s.key>k.key||'/' AND s.key<k.key||'0')` // '0' follows the slash.
 
 // createLanes also clears what a lost lane left behind. It describes a position
-// that is lost too, so a new lane must not count it. Steps stay, because their
-// effects took place. One statement for both would lock the state before the
-// lanes once its plan is cached, against the order of lockOutWriters.
+// that is lost too, so a new lane must not count it. One statement for both would
+// lock the state before the lanes once its plan is cached, against the order of
+// lockOutWriters.
 func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) error {
 	rows, err := tx.Query(ctx, createLanes, name, cellstate.GenerationKey(name), s.restored())
 	if err != nil {

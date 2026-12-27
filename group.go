@@ -94,7 +94,6 @@ type ActionContext struct {
 	processingID string
 	timerOwner   string
 	names        *handlerNames
-	sends        *actionSends
 	c            *cause
 }
 
@@ -178,7 +177,7 @@ func WithTimersOf(processingID string) ActionOption {
 // WithStoredName renames a handler. The processing ID passed to On becomes the
 // name in the code, and processingID stays the one that the Cell stores: the
 // first name that the handler ever had, also after a second rename. Progress,
-// effects, steps and timers go on, also while releases with either name run.
+// effects and timers go on, also while releases with either name run.
 // Keep the option for good. Without it, the handler is another one.
 //
 // No other handler may have either name. Operations of package ops take the
@@ -192,16 +191,15 @@ func WithStoredName(processingID string) ActionOption {
 	}
 }
 
-// WithStoredEffect renames an effect or a step of the handler. name is the one in
+// WithStoredEffect renames an effect of the handler. name is the one in
 // the code, and stored the first that it ever had, also after a second rename. An
 // event that an earlier release began goes on, and nothing happens twice. Keep
 // the option for good: this release stores that name too, so without the option an
 // event that it began would do the effect again.
 //
-// The handler may not use stored for another effect or step: the option or the
-// call panics. An effect and a step with the same name are renamed together. To
-// have a rejected command decided again, give the effect a new name without this
-// option.
+// The handler may not use stored for another effect: the option or the call
+// panics. To have a rejected command decided again, give the effect a new name
+// without this option.
 func WithStoredEffect(name, stored string) ActionOption {
 	return func(o *actionOptions) {
 		if o.storedEffects == nil {
@@ -266,20 +264,10 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 			return nil
 		}
 		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, Metadata: re.Metadata, position: re.Position, processingID: processingID, timerOwner: owner, names: names, c: re.c}
-		grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
-		if grant != nil || re.c.effects != nil {
-			a.sends = &actionSends{grant: grant}
-		}
 		err := fn(ctx, a, e)
 		var skipped error
 		if o.optional && errors.As(err, new(skipError)) {
 			skipped, err = optionalSkip{err}, nil
-		}
-		if a.sends != nil {
-			err = a.sends.close(err)
-			if err != nil && a.sends.unreadStep() {
-				re.c.unreadStep = true
-			}
 		}
 		return cmp.Or(err, skipped)
 	})

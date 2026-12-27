@@ -238,8 +238,8 @@ it commits. Ordinary calls retain their lookup order.
   event once. Kept state and snapshots of another version are not used.
 - **Metadata**: every event records its command name, run id, causing
   event's position (`caused_by`), correlation id, and actor.
-- **Deleting a stream**: a stream's events, snapshots, unique claims, and
-  steps can be deleted once every subscriber started in the Cell and
+- **Deleting a stream**: a stream's events, snapshots and unique claims
+  can be deleted once every subscriber started in the Cell and
   every subscriber registered in the deleting App has passed its last event
   on that shard. A caller may explicitly exempt names for one deletion,
   accepting that those subscribers can lose unread events. The storage
@@ -299,7 +299,7 @@ restore.
 A handler can go on after a restore because of a former event and use an App
 that was opened later. The source and epoch of that event travel in the context
 of the handler and in the `ActionContext` or `Delivery`. The App compares them, and
-refuses the commands, timers and steps that come from another epoch. It cannot
+refuses the commands and timers that come from another epoch. It cannot
 refuse what it cannot recognize: input without either of them, and values that
 were read before the restore. The Cell carries that out like new work. Stop
 every process before a restore, as
@@ -424,12 +424,12 @@ stages come between the rebuild and the activation:
 2. *Move* gives each group that splits off the position, the parked streams and
    the skips of the first one, in pages. A repeated page changes nothing. The
    copies count as records of the new group from the start, so the deletion of
-   a stream finds them. Nobody works on either group. Steps and timers need no copy, because their keys have the processing ID and not the
-   group.
+   a stream finds them. Nobody works on either group. Timers need no copy, because their keys have the
+   processing ID and not the group.
 
 *Activate* then changes the registrations, the owners of the processing IDs and
 the contract in one transaction. At every moment the Cell gives grants to at
-most one owner of a processing ID. After the fence, no acknowledgement, step
+most one owner of a processing ID. After the fence, no acknowledgement
 or timer of a former grant gets into the Cell. A request that a
 worker has already sent to another system is outside this rule.
 
@@ -613,20 +613,9 @@ release wait in the same way before activation.
   event. It is folded from the events up to that version, so later events are
   never in it and a redelivery gets the same state while the handlers' code
   is the same. The state comes from the stream, not from a read model.
-- **Action steps**. The key combines the event position, processing ID,
-  step name and optional item. A live grant authorizes the first write.
-  Retries reuse that result and must ask for the same protobuf type. Asking for
-  another one fails and runs nothing. The event then waits for a release that asks
-  for the recorded type. These failures end no retries and do not count for giving
-  up on the event, whatever the handler returns.
-  A worker cannot compute a missing result for an event from a past epoch.
-  The owner can collect the result once it has passed the event.
-  Concurrent attempts can run an effect twice, and the first recorded result
-  wins. A worker can record a step or change a timer because of an event only
-  while its grant is valid and holds the event. The same transaction checks both,
-  also for a timer on another shard. Step cleanup follows Ack, for a handled event
-  and for a skipped one. The Cell does not store a step of an event that is
-  already deleted.
+- **Work under a grant**. A worker can change a timer because of an event only while
+  its grant is valid and holds the event. The same transaction checks both, also when
+  the timer is on another shard.
 - **Commands from an Action**. The command ID derives from the event position,
   the processing ID, the effect and the optional item. A command of the same Cell
   runs under it, and its recorded outcome answers every later attempt. The Cell
@@ -792,8 +781,7 @@ that were deleted after the backup come back. See
   migration).
 - Exactly-once publishing to an external broker (two-phase commit with the
   broker).
-- Durable multi-event workflow coroutines (use events, Actions, steps, and
-  timers).
+- Durable multi-event workflow coroutines (use events, Actions and timers).
 - Full-text search, ranges of values and totals in lists (use a View). A list
   answers one value in one order, which every Cell can do at the same cost.
 - Decisions on events found by arbitrary tags. A command decides on the state of
@@ -845,8 +833,8 @@ Every grant uses one Ack, which also parks the streams that failed in it.
 Near the renewal deadline, or when no more streams can be parked, a worker
 acknowledges the completed prefix. This releases the rest
 for the next grant in shard order. A stale grant cannot advance progress. A
-skipped event is marked in the grant, and the worker leaves it out. A step
-result or timer change commits before Ack under a deterministic key. The standalone console discovers stream, command and
+skipped event is marked in the grant, and the worker leaves it out. A
+timer change commits before Ack under a deterministic key. The standalone console discovers stream, command and
 group descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after

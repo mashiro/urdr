@@ -595,9 +595,6 @@ func (c *Command[S, C]) SendItem(ctx context.Context, a ActionContext, effect, i
 }
 
 func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string, item *string, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	if err := outsideSteps(ctx, "Send"); err != nil {
-		return Result[S]{}, nil, err
-	}
 	if err := unprepared(cmd); err != nil {
 		return Result[S]{}, nil, err
 	}

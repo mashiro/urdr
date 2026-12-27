@@ -63,9 +63,6 @@ func TestAStoredEffectNameIsNotUsedAgain(t *testing.T) {
 	for name, use := range map[string]func(context.Context, urdr.ActionContext) error{
 		"key":      func(_ context.Context, a urdr.ActionContext) error { a.Effect("old"); return nil },
 		"item key": func(_ context.Context, a urdr.ActionContext) error { a.ItemEffect("old", "x"); return nil },
-		"step": func(ctx context.Context, a urdr.ActionContext) error {
-			return urdr.Step(ctx, a, "old", func(context.Context) error { return nil })
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -81,23 +78,5 @@ func TestAStoredEffectNameIsNotUsedAgain(t *testing.T) {
 			}()
 			urdrtest.React(t, action, stream, urdr.Envelope[*task.TaskEvent]{ID: "1", Version: 1, Position: "p", Event: task.TaskEvent_builder{Created: &task.Created{}}.Build()})
 		})
-	}
-}
-
-// TestReactNamesARenamedStepAsTheCode checks that a test of a handler has only the
-// names in its code.
-func TestReactNamesARenamedStepAsTheCode(t *testing.T) {
-	t.Parallel()
-	app, stream := taskApp(urdrtest.NewCluster())
-	action := urdr.NewAction(app, "action")
-	urdr.On(action, stream, (*task.TaskEvent).GetCreated, "handler", func(ctx context.Context, a urdr.ActionContext, _ *task.Created) error {
-		return urdr.Step(ctx, a, "new", func(context.Context) error { return nil })
-	}, urdr.WithStoredEffect("new", "old"))
-	event := urdr.Envelope[*task.TaskEvent]{ID: "1", Version: 1, Position: "p", Event: task.TaskEvent_builder{Created: &task.Created{}}.Build()}
-	if r := urdrtest.React(t, action, stream, event); r.Err != nil || len(r.Steps) != 1 || r.Steps[0] != "new" {
-		t.Errorf("the steps = %v, %v", r.Steps, r.Err)
-	}
-	if r := urdrtest.React(t, action, stream, event, urdrtest.Recorded("new")); r.Err != nil || len(r.Steps) != 0 {
-		t.Errorf("the steps after a recorded one = %v, %v", r.Steps, r.Err)
 	}
 }

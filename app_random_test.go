@@ -116,10 +116,6 @@ func (c *lossyCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.
 	return lossy(ctx, c, r, c.Cell.ApplyState)
 }
 
-func (c *lossyCell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
-	return lossy(ctx, c, r, c.Cell.ApplyDelivery)
-}
-
 func (c *lossyCell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
 	return lossy(ctx, c, r, c.Cell.GetState)
 }
@@ -384,9 +380,6 @@ func FuzzDelivery(f *testing.F) {
 			p := openCarts(c, 0, false)
 			reactor := urdr.NewAction(p.app, "mailer", urdr.WithWorkers(1+i))
 			reacting.OnEvery(reactor, p.carts, "mailer", func(ctx context.Context, e reacting.Event[*load.CartEvent]) error {
-				if err := urdr.Step(ctx, e.A, "effect", func(context.Context) error { return nil }); err != nil {
-					return err
-				}
 				var err error
 				switch n := seen.roll(30); {
 				case n < 4:

@@ -1235,7 +1235,6 @@ func (g *gateway) setBack(tx fdb.Transaction, j int, name string) {
 // forgetDelivery clears the failures, parked streams and inherited streams of a
 // subscriber on one shard. An operator who clears a lane leaves them behind.
 // They describe a position that is lost, so a new lane must not count them.
-// Steps stay, because their effects took place.
 func (g *gateway) forgetDelivery(tx fdb.Transaction, j int, name string) {
 	failing := cellstate.Failing(name)
 	tx.Clear(g.key(j, "state", failing))

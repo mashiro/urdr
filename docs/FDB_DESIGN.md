@@ -114,7 +114,7 @@ cross-cell atomicity up front. Scope uniqueness to a cell. Arbitrary
 [SQL Tx](../store/sql.go) callbacks cannot run in FDB. A future typed
 transaction interface could run retry-safe urdr mutations with confirmed
 sequences before commit. Reject unsupported callbacks explicitly. No App
-SQL participates. Full Store parity also requires reactor steps, timers,
+SQL participates. Full Store parity also requires timers,
 controls, replay, notices and admin operations.
 
 ## Layout B — experiment with sparse positions
@@ -134,7 +134,7 @@ Avoid recreating the counter conflict with a read-modify-write tail.
 Stream CAS and claim conflicts remain. Prefix order suffices for seeking
 strictly after a position. Never subtract stamps or require successor +1.
 Version the wire tokens, cursors and receipt codecs. Replace numeric
-EventKey, steps, failure references, admin lookup, follower CAS and
+EventKey, failure references, admin lookup, follower CAS and
 sequence-based tests. Validate membership for wait targets. Exact count
 lag needs a separate counting design or a documented weaker metric.
 Inline code cannot observe final stamps before commit. A dense secondary
@@ -239,7 +239,7 @@ Restore a source with its data and reconcile external receipts before
 reopening. Never run two writable clones of one source.
 
 Disable deletion initially. Local Delete atomically checks named followers,
-removes events, snapshots, steps and claims and tombstones the stream.
+removes events, snapshots and claims and tombstones the stream.
 Large histories may exceed one transaction. Paged cleanup would need a
 different contract covering logical visibility, retired positions, new
 subscriptions, outstanding grants, replay and retained outcome reconstruction.

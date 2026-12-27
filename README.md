@@ -48,7 +48,7 @@ You can also pass a Cell directly to `urdr.New`.
 - **Queries** read stream state or application data. A query can wait
   for a View or an Action to handle the events of a command.
 - **[Actions](docs/API.md#6-reacting-to-events)** do everything else that follows
-  an event: call other systems with stable keys, record steps, send commands to
+  an event: call other systems with stable keys, send commands to
   this or another App and set timers. They run in parallel across shards, at
   least once, with their own progress, retries and pause.
 - **Unique** enforces cross-stream claims in the command transaction.

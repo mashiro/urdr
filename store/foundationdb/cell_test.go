@@ -376,8 +376,7 @@ func TestAuditRenewal(t *testing.T) {
 	}
 }
 
-// After a restart, any of these calls can come before the first pull. Clearing
-// the steps of acknowledged events starts with PassedEvent.
+// After a restart, any of these calls can come before the first pull.
 func TestFirstCallRenewsTheAudit(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()

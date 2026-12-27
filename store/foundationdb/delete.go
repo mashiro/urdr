@@ -31,10 +31,9 @@ func gone(raw []byte) bool { return string(raw) == deletedHead }
 func (g *gateway) goneKey(ref store.StreamRef) fdb.Key { return g.streamKey("gone", ref) }
 
 type deletion struct {
-	Ref       store.StreamRef
-	Head      []byte
-	After     uint64
-	StepAfter string
+	Ref   store.StreamRef
+	Head  []byte
+	After uint64
 }
 
 // The count occupies the low 63 bits. The high bit lets grants see an
@@ -326,10 +325,8 @@ func isTombstone(key fdb.Key, value []byte) bool {
 
 const deletePage = 32
 
-// sweepDelete erases one page of the events, or else of the steps. A step must
-// not outlive its event, although a worker can record one at any time. So the
-// steps go in later transactions than the last event. A step that committed
-// before its event went is then in sight, and applyState drops a later one.
+// sweepDelete erases one page of the events, or the rest once none are left. It
+// reports whether that was the last of the deletion.
 func (g *gateway) sweepDelete(tx fdb.Transaction, j int, d *deletion) (bool, error) {
 	key := g.key(j, "deleting")
 	n, err := g.headNumber(d.Head)
@@ -343,16 +340,7 @@ func (g *gateway) sweepDelete(tx fdb.Transaction, j int, d *deletion) (bool, err
 		tx.Set(key, encode(d))
 		return false, nil
 	}
-	done, err := g.sweepSteps(tx, j, d)
-	if err != nil {
-		return false, err
-	}
-	if !done {
-		tx.Set(key, encode(d))
-		return false, nil
-	}
-	rng := tupleChildren(g.streamKey("directory", d.Ref))
-	tx.ClearRange(rng)
+	tx.ClearRange(tupleChildren(g.streamKey("directory", d.Ref)))
 	tx.Clear(key)
 	tx.BitAnd(g.key(j, "counter"), binary.LittleEndian.AppendUint64(nil, math.MaxInt64))
 	return true, nil
@@ -381,77 +369,6 @@ func (g *gateway) sweepEvents(tx fdb.Transaction, j int, d *deletion, n uint64) 
 		d.After++
 	}
 	return nil
-}
-
-// sweepSteps erases the steps of deleted events, page by page, and reports
-// whether it saw the last one. A step key contains its group and position,
-// so this visits all steps on the shard. Groups record steps of other
-// streams all the time, so a page must not conflict with them.
-func (g *gateway) sweepSteps(tx fdb.Transaction, j int, d *deletion) (bool, error) {
-	prefix := g.key(j, "state", "step/")
-	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
-	if err != nil {
-		return false, err
-	}
-	if d.StepAfter != "" {
-		rng.Begin = append(g.key(j, "state", d.StepAfter), 0)
-	}
-	rows := tx.Snapshot().GetRange(rng, fdb.RangeOptions{Limit: deletePage}).GetSliceOrPanic()
-	for _, row := range rows {
-		fields, err := tuple.Unpack(row.Key)
-		if err != nil || len(fields) != 4 {
-			return false, gap()
-		}
-		name, ok := fields[3].(string)
-		if !ok {
-			return false, gap()
-		}
-		d.StepAfter = name
-		event, ok := g.stepEvent(j, name)
-		if !ok || !isTombstone(event, tx.Get(event).MustGet()) {
-			continue
-		}
-		tx.ClearRange(tupleChildren(g.key(j, "state", []byte(name))))
-		tx.Clear(row.Key)
-	}
-	return len(rows) < deletePage, nil
-}
-
-// stepEvent returns the log key of the event that a step belongs to. A state key
-// can look like a step without a position of this log, also one of an event that
-// a restore removed. It belongs to no event then.
-func (g *gateway) stepEvent(j int, step string) (fdb.Key, bool) {
-	stamp, err := g.stamp(j, cellstate.StepPosition(step))
-	if err != nil {
-		return nil, false
-	}
-	return g.key(j, "log", stamp), true
-}
-
-// stepWrite is a step to record, with a read of its event.
-type stepWrite struct {
-	step  string
-	event fdb.Key
-	row   fdb.FutureByteSlice
-}
-
-// gone reports that the log does not have the event any more.
-func (w stepWrite) gone() bool {
-	raw := w.row.MustGet()
-	return raw == nil || isTombstone(w.event, raw)
-}
-
-// stepEvents starts to read the events of the steps that a request records. The
-// caller leaves out the steps of deleted events, because the sweep does not come
-// back for them. The reads conflict with a deletion that commits meanwhile.
-func (g *gateway) stepEvents(tx fdb.ReadTransaction, j int, r *v.ApplyStateRequest) []stepWrite {
-	var out []stepWrite
-	for _, change := range r.GetChanges() {
-		if event, ok := g.stepEvent(j, change.GetKey()); ok && !change.GetDelete() {
-			out = append(out, stepWrite{change.GetKey(), event, tx.Get(event)})
-		}
-	}
-	return out
 }
 
 // auditHead verifies live rows against the frozen directory even between

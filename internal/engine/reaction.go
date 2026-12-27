@@ -10,13 +10,11 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// ReactionEffects supplies command dispatch and step persistence when running
-// a single event outside the delivery loop. Send fills in missing stream IDs,
-// each with its stream's newID.
+// ReactionEffects supplies command dispatch when running a single event outside
+// the delivery loop. Send fills in missing stream IDs, each with its stream's
+// newID.
 type ReactionEffects interface {
 	Send(command string, message proto.Message, refs []store.StreamRef, newID [2]func() string, authorize func() error) error
-	// Step returns the result given for a step of a handler, or runs it.
-	Step(processingID, name string, item *string, typ string, run func() ([]byte, error)) ([]byte, error)
 	// History returns the encoded events of the stream before the one reacted
 	// to, for a handler that takes the state.
 	History() [][]byte

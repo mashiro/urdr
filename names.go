@@ -44,8 +44,8 @@ func newHandlerNames(name string, o actionOptions) *handlerNames {
 	return n
 }
 
-// effect returns the stored name of an effect or a step. It panics if the name is
-// the stored one of another: both would be one.
+// effect returns the stored name of an effect. It panics if the name is the
+// stored one of another: both would be one.
 func (n *handlerNames) effect(name string) string {
 	if n == nil {
 		return name
@@ -71,9 +71,7 @@ func (n *handlerNames) current(stored string) string {
 	return stored
 }
 
-// both describes a stored effect with the names that the code and the Cell have.
-func (n *handlerNames) both(stored string) string { return bothNames(n.current(stored), stored) }
-
+// bothNames describes a stored name together with the one that the code has.
 func bothNames(name, stored string) string {
 	if name == stored {
 		return name

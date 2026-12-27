@@ -13,7 +13,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
@@ -29,15 +28,8 @@ type Reacted struct {
 	// Skipped is the message of the error a handler gave up on the event
 	// with (urdr.Skip), or empty.
 	Skipped string
-	// Steps are the names of the steps (urdr.Step, urdr.StepResult) whose
-	// functions the reaction ran, in order, also one whose function
-	// failed. A step given as recorded (Recorded, RecordedResult) is not
-	// among them, nor a call of a name whose function already ran in the
-	// reaction without an error; a call after one that failed runs the
-	// function again, and is listed again.
-	Steps  []string
-	sent   []sentCommand
-	timers []engine.TimerChange
+	sent    []sentCommand
+	timers  []engine.TimerChange
 }
 
 // React runs the handlers that a View or an Action has for the stream's events
@@ -51,9 +43,6 @@ type Reacted struct {
 //     streams, with the ids WithNewID made. Its versions, position and state are
 //     zero.
 //   - Timers (Command.Schedule and Cancel) are recorded.
-//   - Steps (urdr.Step, urdr.StepResult) run their functions. Reacted.Steps
-//     names the ones that ran. Recorded and RecordedResult give a step as
-//     recorded already, as it is when the event is handled again.
 //
 // Read the commands and timers with Sent, Scheduled and Canceled. A handler
 // that reaches the App's store another way (Execute, a stream's History or
@@ -67,7 +56,7 @@ type Reacted struct {
 // events.
 func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTarget, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()
-	o := &reactSettings{steps: map[stepID]stepValue{}}
+	o := &reactSettings{}
 	for _, opt := range opts {
 		opt(o)
 	}
@@ -89,7 +78,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTar
 		}
 	}
 	m := e.Metadata
-	effects := &reactionEffects{rejections: o.rejections, history: history, recorded: o.steps}
+	effects := &reactionEffects{rejections: o.rejections, history: history}
 	res, err := engine.Runner(r)(t.Context(), stream, store.Record{
 		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
@@ -97,7 +86,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTar
 	if errors.Is(err, engine.ErrNoHandler) {
 		t.Fatal(err)
 	}
-	return Reacted{t: t, Err: err, Skipped: res.Skipped, Steps: effects.steps, sent: effects.sent, timers: res.Timers}
+	return Reacted{t: t, Err: err, Skipped: res.Skipped, sent: effects.sent, timers: res.Timers}
 }
 
 type sentCommand struct {
@@ -110,8 +99,6 @@ type reactionEffects struct {
 	sent       []sentCommand
 	history    [][]byte
 	mu         sync.Mutex
-	steps      []string
-	recorded   map[stepID]stepValue
 }
 
 func (e *reactionEffects) History() [][]byte { return e.history }
@@ -154,54 +141,6 @@ func recordedAs(command string, err *connect.Error) error {
 	return decision.Recorded(err, v.Decision_builder{Operation: command, Outcome: v.Decision_OUTCOME_REJECTED}.Build())
 }
 
-// Step runs a step unless the test recorded it, or it ran in this reaction.
-func (e *reactionEffects) Step(processingID, name string, item *string, typ string, run func() ([]byte, error)) ([]byte, error) {
-	key := stepID{name: name}
-	if item != nil {
-		key.item, key.hasItem = *item, true
-	}
-	e.mu.Lock()
-	recorded, ok := e.recorded[key] // By the test, for any handler.
-	key.processingID = processingID
-	if !ok {
-		recorded, ok = e.recorded[key]
-	}
-	if !ok {
-		e.steps = append(e.steps, name)
-	}
-	e.mu.Unlock()
-	if ok {
-		if recorded.typ != typ {
-			return nil, cellstate.StepTypeError(name, recorded.typ, typ)
-		}
-		return recorded.data, nil
-	}
-	data, err := run()
-	if err != nil {
-		return nil, err
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.recorded == nil {
-		e.recorded = map[stepID]stepValue{}
-	}
-	e.recorded[key] = stepValue{typ, data}
-	return data, nil
-}
-
-// stepID tells the steps of an event apart. The processing ID is empty for one
-// that the test recorded.
-type stepID struct {
-	processingID, name, item string
-	hasItem                  bool
-}
-
-// stepValue is the result of a step, without a type for urdr.Step.
-type stepValue struct {
-	typ  string
-	data []byte
-}
-
 // ReactOption configures React.
 type ReactOption func(*reactSettings)
 
@@ -209,8 +148,6 @@ type reactSettings struct {
 	// rejections are the codes the commands sent are rejected with, by
 	// their message's full name.
 	rejections map[string]connect.Code
-	// steps are the steps recorded for the event.
-	steps map[stepID]stepValue
 	// history are the stream's events before the one reacted to.
 	history []proto.Message
 }
@@ -225,27 +162,6 @@ func WithHistory[E proto.Message](events ...E) ReactOption {
 			o.history = append(o.history, e)
 		}
 	}
-}
-
-// Recorded gives the step with the name as recorded for the event, in every
-// handler that has it, as it is when a handler runs again after the step was
-// done: urdr.Step returns nil without running its function. It is a step
-// without urdr.WithStepItem. The step fails when the handler
-// calls the step with urdr.StepResult, as it does on a step recorded with
-// another result.
-func Recorded(name string) ReactOption {
-	return func(o *reactSettings) { o.steps[stepID{name: name}] = stepValue{} }
-}
-
-// RecordedResult is Recorded for a step with a result: urdr.StepResult
-// returns the result without running its function. It panics for a
-// result that cannot be encoded.
-func RecordedResult[T proto.Message](name string, result T) ReactOption {
-	data, err := proto.Marshal(result)
-	if err != nil {
-		panic(fmt.Sprintf("urdrtest: RecordedResult(%q): %v", name, err))
-	}
-	return func(o *reactSettings) { o.steps[stepID{name: name}] = stepValue{string(messageName[T]()), data} }
 }
 
 // Rejecting makes the commands of type C that a reaction React runs sends

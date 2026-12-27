@@ -1,14 +1,12 @@
 package foundationdb
 
 import (
-	"fmt"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
@@ -88,53 +86,39 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 	}
 }
 
-func TestDeleteResumesStepSweep(t *testing.T) {
+// TestDeleteResumesItsSweep stops a process after the first page of the events.
+func TestDeleteResumesItsSweep(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
-		g, err := openGateway("/tmp/4500.cluster", "delete-steps", "delete-steps", 1)
+		g, err := openGateway("/tmp/4500.cluster", "delete-sweep", "delete-sweep", 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return g
 	}
 	g := open()
-	commit := func(id string) string {
-		out, err := g.CommitDecision(ctx, decision(id, "add", 0, 1))
+	commit := func(id string, events int) string {
+		out, err := g.CommitDecision(ctx, decision(id, "add", 0, events))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return tokens.End(t, out.GetToken())
 	}
-	gone, live := commit("gone"), commit("live")
-	// Leave one live step at the page boundary and one more step to erase.
-	var changes []*v.StateChange
-	for i := range deletePage - 1 {
-		key := cellstate.StepPrefix("a", gone) + fmt.Sprintf("%03d", i)
-		changes = append(changes, cellstate.Put(key, "erase", 0))
-	}
-	keep := cellstate.StepPrefix("b", live) + "receipt"
-	last := cellstate.StepPrefix("c", gone) + "receipt"
-	changes = append(changes, cellstate.Put(keep, "keep", 0), cellstate.Put(last, "erase", 0))
-	if _, err := g.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: changes}.Build()); err != nil {
-		t.Fatal(err)
-	}
+	gone, live := commit("gone", deletePage+1), commit("live", 1)
 	req := v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone"}.Build()
 	if _, err := g.beginDelete(ctx, cellatomic.Ref(req), g.checkDelete(req)); err != nil {
 		t.Fatal(err)
 	}
-	// Interrupt DeleteStream after the event and the first page of steps.
-	for range 2 {
-		done, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-			d, err := g.pendingDelete(tx, 0)
-			if err != nil || d == nil {
-				return nil, err
-			}
-			return g.sweepDelete(tx, 0, d)
-		})
-		if err != nil || done != false {
-			t.Fatalf("sweep = %v, %v, want more steps", done, err)
+	done, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		d, err := g.pendingDelete(tx, 0)
+		if err != nil || d == nil {
+			return nil, err
 		}
+		return g.sweepDelete(tx, 0, d)
+	})
+	if err != nil || done != false {
+		t.Fatalf("sweep = %v, %v, want more events", done, err)
 	}
 	g = open()
 	pending := func() *deletion {
@@ -147,8 +131,8 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		}
 		return d
 	}
-	if d := pending(); d == nil || d.StepAfter != keep || d.After != 1 {
-		t.Fatalf("saved cursor = %+v, want to resume after %q", d, keep)
+	if d := pending(); d == nil || d.After != deletePage {
+		t.Fatalf("saved cursor = %+v, want to resume after event %d", d, deletePage)
 	}
 	if _, err := g.DeleteStream(ctx, req); err != nil {
 		t.Fatal(err)
@@ -156,9 +140,8 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 	if d := pending(); d != nil {
 		t.Fatalf("unfinished deletion = %+v", d)
 	}
-	page, err := g.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "step/", Limit: deletePage + 1}.Build())
-	if err != nil || len(page.GetEntries()) != 1 || page.GetEntries()[0].GetKey() != keep || string(page.GetEntries()[0].GetValue()) != `"keep"` {
-		t.Fatalf("remaining steps = %v, %v, want only the live receipt", page, err)
+	if err := g.Audit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: gone}.Build()); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("deleted event = %v, want NotFound", err)

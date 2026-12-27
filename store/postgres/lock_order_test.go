@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -215,18 +214,8 @@ func TestWritersLockInOneOrder(t *testing.T) {
 				return start(b, v.StartSubscriberRequest_builder{Subscriber: fmt.Sprint("new", n), FromSubscriber: new("mail")})
 			}
 		}},
-		"a handler records a step": {[]string{state}, func(b *busyShard, _ int) func() error {
-			return func() error { return b.step(b.t.Context(), "mail", "good") }
-		}},
-		"a handler records a step under its grant": {[]string{grants, state}, func(b *busyShard, n int) func() error {
-			d := pull(b)
-			pos := d.GetGrant().GetRecords()[0].GetPosition()
-			return func() error {
-				_, err := b.ApplyDelivery(b.t.Context(), v.ApplyDeliveryRequest_builder{SourceEpoch: b.Epoch(), Subscriber: "mail", GrantId: d.GetGrant().GetGrantId(), Position: pos, Changes: []*v.StateChange{
-					cellstate.Put(cellstate.StepPrefix("mail", pos)+fmt.Sprint(n), n, cellstate.Any),
-				}}.Build())
-				return errors.Join(err, ack(b, d, false, false))
-			}
+		"a worker writes its state": {[]string{state}, func(b *busyShard, _ int) func() error {
+			return func() error { return b.note(b.t.Context()) }
 		}},
 		"a deletion ends a parked stream": {[]string{grants, state, streams, deletions}, func(b *busyShard, n int) func() error {
 			id := "bad"

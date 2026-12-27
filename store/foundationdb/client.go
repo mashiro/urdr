@@ -257,8 +257,7 @@ func (c *client) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespo
 	return c.gateway.Passed(ctx, r)
 }
 
-// PassedEvent can also come before the first pull, when a restarted App clears
-// the steps of acknowledged events.
+// PassedEvent can also come before the first pull.
 func (c *client) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
 	if err := c.ensureAudit(ctx); err != nil {
 		return nil, err
@@ -278,13 +277,6 @@ func (c *client) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v
 		return nil, err
 	}
 	return c.gateway.ReleaseGrant(ctx, r)
-}
-
-func (c *client) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
-	if err := c.ensureAudit(ctx); err != nil {
-		return nil, err
-	}
-	return c.gateway.RecordEffect(ctx, r)
 }
 
 func (c *client) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {

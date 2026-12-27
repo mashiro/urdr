@@ -39,7 +39,7 @@ func (c *stoppingCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 // A process that stops gives its events back, so that the others have them at
 // once and not only when its lease is over. What it has handled is done.
 func TestAProcessThatStopsGivesItsEventsBack(t *testing.T) {
-	for _, during := range []string{"pull", "first", "second", "ack", "skip", "slow", "step"} {
+	for _, during := range []string{"pull", "first", "second", "ack", "skip", "slow"} {
 		t.Run(during, func(t *testing.T) {
 			t.Parallel()
 			db, another := testStore(t)
@@ -73,11 +73,6 @@ func TestAProcessThatStopsGivesItsEventsBack(t *testing.T) {
 				case during == "slow" && handled == 1:
 					end()
 					time.Sleep(3500 * time.Millisecond) // It does not look at its context.
-				case during == "step" && handled == 1:
-					if err := urdr.Step(ctx, a, "call", func(context.Context) error { return nil }); err != nil {
-						return err
-					}
-					end()
 				}
 				stopped.note(a.ID)
 				return nil
@@ -96,9 +91,6 @@ func TestAProcessThatStopsGivesItsEventsBack(t *testing.T) {
 			wait := runContext(ctx, t, stopped.app)
 			<-ctx.Done()
 			wait()
-			if n := countState(t, other.cell, "step/"); n != 0 {
-				t.Errorf("the process left %d steps", n)
-			}
 			since := time.Now()
 			run(t, other.app)
 			eventually(t, "every event is acknowledged", func() bool {

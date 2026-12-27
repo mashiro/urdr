@@ -493,7 +493,7 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 		if same {
 			// The handler can have failed on what it does now, and does so again when it
 			// goes on.
-			f.Failures, f.Unread, f.Counted, f.FailedSince = old.Failures, old.Unread, old.Counted, old.Since
+			f.Failures, f.Counted, f.FailedSince = old.Failures, old.Counted, old.Since
 			if old.Waits > 0 {
 				f.Since, f.Waits, f.FailedSince = old.Since, old.Waits+1, old.FailedSince
 			}
@@ -511,26 +511,19 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	}
 	f.Failures = 1
 	if same && old.Failures > 0 {
-		f.Since, f.Failures, f.Unread, f.Counted = old.Since, old.Failures+1, old.Unread, old.Counted
+		f.Since, f.Failures, f.Counted = old.Since, old.Failures+1, old.Counted
 		if old.Waits > 0 {
 			// The time that it waited does not count for giving up.
 			f.Since = old.FailedSince
-			if f.Counted.IsZero() && f.Unread == 0 {
+			if f.Counted.IsZero() {
 				f.Counted = f.Since
 			}
-			if !f.Counted.IsZero() {
-				f.Counted = f.Counted.Add(s.Now.Sub(old.Since))
-			}
+			f.Counted = f.Counted.Add(s.Now.Sub(old.Since))
 		}
-	}
-	if p.GetUnreadStep() {
-		f.Unread, f.Counted = f.Failures, time.Time{}
-	} else if f.Unread > 0 && f.Counted.IsZero() {
-		f.Counted = s.Now
 	}
 	// PostgreSQL keeps the time of the lane in microseconds.
 	f.RetryAt = s.Now.Add(Backoff(f.Failures, time.Duration(s.Request.GetMaxBackoffMillis())*time.Millisecond)).Truncate(time.Microsecond)
-	f.Stopped = s.Request.HasMaxRetries() && f.Failures-f.Unread > int(s.Request.GetMaxRetries())
+	f.Stopped = s.Request.HasMaxRetries() && f.Failures > int(s.Request.GetMaxRetries())
 	return f, nil
 }
 
