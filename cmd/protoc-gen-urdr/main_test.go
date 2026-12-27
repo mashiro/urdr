@@ -558,7 +558,7 @@ func TestQueryOptionErrors(t *testing.T) {
 			mark(f, "GetAccountRequest", "account_id", nil)
 		}, "marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)"},
 		"evidence and passage": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "page_token", urdrv1.E_Applied, proto.Bool(true))
+			flag(f, "ListLedgerRequest", "account_id", urdrv1.E_Applied, proto.Bool(true))
 		}, "ListLedgerRequest marks both (urdr.v1.after) and (urdr.v1.applied)"},
 		"evidence twice": {func(f *descriptorpb.FileDescriptorProto) {
 			flag(f, "ListLedgerRequest", "after", urdrv1.E_Applied, proto.Bool(true))
@@ -580,17 +580,17 @@ func TestQueryOptionErrors(t *testing.T) {
 			mark(f, "GetAccountRequest", "account_id", newStream())
 		}, "GetAccountRequest.account_id must set (urdr.v1.stream).existing = true: a query"},
 		"a stream id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			mark(f, "ListLedgerRequest", "page_size", anyStream())
+			field(f, "ListLedgerRequest", "account_id").Type = descriptorpb.FieldDescriptorProto_TYPE_INT32.Enum()
+			mark(f, "ListLedgerRequest", "account_id", anyStream())
 		}, "is not a string"},
 		"an after that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "after", urdrv1.E_After, proto.Bool(false))
-			flag(f, "ListLedgerRequest", "page_size", urdrv1.E_After, proto.Bool(true))
+			field(f, "ListLedgerRequest", "after").Type = descriptorpb.FieldDescriptorProto_TYPE_INT32.Enum()
 		}, "is not a string"},
 		"an after without its mark": {func(f *descriptorpb.FileDescriptorProto) {
 			flag(f, "ListLedgerRequest", "after", urdrv1.E_After, nil)
 		}, "ListLedgerRequest.after has no effect without (urdr.v1.after) = true"},
 		"a command's mark": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "page_token", urdrv1.E_CommandId, proto.Bool(true))
+			flag(f, "ListLedgerRequest", "account_id", urdrv1.E_CommandId, proto.Bool(true))
 		}, "(urdr.v1.command_id) is for a command"},
 		"a version without a stream": {func(f *descriptorpb.FileDescriptorProto) {
 			version := proto.Clone(field(f, "GetAccountResponse", "version")).(*descriptorpb.FieldDescriptorProto)

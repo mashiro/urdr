@@ -814,13 +814,11 @@ func (b0 GetAccountResponse_builder) Build() *GetAccountResponse {
 	return m0
 }
 
-// Lists an account's movements from the ledger, a page at a time.
+// Lists an account's movements from the ledger.
 type ListLedgerRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_After     string                 `protobuf:"bytes,1,opt,name=after,proto3"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_PageToken string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3"`
-	xxx_hidden_PageSize  int32                  `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -864,20 +862,6 @@ func (x *ListLedgerRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *ListLedgerRequest) GetPageToken() string {
-	if x != nil {
-		return x.xxx_hidden_PageToken
-	}
-	return ""
-}
-
-func (x *ListLedgerRequest) GetPageSize() int32 {
-	if x != nil {
-		return x.xxx_hidden_PageSize
-	}
-	return 0
-}
-
 func (x *ListLedgerRequest) SetAfter(v string) {
 	x.xxx_hidden_After = v
 }
@@ -886,21 +870,11 @@ func (x *ListLedgerRequest) SetAccountId(v string) {
 	x.xxx_hidden_AccountId = v
 }
 
-func (x *ListLedgerRequest) SetPageToken(v string) {
-	x.xxx_hidden_PageToken = v
-}
-
-func (x *ListLedgerRequest) SetPageSize(v int32) {
-	x.xxx_hidden_PageSize = v
-}
-
 type ListLedgerRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	After     string
 	AccountId string
-	PageToken string
-	PageSize  int32
 }
 
 func (b0 ListLedgerRequest_builder) Build() *ListLedgerRequest {
@@ -909,17 +883,14 @@ func (b0 ListLedgerRequest_builder) Build() *ListLedgerRequest {
 	_, _ = b, x
 	x.xxx_hidden_After = b.After
 	x.xxx_hidden_AccountId = b.AccountId
-	x.xxx_hidden_PageToken = b.PageToken
-	x.xxx_hidden_PageSize = b.PageSize
 	return m0
 }
 
 type ListLedgerResponse struct {
-	state                    protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Amounts       []int64                `protobuf:"varint,1,rep,packed,name=amounts,proto3"`
-	xxx_hidden_NextPageToken string                 `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Amounts []int64                `protobuf:"varint,1,rep,packed,name=amounts,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ListLedgerResponse) Reset() {
@@ -954,26 +925,14 @@ func (x *ListLedgerResponse) GetAmounts() []int64 {
 	return nil
 }
 
-func (x *ListLedgerResponse) GetNextPageToken() string {
-	if x != nil {
-		return x.xxx_hidden_NextPageToken
-	}
-	return ""
-}
-
 func (x *ListLedgerResponse) SetAmounts(v []int64) {
 	x.xxx_hidden_Amounts = v
-}
-
-func (x *ListLedgerResponse) SetNextPageToken(v string) {
-	x.xxx_hidden_NextPageToken = v
 }
 
 type ListLedgerResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Amounts       []int64
-	NextPageToken string
+	Amounts []int64
 }
 
 func (b0 ListLedgerResponse_builder) Build() *ListLedgerResponse {
@@ -981,7 +940,6 @@ func (b0 ListLedgerResponse_builder) Build() *ListLedgerResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Amounts = b.Amounts
-	x.xxx_hidden_NextPageToken = b.NextPageToken
 	return m0
 }
 
@@ -2576,17 +2534,13 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\x12GetAccountResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12\x18\n" +
-	"\abalance\x18\x03 \x01(\x03R\abalance\"\x8b\x01\n" +
+	"\abalance\x18\x03 \x01(\x03R\abalance\"O\n" +
 	"\x11ListLedgerRequest\x12\x1b\n" +
 	"\x05after\x18\x01 \x01(\tB\x05\x98˴\x01\x01R\x05after\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1d\n" +
-	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1b\n" +
-	"\tpage_size\x18\x04 \x01(\x05R\bpageSize\"V\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\".\n" +
 	"\x12ListLedgerResponse\x12\x18\n" +
-	"\aamounts\x18\x01 \x03(\x03R\aamounts\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"n\n" +
+	"\aamounts\x18\x01 \x03(\x03R\aamounts\"n\n" +
 	"\x13ListAccountsRequest\x12\x1b\n" +
 	"\x05email\x18\x01 \x01(\tB\x05\xe0˴\x01\x01R\x05email\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
