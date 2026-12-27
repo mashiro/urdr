@@ -89,7 +89,7 @@ func (s fdbStorage) edit(t *testing.T, fn func(fdb.Transaction)) {
 func (s fdbStorage) ranges() []fdb.KeyRange {
 	out := []fdb.KeyRange{tupleRange(tuple.Tuple{"dense", "source", s.domain}.Pack())}
 	for _, prefix := range []tuple.Tuple{{[]byte(s.domain)}, {"dense", "layout", s.domain}, {"dense", "identity", s.domain},
-		{"dense", "history", s.domain}, {"dense", "epoch", s.domain}, {"dense", "approval", s.domain}} {
+		{"dense", "history", s.domain}, {"dense", "epoch", s.domain}} {
 		out = append(out, tupleRange(prefix.Pack()))
 	}
 	return out
@@ -134,14 +134,6 @@ func (s fdbStorage) backup(t *testing.T) func(file string) fdbStorage {
 	}
 }
 
-func approval(r *recovery.Report) recovery.Approval {
-	a := recovery.Approval{Epoch: r.Epoch, Digest: r.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-	for _, q := range r.Questions {
-		a.Evidence[q] = "known"
-	}
-	return a
-}
-
 func (s fdbStorage) isolate(t *testing.T) (recovery.Storage, *recovery.Report) {
 	t.Helper()
 	r, err := s.Recover(t.Context())
@@ -161,7 +153,7 @@ func (s fdbStorage) isolate(t *testing.T) (recovery.Storage, *recovery.Report) {
 func (s fdbStorage) restart(t *testing.T) {
 	t.Helper()
 	r, report := s.isolate(t)
-	if err := r.Resume(t.Context(), approval(report)); err != nil {
+	if err := r.Resume(t.Context(), report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -193,7 +185,7 @@ func TestRestoreToAnOlderCluster(t *testing.T) {
 			if len(report.Problems) != 1 || report.Problems[0].Check != "version" || !strings.Contains(report.Problems[0].Detail, "advanceversion") {
 				t.Fatalf("problems %+v", report.Problems)
 			}
-			if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				t.Fatal("resumed:", err)
 			}
 		}
@@ -238,7 +230,7 @@ func TestInterruptedIsolate(t *testing.T) {
 	if err != nil || len(report.Problems) != 0 || report.Events != 2 || report.Epoch != epoch || report.Previous != g.log.Epoch() {
 		t.Fatalf("report %+v, %v", report, err)
 	}
-	if err := r.Resume(ctx, approval(report)); err != nil {
+	if err := r.Resume(ctx, report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	s.gateway(t)
@@ -283,7 +275,7 @@ func TestIsolateWithADamagedStartRecord(t *testing.T) {
 	if len(report.Problems) != 1 || report.Problems[0].Check != "progress" || !strings.Contains(report.Problems[0].Detail, "start record") {
 		t.Fatalf("problems %+v", report.Problems)
 	}
-	if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal("resumed:", err)
 	}
 }
@@ -344,7 +336,7 @@ func TestIsolateWithDamagedControl(t *testing.T) {
 				if len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Detail, c.problem) {
 					t.Fatalf("problems %+v", report.Problems)
 				}
-				if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 					t.Fatal("resumed:", err)
 				}
 				return
@@ -352,7 +344,7 @@ func TestIsolateWithDamagedControl(t *testing.T) {
 			if len(report.Problems) != 0 {
 				t.Fatalf("problems %+v", report.Problems)
 			}
-			if err := r.Resume(ctx, approval(report)); err != nil {
+			if err := r.Resume(ctx, report.Epoch); err != nil {
 				t.Fatal(err)
 			}
 			g = s.gateway(t)
@@ -395,7 +387,7 @@ func TestIsolateWithALostMarker(t *testing.T) {
 	}
 	s.edit(t, func(tx fdb.Transaction) { tx.Clear(g.key(0, "state", cellstate.GenerationKey("list"))) })
 	r, report := s.isolate(t)
-	if err := r.Resume(ctx, approval(report)); err != nil {
+	if err := r.Resume(ctx, report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	g = s.gateway(t)
@@ -426,7 +418,7 @@ func TestIsolateWithADamagedName(t *testing.T) {
 		}) {
 			t.Fatalf("report with the key %x: %+v", []byte(key), report)
 		}
-		if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatal("resumed:", err)
 		}
 		s.edit(t, func(tx fdb.Transaction) { tx.Clear(key) })
@@ -474,7 +466,7 @@ func TestSlowIsolate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Resume(ctx, approval(report)); err != nil {
+	if err := r.Resume(ctx, report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	resumeList(t, s.gateway(t))
@@ -797,7 +789,7 @@ func TestInspectFindsDamage(t *testing.T) {
 			if check == "" {
 				return
 			}
-			if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				t.Fatal("resumed a damaged domain:", err)
 			}
 		})

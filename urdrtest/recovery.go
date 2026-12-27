@@ -47,7 +47,7 @@ func (d *database) copy() *database {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := &database{
-		source: d.source, keys: d.keys, history: d.history, isolated: d.isolated, approval: d.approval,
+		source: d.source, keys: d.keys, history: d.history, isolated: d.isolated,
 		now: d.now, shards: d.shards, retention: d.retention,
 		logs:    make([][]*v.ClusterRecord, len(d.logs)),
 		streams: make(map[store.StreamRef][]*v.ClusterRecord, len(d.streams)),
@@ -123,7 +123,7 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 			ends[j] = d.keys.encode(uint64(len(log)))
 		}
 	}
-	d.history, d.isolated, d.approval = d.history.Restored(epoch, ends), true, nil
+	d.history, d.isolated = d.history.Restored(epoch, ends), true
 	clear(d.grants)
 	c := d.bind()
 	var subs []restore.Subscriber
@@ -194,26 +194,25 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 	return r, nil
 }
 
-func (d memoryRecovery) Resume(ctx context.Context, a recovery.Approval) error {
+func (d memoryRecovery) Resume(ctx context.Context, epoch string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if done, err := restore.Resumed(d.history, d.isolated, d.approval, a); done || err != nil {
+	if done, err := restore.Resumed(d.history, d.isolated, epoch); done || err != nil {
 		return err
 	}
 	r, err := d.inspect()
 	if err != nil {
 		return err
 	}
-	approval, err := restore.Approve(r, a)
-	if err != nil {
+	if err := restore.Sound(r); err != nil {
 		return err
 	}
-	if err := restore.Activate(ctx, d.epochs, a.Epoch); err != nil {
+	if err := restore.Activate(ctx, d.epochs, epoch); err != nil {
 		return err
 	}
-	d.approval, d.isolated = approval, false
+	d.isolated = false
 	return nil
 }

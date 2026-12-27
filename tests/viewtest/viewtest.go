@@ -287,11 +287,7 @@ func isolateAndResume(t *testing.T, s celltest.Storage, epoch string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := recovery.Approval{Epoch: epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-	for _, q := range report.Questions {
-		a.Evidence[q] = "nothing was lost"
-	}
-	if err := r.Resume(t.Context(), a); err != nil {
+	if err := r.Resume(t.Context(), report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 }

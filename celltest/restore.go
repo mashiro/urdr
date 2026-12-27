@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,15 +89,6 @@ func (r restored) recovery() recovery.Storage {
 	return s
 }
 
-// approve answers every question of the report.
-func approve(r *recovery.Report) recovery.Approval {
-	a := recovery.Approval{Epoch: r.Epoch, Digest: r.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-	for _, q := range r.Questions {
-		a.Evidence[q] = "nothing was lost"
-	}
-	return a
-}
-
 // restart isolates and resumes the storage in a new epoch.
 func (r restored) restart() (*recovery.Report, string) {
 	r.t.Helper()
@@ -108,7 +100,7 @@ func (r restored) restart() (*recovery.Report, string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := s.Resume(r.t.Context(), approve(report)); err != nil {
+	if err := s.Resume(r.t.Context(), report.Epoch); err != nil {
 		r.t.Fatal(err)
 	}
 	return report, epoch
@@ -241,16 +233,11 @@ func checkEpochReuse(t *testing.T, s Storage) {
 	}
 	during := s.Backup(t)
 	db := r.recovery()
-	report, err := db.Inspect(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	approval := approve(report)
-	if err := db.Resume(ctx, approval); err != nil {
+	if err := db.Resume(ctx, epoch); err != nil {
 		t.Fatal(err)
 	}
 	same := restored{during(), t}
-	wantCode(t, "resume a copy in an opened epoch", same.recovery().Resume(ctx, approval), connect.CodeFailedPrecondition)
+	wantCode(t, "resume a copy in an opened epoch", same.recovery().Resume(ctx, epoch), connect.CodeFailedPrecondition)
 	older := restored{before(), t}
 	wantCode(t, "reuse an epoch absent from the backup", older.recovery().Isolate(ctx, epoch), connect.CodeFailedPrecondition)
 	older.restart()
@@ -496,7 +483,7 @@ func checkIsolated(t *testing.T, s Storage) {
 
 	_, err = storage.Inspect(ctx)
 	wantCode(t, "inspecting before Isolate", err, connect.CodeFailedPrecondition)
-	wantCode(t, "resuming before Isolate", storage.Resume(ctx, recovery.Approval{Epoch: begin}), connect.CodeFailedPrecondition)
+	wantCode(t, "resuming before Isolate", storage.Resume(ctx, begin), connect.CodeFailedPrecondition)
 	wantCode(t, "isolating in the current epoch", storage.Isolate(ctx, begin), connect.CodeFailedPrecondition)
 	wantCode(t, "isolating without an epoch", storage.Isolate(ctx, "bad epoch"), connect.CodeInvalidArgument)
 	if err := stale.Check(ctx); err != nil {
@@ -516,24 +503,21 @@ func checkIsolated(t *testing.T, s Storage) {
 	if err != nil || report.Epoch != epoch || report.Previous != begin || report.Events != 4 || len(report.Problems) != 0 || fmt.Sprint(report.Subscribers) != "[idle list]" {
 		t.Fatalf("report %+v, %v", report, err)
 	}
-	if again, err := storage.Inspect(ctx); err != nil || again.Digest() != report.Digest() {
+	if again, err := storage.Inspect(ctx); err != nil || !reflect.DeepEqual(again, report) {
 		t.Fatal("another report about the same storage", again, err)
 	}
-	full := approve(report)
-	wantCode(t, "no approval", storage.Resume(ctx, recovery.Approval{Epoch: epoch, Digest: report.Digest()}), connect.CodeFailedPrecondition)
-	other := full
-	other.Digest = "another"
-	wantCode(t, "the approval of another report", storage.Resume(ctx, other), connect.CodeFailedPrecondition)
+	for what, other := range map[string]string{"no epoch": "", "the epoch before": begin, "an unknown epoch": recovery.NewEpoch()} {
+		wantCode(t, "resuming "+what, storage.Resume(ctx, other), connect.CodeFailedPrecondition)
+	}
 	if _, err := s.Open(ctx); err == nil {
-		t.Fatal("a refused approval opened the storage")
+		t.Fatal("a refused call opened the storage")
 	}
 	for range 2 {
-		if err := r.recovery().Resume(ctx, full); err != nil {
+		if err := r.recovery().Resume(ctx, epoch); err != nil {
 			t.Fatal(err)
 		}
 	}
-	other.Digest, other.Operator = full.Digest, "somebody else"
-	wantCode(t, "another approval afterwards", storage.Resume(ctx, other), connect.CodeFailedPrecondition)
+	wantCode(t, "resuming the epoch before afterwards", storage.Resume(ctx, begin), connect.CodeFailedPrecondition)
 	wantCode(t, "the same epoch again", storage.Isolate(ctx, epoch), connect.CodeFailedPrecondition)
 	wantCode(t, "the first epoch again", storage.Isolate(ctx, begin), connect.CodeFailedPrecondition)
 	_, err = storage.Inspect(ctx)

@@ -89,27 +89,20 @@ func TestALostRegistryReplyDoesNotPermitReuse(t *testing.T) {
 	if err := db.Isolate(ctx, epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("spent reservation: %v", err)
 	}
-	isolate := func() recovery.Approval {
+	isolate := func() string {
 		t.Helper()
-		if err := db.Isolate(ctx, recovery.NewEpoch()); err != nil {
+		epoch := recovery.NewEpoch()
+		if err := db.Isolate(ctx, epoch); err != nil {
 			t.Fatal(err)
 		}
-		report, err := db.Inspect(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "operator", Evidence: map[recovery.Question]string{}}
-		for _, q := range report.Questions {
-			a.Evidence[q] = "test"
-		}
-		return a
+		return epoch
 	}
-	a := isolate()
-	if err := lost.Resume(ctx, a); !errors.Is(err, context.DeadlineExceeded) {
+	epoch = isolate()
+	if err := lost.Resume(ctx, epoch); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	if err := db.Resume(ctx, a); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("spent approval: %v", err)
+	if err := db.Resume(ctx, epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("spent epoch: %v", err)
 	}
 	if _, err := c.Reopen(); err == nil {
 		t.Fatal("opened after losing activation")

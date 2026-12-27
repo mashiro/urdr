@@ -22,7 +22,7 @@ func Reserve(ctx context.Context, registry recovery.EpochRegistry, epoch string)
 }
 
 // Activate permits at most one isolated copy to resume, including when
-// the backup was made during isolation. Verify the approval first.
+// the backup was made during isolation. Inspect the storage first.
 func Activate(ctx context.Context, registry recovery.EpochRegistry, epoch string) error {
 	if registry == nil {
 		return refuse("missing external epoch registry")

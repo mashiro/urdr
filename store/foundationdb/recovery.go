@@ -673,38 +673,22 @@ func (g *gateway) inspectLanes(ctx context.Context, j int) error {
 	})
 }
 
-// approvalKey holds the approval that opened the domain in an epoch.
-func approvalKey(domain, epoch string) fdb.Key {
-	return tuple.Tuple{"dense", "approval", domain, epoch}.Pack()
-}
-
-func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error {
+func (r recoveryStorage) Resume(ctx context.Context, epoch string) error {
 	g, b, err := r.bind(ctx)
 	if err != nil {
 		return err
 	}
-	stored, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]byte, error) {
-		raw := tx.Get(approvalKey(g.domain, b.id.epoch)).MustGet()
-		return &raw, nil
-	})
-	if err != nil {
-		return err
-	}
-	if done, err := restore.Resumed(b.history, b.id.state != domainOpen, *stored, a); done || err != nil {
+	if done, err := restore.Resumed(b.history, b.id.state != domainOpen, epoch); done || err != nil {
 		return err
 	}
 	report, err := r.Inspect(ctx)
 	if err != nil {
 		return err
 	}
-	raw, err := restore.Approve(report, a)
-	if err != nil {
+	if err := restore.Sound(report); err != nil {
 		return err
 	}
-	if len(raw) > maxValue {
-		return connect.Errorf(connect.CodeInvalidArgument, "recovery: the evidence is longer than %d bytes: name the record that holds it", maxValue)
-	}
-	if err := restore.Activate(ctx, r.epochs, a.Epoch); err != nil {
+	if err := restore.Activate(ctx, r.epochs, epoch); err != nil {
 		return err
 	}
 	_, err = mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
@@ -712,16 +696,15 @@ func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error 
 		if err != nil {
 			return nil, err
 		}
-		if now.id.state != domainIsolated {
-			// The first try of this transaction can have committed.
-			if !bytes.Equal(tx.Get(approvalKey(g.domain, now.id.epoch)).MustGet(), raw) {
-				return nil, connect.NewError(connect.CodeAborted, "recovery: the storage changed during the inspection")
-			}
-			return &struct{}{}, nil
+		switch {
+		case now.id.epoch == epoch && now.id.state == domainOpen:
+			// The first try of this transaction has committed.
+		case now.id.epoch == epoch && now.id.state == domainIsolated:
+			now.id.state = domainOpen
+			tx.Set(identityKey(g.domain), now.id.pack())
+		default:
+			return nil, connect.NewError(connect.CodeAborted, "recovery: the storage changed during the inspection")
 		}
-		now.id.state = domainOpen
-		tx.Set(identityKey(g.domain), now.id.pack())
-		tx.Set(approvalKey(g.domain, now.id.epoch), raw)
 		return &struct{}{}, nil
 	})
 	return err

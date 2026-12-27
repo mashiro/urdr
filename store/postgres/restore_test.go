@@ -74,14 +74,6 @@ func TestTrackedViewBranches(t *testing.T) {
 	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
 }
 
-func approval(r *recovery.Report) recovery.Approval {
-	a := recovery.Approval{Epoch: r.Epoch, Digest: r.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-	for _, q := range r.Questions {
-		a.Evidence[q] = "known"
-	}
-	return a
-}
-
 func (s pgStorage) isolate(t *testing.T) (recovery.Storage, *recovery.Report) {
 	t.Helper()
 	r, err := s.Recover(t.Context())
@@ -132,7 +124,7 @@ func TestIsolateWithADamagedMarker(t *testing.T) {
 		if !slices.Equal(report.Subscribers, []string{"list"}) || len(report.Problems) != 0 {
 			t.Fatalf("report %+v", report)
 		}
-		if err := r.Resume(ctx, approval(report)); err != nil {
+		if err := r.Resume(ctx, report.Epoch); err != nil {
 			t.Fatal(err)
 		}
 		c = open()
@@ -180,7 +172,7 @@ func TestAStaleProcessKeepsOutcomes(t *testing.T) {
 	// The first command of a process cleans up.
 	stale := open()
 	r, report := s.isolate(t)
-	if err := r.Resume(ctx, approval(report)); err != nil {
+	if err := r.Resume(ctx, report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	if err := commit(stale, "b"); !urdr.BeforeRestore(err) || left() != 1 {
@@ -211,7 +203,7 @@ func TestDuplicateOutcomeAfterRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, report := s.isolate(t)
-	if err := r.Resume(ctx, approval(report)); err != nil {
+	if err := r.Resume(ctx, report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	unread := errors.Join(postgres.ErrDuplicateCommand, pgx.ErrNoRows)
@@ -365,7 +357,7 @@ func TestInspectFindsDamage(t *testing.T) {
 			if !found {
 				t.Fatalf("problems %+v", report.Problems)
 			}
-			if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				t.Fatal("resumed a damaged database", err)
 			}
 		})
@@ -517,7 +509,7 @@ func TestInspectChecksContracts(t *testing.T) {
 				t.Fatalf("problems %+v, want %q", report.Problems, c.want)
 			}
 			if c.want == nil {
-				if err := r.Resume(ctx, approval(report)); err != nil {
+				if err := r.Resume(ctx, report.Epoch); err != nil {
 					t.Fatal(err)
 				}
 				if c.name != "of a newer version" {
@@ -530,7 +522,7 @@ func TestInspectChecksContracts(t *testing.T) {
 				}
 				return
 			}
-			if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			if err := r.Resume(ctx, report.Epoch); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				t.Fatal("resumed:", err)
 			}
 			if c.listed != "" && !slices.Contains(report.Subscribers, c.listed) {

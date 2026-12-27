@@ -59,7 +59,6 @@ type database struct {
 	keys      orderKeys
 	history   logposition.History
 	isolated  bool
-	approval  []byte
 	shards    int
 	logs      [][]*v1.ClusterRecord
 	streams   map[store.StreamRef][]*v1.ClusterRecord

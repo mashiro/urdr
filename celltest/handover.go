@@ -1006,7 +1006,7 @@ func checkRestoredHandover(t *testing.T, s Storage) {
 	if len(report.Problems) != 0 {
 		t.Fatal("a handover that was running is a problem:", report.Problems)
 	}
-	old.must(storage.Resume(t.Context(), approve(report)))
+	old.must(storage.Resume(t.Context(), epoch))
 	stale("after the restore")
 
 	e := &handoverCell{&emissionCell{Cell: r.open().Cell, t: t}}

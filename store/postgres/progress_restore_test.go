@@ -25,7 +25,7 @@ func TestSubscriberProgressRefusesAProcessFromBeforeARestore(t *testing.T) {
 				restored := false
 				*f.gaps = statementGaps{at: gap, move: func() {
 					r, report := newPGStorage(t, f.pool).isolate(t)
-					if err := r.Resume(t.Context(), approval(report)); err != nil {
+					if err := r.Resume(t.Context(), report.Epoch); err != nil {
 						t.Fatal(err)
 					}
 					restored = true
