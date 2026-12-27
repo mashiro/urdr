@@ -46,7 +46,7 @@ type Stream[S State[S, E], E proto.Message] struct {
 	unmarshal       func([]byte) (S, error)
 
 	uniques []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
-	lists   []streamList[S]
+	lists   []func(state S, id string) (*v.RowChange, error)
 }
 
 // NewStream registers a stream type. typ is part of every stored event, so
@@ -161,8 +161,7 @@ func (s *Stream[S, E]) Upcast(version string, fn func(E) E, opts ...UpcastOption
 // stream does not begin at its first event. Without it, or with n 0, none is
 // stored. Change stateVersion whenever the state type, what Apply does or the
 // encoding changes: an older snapshot is used as it is otherwise. The version of
-// Upcast counts by itself. If commands decide on a list of the stream (RowsBy), see
-// WithSameRowsAsState.
+// Upcast counts by itself.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.app.register("SnapshotEvery of " + s.typ)
 	if n > 0 && (!cellatomic.ValidName(stateVersion) || len(stateVersion) > maxVersionName) {
@@ -376,15 +375,6 @@ func (s *Stream[S, E]) seed(id string) {
 	if s.cacheable() {
 		s.app.cache.put(s.ref(id), cachedState{})
 	}
-}
-
-// stateVersion is what the application calls its state, or empty without
-// snapshots.
-func (s *Stream[S, E]) stateVersion() string {
-	if s.snapshotEvery == 0 {
-		return ""
-	}
-	return s.snapshotVersion
 }
 
 func (s *Stream[S, E]) snapshotStateVersion() string {

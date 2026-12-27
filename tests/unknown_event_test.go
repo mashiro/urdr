@@ -89,11 +89,11 @@ func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
 
 		_, err = inside.Execute(ctx, withdrawReq("c", 1))
 		wantMissed(t, err)
-		_, err = allowed.Execute(ctx, openWith("c", "", ""))
+		_, err = allowed.Execute(ctx, openReq("c", ""))
 		wantMissed(t, err)
 		// A client in the process finds no other release there.
 		client, start := testv1.NewAccountServiceOpenClient(urdr.NewCommandService(serveOpen(allowed).rpcs...)), time.Now()
-		_, err = client.Execute(ctx, openWith("c", "", "ada"))
+		_, err = client.Execute(ctx, openReq("c", "ada"))
 		wantMissed(t, err)
 		if took := time.Since(start); took > 5*time.Second {
 			t.Errorf("the client of the process looked for another release for %v", took)
@@ -194,6 +194,10 @@ func (c *slowCommit) CommitDecision(ctx context.Context, r *v.CommitDecisionRequ
 	return nil, connect.NewError(connect.CodeUnavailable, "the answer is lost")
 }
 
+func openWith(id, command, email string) *testv1.OpenRequest {
+	return testv1.OpenRequest_builder{AccountId: id, CommandId: command, Email: email}.Build()
+}
+
 // A command that may have been decided is not refused as one that was not. With a
 // command ID, the caller can send it again in any case.
 func TestAnUncertainCommandIsNotSentToAnotherRelease(t *testing.T) {
@@ -277,34 +281,21 @@ func TestNoSnapshotMissesAnEvent(t *testing.T) {
 	})
 }
 
-// oldLimiter opens accounts by the rows of a list in the former release.
-func oldLimiter(r *formerRelease) *urdr.Command[oldAccount, *testv1.OpenRequest] {
-	rows := urdr.RowsBy(byEmail(urdr.NewList(r.accounts, "empty", oldAccount.Empty)), (*testv1.OpenRequest).GetEmail)
-	return urdr.NewCommandWith(r.accounts, (*testv1.OpenRequest).GetAccountId, rows, oldAccount.OpenOneOf,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("account-id-v1"), urdr.WithoutAuthorization)
-}
-
-// The same for the former release, whose command commits on its own rows.
+// The same for a command that is decided before the event is there.
 func TestAnEventBetweenADecisionAndItsCommit(t *testing.T) {
 	t.Parallel()
 	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
-		meddling := &meddler{}
-		former := newFormerRelease(open(func(c urdr.Cell) urdr.Cell { meddling.Cell = c; return meddling }).cell)
-		openOld := oldLimiter(former)
+		slow := &slowCommit{}
+		former := newFormerRelease(open(func(c urdr.Cell) urdr.Cell { slow.Cell = c; return slow }).cell)
 		former.start(t)
-		if err := ops.PrepareLists(ctx, former.app); err != nil {
-			t.Fatal(err)
-		}
 		now := open(nil)
-		meddling.before = func() {
-			meddling.before = nil
-			storeWithdrawal(t, now, "a", 1)
-		}
-		_, err := openOld.Execute(ctx, openWith("b", "", "ada"))
+		slow.between = func() { storeWithdrawal(t, now, "a", 1) }
+		_, err := former.deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "a", CommandId: "k", Amount: 1}.Build())
 		wantMissed(t, err)
-		if meddling.before != nil {
-			t.Fatal("no withdrawal came between")
+		// The decision without the event gets to the Cell last, and is not stored.
+		if err := slow.later(); connect.CodeOf(err) != connect.CodeAborted {
+			t.Errorf("the Cell answered %v to a decision without the event", err)
 		}
 	})
 }
@@ -371,69 +362,54 @@ func TestSnapshotsWithoutAnIgnorableEvent(t *testing.T) {
 	})
 }
 
-// No row tells the former release of an account that a withdrawal has brought
-// into its rows. Before the first one is stored, it goes on.
-func TestRowsNeedEveryEventOfTheirStreams(t *testing.T) {
-	for name, every := range map[string]uint64{"events": 0, "snapshots": 2} {
-		t.Run(name, func(t *testing.T) { testRowsOfUnknownEvents(t, every) })
-	}
-}
-
-// Both releases have the same version of the state.
-func testRowsOfUnknownEvents(t *testing.T, every uint64) {
+// The former release refuses commands on the streams that have the event, and no
+// others. A list shows them all, and each release makes its own rows.
+func TestANewEventHoldsUpOnlyItsStreams(t *testing.T) {
 	t.Parallel()
-	rowsOf := func(a *accountStream) *urdr.Index[*accountRow, string] {
-		a.SnapshotEvery(every, "1")
-		return emptyAccounts(a)
-	}
 	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
+		former := newFormerRelease(open(nil).cell)
+		oldRows := urdr.By(urdr.NewList(former.accounts, "accounts", func(a oldAccount, id string) *accountRow { return a.Row(id) }), "email", (*accountRow).GetEmail)
+		openOld := urdr.NewCommandWith(former.accounts, (*testv1.OpenRequest).GetAccountId, func(ctx context.Context, cmd *testv1.OpenRequest) (urdr.Page[*accountRow], error) {
+			return oldRows.Page(ctx, cmd.GetEmail(), "", 10)
+		}, func(_ oldAccount, _ context.Context, cmd *testv1.OpenRequest, _ urdr.Page[*accountRow]) ([]*testv1.FormerAccountEvent, error) {
+			return urdr.Events(testv1.FormerAccountEvent_builder{Opened: testv1.Opened_builder{Email: cmd.GetEmail()}.Build()}.Build()), nil
+		})
+		former.start(t)
+		now := open(nil)
+		rows := urdr.By(urdr.NewList(now.accounts, "accounts", Account.Row), "email", (*accountRow).GetEmail)
+		now.migrate(t)
+		for _, app := range []*urdr.App{former.app, now.app} {
+			if err := ops.PrepareLists(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+		}
 		must := func(_ any, err error) {
 			t.Helper()
 			if err != nil {
 				t.Fatal(err)
 			}
 		}
-		meddling := &meddler{}
-		former := newFormerRelease(open(func(c urdr.Cell) urdr.Cell { meddling.Cell = c; return meddling }).cell, func(s *oldStream) { s.SnapshotEvery(every, "1") })
-		openOld := oldLimiter(former)
-		former.start(t)
-		must(nil, ops.PrepareLists(ctx, former.app))
-		must(openOld.Execute(ctx, openWith("a0", "", "ada")))
-
-		now := newLimiter(open(nil).cell, rowsOf)
-		withdraw := urdr.NewCommand(now.accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
-		must(nil, now.app.Migrate(ctx))
-		must(nil, ops.PrepareLists(ctx, now.app))
-		must(now.open.Execute(ctx, openWith("a1", "", "ada")))
-		must(now.deposit.Execute(ctx, depositReq("a1", 1)))
-		// The new release only reads the event so far.
-		must(nil, ops.CheckEmission(ctx, former.app))
-		must(openOld.Execute(ctx, openWith("a2", "", "ada")))
-
-		// The first withdrawal comes between the decision and its commit. Until then the
-		// new release decides on the rows of the former one, too.
-		between := &meddler{}
-		beside := newLimiter(open(func(c urdr.Cell) urdr.Cell { between.Cell = c; return between }).cell, rowsOf)
-		between.before = func() {
-			between.before = nil
-			must(withdraw.Execute(ctx, withdrawReq("a1", 1)))
+		must(openOld.Execute(ctx, openReq("a", "ada")))
+		storeWithdrawal(t, now, "a", 4)
+		for i := range 5 {
+			must(openOld.Execute(ctx, openReq(fmt.Sprint("b", i), "ada")))
 		}
-		_, err := beside.open.Execute(ctx, openWith("a3", "", "ada"))
-		wantCode(t, err, connect.CodeFailedPrecondition)
-		if between.before != nil {
-			t.Fatal("no withdrawal came between")
-		}
-		_, err = openOld.Execute(ctx, openWith("a3", "", "ada"))
-		wantMissed(t, err)
-		_, err = openOld.Execute(ctx, openWith("a3", "", "ada"))
+		must(former.deposit.Execute(ctx, depositReq("b0", 2)))
+		_, err := former.deposit.Execute(ctx, depositReq("a", 1))
 		wantMissed(t, err)
 
-		// a0, a1 and a2 are empty. The rows of the former release lack a1.
-		_, err = now.open.Execute(ctx, openWith("a3", "", "ada"))
-		wantCode(t, err, connect.CodeFailedPrecondition)
-		if _, ok := urdr.DecisionOf(err); !ok {
-			t.Errorf("the new release did not decide: %v", err)
+		for _, c := range []struct {
+			rows    *urdr.Index[*accountRow, string]
+			balance int64 // Of a, as far as the release knows.
+		}{{rows, 0}, {oldRows, 4}} {
+			page, err := c.rows.Page(ctx, "ada", "", 10)
+			if err != nil || len(page.Items) != 6 {
+				t.Fatalf("a page with %d rows: %v", len(page.Items), err)
+			}
+			if a, b := page.Items[0], page.Items[1]; a.GetBalance() != c.balance || b.GetBalance() != 2 {
+				t.Errorf("the page has %v and %v", a, b)
+			}
 		}
 	})
 }
@@ -444,21 +420,11 @@ func TestAnIgnorableEventHoldsNobodyUp(t *testing.T) {
 	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		former := newFormerRelease(open(nil).cell)
-		openOld := oldLimiter(former)
 		former.start(t)
-		if err := ops.PrepareLists(ctx, former.app); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := openOld.Execute(ctx, openWith("a", "", "ada")); err != nil {
-			t.Fatal(err)
-		}
 		now := open(nil)
 		urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
 		storeWithdrawal(t, now, "a", 1)
 		if _, err := former.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-			t.Error(err)
-		}
-		if _, err := openOld.Execute(ctx, openWith("b", "", "ada")); err != nil {
 			t.Error(err)
 		}
 	})

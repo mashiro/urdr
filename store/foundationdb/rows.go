@@ -206,58 +206,6 @@ func (g *gateway) writeRow(tx fdb.Transaction, w rowWrite) error {
 	return nil
 }
 
-// checkReads tells whether the rows that a command was decided on are the ones
-// that there are. It conflicts with every change under the same values, and with
-// a command that leaves a row of the list outdated.
-func (g *gateway) checkReads(tx fdb.Transaction, contract *emission.Definition, r *v.CommitAtomicRequest) error {
-	if len(r.GetReads()) == 0 {
-		return nil
-	}
-	reads, err := contract.Reads(r)
-	if err != nil {
-		return err
-	}
-	all := fdb.RangeOptions{Limit: cellatomic.MaxRowPage + 1, Mode: fdb.StreamingModeWantAll}
-	marks, rows := make([]fdb.RangeResult, len(reads)), make([]fdb.RangeResult, len(reads))
-	prefixes := make([]fdb.Key, len(reads))
-	for i, read := range reads {
-		prefixes[i] = g.rowPrefix(read.GetList(), read.GetIndex(), read.GetValue())
-		marks[i] = tx.GetRange(tupleChildren(g.markPrefix(read.GetList())), fdb.RangeOptions{Limit: 1, Mode: fdb.StreamingModeWantAll})
-		rows[i] = tx.GetRange(tupleChildren(prefixes[i]), all)
-	}
-	for i, read := range reads {
-		if len(marks[i].GetSliceOrPanic()) > 0 {
-			return cellatomic.RowsOutdated()
-		}
-		var listed []*v.ListedRow
-		for _, row := range rows[i].GetSliceOrPanic() {
-			_, id, err := unpackRow(prefixes[i], row.Key)
-			if err != nil {
-				return err
-			}
-			listed = append(listed, v.ListedRow_builder{StreamId: id, Data: row.Value}.Build())
-		}
-		if !bytes.Equal(cellatomic.RowsDigest(listed), read.GetDigest()) {
-			return cellatomic.RowsChanged()
-		}
-	}
-	return nil
-}
-
-// unpackRow returns the sort value and the stream ID of a row under a value.
-func unpackRow(prefix, key fdb.Key) (sort, id string, err error) {
-	fields, err := tuple.Unpack(key[len(prefix):])
-	if err != nil || len(fields) != 3 {
-		return "", "", gap()
-	}
-	sort, a := fields[0].(string)
-	id, b := fields[1].(string)
-	if !a || !b {
-		return "", "", gap()
-	}
-	return sort, id, nil
-}
-
 // StoreRows starts all reads together. A row that is the one of the stream's
 // latest event is no longer outdated, which conflicts with every command on the
 // stream. Another attempt finds that the row is not the latest one any more, so
@@ -313,7 +261,7 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error
 }
 
 // Differ reads at the version of the transaction, and conflicts with nothing.
-func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Difference, err error) {
+func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
 	tx := t.tx.Snapshot()
 	heads, marks := make([]fdb.FutureByteSlice, len(rows)), make([]fdb.FutureByteSlice, len(rows))
 	places, data := make([][]fdb.FutureByteSlice, len(rows)), make([]fdb.FutureByteSlice, len(rows))
@@ -330,16 +278,9 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Dif
 		raw := heads[i].MustGet()
 		now, err := t.g.headNumber(raw)
 		if err != nil {
-			return found, err
+			return nil, err
 		}
-		switch {
-		case now == 0 || gone(raw):
-			continue
-		case now != r.GetVersion():
-			found.Moved = append(found.Moved, r.GetStreamId())
-			continue
-		case marks[i].MustGet() != nil:
-			found.Outdated++
+		if gone(raw) || now != r.GetVersion() || marks[i].MustGet() != nil {
 			continue
 		}
 		stored[i] = new(v.RowChange)
@@ -350,7 +291,7 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Dif
 			}
 			p, err := unpackPlace(index, raw)
 			if err != nil {
-				return found, err
+				return nil, err
 			}
 			if p.key == nil {
 				continue
@@ -370,10 +311,10 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Dif
 			stored[i].SetData(data[i].MustGet())
 		}
 		if !cellatomic.SameRow(stored[i], r.GetRow()) {
-			found.Different = append(found.Different, r.GetStreamId())
+			different = append(different, r.GetStreamId())
 		}
 	}
-	return found, nil
+	return different, nil
 }
 
 func (e emissionStore) DropRows(ctx context.Context, list string) (bool, error) {
@@ -507,9 +448,14 @@ func (g *gateway) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 		rows := tx.GetRange(rng, fdb.RangeOptions{Limit: limit + 1, Reverse: r.GetDescending()}).Iterator()
 		for rows.Advance() {
 			row := rows.MustGet()
-			sort, id, err := unpackRow(prefix, row.Key)
-			if err != nil {
-				return nil, err
+			fields, err := tuple.Unpack(row.Key[len(prefix):])
+			if err != nil || len(fields) != 3 {
+				return nil, gap()
+			}
+			sort, a := fields[0].(string)
+			id, b := fields[1].(string)
+			if !a || !b {
+				return nil, gap()
 			}
 			if !page.Add(sort, id, row.Value) {
 				break

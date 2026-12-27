@@ -216,9 +216,7 @@ type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx cont
 ```
 
 `Load` runs once per execution, not on retries of optimistic concurrency
-conflicts on a stream. It runs again only when it read
-[rows of a list](#deciding-on-a-list) that have changed since. Whatever else
-the same `Load` does is then repeated, such as a call of a remote service. A command that is sent again with its `command_id` is authorized
+conflicts. A command that is sent again with its `command_id` is authorized
 and then answered from its record, without `Load` or the handler. Two copies
 of a request that run at the same time may both be loaded and decided before
 one of them is recorded. So `Load` only reads, and a handler only decides.
@@ -295,6 +293,31 @@ A command sent again names the same ordered pair and returns both recorded
 versions.
 The token covers every event on both streams. See
 [command tokens](#command-tokens).
+
+A limit on a number of streams, such as "a customer has at most three open orders",
+needs that number in the state of a stream of its own. Do not count the rows of a list
+or a View in `Load`: two orders at the same time would both get the last place. The
+command that takes a place decides on both streams, and an Action gives the place back:
+
+```go
+func place(s urdr.Both[Order, Customer], ctx context.Context, cmd *shopv1.PlaceOrderRequest) ([]*shopv1.OrderEvent, []*shopv1.CustomerEvent, error) {
+	if len(s.B.OpenOrders) >= 3 {
+		return nil, nil, connect.Errorf(connect.CodeFailedPrecondition, "you have %d open orders", len(s.B.OpenOrders))
+	}
+	return urdr.Events(placed(cmd)), urdr.Events(orderOpened(s.AID)), nil
+}
+
+urdr.On(places, orders, (*shopv1.OrderEvent).GetShipped, "close-order",
+	func(ctx context.Context, a urdr.ActionContext, e *shopv1.Shipped) error {
+		return closeOrder.SendAccepted(ctx, a, "close-order", closedOrder(a.ID, e))
+	})
+```
+
+The place is free a moment after the order has shipped. Until then the customer can be
+refused, but never has too many. Orders of one customer are decided one after another.
+A command that loses to others on the stream too many times fails with `Aborted` and
+records nothing, so send it again with the same command ID. Do not let all commands of
+an application share one such number. Keep one for each customer, for example.
 
 **Command options**:
 
@@ -874,77 +897,6 @@ hidden one.
   [Changing a list](OPERATIONS.md#changing-a-list) for a deployment and for
   what happens to the rows of the old release.
 
-#### Deciding on a list
-
-`urdr.RowsBy` gives a command all rows under a value, for a rule about several
-streams, such as "a customer has at most three open orders":
-
-```go
-open := urdr.By(urdr.NewList(orders, "open", Order.OpenRow), "email", (*shopv1.Order).GetEmail)
-openOrders := urdr.RowsBy(open, (*shopv1.PlaceOrderRequest).GetEmail)
-
-shopv1.NewOrderServicePlaceOrderCommandWith(orders, openOrders, Order.Place)
-
-func (o Order) Place(ctx context.Context, cmd *shopv1.PlaceOrderRequest, open []*shopv1.Order) ([]*shopv1.OrderEvent, error) {
-	if len(open) >= 3 {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "you have %d open orders", len(open))
-	}
-	// ...
-}
-```
-
-The Cell stores the events, or the rejection, only if these are still all the
-rows under the value at that moment. Otherwise the rows are loaded and the
-command is decided again. The rule can be added to an application with stored
-orders. No other stream has to be created and filled first, and a request to
-ship an order does not have to name the customer.
-
-- **What gets in the way.** A command that adds, changes or removes a row under
-  the same value. Commands under other values do not, and shipping two orders of
-  a customer at once does not make either wait. But if one is placed at the same
-  time, it is decided again, because its rows have changed. From then on the
-  commands of the App on this value take turns. One that only changes the rows
-  waits for them too, but at most 100 ms. So within one App a command rarely
-  loses more than once. Commands of other processes can still be faster. After
-  many attempts (`urdr.WithMaxAttempts`) the command then fails with `Aborted`.
-  Nothing is recorded, and it is safe to send it again with the same command ID.
-  This happens when several processes change one value all the time. Too many
-  commands that wait at once are refused with `ResourceExhausted` and
-  `ReasonOverloaded`.
-- **The rows** have the order of the index. The row of the command's own stream
-  is one of them, if it has one.
-- **At most 1000 rows** with 1 MiB in all. Beyond that the command fails with
-  `ResourceExhausted` and is not decided. Let the list have only the streams that
-  count, and return nil for the others.
-- **Two values**, or rows and something else: write a `Load` that calls them and
-  returns your struct. All rows that it reads are checked, under at most 16
-  different values:
-
-  ```go
-  func(ctx context.Context, cmd *schoolv1.EnrollRequest) (in enrollment, err error) {
-  	if in.course, err = ofCourse(ctx, cmd); err != nil {
-  		return in, err
-  	}
-  	in.student, err = ofStudent(ctx, cmd)
-  	return in, err
-  }
-  ```
-- **Only in a command.** The function that `RowsBy` returns fails with
-  `FailedPrecondition` outside `Load`, where nothing would check the rows. Read a
-  page there. The rows of a page are not checked, in `Load` either.
-- **When a release changes the rows**, pass `urdr.WithFormerList`. When it changes
-  the state (`SnapshotEvery`) and not the rows, pass `urdr.WithSameRowsAsState`. See
-  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on).
-
-Choose by what the rule needs:
-
-| Rule | Use |
-| --- | --- |
-| A value is taken by one stream | [`Unique`](#unique-cross-stream-uniqueness) |
-| Up to a few hundred streams with a value count, and the rows tell what matters | `RowsBy` |
-| Thousands count, such as the seats of a stadium, or the total has a life of its own, such as stock | `NewCommand2` with the number in the state of the second stream |
-| The rule may be broken for a moment and repaired | An Action that sends a command |
-
 A list finds rows by one value and sorts them by one. It does not add up
 streams, search in text or look for a range of values. Use a View for that. For
 the rows since some time, sort by it with `Descending` and stop at the first row
@@ -1326,10 +1278,7 @@ partition, in order.
   and load only the remaining pages.
   Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
-  state type, what `Apply` does or the encoding changes. If commands decide on a list
-  of the stream, see
-  [Changing a list that commands decide on](OPERATIONS.md#changing-a-list-that-commands-decide-on)
-  first. A new version of the upcaster has its own
+  state type, what `Apply` does or the encoding changes. A new version of the upcaster has its own
   snapshots.
 
 ### Adding an event
@@ -1339,9 +1288,9 @@ know. A state without that event is not the state of the stream, so the former
 release does not decide on it:
 
 - A command on a stream with the event fails with `Unavailable` and
-  `urdr.ReasonEventUnknown`, and nothing is decided or recorded. So does one that
-  decides on a [list](#deciding-on-a-list) of the stream type once any stream has
-  the event, or one whose `Load` or handler reads the state of such a stream.
+  `urdr.ReasonEventUnknown`, and nothing is decided or recorded. So does one
+  whose `Load` or handler reads the state of such a stream. Other streams are not
+  affected.
 - The generated client sends the request again until a process of the new release
   decides it, for up to ten seconds. The server closes the connection with its answer,
   so that a balancer that chooses a server for each connection can choose another
@@ -1954,7 +1903,7 @@ need them — never in `urdr` or `store`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `View`, `Action`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `View`, `Action`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |

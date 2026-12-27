@@ -121,15 +121,12 @@ func (a oldAccount) Apply(e *testv1.FormerAccountEvent) oldAccount {
 	return a
 }
 
-func (a oldAccount) Empty(id string) *accountRow { return a.Account.Empty(id) }
-
 func oldDeposit(amount int64) []*testv1.FormerAccountEvent {
 	return urdr.Events(testv1.FormerAccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: amount}.Build()}.Build())
 }
 
 // mostMoney is the most money that an account can have in these tests. A release
-// that misses a withdrawal refuses too much, and the other way round for a
-// release that decides on empty accounts.
+// that misses a withdrawal refuses too much.
 const mostMoney = 10
 
 func (a oldAccount) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*testv1.FormerAccountEvent, error) {
@@ -137,13 +134,6 @@ func (a oldAccount) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*t
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "too much money")
 	}
 	return oldDeposit(cmd.GetAmount()), nil
-}
-
-func (a oldAccount) OpenOneOf(_ context.Context, cmd *testv1.OpenRequest, open []*accountRow) ([]*testv1.FormerAccountEvent, error) {
-	if len(open) >= places {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "%s has %d empty accounts", cmd.GetEmail(), len(open))
-	}
-	return urdr.Events(testv1.FormerAccountEvent_builder{Opened: testv1.Opened_builder{Email: cmd.GetEmail()}.Build()}.Build()), nil
 }
 
 type oldStream = urdr.Stream[oldAccount, *testv1.FormerAccountEvent]

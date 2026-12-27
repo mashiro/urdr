@@ -29,9 +29,7 @@ import (
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
 // Load loads external read-only input before deciding a command. It runs once,
-// also when the command is decided again because its stream has changed. Only when
-// rows that it has read with RowsBy have changed, all of it runs again, with
-// whatever else it calls.
+// also when the command is decided again because its stream has changed.
 type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 
 // DecideWith is Decide receiving external input I loaded by Load.
@@ -82,7 +80,7 @@ type Command[S any, C proto.Message] struct {
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
 	// formerRows returns the rows of a state, which Apply can change in place.
 	formerRows func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange
-	rowChanges func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error)
+	rowChanges func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error)
 	snapshot   func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state S) []store.SnapshotWrite
 }
 
@@ -270,8 +268,8 @@ func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id
 		formerRows: func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange {
 			return stream.formerRows(refs[0], before[0], state)
 		},
-		rowChanges: func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error) {
-			return stream.rowChanges(ctx, refs[0], before[0], seen[0], events[0], former, state)
+		rowChanges: func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+			return stream.rowChanges(refs[0], former, state)
 		},
 		snapshot: func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state S) []store.SnapshotWrite {
 			return stream.snapshot(refs[0], before[0], seen[0], events[0], state)
