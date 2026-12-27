@@ -19,7 +19,7 @@ func TestAwaitEndsWithTheTokensQueryPeriod(t *testing.T) {
 	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-	reactor := reacting.NewRelay(app, "never-runs")
+	reactor := reacting.NewView(app, "never-runs", stream)
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

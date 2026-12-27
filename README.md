@@ -29,8 +29,8 @@ You can also pass a Cell directly to `urdr.New`.
   command can also decide on two streams atomically (`NewCommand2`).
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
   shard (default 64) with its own strictly contiguous, gap-free sequence
-  `(shard, seq)`. Writes, Views, Actions and
-  relays share one database across App instances.
+  `(shard, seq)`. Writes, Views and Actions
+  share one database across App instances.
 - **[Lists](docs/API.md#lists)**: `NewList` keeps a row for each stream, and
   `By` finds and sorts the rows by their values. The Cell changes them in the
   transaction that stores the events, so a page has every command that
@@ -63,20 +63,20 @@ You can also pass a Cell directly to `urdr.New`.
 - **Any web framework**: commands and queries are plain Go functions;
   `httpjson` answers them over plain HTTP with JSON from Echo, Gin, chi or
   `net/http`.
-- **Subscriptions & Relays**: other services follow events over Connect
+- **Subscriptions**: other services follow events over Connect
   (`EventService.Subscribe`) using an opaque shard-vector `cursor` (with
-  optional `shards` filtering), or receive them via Kafka (`publish/kafka`)
-  or Redis Streams (`publish/redis`).
+  optional `shards` filtering). A View can
+  [send them to Kafka or Redis](docs/API.md#sending-events-to-kafka-or-redis).
 - **Failed deliveries**: an event that keeps failing holds back its own
   stream, not the other streams of its shard, up to a limit. It is retried
   until it succeeds or is skipped.
-- **Operations**: pausing and resuming Views, Actions and relays, per-shard lag metrics, an admin service with
+- **Operations**: pausing and resuming Views and Actions, per-shard lag metrics, an admin service with
   a web console (embedded or standalone against a Cell), the `urdr`
   CLI, gRPC reflection, snapshots, stream history and deletion, and
   OpenTelemetry via the `otel` extension.
 - **Shared delivery progress**. Workers pull shard batches and acknowledge
   each grant after handling it. A worker that loses its grant can cause
-  redelivery. Redis is optional for publishing events to Redis Streams.
+  redelivery.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are
   compile errors ([docs/API.md §11](docs/API.md#11-what-the-compiler-checks)).
@@ -194,7 +194,7 @@ Linux environment with these tools and its own Docker Engine.
 ```sh
 mise run check          # lint, generated code, console check, default tests and proofs
 mise run test:proofs    # verify the Quint models without a database
-mise run test           # runs tests against disposable PostgreSQL and Redis
+mise run test           # runs tests against disposable PostgreSQL
 mise run test:cells     # run tests/ on all three Cells plus native FoundationDB tests
 mise run bench          # benchmarks on PostgreSQL
 mise run load           # cart state and item count on PostgreSQL
@@ -238,7 +238,7 @@ matrix still start both.
 
 CI runs dependency checks, offline Fleet tests, lint and package tests in
 four parallel jobs. They restore the same Go and npm cache. Only the lint
-job on main saves it. The package job starts PostgreSQL and Redis while
+job on main saves it. The package job starts PostgreSQL while
 preparing its tools, then runs `mise run test --packages-only`. Coverage
 waits only for the package job and the three Cell profiles.
 Locally, `mise run check` still includes the shared suite on PostgreSQL.
@@ -309,7 +309,6 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 
 - `store/` — storage values and the PostgreSQL and FoundationDB adapters.
 - `celltest/` — shared tests of the `urdr.Cell` contract.
-- `publish/` — broker relay contract (`publish/kafka`, `publish/redis`).
 - `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.

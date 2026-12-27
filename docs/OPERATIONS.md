@@ -528,8 +528,7 @@ audit.
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
 checks. Use a fresh FoundationDB domain and source for layout 58. On
-PostgreSQL, start with a new database. A name that a relay
-uses cannot be reused for a View or an Action.
+PostgreSQL, start with a new database.
 
 Run `App.Migrate` to check the deployment. Each group registers atomically.
 If one fails, earlier registrations remain. A different contract or a
@@ -547,20 +546,14 @@ over](#handing-a-view-or-an-action-over).
 `App.Run` logs the error, leaves that group out and runs the others. The
 group's `Err` returns the reason and `urdr.stopped` is 1 in that process. The
 process asks the Cell again every second, and starts the group once an
-operation gives it to this release. `Run` also leaves out a relay that uses
-the name of a View or Action, a registration the Cell finds invalid or
-damaged, and a relay that has not started and copies its position from one
-that was left out. Restart the process after repairing one of these.
+operation gives it to this release. `Run` also leaves out a
+registration that the Cell finds invalid or damaged. Restart the process after
+repairing it.
 Failures that can pass, such as an unreachable
-Cell or a source that has not started, are retried and hold back the workers
-of that `Run`. While it waits for a source, it still gives its other
-subscribers their place in the log, so that processes which copy
-from each other all start, in any order. It raises no handler version until
-every position it copies is there. It starts only what `Only` and `Except`
-select.
+Cell, are retried and hold back the workers
+of that `Run`. It starts only what `Only` and `Except` select.
 
-The admin service cannot change a fixed group's handler version. An
-optional Action handler can decline its own work on one delivery. Skipping
+An optional Action handler can decline its own work on one delivery. Skipping
 the event for the whole Action through the admin service or a configured
 give-up deadline requires every matching handler to be optional. Resolve
 outstanding sends first. The skip and history commit together in the Cell.
@@ -1146,84 +1139,6 @@ before or after it.
 A new stream type cannot be added while an operation runs. A process that
 registers one gets `Unavailable` for it until the operation ends.
 
-### Changing what a relay publishes
-
-The handlers of a View or an Action are part of its registration, so a release
-that changes them has to [hand the group over](#handing-a-view-or-an-action-over)
-or use a new name. A relay has no such registration. Processes that run one
-relay name must publish the same events. An older process passes an event that
-it does not publish, and `Await` shows nothing unusual. `Run` logs `another
-release of this relay publishes different events` when it finds such a process at
-the same handler version. When a release changes what a relay publishes under the
-same name, raise `urdr.WithHandlerVersion`:
-
-1. Deploy the release with the higher number as usual. `Migrate` raises the
-   version of every relay the App registers, whatever `Only` selects.
-   `urdr.Run` migrates before it serves, so the new workers get the events that
-   the new release writes.
-2. If the API and the relays run as
-   [separate deployments](API.md#running-background-work-in-its-own-processes),
-   register the relay with the same version in both, or deploy the
-   relays first.
-   When the API raises the version first, events wait for the new workers.
-
-During the rollout only new processes deliver. Older ones log a warning
-and stay idle, so plan for the lower capacity. If the new release fails to
-start after `Migrate`, the relay's events wait and `Behind` grows.
-
-To roll back, replace every process of the new release, then run
-`urdr handler-version <relay> <old version>`. Use 0 for a release without
-the option. A process of the new release that starts afterwards raises the
-version again. Events wait until the command runs. The new release may
-already have acknowledged some events, and those are not delivered again.
-
-A new version does not deliver events acknowledged earlier. To publish them,
-use a relay with a new name.
-
-The warning compares which events each release publishes, by stream type and
-case. It cannot see a change inside a translation. Each process records what it
-publishes when it starts and every ten minutes, and compares it with
-releases recorded in the last eleven minutes, so a release that stopped
-just before also causes a warning. It never blocks a process or an event,
-and events passed before it was logged stay passed.
-
-### Moving a stream to its own relay
-
-A stream that needs its own retries or pace can leave a relay without
-missing events:
-
-```go
-outbox := urdr.NewRelay(app, "outbox", broker, urdr.WithHandlerVersion(2)) // was 1
-audit := urdr.NewRelay(app, "audit", broker, urdr.WithStart(urdr.FromRelay("outbox")))
-```
-
-`Migrate` copies the position of `outbox`, then raises its version. The new
-relay can repeat events that `outbox` was publishing at that moment, or
-acknowledged between the two. Without a new version, the old release
-repeats events until it stops.
-
-An event that `outbox` has passed is not published again, and neither is one
-that an operator or `WithGiveUpAfter` skipped, even if `outbox` has not
-passed it yet.
-
-`Migrate` fails with `FailedPrecondition` if the named relay has never
-started and the log has events. The other subscribers of the App have their
-place then, and running it again goes on from there. `Migrate` and `Run`
-order the copy and the version only within the relays they start. If
-`outbox` runs in another process than `audit`, run `Migrate` with both
-registered before you start the release, or `outbox` can move on first
-and `audit` misses those events. The order of events between the two
-relays is no longer kept. Merging two relays has no such step, because
-their positions differ.
-
-`Run` raises no version until every copy is made. If another relay it
-starts waits for a source that has not started, the old release of
-`outbox` keeps publishing events that `audit`, already placed, gets too.
-The overlap grows with the wait. To keep it short, start the sources first
-and run `App.Migrate` with both relays registered just before the release.
-Once it raises the version, `outbox` publishes nothing until the new release
-runs.
-
 ### Deleting a stream through a Cell
 
 Run `App.Migrate` to start each App's groups before allowing deletions.
@@ -1380,7 +1295,7 @@ the generation. Run `Migrate` before serving requests.
 
 ## 3. Side effects outside the database
 
-Views, Actions and relays deliver events **at least once**. Use:
+Views and Actions deliver events **at least once**. Use:
 - **`a.Effect(name)`** (derived from the event's position, the processing ID and
   the name) to make external API calls idempotent across retries and backup
   restores. After a restore, a new event in the place of a removed one has
@@ -1500,7 +1415,7 @@ that lost the last commits.
    | Question | What to find out |
    | --- | --- |
    | `deletions` | Which streams were deleted after the backup? They are back. Look at your own records and delete them again in step 7. |
-   | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
+   | `decisions` | Which skips, pauses and other decisions of operators were made after the backup? |
    | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
    | `schedules` | Which scheduled commands were added, ran or were canceled after the backup? |
    | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before you answer. |
@@ -1660,7 +1575,7 @@ restored, every subscriber therefore waits for its own resume:
 
 | Case | After the restore |
 | --- | --- |
-| A new name, a renamed subscriber, or a copy with `FromRelay` | Paused, also when the source of the copy runs. Resume it by its own name, before or after its first start. |
+| A new name or a renamed subscriber | Paused. Resume it by its own name, before or after its first start. |
 | A resumed subscriber whose process restarts or whose lanes were cleared | Goes on. The resume is kept apart from the lanes. |
 | Another restore | Paused again, with every name that has a checkpoint or was ever paused or resumed. |
 
@@ -1755,10 +1670,7 @@ Action in `urdr_processors` or, on FoundationDB, from the start record. Without
 any of these, the subscriber looks like one that never started. Lanes that are
 lost are no problem by themselves. The next start chooses their position again and
 discards the failures, parked streams and skips that belong to the former one. The
-other lanes stay as they are. With `FromRelay`, a lost lane takes the position
-that the other relay has now, with the streams it has parked and the skips it
-has not reached. The start is refused with `FailedPrecondition` while that relay
-has no position on the shard or is not the one that the App registers.
+other lanes stay as they are.
 
 `Isolate` also finishes when it cannot read what a subscriber was told last. It
 replaces a damaged marker with one that says paused, so nothing runs because of
@@ -2327,8 +2239,7 @@ events that were done longer ago than the retention. Those commands run again, a
 those requests are sent again. Give the open sends of the lane a decision before you
 clear it ([ReconcileSend](#reconcile-a-send-of-a-paused-action)). With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
-clear the lane. With `FromRelay`, the shard goes on where that relay is
-at the time, with the streams it has parked. The pause and handler version
+clear the lane. The pause and handler version
 stay.
 
 The new start also decides what a [command token](API.md#command-tokens)

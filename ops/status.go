@@ -13,7 +13,7 @@ import (
 
 // Status summarizes the lag, failures, pauses, and overdue schedules of an App.
 type Status struct {
-	// Groups are the Views, Actions and relays of the App.
+	// Groups are the Views and Actions of the App.
 	Groups []urdr.Progress
 	// Overdue counts the scheduled commands that are due and have not run.
 	Overdue int
@@ -169,15 +169,14 @@ func progresses(ps []adminsvc.Progress) []urdr.Progress {
 	out := make([]urdr.Progress, len(ps))
 	for i, p := range ps {
 		out[i] = urdr.Progress{
-			Source:         p.Source,
-			Name:           p.Name,
-			TotalEvents:    p.TotalEvents,
-			Behind:         p.Behind,
-			Lag:            p.Lag,
-			Parked:         p.Parked,
-			Paused:         p.Paused,
-			HandlerVersion: p.HandlerVersion,
-			Outstanding:    urdr.Outstanding(p.Standing),
+			Source:      p.Source,
+			Name:        p.Name,
+			TotalEvents: p.TotalEvents,
+			Behind:      p.Behind,
+			Lag:         p.Lag,
+			Parked:      p.Parked,
+			Paused:      p.Paused,
+			Outstanding: urdr.Outstanding(p.Standing),
 		}
 		if f := p.Failure; f.Name != "" {
 			out[i].Err = errors.New(f.Error)

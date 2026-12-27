@@ -129,7 +129,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	reacting.NewRelay(f.app, "ledger")
+	reacting.NewView(f.app, "ledger", f.accounts)
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithReadOnly())
@@ -141,25 +141,24 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 
 	// Every RPC is listed, so that a new one has to be classified.
 	changes := map[protoreflect.Name]bool{
-		"GetApplication":           false,
-		"GetStatus":                false,
-		"GetActivity":              false,
-		"ResumeReactor":            true,
-		"SkipFailedEvent":          true,
-		"PauseReactor":             true,
-		"SetReactorHandlerVersion": true,
-		"ListParkedStreams":        false,
-		"ListPendingSends":         false,
-		"ListRequests":             false,
-		"ListStreams":              false,
-		"ReadStream":               false,
-		"GetEvent":                 false,
-		"GetStreamState":           false,
-		"WatchEvents":              false,
-		"ListScheduledCommands":    false,
-		"CancelScheduledCommand":   true,
-		"RebookScheduledCommand":   true,
-		"ReviewScheduledCommands":  false,
+		"GetApplication":          false,
+		"GetStatus":               false,
+		"GetActivity":             false,
+		"ResumeReactor":           true,
+		"SkipFailedEvent":         true,
+		"PauseReactor":            true,
+		"ListParkedStreams":       false,
+		"ListPendingSends":        false,
+		"ListRequests":            false,
+		"ListStreams":             false,
+		"ReadStream":              false,
+		"GetEvent":                false,
+		"GetStreamState":          false,
+		"WatchEvents":             false,
+		"ListScheduledCommands":   false,
+		"CancelScheduledCommand":  true,
+		"RebookScheduledCommand":  true,
+		"ReviewScheduledCommands": false,
 	}
 	srv := httptest.NewServer(admin.Standalone(f.cell, admin.WithReadOnly()))
 	t.Cleanup(srv.Close)
@@ -241,7 +240,7 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	reacting.NewRelay(f.app, "ledger")
+	reacting.NewView(f.app, "ledger", f.accounts)
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	client := standaloneClient(t, f)
@@ -280,7 +279,7 @@ func TestStandaloneKeepsTheFirstRegistrationAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	reacting.NewRelay(f.app, "ledger")
+	reacting.NewView(f.app, "ledger", f.accounts)
 	f.migrate(t)
 	client := standaloneClient(t, f)
 	stop := run(t, f.app)

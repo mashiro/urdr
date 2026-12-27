@@ -9,4 +9,4 @@ for profile in "$@"; do
 done
 echo "mode: set"
 tail -q -n +2 "$@" |
-    grep -v -e '/gen/' -e '/examples/' -e '/celltest/' -e '/publishtest/'
+    grep -v -e '/gen/' -e '/examples/' -e '/celltest/'

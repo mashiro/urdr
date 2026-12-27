@@ -25,9 +25,6 @@ service AdminService {
   rpc PauseReactor(PauseReactorRequest) returns (PauseReactorResponse);
   // Makes a paused reactor go on from where it was.
   rpc ResumeReactor(ResumeReactorRequest) returns (ResumeReactorResponse);
-  // Hands a reactor to the processes registering this handler version. Use
-  // it after a rollback, once every process runs the older release.
-  rpc SetReactorHandlerVersion(SetReactorHandlerVersionRequest) returns (SetReactorHandlerVersionResponse);
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
@@ -334,8 +331,6 @@ message Progress {
   // Whether a reactor is paused (PauseReactor) and begins no reaction
   // until ResumeReactor: each of its partitions says so.
   bool paused = 10;
-  // The handler version that receives its events.
-  uint64 handler_version = 11;
   // The streams that wait for a failed event of theirs (ListParkedStreams).
   // Their events count in behind and lag.
   uint32 parked = 12;
@@ -378,26 +373,18 @@ message SkipFailedEventRequest {
 message SkipFailedEventResponse {}
 
 message PauseReactorRequest {
-  // A reactor's name (not a partition's), or a relay's.
+  // A reactor's name (not a partition's).
   string name = 1;
 }
 
 message PauseReactorResponse {}
 
 message ResumeReactorRequest {
-  // A reactor's name (not a partition's), or a relay's.
+  // A reactor's name (not a partition's).
   string name = 1;
 }
 
 message ResumeReactorResponse {}
-
-message SetReactorHandlerVersionRequest {
-  // A reactor's name (not a partition's), or a relay's.
-  string name = 1;
-  uint64 handler_version = 2;
-}
-
-message SetReactorHandlerVersionResponse {}
 
 message ListParkedStreamsRequest {
   // A reactor's name.
@@ -472,8 +459,6 @@ message Request {
   // urdr.WithGiveUpAfter.
   string actor = 6;
   google.protobuf.Timestamp requested_at = 7;
-  // The version SetReactorHandlerVersion selected.
-  uint64 handler_version = 8;
   // Why the operator said that RebookScheduledCommand is safe, or the command
   // ID of a reconciled send and what its destination decided.
   string evidence = 9;
@@ -501,8 +486,6 @@ enum RequestKind {
   REQUEST_KIND_REBOOK = 8;
   // PauseReactor, or ops.Pause.
   REQUEST_KIND_PAUSE = 4;
-  // SetReactorHandlerVersion, or ops.SetHandlerVersion.
-  REQUEST_KIND_HANDLER_VERSION = 5;
   // Recovery of a View update that committed before an operator omission.
   REQUEST_KIND_VIEW_APPLIED = 6;
   // ops.ReconcileSend; its name is the Action's.

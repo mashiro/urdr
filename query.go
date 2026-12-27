@@ -352,7 +352,7 @@ func validUTF8(v reflect.Value) bool {
 	return true
 }
 
-// Awaiter waits for a group or relay to handle everything that a command wrote.
+// Awaiter waits for a group to handle everything that a command wrote.
 type Awaiter interface {
 	Await(context.Context, string) error
 }

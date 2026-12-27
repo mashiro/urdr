@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
@@ -26,7 +25,7 @@ import (
 type reactionStream interface{ streamType() string }
 type reactionRunner = engine.ReactionRunner[reactionStream]
 
-// reactor is what a View, an Action and a Relay have in common: named handlers
+// reactor is what a View and an Action have in common: named handlers
 // that get the events of every shard of a Cell and keep a position in each.
 type reactor struct {
 	reactionRunner
@@ -34,9 +33,6 @@ type reactor struct {
 	app      *App
 	name     string
 	handlers map[string][]reactionHandler
-	// takes tells, for each handler of a stream type, the cases of the
-	// type's events it takes; nil for every case.
-	takes map[string][]func() []string
 	// waits holds, for each stream type, the handlers that wait for Views.
 	waits       map[string][]handlerWait
 	workers     int
@@ -49,13 +45,12 @@ type reactor struct {
 	maxRetries  int
 	maxBackoff  time.Duration
 	start       StartPosition
-	version     uint64
+	revision    uint64
 	// knows are the events for which something in the group has waited and that this
 	// process knows. The Cell gives it what waits for them.
 	knows eventNames
-	// superseded is what the last pull learned about version.
+	// superseded tells that another release had the group at the last pull.
 	superseded    atomic.Bool
-	relay         *Relay
 	owner         Follower
 	contract      *v.GroupContract
 	contractID    atomic.Value
@@ -79,7 +74,7 @@ type reactor struct {
 	starting error
 }
 
-// GroupOption configures a View, an Action or a Relay.
+// GroupOption configures a View or an Action.
 type GroupOption func(*reactor)
 
 type workerShard struct {
@@ -87,7 +82,7 @@ type workerShard struct {
 	shard  int
 }
 
-// WithWorkers sets the number of concurrent Pull loops per group or relay in this App (default
+// WithWorkers sets the number of concurrent Pull loops per group in this App (default
 // one).
 func WithWorkers(n int) GroupOption {
 	if n < 1 {
@@ -96,8 +91,8 @@ func WithWorkers(n int) GroupOption {
 	return func(r *reactor) { r.workers = n }
 }
 
-// WithGiveUpAfter makes a Relay give up on an event after failing for d, and
-// an Action on an event whose handlers there are all optional. It records that
+// WithGiveUpAfter makes an Action give up on an event after failing for d, if
+// the handlers of the event there are all optional. It records that
 // with the last error, as ops.SkipFailed does. Without it, the event is retried
 // until it succeeds or is skipped, and the later events of its stream wait.
 // The time counts from the start again after a failure with a step that this
@@ -132,8 +127,8 @@ func WithMaxParked(n int) GroupOption {
 
 // WithMaxRetries sets how often a failing event is retried before its stream
 // waits for an operator (default UnlimitedRetries). ops.SkipFailed goes on after
-// the event. Resume after Pause, or a higher WithHandlerVersion, retries all
-// waiting streams. An event at which the shard itself waits is always retried.
+// the event. Resume after Pause retries all waiting
+// streams. An event at which the shard itself waits is always retried.
 // The count starts again after a failure with a step that this release cannot
 // read, because another one recorded it with another type.
 // It excludes WithGiveUpAfter, which ends the retries by skipping the event.
@@ -154,36 +149,18 @@ func WithMaxBackoff(d time.Duration) GroupOption {
 	return func(r *reactor) { r.maxBackoff = d }
 }
 
-// StartPosition is where a group or relay that has never run starts:
-// FromBeginning, FromNow or, for a relay, FromRelay.
-type StartPosition struct {
-	now     bool
-	reactor string
-}
+// StartPosition is where a group that has never run starts: FromBeginning or
+// FromNow.
+type StartPosition struct{ now bool }
 
 // FromBeginning starts at the first event of each shard, the default.
 func FromBeginning() StartPosition { return StartPosition{} }
 
 // FromNow starts after the events stored when Migrate or Run first starts
-// the group or relay.
+// the group.
 func FromNow() StartPosition { return StartPosition{now: true} }
 
-// FromRelay starts a relay after the events the named one has acknowledged on
-// each shard. The new relay misses nothing, and can repeat what the other one is
-// publishing at that moment or publishes until its old release stops. Views and
-// Actions hand their work over with ops.BeginEmissionChange instead.
-//
-// Migrate fails with FailedPrecondition when the named relay has never
-// started and there are events: the new one would publish all of them. The same
-// happens when this App registers the name with another contract than the Cell.
-func FromRelay(name string) StartPosition {
-	if name == "" {
-		panic("urdr: FromRelay needs the name of a relay")
-	}
-	return StartPosition{reactor: name}
-}
-
-// WithStart chooses where a new group or relay starts. It changes nothing for a
+// WithStart chooses where a new group starts. It changes nothing for a
 // name that has started before.
 func WithStart(p StartPosition) GroupOption {
 	return func(r *reactor) { r.start = p }
@@ -191,19 +168,11 @@ func WithStart(p StartPosition) GroupOption {
 
 // WithHandlerVersion fixes a View or Action's code revision in its contract.
 // Changing it prevents that worker from starting on the same group.
-//
-// For a Relay, it numbers what the relay publishes, from 1. Raise it when a
-// release changes that under the same name. Once Migrate or Run of the new
-// release has started version n, processes registering a lower version receive
-// no more events and cannot acknowledge those they hold. Unacknowledged events
-// are delivered again to the new release. Events acknowledged before stay
-// passed. Rolling back needs ops.SetHandlerVersion or "urdr handler-version".
-// Without the option the version is 0.
 func WithHandlerVersion(n int) GroupOption {
 	if n < 1 {
 		panic(fmt.Sprintf("urdr: WithHandlerVersion(%d) must be >= 1", n))
 	}
-	return func(r *reactor) { r.version = uint64(n) }
+	return func(r *reactor) { r.revision = uint64(n) }
 }
 
 // eventNames is a set of names of a cellatomic.EventNeed.
@@ -299,7 +268,6 @@ func newReactor(app *App, name string, opts ...GroupOption) *reactor {
 		panic(fmt.Sprintf("urdr: group %q ends its retries with both WithGiveUpAfter and WithMaxRetries", name))
 	}
 
-	app.checkStart(r)
 	app.reactors = append(app.reactors, r)
 	return r
 }
@@ -359,34 +327,20 @@ func (c *cause) forget(key string) {
 	delete(c.sent, key)
 }
 
-// react registers a handler for the events of the cases named, or of every case
-// when cases is nil. fn runs at least once per event.
-func react[S State[S, E], E proto.Message](r *reactor, stream *Stream[S, E], cases []string, fn func(ctx context.Context, r reaction[E]) error) {
+// react registers a handler for the events of a stream. fn runs at least once
+// per event.
+func react[S State[S, E], E proto.Message](r *reactor, stream *Stream[S, E], fn func(ctx context.Context, r reaction[E]) error) {
 	if r.batch != nil {
 		panic("urdr: a batch observer needs its own group")
 	}
 	r.app.register("adding a handler to " + r.name)
-	r.addHandler(stream.typ, func() []string {
-		// An upcaster may give a stored event another case.
-		if stream.upcast != nil {
-			return nil
-		}
-		return cases
-	}, func(ctx context.Context, rec store.Record, c *cause) error {
+	r.handlers[stream.typ] = append(r.handlers[stream.typ], func(ctx context.Context, rec store.Record, c *cause) error {
 		e, err := stream.decode(rec)
 		if err != nil {
 			return err
 		}
 		return fn(ctx, reaction[E]{Envelope: envelope(rec, e), c: c})
 	})
-}
-
-func (r *reactor) addHandler(typ string, takes func() []string, fn reactionHandler) {
-	if r.takes == nil {
-		r.takes = map[string][]func() []string{}
-	}
-	r.takes[typ] = append(r.takes[typ], takes)
-	r.handlers[typ] = append(r.handlers[typ], fn)
 }
 
 // stateAfter returns the state after the event reacted to. In a test without a
@@ -466,22 +420,6 @@ func (r *reactor) Resume(ctx context.Context) (err error) {
 	return r.pauseRemote(ctx, false)
 }
 
-// SetHandlerVersion implements operator.Group.
-func (r *reactor) SetHandlerVersion(ctx context.Context, n int) error {
-	if n < 0 {
-		return connect.NewError(connect.CodeInvalidArgument, "handler version must not be negative")
-	}
-	return r.setHandlerVersion(ctx, uint64(n))
-}
-
-func (r *reactor) setHandlerVersion(ctx context.Context, version uint64) (err error) {
-	ctx, end := r.app.telemetry.start(ctx, "urdr.handler_version "+r.name, attribute.String("urdr.reactor", r.name))
-	defer func() { end(err) }()
-
-	_, err = r.app.cell.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: r.name, HandlerVersion: version, Actor: ActorFrom(ctx)}.Build())
-	return undecided(err)
-}
-
 // Err returns any error currently being retried by r in this process, also while
 // Run tries to start it. If r gets no events here, because the Cell refuses its
 // registration or the emission contract upcasts them in another way than this
@@ -513,17 +451,7 @@ func (r *reactor) asFollower() Follower {
 	if r.owner != nil {
 		return r.owner
 	}
-	if r.relay != nil {
-		return r.relay
-	}
 	return r
-}
-
-func (r *reactor) kind() string {
-	if r.relay != nil {
-		return "relay"
-	}
-	return "reactor"
 }
 
 // errKey is where an error of this process shows: one per stream.
@@ -666,7 +594,7 @@ func (r *reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 			continue
 		}
 		if err != nil {
-			return c, fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)
+			return c, fmt.Errorf("reactor %s at %s (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)
 		}
 	}
 	return c, nil

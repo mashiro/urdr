@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
@@ -314,7 +315,7 @@ func appendCartEvent(t *testing.T, c urdr.Cell, version uint64) string {
 func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	app := urdr.New(c)
-	r := reacting.NewRelay(app, "paused", urdr.WithStart(urdr.FromNow()))
+	r := reacting.NewView(app, "paused", urdr.NewStream[loadcart.State, *load.CartEvent](app, "other"), urdr.WithStart(urdr.FromNow()))
 	if err := ops.Pause(ctx, r); err != nil {
 		t.Fatal(err)
 	}
@@ -326,9 +327,14 @@ func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	registered, err := cellstate.Contracts(ctx, c, []string{"paused"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := cellstate.ContractID(registered[0])
 	pull := func() *v.PullResponse {
 		t.Helper()
-		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "paused"}.Build())
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "paused", ContractId: contract}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}

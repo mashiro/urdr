@@ -22,7 +22,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
-	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/store/postgres"
@@ -57,9 +56,8 @@ const (
 	crashAfterAck = "after-ack"
 	// After a bonus timer's command commits, before it is cleared.
 	crashTimerAfterCommit = "timer-after-commit"
-	// After the relay's Publisher took a batch, before the relay's
-	// cursor is stored.
-	crashAfterPublish = "after-publish"
+	// After a View sent a batch, before its cursor is stored.
+	crashAfterSend = "after-send"
 )
 
 func TestMain(m *testing.M) {
@@ -78,8 +76,8 @@ func TestMain(m *testing.M) {
 // command it sends), mailing a receipt (a line in a file, outside the
 // database), mailing a notice as a step (a line in another file) and
 // setting a timer to deposit 1 on bonus-<id> (later, unless bonusAfter
-// is 0); a withdrawal cancels the timer. A relay
-// publishes every event's ID as a line in a file beside the mailer's.
+// is 0); a withdrawal cancels the timer. A View
+// sends every event's position as a line to a file beside the mailer's.
 type crashApp struct {
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
@@ -135,7 +133,15 @@ func newCrashApp(s urdr.Cell, mails string, bonusAfter time.Duration, crash func
 		func(_ context.Context, r urdr.ActionContext, _ *testv1.Deposited) error {
 			return mail(auditsPath(mails), r.Position())
 		})
-	urdr.Publish(urdr.NewRelay(app, "outbox", filePublisher{path: publishedPath(mails), crash: crash}), a.accounts)
+	urdr.ObserveBatch(urdr.NewView(app, "outbox"), a.accounts, func(_ context.Context, batch []urdr.Delivery[*testv1.AccountEvent]) error {
+		for _, d := range batch {
+			if err := mail(sentPath(mails), d.Position); err != nil {
+				return err
+			}
+		}
+		crash(crashAfterSend)
+		return nil
+	})
 	return a
 }
 
@@ -146,27 +152,8 @@ func noticesPath(mails string) string { return mails + ".notices" }
 // auditsPath is the file the auditor writes to, beside the mailer's.
 func auditsPath(mails string) string { return mails + ".audits" }
 
-// publishedPath is the file the relay's Publisher writes to, beside the
-// mailer's.
-func publishedPath(mails string) string { return mails + ".published" }
-
-// filePublisher is a Publisher that appends each message's ID to a file,
-// as a broker would keep the message, and then stops the process at
-// crashAfterPublish.
-type filePublisher struct {
-	path  string
-	crash func(at string)
-}
-
-func (p filePublisher) Publish(_ context.Context, messages []publish.Message) error {
-	for _, m := range messages {
-		if err := mail(p.path, m.ID); err != nil {
-			return err
-		}
-	}
-	p.crash(crashAfterPublish)
-	return nil
-}
+// sentPath is the file that the outbox sends to, beside the mailer's.
+func sentPath(mails string) string { return mails + ".sent" }
 
 // mail appends a line to the file, as sending a mail would.
 func mail(path, line string) error {
@@ -269,7 +256,7 @@ func runCrashChild(at string) {
 		}
 	case crashUnderLoad:
 		err = runLoad(ctx, a, os.Getenv(envCrashRound), os.Getenv(envCrashLog))
-	case crashAfterReaction, crashInProgress, crashAfterAck, crashTimerAfterCommit, crashAfterPublish:
+	case crashAfterReaction, crashInProgress, crashAfterAck, crashTimerAfterCommit, crashAfterSend:
 		if _, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c0")); err == nil {
 			a.app.Run(ctx)
 		}
@@ -513,16 +500,16 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	}
 }
 
-// What a relay published before its process stopped, with its cursor
-// not yet stored, is published again with the same ID: at least once.
-func TestABatchPublishedBeforeACrashIsPublishedAgain(t *testing.T) {
+// What a View sent before its process stopped, with its cursor not yet stored,
+// is sent again with the same position: at least once.
+func TestABatchSentBeforeACrashIsSentAgain(t *testing.T) {
 	t.Parallel()
 	c := newCrashed(t)
-	c.crash(t, crashAfterPublish)
+	c.crash(t, crashAfterSend)
 
-	before := mails(t, publishedPath(c.mails))
+	before := mails(t, sentPath(c.mails))
 	if len(before) == 0 {
-		t.Fatal("nothing was published before the process stopped")
+		t.Fatal("nothing was sent before the process stopped")
 	}
 	ps, err := c.cell.SubscriberProgress(t.Context(), []string{"outbox"})
 	if err != nil || len(ps) != 1 || ps[0].Behind != ps[0].TotalEvents {
@@ -533,16 +520,16 @@ func TestABatchPublishedBeforeACrashIsPublishedAgain(t *testing.T) {
 	urdrtest.Settle(t, a.app)
 
 	counts := map[string]int{}
-	for _, id := range mails(t, publishedPath(c.mails)) {
+	for _, id := range mails(t, sentPath(c.mails)) {
 		counts[id]++
 	}
 	for _, id := range before {
 		if counts[id] != 2 {
-			t.Errorf("event %s was published %d times, want again after the crash", id, counts[id])
+			t.Errorf("event %s was sent %d times, want again after the crash", id, counts[id])
 		}
 	}
 	if events := countEvents(t, c.cell); len(counts) != events {
-		t.Errorf("%d events were published, want all %d", len(counts), events)
+		t.Errorf("%d events were sent, want all %d", len(counts), events)
 	}
 }
 

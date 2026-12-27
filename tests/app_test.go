@@ -86,7 +86,6 @@ func TestUnregisteredStreamIsNotExposed(t *testing.T) {
 	for name, expose := range map[string]func(){
 		"subscription": func() { urdr.NewEventService(app, other) },
 		"admin":        func() { app.AdminHandler(urdr.AdminStreams(other)) },
-		"relay":        func() { urdr.Publish(urdr.NewRelay(app, "publish", new(broker)), other) },
 	} {
 		if v := panics(expose); v == nil || !strings.Contains(fmt.Sprint(v), "not registered") {
 			t.Errorf("%s panic = %v", name, v)

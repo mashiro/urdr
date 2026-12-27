@@ -16,6 +16,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
+	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
+	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -66,7 +68,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		}
 	}
 	app := urdr.New(troubledCell{cell, since}, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
-	reacting.NewRelay(app, "mail")
+	reacting.NewView(app, "mail", urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

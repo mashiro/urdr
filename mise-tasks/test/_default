@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages): Cell implementations and each publisher with its contract's tests, and urdr's own in tests/ on PostgreSQL; writes their coverage of urdr's code to coverage.out"
+#MISE description="Runs the tests (or the given packages): Cell implementations with their contract's tests, and urdr's own in tests/ on PostgreSQL; writes their coverage of urdr's code to coverage.out"
 #USAGE flag "--packages-only" help="Run package tests without the shared ./tests suite"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
@@ -10,8 +10,8 @@ if [[ $packages_only == true && $# -gt 1 ]]; then
     echo "Choose either --packages-only or explicit packages" >&2
     exit 2
 fi
-if [[ -z ${URDR_TEST_POSTGRES_URL:-} || -z ${URDR_TEST_REDIS_URL:-} ]]; then
-    exec scripts/with-test-db postgres redis -- "$0" "$@"
+if [[ -z ${URDR_TEST_POSTGRES_URL:-} ]]; then
+    exec scripts/with-test-db postgres -- "$0" "$@"
 fi
 scripts/trim-go-cache
 profiles="$(mktemp -d)"

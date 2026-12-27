@@ -11,7 +11,7 @@ import (
 )
 
 // Destination limits attempts within one process. Share the same pointer
-// across workers, relays and Apps that use the same service.
+// across workers and Apps that use the same service.
 type Destination struct {
 	mu                       sync.Mutex
 	parallel, rate           int
@@ -33,7 +33,7 @@ func NewDestination(parallel, perSecond int) *Destination {
 	return &Destination{parallel: parallel, limit: parallel, rate: perSecond}
 }
 
-// WithDestination shares a limit for calls to a publisher or handler.
+// WithDestination shares a limit for calls to a handler.
 // Only use it for handlers that access the same destination. Report
 // destination outages with Unavailable or ResourceExhausted. Return other
 // errors for problems with a particular event.

@@ -170,7 +170,7 @@ func (a *standalone) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse,
 		}
 		out := make([]adminsvc.Progress, len(ps))
 		for i, p := range ps {
-			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion, Standing: cellstate.Standing(p.Outstanding)}
+			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, Standing: cellstate.Standing(p.Outstanding)}
 			if p.Stopped {
 				out[i].Halt(p.Err)
 			}
@@ -229,8 +229,6 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 				return nil, badEntry(e, err)
 			}
 			b.Commands = append(b.Commands, &m)
-		case store.KindHandlers:
-			// Processes compare these among themselves.
 		}
 	}
 	b.Version = version
@@ -270,12 +268,6 @@ func (a *standalone) Pause(ctx context.Context, reactor string) error {
 // ResumeReactor implements adminsvc.Reader.
 func (a *standalone) ResumeReactor(ctx context.Context, reactor string) error {
 	_, err := a.cell.PauseSubscriber(ctx, urdrv1.PauseSubscriberRequest_builder{Subscriber: reactor, Actor: a.Actor(ctx)}.Build())
-	return err
-}
-
-// SetHandlerVersion implements adminsvc.Reader.
-func (a *standalone) SetHandlerVersion(ctx context.Context, reactor string, version uint64) error {
-	_, err := a.cell.SetHandlerVersion(ctx, urdrv1.SetHandlerVersionRequest_builder{Subscriber: reactor, HandlerVersion: version, Actor: a.Actor(ctx)}.Build())
 	return err
 }
 

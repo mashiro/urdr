@@ -46,9 +46,6 @@ type Reader interface {
 	// makes it go on, as ops.Pause and ops.Resume do.
 	Pause(ctx context.Context, reactor string) error
 	ResumeReactor(ctx context.Context, reactor string) error
-	// SetHandlerVersion hands the group to the processes registering the
-	// version.
-	SetHandlerVersion(ctx context.Context, reactor string, version uint64) error
 	// Actor is who calls, for the requests they make.
 	Actor(ctx context.Context) string
 	// State is a stream's state at the version (the latest when 0) in JSON,
@@ -150,16 +147,15 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 	for i, p := range ps {
 		f := p.Failure
 		b := urdrv1.Progress_builder{
-			Name:           p.Name,
-			TotalEvents:    p.TotalEvents,
-			Behind:         p.Behind,
-			Lag:            durationpb.New(p.Lag),
-			Parked:         uint32(p.Parked),
-			Error:          f.Error,
-			Stopped:        f.Stopped,
-			Failing:        p.Failing,
-			Paused:         p.Paused,
-			HandlerVersion: p.HandlerVersion,
+			Name:        p.Name,
+			TotalEvents: p.TotalEvents,
+			Behind:      p.Behind,
+			Lag:         durationpb.New(p.Lag),
+			Parked:      uint32(p.Parked),
+			Error:       f.Error,
+			Stopped:     f.Stopped,
+			Failing:     p.Failing,
+			Paused:      p.Paused,
 		}
 		if !f.Since.IsZero() {
 			b.Since = timestamppb.New(f.Since)
@@ -195,14 +191,6 @@ func (s *Service) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRe
 		return nil, err
 	}
 	return &urdrv1.ResumeReactorResponse{}, s.app.ResumeReactor(ctx, req.GetName())
-}
-
-// SetReactorHandlerVersion implements urdrv1connect.AdminServiceHandler.
-func (s *Service) SetReactorHandlerVersion(ctx context.Context, req *urdrv1.SetReactorHandlerVersionRequest) (*urdrv1.SetReactorHandlerVersionResponse, error) {
-	if err := s.reactor(ctx, req.GetName()); err != nil {
-		return nil, err
-	}
-	return &urdrv1.SetReactorHandlerVersionResponse{}, s.app.SetHandlerVersion(ctx, req.GetName(), req.GetHandlerVersion())
 }
 
 // ListParkedStreams implements urdrv1connect.AdminServiceHandler.
@@ -499,7 +487,6 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestGiveUpFiring:   urdrv1.RequestKind_REQUEST_KIND_GIVE_UP_FIRING,
 	cellstate.RequestRebook:         urdrv1.RequestKind_REQUEST_KIND_REBOOK,
 	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
-	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
 	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
 	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
 	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
@@ -508,17 +495,16 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
 	return urdrv1.Request_builder{
-		Id:             r.ID,
-		Kind:           requestKinds[r.Kind],
-		OperationId:    r.Operation,
-		Stage:          emission.NamedStage(r.Stage),
-		Name:           r.Name,
-		Position:       r.Position,
-		Error:          r.Error,
-		Actor:          r.Actor,
-		RequestedAt:    timestamppb.New(r.RequestedAt),
-		HandlerVersion: r.HandlerVersion,
-		Evidence:       r.Evidence,
+		Id:          r.ID,
+		Kind:        requestKinds[r.Kind],
+		OperationId: r.Operation,
+		Stage:       emission.NamedStage(r.Stage),
+		Name:        r.Name,
+		Position:    r.Position,
+		Error:       r.Error,
+		Actor:       r.Actor,
+		RequestedAt: timestamppb.New(r.RequestedAt),
+		Evidence:    r.Evidence,
 	}.Build()
 }
 
@@ -717,16 +703,15 @@ type Status struct {
 
 // Progress summarizes one group across all shards.
 type Progress struct {
-	Source         string
-	Name           string
-	TotalEvents    uint64
-	Behind         uint64
-	Lag            time.Duration
-	Parked         int
-	Failure        store.Failure
-	Failing        string
-	Paused         bool
-	HandlerVersion uint64
+	Source      string
+	Name        string
+	TotalEvents uint64
+	Behind      uint64
+	Lag         time.Duration
+	Parked      int
+	Failure     store.Failure
+	Failing     string
+	Paused      bool
 	cellstate.Standing
 }
 

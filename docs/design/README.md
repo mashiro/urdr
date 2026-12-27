@@ -437,7 +437,7 @@ called more than once.
 | Order | A1, B1 and A2 are on one shard and A1 fails | Suitable processing |
 | --- | --- | --- |
 | Stream order (default) | A2 stops. B1 can proceed if A1 can be parked | Independent orders and commutative aggregates |
-| Shard order | Neither B1 nor A2 is sent until A1 is resolved. Parallel sends, overtaking and passing an unresolved event are forbidden | Relays whose destination requires order |
+| Shard order | Neither B1 nor A2 is sent until A1 is resolved. Parallel sends, overtaking and passing an unresolved event are forbidden | Views whose destination requires order |
 
 There is no guaranteed total order across shards. A send whose grant is no
 longer valid can arrive late. If the order observed by the receiver matters
@@ -449,7 +449,7 @@ the application database either commits as a whole or preserves the order of
 each stream. Examine a batch that contains an individual input error one event
 at a time and exclude the later events of the failed stream. When the whole
 destination fails, do not split the batch into single events and increase the
-number of attempts. A relay in shard order confirms acceptance one event at a
+number of attempts. A View in shard order confirms acceptance one event at a
 time from the front. When the deadline approaches, acknowledge only the
 contiguous range already handled. The only ordinary way to move past an
 unfinished event is to park it, which commits its first unhandled version and
@@ -600,7 +600,6 @@ as proof of compatibility.
 | --- | --- | --- |
 | Process past orders too | A new Group from Beginning | Starts at the head of the retained history. Deleted events do not come back |
 | Process only future orders | A new Group from Tail | Starts after each shard's end as of the first consistent read. A restart does not move it |
-| Start different processing based on existing progress | FromRelay | Only for relays. Copies the progress, parked streams and unconsumed skip marks once |
 | Share the same order and failures | Replace | Does not go back over what has already passed. Unfinished work can run on the new version |
 | Make some of the processing independent | Split | Carries the progress over and changes the owner. Mutual ordering and failure propagation are lost after the split |
 | Add, remove or separate processes | Change what each process starts under the same contract | Does not recreate progress or permanent IDs |
@@ -615,14 +614,6 @@ acknowledged. It is distinct from the freeze used for deployment.
 
 **What a wait can cover.** Beginning covers everything from the retained head.
 Tail covers what follows each fixed end and excludes the end itself.
-`FromRelay` records, for each shard at one consistent point, the committed
-progress P of the source and the first unhandled version of each parked stream.
-The new relay covers only what follows P and, for each parked stream, the
-section of that stream from its first unhandled version through P. This starting
-information remains after the park is resolved. An event B1 at or before P that
-the source has already finished is out of range. For a parked A1 that was taken
-over, `Passed` succeeds once the park is resolved. When there are exceptions
-before P, the check covers the whole of every range in the token.
 
 **Baseline data and the range of a wait.** When an aggregate is inherited and
 delivery starts after position K, the standard range covers only what follows K.

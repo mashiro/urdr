@@ -1,5 +1,6 @@
-// Package reacting registers one test function for every event of a stream type
-// in an Action, which has a handler per case.
+// Package reacting registers groups for tests: one function for every event of a
+// stream type in an Action, which has a handler per case, and a View that only
+// advances.
 package reacting
 
 import (
@@ -10,7 +11,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/publish"
 )
 
 // Event is what a handler of OnEvery gets.
@@ -55,12 +55,10 @@ func caseOf[E proto.Message](c protoreflect.FieldDescriptor) func(E) proto.Messa
 	}
 }
 
-// NewRelay registers a relay that publishes no events, so that it only
-// advances.
-func NewRelay(app *urdr.App, name string, opts ...urdr.GroupOption) *urdr.Relay {
-	return urdr.NewRelay(app, name, discard{}, opts...)
+// NewView registers a View that does nothing with the events of the stream, so
+// that it only advances.
+func NewView[S urdr.State[S, E], E proto.Message](app *urdr.App, name string, stream *urdr.Stream[S, E], opts ...urdr.GroupOption) *urdr.View {
+	view := urdr.NewView(app, name, opts...)
+	urdr.Observe(view, stream, func(context.Context, urdr.Delivery[E]) error { return nil })
+	return view
 }
-
-type discard struct{}
-
-func (discard) Publish(context.Context, []publish.Message) error { return nil }

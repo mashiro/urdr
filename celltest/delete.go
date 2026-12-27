@@ -37,7 +37,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	owner := urdr.NewUnique(app, "sku")
 	urdr.ClaimUnique(owner, cart, func(e urdr.Envelope[*load.CartEvent], tx *urdr.UniqueTx) { tx.Claim(e.Event.GetItemAdded().GetSku()) })
 	add := load.NewLoadServiceAddItemCommand(cart, loadcart.State.Add)
-	reacting.NewRelay(app, "required")
+	reacting.NewView(app, "required", cart)
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if err := cart.Delete(ctx, "gone", urdr.WithIgnoredSubscribers("retired")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("delete before ack: %v", err)
 	}
-	grant, err := pullGrant(ctx, c, "required")
+	grant, err := pullGroup(ctx, c, "required")
 	if err != nil || len(grant.GetRecords()) != 1 {
 		t.Fatal(grant, err)
 	}

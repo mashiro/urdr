@@ -86,7 +86,7 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	}
 	// Another group's progress shows that time passed for the API's.
 	other := urdr.New(f.another())
-	witness := reacting.NewRelay(other, "witness")
+	witness := reacting.NewView(other, "witness", urdr.NewStream[Account, *testv1.AccountEvent](other, "account"))
 	if err := other.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -27,7 +26,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "PARKED", "VERSION", "STATE", "FAILING", "ERROR")
+	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "PARKED", "STATE", "FAILING", "ERROR")
 	for _, p := range res.GetReactors() {
 		state := "-"
 		switch {
@@ -41,7 +40,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 			state = "retrying"
 		}
 		row(w, "group", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
-			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
+			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), state, p.GetFailing(), p.GetError())
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -133,15 +132,6 @@ func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
 
 func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
 	_, err := c.admin().ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: cmd.StringArg("name")}.Build())
-	return err
-}
-
-func (c *cli) handlerVersion(ctx context.Context, cmd *ucli.Command) error {
-	version, err := strconv.ParseUint(cmd.StringArg("version"), 10, 63)
-	if err != nil {
-		return fmt.Errorf("version %q: want a number from 0", cmd.StringArg("version"))
-	}
-	_, err = c.admin().SetReactorHandlerVersion(ctx, urdrv1.SetReactorHandlerVersionRequest_builder{Name: cmd.StringArg("name"), HandlerVersion: version}.Build())
 	return err
 }
 
@@ -380,17 +370,14 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "STAGE", "ACTOR", "REQUESTED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "OPERATION", "STAGE", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		kind := enumName(r.GetKind(), "REQUEST_KIND_")
-		version, stage := "", ""
+		stage := ""
 		if r.GetStage() != urdrv1.RunningOperation_STAGE_UNSPECIFIED {
 			stage = enumName(r.GetStage(), "STAGE_")
 		}
-		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
-			version = fmt.Sprint(r.GetHandlerVersion())
-		}
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOperationId(), stage, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), r.GetOperationId(), stage, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
 	}
 	if next := res.GetNext(); next != 0 {
 		row(w, "--before", next)

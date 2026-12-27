@@ -39,8 +39,6 @@ const (
 	RequestKind_REQUEST_KIND_REBOOK RequestKind = 8
 	// PauseReactor, or ops.Pause.
 	RequestKind_REQUEST_KIND_PAUSE RequestKind = 4
-	// SetReactorHandlerVersion, or ops.SetHandlerVersion.
-	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
 	// Recovery of a View update that committed before an operator omission.
 	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
 	// ops.ReconcileSend; its name is the Action's.
@@ -65,7 +63,6 @@ var (
 		7:  "REQUEST_KIND_GIVE_UP_FIRING",
 		8:  "REQUEST_KIND_REBOOK",
 		4:  "REQUEST_KIND_PAUSE",
-		5:  "REQUEST_KIND_HANDLER_VERSION",
 		6:  "REQUEST_KIND_VIEW_APPLIED",
 		9:  "REQUEST_KIND_RECONCILE_SEND",
 		90: "REQUEST_KIND_EMISSION_CHANGE",
@@ -80,7 +77,6 @@ var (
 		"REQUEST_KIND_GIVE_UP_FIRING":  7,
 		"REQUEST_KIND_REBOOK":          8,
 		"REQUEST_KIND_PAUSE":           4,
-		"REQUEST_KIND_HANDLER_VERSION": 5,
 		"REQUEST_KIND_VIEW_APPLIED":    6,
 		"REQUEST_KIND_RECONCILE_SEND":  9,
 		"REQUEST_KIND_EMISSION_CHANGE": 90,
@@ -2237,31 +2233,30 @@ func (b0 ActivityCount_builder) Build() *ActivityCount {
 
 // How far a reactor is.
 type Progress struct {
-	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name           string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_TotalEvents    uint64                 `protobuf:"varint,2,opt,name=total_events,json=totalEvents,proto3"`
-	xxx_hidden_Behind         uint64                 `protobuf:"varint,3,opt,name=behind,proto3"`
-	xxx_hidden_Lag            *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
-	xxx_hidden_Error          string                 `protobuf:"bytes,5,opt,name=error,proto3"`
-	xxx_hidden_Stopped        bool                   `protobuf:"varint,6,opt,name=stopped,proto3"`
-	xxx_hidden_Failing        string                 `protobuf:"bytes,7,opt,name=failing,proto3"`
-	xxx_hidden_Since          *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=since,proto3"`
-	xxx_hidden_UpdatedAt      *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3"`
-	xxx_hidden_Paused         bool                   `protobuf:"varint,10,opt,name=paused,proto3"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,11,opt,name=handler_version,json=handlerVersion,proto3"`
-	xxx_hidden_Parked         uint32                 `protobuf:"varint,12,opt,name=parked,proto3"`
-	xxx_hidden_Oldest         string                 `protobuf:"bytes,90,opt,name=oldest,proto3"`
-	xxx_hidden_OldestAt       *timestamppb.Timestamp `protobuf:"bytes,91,opt,name=oldest_at,json=oldestAt,proto3"`
-	xxx_hidden_FullShards     uint32                 `protobuf:"varint,92,opt,name=full_shards,json=fullShards,proto3"`
-	xxx_hidden_FullSince      *timestamppb.Timestamp `protobuf:"bytes,93,opt,name=full_since,json=fullSince,proto3"`
-	xxx_hidden_Waiting        uint32                 `protobuf:"varint,94,opt,name=waiting,proto3"`
-	xxx_hidden_WaitingSince   *timestamppb.Timestamp `protobuf:"bytes,95,opt,name=waiting_since,json=waitingSince,proto3"`
-	xxx_hidden_UnknownSends   uint64                 `protobuf:"varint,96,opt,name=unknown_sends,json=unknownSends,proto3"`
-	xxx_hidden_UnknownSince   *timestamppb.Timestamp `protobuf:"bytes,97,opt,name=unknown_since,json=unknownSince,proto3"`
-	xxx_hidden_OperatorSkips  uint64                 `protobuf:"varint,98,opt,name=operator_skips,json=operatorSkips,proto3"`
-	xxx_hidden_Frozen         bool                   `protobuf:"varint,99,opt,name=frozen,proto3"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name          string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_TotalEvents   uint64                 `protobuf:"varint,2,opt,name=total_events,json=totalEvents,proto3"`
+	xxx_hidden_Behind        uint64                 `protobuf:"varint,3,opt,name=behind,proto3"`
+	xxx_hidden_Lag           *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
+	xxx_hidden_Error         string                 `protobuf:"bytes,5,opt,name=error,proto3"`
+	xxx_hidden_Stopped       bool                   `protobuf:"varint,6,opt,name=stopped,proto3"`
+	xxx_hidden_Failing       string                 `protobuf:"bytes,7,opt,name=failing,proto3"`
+	xxx_hidden_Since         *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=since,proto3"`
+	xxx_hidden_UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3"`
+	xxx_hidden_Paused        bool                   `protobuf:"varint,10,opt,name=paused,proto3"`
+	xxx_hidden_Parked        uint32                 `protobuf:"varint,12,opt,name=parked,proto3"`
+	xxx_hidden_Oldest        string                 `protobuf:"bytes,90,opt,name=oldest,proto3"`
+	xxx_hidden_OldestAt      *timestamppb.Timestamp `protobuf:"bytes,91,opt,name=oldest_at,json=oldestAt,proto3"`
+	xxx_hidden_FullShards    uint32                 `protobuf:"varint,92,opt,name=full_shards,json=fullShards,proto3"`
+	xxx_hidden_FullSince     *timestamppb.Timestamp `protobuf:"bytes,93,opt,name=full_since,json=fullSince,proto3"`
+	xxx_hidden_Waiting       uint32                 `protobuf:"varint,94,opt,name=waiting,proto3"`
+	xxx_hidden_WaitingSince  *timestamppb.Timestamp `protobuf:"bytes,95,opt,name=waiting_since,json=waitingSince,proto3"`
+	xxx_hidden_UnknownSends  uint64                 `protobuf:"varint,96,opt,name=unknown_sends,json=unknownSends,proto3"`
+	xxx_hidden_UnknownSince  *timestamppb.Timestamp `protobuf:"bytes,97,opt,name=unknown_since,json=unknownSince,proto3"`
+	xxx_hidden_OperatorSkips uint64                 `protobuf:"varint,98,opt,name=operator_skips,json=operatorSkips,proto3"`
+	xxx_hidden_Frozen        bool                   `protobuf:"varint,99,opt,name=frozen,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *Progress) Reset() {
@@ -2357,13 +2352,6 @@ func (x *Progress) GetPaused() bool {
 		return x.xxx_hidden_Paused
 	}
 	return false
-}
-
-func (x *Progress) GetHandlerVersion() uint64 {
-	if x != nil {
-		return x.xxx_hidden_HandlerVersion
-	}
-	return 0
 }
 
 func (x *Progress) GetParked() uint32 {
@@ -2481,10 +2469,6 @@ func (x *Progress) SetUpdatedAt(v *timestamppb.Timestamp) {
 
 func (x *Progress) SetPaused(v bool) {
 	x.xxx_hidden_Paused = v
-}
-
-func (x *Progress) SetHandlerVersion(v uint64) {
-	x.xxx_hidden_HandlerVersion = v
 }
 
 func (x *Progress) SetParked(v uint32) {
@@ -2632,8 +2616,6 @@ type Progress_builder struct {
 	// Whether a reactor is paused (PauseReactor) and begins no reaction
 	// until ResumeReactor: each of its partitions says so.
 	Paused bool
-	// The handler version that receives its events.
-	HandlerVersion uint64
 	// The streams that wait for a failed event of theirs (ListParkedStreams).
 	// Their events count in behind and lag.
 	Parked uint32
@@ -2678,7 +2660,6 @@ func (b0 Progress_builder) Build() *Progress {
 	x.xxx_hidden_Since = b.Since
 	x.xxx_hidden_UpdatedAt = b.UpdatedAt
 	x.xxx_hidden_Paused = b.Paused
-	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	x.xxx_hidden_Parked = b.Parked
 	x.xxx_hidden_Oldest = b.Oldest
 	x.xxx_hidden_OldestAt = b.OldestAt
@@ -2857,7 +2838,7 @@ func (x *PauseReactorRequest) SetName(v string) {
 type PauseReactorRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// A reactor's name (not a partition's), or a relay's.
+	// A reactor's name (not a partition's).
 	Name string
 }
 
@@ -2958,7 +2939,7 @@ func (x *ResumeReactorRequest) SetName(v string) {
 type ResumeReactorRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// A reactor's name (not a partition's), or a relay's.
+	// A reactor's name (not a partition's).
 	Name string
 }
 
@@ -3013,121 +2994,6 @@ func (b0 ResumeReactorResponse_builder) Build() *ResumeReactorResponse {
 	return m0
 }
 
-type SetReactorHandlerVersionRequest struct {
-	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name           string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,2,opt,name=handler_version,json=handlerVersion,proto3"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
-}
-
-func (x *SetReactorHandlerVersionRequest) Reset() {
-	*x = SetReactorHandlerVersionRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[24]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetReactorHandlerVersionRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetReactorHandlerVersionRequest) ProtoMessage() {}
-
-func (x *SetReactorHandlerVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[24]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-func (x *SetReactorHandlerVersionRequest) GetName() string {
-	if x != nil {
-		return x.xxx_hidden_Name
-	}
-	return ""
-}
-
-func (x *SetReactorHandlerVersionRequest) GetHandlerVersion() uint64 {
-	if x != nil {
-		return x.xxx_hidden_HandlerVersion
-	}
-	return 0
-}
-
-func (x *SetReactorHandlerVersionRequest) SetName(v string) {
-	x.xxx_hidden_Name = v
-}
-
-func (x *SetReactorHandlerVersionRequest) SetHandlerVersion(v uint64) {
-	x.xxx_hidden_HandlerVersion = v
-}
-
-type SetReactorHandlerVersionRequest_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-	// A reactor's name (not a partition's), or a relay's.
-	Name           string
-	HandlerVersion uint64
-}
-
-func (b0 SetReactorHandlerVersionRequest_builder) Build() *SetReactorHandlerVersionRequest {
-	m0 := &SetReactorHandlerVersionRequest{}
-	b, x := &b0, m0
-	_, _ = b, x
-	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_HandlerVersion = b.HandlerVersion
-	return m0
-}
-
-type SetReactorHandlerVersionResponse struct {
-	state         protoimpl.MessageState `protogen:"opaque.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetReactorHandlerVersionResponse) Reset() {
-	*x = SetReactorHandlerVersionResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[25]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetReactorHandlerVersionResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetReactorHandlerVersionResponse) ProtoMessage() {}
-
-func (x *SetReactorHandlerVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[25]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-type SetReactorHandlerVersionResponse_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-}
-
-func (b0 SetReactorHandlerVersionResponse_builder) Build() *SetReactorHandlerVersionResponse {
-	m0 := &SetReactorHandlerVersionResponse{}
-	b, x := &b0, m0
-	_, _ = b, x
-	return m0
-}
-
 type ListParkedStreamsRequest struct {
 	state           protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name string                 `protobuf:"bytes,1,opt,name=name,proto3"`
@@ -3137,7 +3003,7 @@ type ListParkedStreamsRequest struct {
 
 func (x *ListParkedStreamsRequest) Reset() {
 	*x = ListParkedStreamsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[26]
+	mi := &file_urdr_v1_admin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3149,7 +3015,7 @@ func (x *ListParkedStreamsRequest) String() string {
 func (*ListParkedStreamsRequest) ProtoMessage() {}
 
 func (x *ListParkedStreamsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[26]
+	mi := &file_urdr_v1_admin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3195,7 +3061,7 @@ type ListParkedStreamsResponse struct {
 
 func (x *ListParkedStreamsResponse) Reset() {
 	*x = ListParkedStreamsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[27]
+	mi := &file_urdr_v1_admin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3207,7 +3073,7 @@ func (x *ListParkedStreamsResponse) String() string {
 func (*ListParkedStreamsResponse) ProtoMessage() {}
 
 func (x *ListParkedStreamsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[27]
+	mi := &file_urdr_v1_admin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3264,7 +3130,7 @@ type ParkedStream struct {
 
 func (x *ParkedStream) Reset() {
 	*x = ParkedStream{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[28]
+	mi := &file_urdr_v1_admin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3276,7 +3142,7 @@ func (x *ParkedStream) String() string {
 func (*ParkedStream) ProtoMessage() {}
 
 func (x *ParkedStream) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[28]
+	mi := &file_urdr_v1_admin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3458,7 +3324,7 @@ type ListRequestsRequest struct {
 
 func (x *ListRequestsRequest) Reset() {
 	*x = ListRequestsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[29]
+	mi := &file_urdr_v1_admin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3470,7 +3336,7 @@ func (x *ListRequestsRequest) String() string {
 func (*ListRequestsRequest) ProtoMessage() {}
 
 func (x *ListRequestsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[29]
+	mi := &file_urdr_v1_admin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3611,7 +3477,7 @@ type ListRequestsResponse struct {
 
 func (x *ListRequestsResponse) Reset() {
 	*x = ListRequestsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[30]
+	mi := &file_urdr_v1_admin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3623,7 +3489,7 @@ func (x *ListRequestsResponse) String() string {
 func (*ListRequestsResponse) ProtoMessage() {}
 
 func (x *ListRequestsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[30]
+	mi := &file_urdr_v1_admin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3679,25 +3545,24 @@ func (b0 ListRequestsResponse_builder) Build() *ListRequestsResponse {
 // What an operator did to a reactor, a scheduled command or a tracked send, as
 // recorded when it was done.
 type Request struct {
-	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
-	xxx_hidden_Kind           RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
-	xxx_hidden_Name           string                 `protobuf:"bytes,3,opt,name=name,proto3"`
-	xxx_hidden_Position       string                 `protobuf:"bytes,4,opt,name=position,proto3"`
-	xxx_hidden_Error          string                 `protobuf:"bytes,5,opt,name=error,proto3"`
-	xxx_hidden_Actor          string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
-	xxx_hidden_RequestedAt    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,8,opt,name=handler_version,json=handlerVersion,proto3"`
-	xxx_hidden_Evidence       string                 `protobuf:"bytes,9,opt,name=evidence,proto3"`
-	xxx_hidden_OperationId    string                 `protobuf:"bytes,90,opt,name=operation_id,json=operationId,proto3"`
-	xxx_hidden_Stage          RunningOperation_Stage `protobuf:"varint,91,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Id          uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
+	xxx_hidden_Kind        RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
+	xxx_hidden_Name        string                 `protobuf:"bytes,3,opt,name=name,proto3"`
+	xxx_hidden_Position    string                 `protobuf:"bytes,4,opt,name=position,proto3"`
+	xxx_hidden_Error       string                 `protobuf:"bytes,5,opt,name=error,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
+	xxx_hidden_RequestedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
+	xxx_hidden_Evidence    string                 `protobuf:"bytes,9,opt,name=evidence,proto3"`
+	xxx_hidden_OperationId string                 `protobuf:"bytes,90,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Stage       RunningOperation_Stage `protobuf:"varint,91,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *Request) Reset() {
 	*x = Request{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[31]
+	mi := &file_urdr_v1_admin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3709,7 +3574,7 @@ func (x *Request) String() string {
 func (*Request) ProtoMessage() {}
 
 func (x *Request) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[31]
+	mi := &file_urdr_v1_admin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3769,13 +3634,6 @@ func (x *Request) GetRequestedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *Request) GetHandlerVersion() uint64 {
-	if x != nil {
-		return x.xxx_hidden_HandlerVersion
-	}
-	return 0
-}
-
 func (x *Request) GetEvidence() string {
 	if x != nil {
 		return x.xxx_hidden_Evidence
@@ -3825,10 +3683,6 @@ func (x *Request) SetRequestedAt(v *timestamppb.Timestamp) {
 	x.xxx_hidden_RequestedAt = v
 }
 
-func (x *Request) SetHandlerVersion(v uint64) {
-	x.xxx_hidden_HandlerVersion = v
-}
-
 func (x *Request) SetEvidence(v string) {
 	x.xxx_hidden_Evidence = v
 }
@@ -3872,8 +3726,6 @@ type Request_builder struct {
 	// urdr.WithGiveUpAfter.
 	Actor       string
 	RequestedAt *timestamppb.Timestamp
-	// The version SetReactorHandlerVersion selected.
-	HandlerVersion uint64
 	// Why the operator said that RebookScheduledCommand is safe, or the command
 	// ID of a reconciled send and what its destination decided.
 	Evidence string
@@ -3898,7 +3750,6 @@ func (b0 Request_builder) Build() *Request {
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_Actor = b.Actor
 	x.xxx_hidden_RequestedAt = b.RequestedAt
-	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	x.xxx_hidden_Evidence = b.Evidence
 	x.xxx_hidden_OperationId = b.OperationId
 	x.xxx_hidden_Stage = b.Stage
@@ -3917,7 +3768,7 @@ type ListStreamsRequest struct {
 
 func (x *ListStreamsRequest) Reset() {
 	*x = ListStreamsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[32]
+	mi := &file_urdr_v1_admin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3929,7 +3780,7 @@ func (x *ListStreamsRequest) String() string {
 func (*ListStreamsRequest) ProtoMessage() {}
 
 func (x *ListStreamsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[32]
+	mi := &file_urdr_v1_admin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4019,7 +3870,7 @@ type ListStreamsResponse struct {
 
 func (x *ListStreamsResponse) Reset() {
 	*x = ListStreamsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[33]
+	mi := &file_urdr_v1_admin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4031,7 +3882,7 @@ func (x *ListStreamsResponse) String() string {
 func (*ListStreamsResponse) ProtoMessage() {}
 
 func (x *ListStreamsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[33]
+	mi := &file_urdr_v1_admin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4096,7 +3947,7 @@ type StreamSummary struct {
 
 func (x *StreamSummary) Reset() {
 	*x = StreamSummary{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[34]
+	mi := &file_urdr_v1_admin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4108,7 +3959,7 @@ func (x *StreamSummary) String() string {
 func (*StreamSummary) ProtoMessage() {}
 
 func (x *StreamSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[34]
+	mi := &file_urdr_v1_admin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4210,7 +4061,7 @@ type ReadStreamRequest struct {
 
 func (x *ReadStreamRequest) Reset() {
 	*x = ReadStreamRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[35]
+	mi := &file_urdr_v1_admin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4222,7 +4073,7 @@ func (x *ReadStreamRequest) String() string {
 func (*ReadStreamRequest) ProtoMessage() {}
 
 func (x *ReadStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[35]
+	mi := &file_urdr_v1_admin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4338,7 +4189,7 @@ type ReadStreamResponse struct {
 
 func (x *ReadStreamResponse) Reset() {
 	*x = ReadStreamResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[36]
+	mi := &file_urdr_v1_admin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4350,7 +4201,7 @@ func (x *ReadStreamResponse) String() string {
 func (*ReadStreamResponse) ProtoMessage() {}
 
 func (x *ReadStreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[36]
+	mi := &file_urdr_v1_admin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4397,7 +4248,7 @@ type GetEventRequest struct {
 
 func (x *GetEventRequest) Reset() {
 	*x = GetEventRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[37]
+	mi := &file_urdr_v1_admin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4409,7 +4260,7 @@ func (x *GetEventRequest) String() string {
 func (*GetEventRequest) ProtoMessage() {}
 
 func (x *GetEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[37]
+	mi := &file_urdr_v1_admin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4455,7 +4306,7 @@ type GetEventResponse struct {
 
 func (x *GetEventResponse) Reset() {
 	*x = GetEventResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[38]
+	mi := &file_urdr_v1_admin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4467,7 +4318,7 @@ func (x *GetEventResponse) String() string {
 func (*GetEventResponse) ProtoMessage() {}
 
 func (x *GetEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[38]
+	mi := &file_urdr_v1_admin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4525,7 +4376,7 @@ type GetStreamStateRequest struct {
 
 func (x *GetStreamStateRequest) Reset() {
 	*x = GetStreamStateRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[39]
+	mi := &file_urdr_v1_admin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4537,7 +4388,7 @@ func (x *GetStreamStateRequest) String() string {
 func (*GetStreamStateRequest) ProtoMessage() {}
 
 func (x *GetStreamStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[39]
+	mi := &file_urdr_v1_admin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4611,7 +4462,7 @@ type GetStreamStateResponse struct {
 
 func (x *GetStreamStateResponse) Reset() {
 	*x = GetStreamStateResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[40]
+	mi := &file_urdr_v1_admin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4623,7 +4474,7 @@ func (x *GetStreamStateResponse) String() string {
 func (*GetStreamStateResponse) ProtoMessage() {}
 
 func (x *GetStreamStateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[40]
+	mi := &file_urdr_v1_admin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4702,7 +4553,7 @@ type WatchEventsRequest struct {
 
 func (x *WatchEventsRequest) Reset() {
 	*x = WatchEventsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[41]
+	mi := &file_urdr_v1_admin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4714,7 +4565,7 @@ func (x *WatchEventsRequest) String() string {
 func (*WatchEventsRequest) ProtoMessage() {}
 
 func (x *WatchEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[41]
+	mi := &file_urdr_v1_admin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4791,7 +4642,7 @@ type WatchEventsResponse struct {
 
 func (x *WatchEventsResponse) Reset() {
 	*x = WatchEventsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[42]
+	mi := &file_urdr_v1_admin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4803,7 +4654,7 @@ func (x *WatchEventsResponse) String() string {
 func (*WatchEventsResponse) ProtoMessage() {}
 
 func (x *WatchEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[42]
+	mi := &file_urdr_v1_admin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4877,7 +4728,7 @@ type AdminEvent struct {
 
 func (x *AdminEvent) Reset() {
 	*x = AdminEvent{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[43]
+	mi := &file_urdr_v1_admin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4889,7 +4740,7 @@ func (x *AdminEvent) String() string {
 func (*AdminEvent) ProtoMessage() {}
 
 func (x *AdminEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[43]
+	mi := &file_urdr_v1_admin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4982,7 +4833,7 @@ type ListScheduledCommandsRequest struct {
 
 func (x *ListScheduledCommandsRequest) Reset() {
 	*x = ListScheduledCommandsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[44]
+	mi := &file_urdr_v1_admin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4994,7 +4845,7 @@ func (x *ListScheduledCommandsRequest) String() string {
 func (*ListScheduledCommandsRequest) ProtoMessage() {}
 
 func (x *ListScheduledCommandsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[44]
+	mi := &file_urdr_v1_admin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5122,7 +4973,7 @@ type ListScheduledCommandsResponse struct {
 
 func (x *ListScheduledCommandsResponse) Reset() {
 	*x = ListScheduledCommandsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[45]
+	mi := &file_urdr_v1_admin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5134,7 +4985,7 @@ func (x *ListScheduledCommandsResponse) String() string {
 func (*ListScheduledCommandsResponse) ProtoMessage() {}
 
 func (x *ListScheduledCommandsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[45]
+	mi := &file_urdr_v1_admin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5197,7 +5048,7 @@ type ScheduledCommand struct {
 
 func (x *ScheduledCommand) Reset() {
 	*x = ScheduledCommand{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[46]
+	mi := &file_urdr_v1_admin_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5209,7 +5060,7 @@ func (x *ScheduledCommand) String() string {
 func (*ScheduledCommand) ProtoMessage() {}
 
 func (x *ScheduledCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[46]
+	mi := &file_urdr_v1_admin_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5492,7 +5343,7 @@ type CancelScheduledCommandRequest struct {
 
 func (x *CancelScheduledCommandRequest) Reset() {
 	*x = CancelScheduledCommandRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[47]
+	mi := &file_urdr_v1_admin_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5504,7 +5355,7 @@ func (x *CancelScheduledCommandRequest) String() string {
 func (*CancelScheduledCommandRequest) ProtoMessage() {}
 
 func (x *CancelScheduledCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[47]
+	mi := &file_urdr_v1_admin_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5563,7 +5414,7 @@ type CancelScheduledCommandResponse struct {
 
 func (x *CancelScheduledCommandResponse) Reset() {
 	*x = CancelScheduledCommandResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[48]
+	mi := &file_urdr_v1_admin_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5575,7 +5426,7 @@ func (x *CancelScheduledCommandResponse) String() string {
 func (*CancelScheduledCommandResponse) ProtoMessage() {}
 
 func (x *CancelScheduledCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[48]
+	mi := &file_urdr_v1_admin_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5608,7 +5459,7 @@ type RebookScheduledCommandRequest struct {
 
 func (x *RebookScheduledCommandRequest) Reset() {
 	*x = RebookScheduledCommandRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[49]
+	mi := &file_urdr_v1_admin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5620,7 +5471,7 @@ func (x *RebookScheduledCommandRequest) String() string {
 func (*RebookScheduledCommandRequest) ProtoMessage() {}
 
 func (x *RebookScheduledCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[49]
+	mi := &file_urdr_v1_admin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5680,7 +5531,7 @@ type RebookScheduledCommandResponse struct {
 
 func (x *RebookScheduledCommandResponse) Reset() {
 	*x = RebookScheduledCommandResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[50]
+	mi := &file_urdr_v1_admin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5692,7 +5543,7 @@ func (x *RebookScheduledCommandResponse) String() string {
 func (*RebookScheduledCommandResponse) ProtoMessage() {}
 
 func (x *RebookScheduledCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[50]
+	mi := &file_urdr_v1_admin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5740,7 +5591,7 @@ type ReviewScheduledCommandsRequest struct {
 
 func (x *ReviewScheduledCommandsRequest) Reset() {
 	*x = ReviewScheduledCommandsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[51]
+	mi := &file_urdr_v1_admin_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5752,7 +5603,7 @@ func (x *ReviewScheduledCommandsRequest) String() string {
 func (*ReviewScheduledCommandsRequest) ProtoMessage() {}
 
 func (x *ReviewScheduledCommandsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[51]
+	mi := &file_urdr_v1_admin_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5812,7 +5663,7 @@ type ReviewScheduledCommandsResponse struct {
 
 func (x *ReviewScheduledCommandsResponse) Reset() {
 	*x = ReviewScheduledCommandsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[52]
+	mi := &file_urdr_v1_admin_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5824,7 +5675,7 @@ func (x *ReviewScheduledCommandsResponse) String() string {
 func (*ReviewScheduledCommandsResponse) ProtoMessage() {}
 
 func (x *ReviewScheduledCommandsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[52]
+	mi := &file_urdr_v1_admin_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5882,7 +5733,7 @@ type ScheduledCommandEvidence struct {
 
 func (x *ScheduledCommandEvidence) Reset() {
 	*x = ScheduledCommandEvidence{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[53]
+	mi := &file_urdr_v1_admin_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5894,7 +5745,7 @@ func (x *ScheduledCommandEvidence) String() string {
 func (*ScheduledCommandEvidence) ProtoMessage() {}
 
 func (x *ScheduledCommandEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[53]
+	mi := &file_urdr_v1_admin_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6063,7 +5914,7 @@ type ListPendingSendsRequest struct {
 
 func (x *ListPendingSendsRequest) Reset() {
 	*x = ListPendingSendsRequest{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[54]
+	mi := &file_urdr_v1_admin_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6075,7 +5926,7 @@ func (x *ListPendingSendsRequest) String() string {
 func (*ListPendingSendsRequest) ProtoMessage() {}
 
 func (x *ListPendingSendsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[54]
+	mi := &file_urdr_v1_admin_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6134,7 +5985,7 @@ type ListPendingSendsResponse struct {
 
 func (x *ListPendingSendsResponse) Reset() {
 	*x = ListPendingSendsResponse{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[55]
+	mi := &file_urdr_v1_admin_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6146,7 +5997,7 @@ func (x *ListPendingSendsResponse) String() string {
 func (*ListPendingSendsResponse) ProtoMessage() {}
 
 func (x *ListPendingSendsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[55]
+	mi := &file_urdr_v1_admin_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6217,7 +6068,7 @@ type PendingSend struct {
 
 func (x *PendingSend) Reset() {
 	*x = PendingSend{}
-	mi := &file_urdr_v1_admin_proto_msgTypes[56]
+	mi := &file_urdr_v1_admin_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6229,7 +6080,7 @@ func (x *PendingSend) String() string {
 func (*PendingSend) ProtoMessage() {}
 
 func (x *PendingSend) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_admin_proto_msgTypes[56]
+	mi := &file_urdr_v1_admin_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6532,7 +6383,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +
 	"streamType\x12\x14\n" +
 	"\x05event\x18\x03 \x01(\tR\x05event\x12\x14\n" +
-	"\x05count\x18\x04 \x01(\rR\x05count\"\xc3\x06\n" +
+	"\x05count\x18\x04 \x01(\rR\x05count\"\x9a\x06\n" +
 	"\bProgress\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\ftotal_events\x18\x02 \x01(\x04R\vtotalEvents\x12\x16\n" +
@@ -6545,8 +6396,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x16\n" +
 	"\x06paused\x18\n" +
-	" \x01(\bR\x06paused\x12'\n" +
-	"\x0fhandler_version\x18\v \x01(\x04R\x0ehandlerVersion\x12\x16\n" +
+	" \x01(\bR\x06paused\x12\x16\n" +
 	"\x06parked\x18\f \x01(\rR\x06parked\x12\x16\n" +
 	"\x06oldest\x18Z \x01(\tR\x06oldest\x127\n" +
 	"\toldest_at\x18[ \x01(\v2\x1a.google.protobuf.TimestampR\boldestAt\x12\x1f\n" +
@@ -6569,11 +6419,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x14PauseReactorResponse\"*\n" +
 	"\x14ResumeReactorRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x17\n" +
-	"\x15ResumeReactorResponse\"^\n" +
-	"\x1fSetReactorHandlerVersionRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
-	"\x0fhandler_version\x18\x02 \x01(\x04R\x0ehandlerVersion\"\"\n" +
-	" SetReactorHandlerVersionResponse\".\n" +
+	"\x15ResumeReactorResponse\".\n" +
 	"\x18ListParkedStreamsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"L\n" +
 	"\x19ListParkedStreamsResponse\x12/\n" +
@@ -6598,7 +6444,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05until\x18\\ \x01(\v2\x1a.google.protobuf.TimestampR\x05until\"X\n" +
 	"\x14ListRequestsResponse\x12,\n" +
 	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\x12\x12\n" +
-	"\x04next\x18Z \x01(\x04R\x04next\"\xfd\x02\n" +
+	"\x04next\x18Z \x01(\x04R\x04next\"\xd4\x02\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
@@ -6606,8 +6452,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x04 \x01(\tR\bposition\x12\x14\n" +
 	"\x05error\x18\x05 \x01(\tR\x05error\x12\x14\n" +
 	"\x05actor\x18\x06 \x01(\tR\x05actor\x12=\n" +
-	"\frequested_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12'\n" +
-	"\x0fhandler_version\x18\b \x01(\x04R\x0ehandlerVersion\x12\x1a\n" +
+	"\frequested_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12\x1a\n" +
 	"\bevidence\x18\t \x01(\tR\bevidence\x12!\n" +
 	"\foperation_id\x18Z \x01(\tR\voperationId\x125\n" +
 	"\x05stage\x18[ \x01(\x0e2\x1f.urdr.v1.RunningOperation.StageR\x05stage\"\x83\x01\n" +
@@ -6737,7 +6582,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\fhandler_name\x18\n" +
 	" \x01(\tR\vhandlerName\x12\x1f\n" +
 	"\veffect_name\x18\v \x01(\tR\n" +
-	"effectName*\x94\x03\n" +
+	"effectName*\xf2\x02\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -6745,8 +6590,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x17REQUEST_KIND_UNSCHEDULE\x10\x03\x12\x1f\n" +
 	"\x1bREQUEST_KIND_GIVE_UP_FIRING\x10\a\x12\x17\n" +
 	"\x13REQUEST_KIND_REBOOK\x10\b\x12\x16\n" +
-	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
-	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
+	"\x12REQUEST_KIND_PAUSE\x10\x04\x12\x1d\n" +
 	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12\x1f\n" +
 	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t\x12 \n" +
 	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
@@ -6760,15 +6604,14 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"!SCHEDULED_COMMAND_VERDICT_DECIDED\x10\x04\x12)\n" +
 	"%SCHEDULED_COMMAND_VERDICT_UNCONFIRMED\x10\x05\x12%\n" +
 	"!SCHEDULED_COMMAND_VERDICT_MISSING\x10\x06\x12&\n" +
-	"\"SCHEDULED_COMMAND_VERDICT_CONFLICT\x10\a2\xf2\f\n" +
+	"\"SCHEDULED_COMMAND_VERDICT_CONFLICT\x10\a2\x81\f\n" +
 	"\fAdminService\x12Q\n" +
 	"\x0eGetApplication\x12\x1e.urdr.v1.GetApplicationRequest\x1a\x1f.urdr.v1.GetApplicationResponse\x12B\n" +
 	"\tGetStatus\x12\x19.urdr.v1.GetStatusRequest\x1a\x1a.urdr.v1.GetStatusResponse\x12H\n" +
 	"\vGetActivity\x12\x1b.urdr.v1.GetActivityRequest\x1a\x1c.urdr.v1.GetActivityResponse\x12T\n" +
 	"\x0fSkipFailedEvent\x12\x1f.urdr.v1.SkipFailedEventRequest\x1a .urdr.v1.SkipFailedEventResponse\x12K\n" +
 	"\fPauseReactor\x12\x1c.urdr.v1.PauseReactorRequest\x1a\x1d.urdr.v1.PauseReactorResponse\x12N\n" +
-	"\rResumeReactor\x12\x1d.urdr.v1.ResumeReactorRequest\x1a\x1e.urdr.v1.ResumeReactorResponse\x12o\n" +
-	"\x18SetReactorHandlerVersion\x12(.urdr.v1.SetReactorHandlerVersionRequest\x1a).urdr.v1.SetReactorHandlerVersionResponse\x12Z\n" +
+	"\rResumeReactor\x12\x1d.urdr.v1.ResumeReactorRequest\x1a\x1e.urdr.v1.ResumeReactorResponse\x12Z\n" +
 	"\x11ListParkedStreams\x12!.urdr.v1.ListParkedStreamsRequest\x1a\".urdr.v1.ListParkedStreamsResponse\x12W\n" +
 	"\x10ListPendingSends\x12 .urdr.v1.ListPendingSendsRequest\x1a!.urdr.v1.ListPendingSendsResponse\x12K\n" +
 	"\fListRequests\x12\x1c.urdr.v1.ListRequestsRequest\x1a\x1d.urdr.v1.ListRequestsResponse\x12H\n" +
@@ -6786,76 +6629,74 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"AdminProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_urdr_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
+var file_urdr_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_urdr_v1_admin_proto_goTypes = []any{
-	(RequestKind)(0),                         // 0: urdr.v1.RequestKind
-	(ScheduledCommandVerdict)(0),             // 1: urdr.v1.ScheduledCommandVerdict
-	(LedgerStatus_Kind)(0),                   // 2: urdr.v1.LedgerStatus.Kind
-	(LedgerStatus_State)(0),                  // 3: urdr.v1.LedgerStatus.State
-	(AuditStatus_State)(0),                   // 4: urdr.v1.AuditStatus.State
-	(RunningOperation_Kind)(0),               // 5: urdr.v1.RunningOperation.Kind
-	(RunningOperation_Stage)(0),              // 6: urdr.v1.RunningOperation.Stage
-	(*GetApplicationRequest)(nil),            // 7: urdr.v1.GetApplicationRequest
-	(*GetApplicationResponse)(nil),           // 8: urdr.v1.GetApplicationResponse
-	(*Application)(nil),                      // 9: urdr.v1.Application
-	(*StreamType)(nil),                       // 10: urdr.v1.StreamType
-	(*EventUnion)(nil),                       // 11: urdr.v1.EventUnion
-	(*CommandType)(nil),                      // 12: urdr.v1.CommandType
-	(*Reactor)(nil),                          // 13: urdr.v1.Reactor
-	(*RenamedHandler)(nil),                   // 14: urdr.v1.RenamedHandler
-	(*RenamedEffect)(nil),                    // 15: urdr.v1.RenamedEffect
-	(*GetStatusRequest)(nil),                 // 16: urdr.v1.GetStatusRequest
-	(*GetStatusResponse)(nil),                // 17: urdr.v1.GetStatusResponse
-	(*LedgerStatus)(nil),                     // 18: urdr.v1.LedgerStatus
-	(*AuditStatus)(nil),                      // 19: urdr.v1.AuditStatus
-	(*RunningOperation)(nil),                 // 20: urdr.v1.RunningOperation
-	(*GetActivityRequest)(nil),               // 21: urdr.v1.GetActivityRequest
-	(*GetActivityResponse)(nil),              // 22: urdr.v1.GetActivityResponse
-	(*ActivityCount)(nil),                    // 23: urdr.v1.ActivityCount
-	(*Progress)(nil),                         // 24: urdr.v1.Progress
-	(*SkipFailedEventRequest)(nil),           // 25: urdr.v1.SkipFailedEventRequest
-	(*SkipFailedEventResponse)(nil),          // 26: urdr.v1.SkipFailedEventResponse
-	(*PauseReactorRequest)(nil),              // 27: urdr.v1.PauseReactorRequest
-	(*PauseReactorResponse)(nil),             // 28: urdr.v1.PauseReactorResponse
-	(*ResumeReactorRequest)(nil),             // 29: urdr.v1.ResumeReactorRequest
-	(*ResumeReactorResponse)(nil),            // 30: urdr.v1.ResumeReactorResponse
-	(*SetReactorHandlerVersionRequest)(nil),  // 31: urdr.v1.SetReactorHandlerVersionRequest
-	(*SetReactorHandlerVersionResponse)(nil), // 32: urdr.v1.SetReactorHandlerVersionResponse
-	(*ListParkedStreamsRequest)(nil),         // 33: urdr.v1.ListParkedStreamsRequest
-	(*ListParkedStreamsResponse)(nil),        // 34: urdr.v1.ListParkedStreamsResponse
-	(*ParkedStream)(nil),                     // 35: urdr.v1.ParkedStream
-	(*ListRequestsRequest)(nil),              // 36: urdr.v1.ListRequestsRequest
-	(*ListRequestsResponse)(nil),             // 37: urdr.v1.ListRequestsResponse
-	(*Request)(nil),                          // 38: urdr.v1.Request
-	(*ListStreamsRequest)(nil),               // 39: urdr.v1.ListStreamsRequest
-	(*ListStreamsResponse)(nil),              // 40: urdr.v1.ListStreamsResponse
-	(*StreamSummary)(nil),                    // 41: urdr.v1.StreamSummary
-	(*ReadStreamRequest)(nil),                // 42: urdr.v1.ReadStreamRequest
-	(*ReadStreamResponse)(nil),               // 43: urdr.v1.ReadStreamResponse
-	(*GetEventRequest)(nil),                  // 44: urdr.v1.GetEventRequest
-	(*GetEventResponse)(nil),                 // 45: urdr.v1.GetEventResponse
-	(*GetStreamStateRequest)(nil),            // 46: urdr.v1.GetStreamStateRequest
-	(*GetStreamStateResponse)(nil),           // 47: urdr.v1.GetStreamStateResponse
-	(*WatchEventsRequest)(nil),               // 48: urdr.v1.WatchEventsRequest
-	(*WatchEventsResponse)(nil),              // 49: urdr.v1.WatchEventsResponse
-	(*AdminEvent)(nil),                       // 50: urdr.v1.AdminEvent
-	(*ListScheduledCommandsRequest)(nil),     // 51: urdr.v1.ListScheduledCommandsRequest
-	(*ListScheduledCommandsResponse)(nil),    // 52: urdr.v1.ListScheduledCommandsResponse
-	(*ScheduledCommand)(nil),                 // 53: urdr.v1.ScheduledCommand
-	(*CancelScheduledCommandRequest)(nil),    // 54: urdr.v1.CancelScheduledCommandRequest
-	(*CancelScheduledCommandResponse)(nil),   // 55: urdr.v1.CancelScheduledCommandResponse
-	(*RebookScheduledCommandRequest)(nil),    // 56: urdr.v1.RebookScheduledCommandRequest
-	(*RebookScheduledCommandResponse)(nil),   // 57: urdr.v1.RebookScheduledCommandResponse
-	(*ReviewScheduledCommandsRequest)(nil),   // 58: urdr.v1.ReviewScheduledCommandsRequest
-	(*ReviewScheduledCommandsResponse)(nil),  // 59: urdr.v1.ReviewScheduledCommandsResponse
-	(*ScheduledCommandEvidence)(nil),         // 60: urdr.v1.ScheduledCommandEvidence
-	(*ListPendingSendsRequest)(nil),          // 61: urdr.v1.ListPendingSendsRequest
-	(*ListPendingSendsResponse)(nil),         // 62: urdr.v1.ListPendingSendsResponse
-	(*PendingSend)(nil),                      // 63: urdr.v1.PendingSend
-	(*timestamppb.Timestamp)(nil),            // 64: google.protobuf.Timestamp
-	(*descriptorpb.FileDescriptorSet)(nil),   // 65: google.protobuf.FileDescriptorSet
-	(*durationpb.Duration)(nil),              // 66: google.protobuf.Duration
-	(*Event)(nil),                            // 67: urdr.v1.Event
+	(RequestKind)(0),                        // 0: urdr.v1.RequestKind
+	(ScheduledCommandVerdict)(0),            // 1: urdr.v1.ScheduledCommandVerdict
+	(LedgerStatus_Kind)(0),                  // 2: urdr.v1.LedgerStatus.Kind
+	(LedgerStatus_State)(0),                 // 3: urdr.v1.LedgerStatus.State
+	(AuditStatus_State)(0),                  // 4: urdr.v1.AuditStatus.State
+	(RunningOperation_Kind)(0),              // 5: urdr.v1.RunningOperation.Kind
+	(RunningOperation_Stage)(0),             // 6: urdr.v1.RunningOperation.Stage
+	(*GetApplicationRequest)(nil),           // 7: urdr.v1.GetApplicationRequest
+	(*GetApplicationResponse)(nil),          // 8: urdr.v1.GetApplicationResponse
+	(*Application)(nil),                     // 9: urdr.v1.Application
+	(*StreamType)(nil),                      // 10: urdr.v1.StreamType
+	(*EventUnion)(nil),                      // 11: urdr.v1.EventUnion
+	(*CommandType)(nil),                     // 12: urdr.v1.CommandType
+	(*Reactor)(nil),                         // 13: urdr.v1.Reactor
+	(*RenamedHandler)(nil),                  // 14: urdr.v1.RenamedHandler
+	(*RenamedEffect)(nil),                   // 15: urdr.v1.RenamedEffect
+	(*GetStatusRequest)(nil),                // 16: urdr.v1.GetStatusRequest
+	(*GetStatusResponse)(nil),               // 17: urdr.v1.GetStatusResponse
+	(*LedgerStatus)(nil),                    // 18: urdr.v1.LedgerStatus
+	(*AuditStatus)(nil),                     // 19: urdr.v1.AuditStatus
+	(*RunningOperation)(nil),                // 20: urdr.v1.RunningOperation
+	(*GetActivityRequest)(nil),              // 21: urdr.v1.GetActivityRequest
+	(*GetActivityResponse)(nil),             // 22: urdr.v1.GetActivityResponse
+	(*ActivityCount)(nil),                   // 23: urdr.v1.ActivityCount
+	(*Progress)(nil),                        // 24: urdr.v1.Progress
+	(*SkipFailedEventRequest)(nil),          // 25: urdr.v1.SkipFailedEventRequest
+	(*SkipFailedEventResponse)(nil),         // 26: urdr.v1.SkipFailedEventResponse
+	(*PauseReactorRequest)(nil),             // 27: urdr.v1.PauseReactorRequest
+	(*PauseReactorResponse)(nil),            // 28: urdr.v1.PauseReactorResponse
+	(*ResumeReactorRequest)(nil),            // 29: urdr.v1.ResumeReactorRequest
+	(*ResumeReactorResponse)(nil),           // 30: urdr.v1.ResumeReactorResponse
+	(*ListParkedStreamsRequest)(nil),        // 31: urdr.v1.ListParkedStreamsRequest
+	(*ListParkedStreamsResponse)(nil),       // 32: urdr.v1.ListParkedStreamsResponse
+	(*ParkedStream)(nil),                    // 33: urdr.v1.ParkedStream
+	(*ListRequestsRequest)(nil),             // 34: urdr.v1.ListRequestsRequest
+	(*ListRequestsResponse)(nil),            // 35: urdr.v1.ListRequestsResponse
+	(*Request)(nil),                         // 36: urdr.v1.Request
+	(*ListStreamsRequest)(nil),              // 37: urdr.v1.ListStreamsRequest
+	(*ListStreamsResponse)(nil),             // 38: urdr.v1.ListStreamsResponse
+	(*StreamSummary)(nil),                   // 39: urdr.v1.StreamSummary
+	(*ReadStreamRequest)(nil),               // 40: urdr.v1.ReadStreamRequest
+	(*ReadStreamResponse)(nil),              // 41: urdr.v1.ReadStreamResponse
+	(*GetEventRequest)(nil),                 // 42: urdr.v1.GetEventRequest
+	(*GetEventResponse)(nil),                // 43: urdr.v1.GetEventResponse
+	(*GetStreamStateRequest)(nil),           // 44: urdr.v1.GetStreamStateRequest
+	(*GetStreamStateResponse)(nil),          // 45: urdr.v1.GetStreamStateResponse
+	(*WatchEventsRequest)(nil),              // 46: urdr.v1.WatchEventsRequest
+	(*WatchEventsResponse)(nil),             // 47: urdr.v1.WatchEventsResponse
+	(*AdminEvent)(nil),                      // 48: urdr.v1.AdminEvent
+	(*ListScheduledCommandsRequest)(nil),    // 49: urdr.v1.ListScheduledCommandsRequest
+	(*ListScheduledCommandsResponse)(nil),   // 50: urdr.v1.ListScheduledCommandsResponse
+	(*ScheduledCommand)(nil),                // 51: urdr.v1.ScheduledCommand
+	(*CancelScheduledCommandRequest)(nil),   // 52: urdr.v1.CancelScheduledCommandRequest
+	(*CancelScheduledCommandResponse)(nil),  // 53: urdr.v1.CancelScheduledCommandResponse
+	(*RebookScheduledCommandRequest)(nil),   // 54: urdr.v1.RebookScheduledCommandRequest
+	(*RebookScheduledCommandResponse)(nil),  // 55: urdr.v1.RebookScheduledCommandResponse
+	(*ReviewScheduledCommandsRequest)(nil),  // 56: urdr.v1.ReviewScheduledCommandsRequest
+	(*ReviewScheduledCommandsResponse)(nil), // 57: urdr.v1.ReviewScheduledCommandsResponse
+	(*ScheduledCommandEvidence)(nil),        // 58: urdr.v1.ScheduledCommandEvidence
+	(*ListPendingSendsRequest)(nil),         // 59: urdr.v1.ListPendingSendsRequest
+	(*ListPendingSendsResponse)(nil),        // 60: urdr.v1.ListPendingSendsResponse
+	(*PendingSend)(nil),                     // 61: urdr.v1.PendingSend
+	(*timestamppb.Timestamp)(nil),           // 62: google.protobuf.Timestamp
+	(*descriptorpb.FileDescriptorSet)(nil),  // 63: google.protobuf.FileDescriptorSet
+	(*durationpb.Duration)(nil),             // 64: google.protobuf.Duration
+	(*Event)(nil),                           // 65: urdr.v1.Event
 }
 var file_urdr_v1_admin_proto_depIdxs = []int32{
 	9,  // 0: urdr.v1.GetApplicationResponse.application:type_name -> urdr.v1.Application
@@ -6863,10 +6704,10 @@ var file_urdr_v1_admin_proto_depIdxs = []int32{
 	11, // 2: urdr.v1.Application.unions:type_name -> urdr.v1.EventUnion
 	13, // 3: urdr.v1.Application.reactors:type_name -> urdr.v1.Reactor
 	12, // 4: urdr.v1.Application.commands:type_name -> urdr.v1.CommandType
-	64, // 5: urdr.v1.StreamType.last_seen_at:type_name -> google.protobuf.Timestamp
-	65, // 6: urdr.v1.EventUnion.files:type_name -> google.protobuf.FileDescriptorSet
-	65, // 7: urdr.v1.CommandType.files:type_name -> google.protobuf.FileDescriptorSet
-	64, // 8: urdr.v1.Reactor.last_seen_at:type_name -> google.protobuf.Timestamp
+	62, // 5: urdr.v1.StreamType.last_seen_at:type_name -> google.protobuf.Timestamp
+	63, // 6: urdr.v1.EventUnion.files:type_name -> google.protobuf.FileDescriptorSet
+	63, // 7: urdr.v1.CommandType.files:type_name -> google.protobuf.FileDescriptorSet
+	62, // 8: urdr.v1.Reactor.last_seen_at:type_name -> google.protobuf.Timestamp
 	14, // 9: urdr.v1.Reactor.renamed_handlers:type_name -> urdr.v1.RenamedHandler
 	15, // 10: urdr.v1.RenamedHandler.effects:type_name -> urdr.v1.RenamedEffect
 	24, // 11: urdr.v1.GetStatusResponse.reactors:type_name -> urdr.v1.Progress
@@ -6876,86 +6717,84 @@ var file_urdr_v1_admin_proto_depIdxs = []int32{
 	2,  // 15: urdr.v1.LedgerStatus.kind:type_name -> urdr.v1.LedgerStatus.Kind
 	3,  // 16: urdr.v1.LedgerStatus.state:type_name -> urdr.v1.LedgerStatus.State
 	4,  // 17: urdr.v1.AuditStatus.state:type_name -> urdr.v1.AuditStatus.State
-	64, // 18: urdr.v1.AuditStatus.succeeded_at:type_name -> google.protobuf.Timestamp
-	64, // 19: urdr.v1.AuditStatus.expires_at:type_name -> google.protobuf.Timestamp
+	62, // 18: urdr.v1.AuditStatus.succeeded_at:type_name -> google.protobuf.Timestamp
+	62, // 19: urdr.v1.AuditStatus.expires_at:type_name -> google.protobuf.Timestamp
 	5,  // 20: urdr.v1.RunningOperation.kind:type_name -> urdr.v1.RunningOperation.Kind
 	6,  // 21: urdr.v1.RunningOperation.stage:type_name -> urdr.v1.RunningOperation.Stage
-	64, // 22: urdr.v1.RunningOperation.begun_at:type_name -> google.protobuf.Timestamp
-	66, // 23: urdr.v1.GetActivityRequest.window:type_name -> google.protobuf.Duration
-	66, // 24: urdr.v1.GetActivityRequest.bucket:type_name -> google.protobuf.Duration
-	64, // 25: urdr.v1.GetActivityResponse.start:type_name -> google.protobuf.Timestamp
-	66, // 26: urdr.v1.GetActivityResponse.bucket:type_name -> google.protobuf.Duration
+	62, // 22: urdr.v1.RunningOperation.begun_at:type_name -> google.protobuf.Timestamp
+	64, // 23: urdr.v1.GetActivityRequest.window:type_name -> google.protobuf.Duration
+	64, // 24: urdr.v1.GetActivityRequest.bucket:type_name -> google.protobuf.Duration
+	62, // 25: urdr.v1.GetActivityResponse.start:type_name -> google.protobuf.Timestamp
+	64, // 26: urdr.v1.GetActivityResponse.bucket:type_name -> google.protobuf.Duration
 	23, // 27: urdr.v1.GetActivityResponse.counts:type_name -> urdr.v1.ActivityCount
-	66, // 28: urdr.v1.Progress.lag:type_name -> google.protobuf.Duration
-	64, // 29: urdr.v1.Progress.since:type_name -> google.protobuf.Timestamp
-	64, // 30: urdr.v1.Progress.updated_at:type_name -> google.protobuf.Timestamp
-	64, // 31: urdr.v1.Progress.oldest_at:type_name -> google.protobuf.Timestamp
-	64, // 32: urdr.v1.Progress.full_since:type_name -> google.protobuf.Timestamp
-	64, // 33: urdr.v1.Progress.waiting_since:type_name -> google.protobuf.Timestamp
-	64, // 34: urdr.v1.Progress.unknown_since:type_name -> google.protobuf.Timestamp
-	35, // 35: urdr.v1.ListParkedStreamsResponse.streams:type_name -> urdr.v1.ParkedStream
-	64, // 36: urdr.v1.ParkedStream.since:type_name -> google.protobuf.Timestamp
-	64, // 37: urdr.v1.ParkedStream.retry_at:type_name -> google.protobuf.Timestamp
-	64, // 38: urdr.v1.ListRequestsRequest.since:type_name -> google.protobuf.Timestamp
-	64, // 39: urdr.v1.ListRequestsRequest.until:type_name -> google.protobuf.Timestamp
-	38, // 40: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
+	64, // 28: urdr.v1.Progress.lag:type_name -> google.protobuf.Duration
+	62, // 29: urdr.v1.Progress.since:type_name -> google.protobuf.Timestamp
+	62, // 30: urdr.v1.Progress.updated_at:type_name -> google.protobuf.Timestamp
+	62, // 31: urdr.v1.Progress.oldest_at:type_name -> google.protobuf.Timestamp
+	62, // 32: urdr.v1.Progress.full_since:type_name -> google.protobuf.Timestamp
+	62, // 33: urdr.v1.Progress.waiting_since:type_name -> google.protobuf.Timestamp
+	62, // 34: urdr.v1.Progress.unknown_since:type_name -> google.protobuf.Timestamp
+	33, // 35: urdr.v1.ListParkedStreamsResponse.streams:type_name -> urdr.v1.ParkedStream
+	62, // 36: urdr.v1.ParkedStream.since:type_name -> google.protobuf.Timestamp
+	62, // 37: urdr.v1.ParkedStream.retry_at:type_name -> google.protobuf.Timestamp
+	62, // 38: urdr.v1.ListRequestsRequest.since:type_name -> google.protobuf.Timestamp
+	62, // 39: urdr.v1.ListRequestsRequest.until:type_name -> google.protobuf.Timestamp
+	36, // 40: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
 	0,  // 41: urdr.v1.Request.kind:type_name -> urdr.v1.RequestKind
-	64, // 42: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
+	62, // 42: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
 	6,  // 43: urdr.v1.Request.stage:type_name -> urdr.v1.RunningOperation.Stage
-	41, // 44: urdr.v1.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
-	64, // 45: urdr.v1.StreamSummary.updated_at:type_name -> google.protobuf.Timestamp
-	50, // 46: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
-	50, // 47: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
-	50, // 48: urdr.v1.WatchEventsResponse.event:type_name -> urdr.v1.AdminEvent
-	67, // 49: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
-	64, // 50: urdr.v1.ListScheduledCommandsRequest.after_next_at:type_name -> google.protobuf.Timestamp
-	53, // 51: urdr.v1.ListScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommand
-	64, // 52: urdr.v1.ScheduledCommand.due_at:type_name -> google.protobuf.Timestamp
-	64, // 53: urdr.v1.ScheduledCommand.next_at:type_name -> google.protobuf.Timestamp
-	60, // 54: urdr.v1.ReviewScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommandEvidence
+	39, // 44: urdr.v1.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
+	62, // 45: urdr.v1.StreamSummary.updated_at:type_name -> google.protobuf.Timestamp
+	48, // 46: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
+	48, // 47: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
+	48, // 48: urdr.v1.WatchEventsResponse.event:type_name -> urdr.v1.AdminEvent
+	65, // 49: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
+	62, // 50: urdr.v1.ListScheduledCommandsRequest.after_next_at:type_name -> google.protobuf.Timestamp
+	51, // 51: urdr.v1.ListScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommand
+	62, // 52: urdr.v1.ScheduledCommand.due_at:type_name -> google.protobuf.Timestamp
+	62, // 53: urdr.v1.ScheduledCommand.next_at:type_name -> google.protobuf.Timestamp
+	58, // 54: urdr.v1.ReviewScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommandEvidence
 	1,  // 55: urdr.v1.ScheduledCommandEvidence.verdict:type_name -> urdr.v1.ScheduledCommandVerdict
-	63, // 56: urdr.v1.ListPendingSendsResponse.sends:type_name -> urdr.v1.PendingSend
-	64, // 57: urdr.v1.PendingSend.attempted_at:type_name -> google.protobuf.Timestamp
+	61, // 56: urdr.v1.ListPendingSendsResponse.sends:type_name -> urdr.v1.PendingSend
+	62, // 57: urdr.v1.PendingSend.attempted_at:type_name -> google.protobuf.Timestamp
 	7,  // 58: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
 	16, // 59: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
 	21, // 60: urdr.v1.AdminService.GetActivity:input_type -> urdr.v1.GetActivityRequest
 	25, // 61: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
 	27, // 62: urdr.v1.AdminService.PauseReactor:input_type -> urdr.v1.PauseReactorRequest
 	29, // 63: urdr.v1.AdminService.ResumeReactor:input_type -> urdr.v1.ResumeReactorRequest
-	31, // 64: urdr.v1.AdminService.SetReactorHandlerVersion:input_type -> urdr.v1.SetReactorHandlerVersionRequest
-	33, // 65: urdr.v1.AdminService.ListParkedStreams:input_type -> urdr.v1.ListParkedStreamsRequest
-	61, // 66: urdr.v1.AdminService.ListPendingSends:input_type -> urdr.v1.ListPendingSendsRequest
-	36, // 67: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
-	39, // 68: urdr.v1.AdminService.ListStreams:input_type -> urdr.v1.ListStreamsRequest
-	42, // 69: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
-	44, // 70: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
-	46, // 71: urdr.v1.AdminService.GetStreamState:input_type -> urdr.v1.GetStreamStateRequest
-	48, // 72: urdr.v1.AdminService.WatchEvents:input_type -> urdr.v1.WatchEventsRequest
-	51, // 73: urdr.v1.AdminService.ListScheduledCommands:input_type -> urdr.v1.ListScheduledCommandsRequest
-	54, // 74: urdr.v1.AdminService.CancelScheduledCommand:input_type -> urdr.v1.CancelScheduledCommandRequest
-	56, // 75: urdr.v1.AdminService.RebookScheduledCommand:input_type -> urdr.v1.RebookScheduledCommandRequest
-	58, // 76: urdr.v1.AdminService.ReviewScheduledCommands:input_type -> urdr.v1.ReviewScheduledCommandsRequest
-	8,  // 77: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
-	17, // 78: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
-	22, // 79: urdr.v1.AdminService.GetActivity:output_type -> urdr.v1.GetActivityResponse
-	26, // 80: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
-	28, // 81: urdr.v1.AdminService.PauseReactor:output_type -> urdr.v1.PauseReactorResponse
-	30, // 82: urdr.v1.AdminService.ResumeReactor:output_type -> urdr.v1.ResumeReactorResponse
-	32, // 83: urdr.v1.AdminService.SetReactorHandlerVersion:output_type -> urdr.v1.SetReactorHandlerVersionResponse
-	34, // 84: urdr.v1.AdminService.ListParkedStreams:output_type -> urdr.v1.ListParkedStreamsResponse
-	62, // 85: urdr.v1.AdminService.ListPendingSends:output_type -> urdr.v1.ListPendingSendsResponse
-	37, // 86: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
-	40, // 87: urdr.v1.AdminService.ListStreams:output_type -> urdr.v1.ListStreamsResponse
-	43, // 88: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
-	45, // 89: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
-	47, // 90: urdr.v1.AdminService.GetStreamState:output_type -> urdr.v1.GetStreamStateResponse
-	49, // 91: urdr.v1.AdminService.WatchEvents:output_type -> urdr.v1.WatchEventsResponse
-	52, // 92: urdr.v1.AdminService.ListScheduledCommands:output_type -> urdr.v1.ListScheduledCommandsResponse
-	55, // 93: urdr.v1.AdminService.CancelScheduledCommand:output_type -> urdr.v1.CancelScheduledCommandResponse
-	57, // 94: urdr.v1.AdminService.RebookScheduledCommand:output_type -> urdr.v1.RebookScheduledCommandResponse
-	59, // 95: urdr.v1.AdminService.ReviewScheduledCommands:output_type -> urdr.v1.ReviewScheduledCommandsResponse
-	77, // [77:96] is the sub-list for method output_type
-	58, // [58:77] is the sub-list for method input_type
+	31, // 64: urdr.v1.AdminService.ListParkedStreams:input_type -> urdr.v1.ListParkedStreamsRequest
+	59, // 65: urdr.v1.AdminService.ListPendingSends:input_type -> urdr.v1.ListPendingSendsRequest
+	34, // 66: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
+	37, // 67: urdr.v1.AdminService.ListStreams:input_type -> urdr.v1.ListStreamsRequest
+	40, // 68: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
+	42, // 69: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
+	44, // 70: urdr.v1.AdminService.GetStreamState:input_type -> urdr.v1.GetStreamStateRequest
+	46, // 71: urdr.v1.AdminService.WatchEvents:input_type -> urdr.v1.WatchEventsRequest
+	49, // 72: urdr.v1.AdminService.ListScheduledCommands:input_type -> urdr.v1.ListScheduledCommandsRequest
+	52, // 73: urdr.v1.AdminService.CancelScheduledCommand:input_type -> urdr.v1.CancelScheduledCommandRequest
+	54, // 74: urdr.v1.AdminService.RebookScheduledCommand:input_type -> urdr.v1.RebookScheduledCommandRequest
+	56, // 75: urdr.v1.AdminService.ReviewScheduledCommands:input_type -> urdr.v1.ReviewScheduledCommandsRequest
+	8,  // 76: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
+	17, // 77: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
+	22, // 78: urdr.v1.AdminService.GetActivity:output_type -> urdr.v1.GetActivityResponse
+	26, // 79: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
+	28, // 80: urdr.v1.AdminService.PauseReactor:output_type -> urdr.v1.PauseReactorResponse
+	30, // 81: urdr.v1.AdminService.ResumeReactor:output_type -> urdr.v1.ResumeReactorResponse
+	32, // 82: urdr.v1.AdminService.ListParkedStreams:output_type -> urdr.v1.ListParkedStreamsResponse
+	60, // 83: urdr.v1.AdminService.ListPendingSends:output_type -> urdr.v1.ListPendingSendsResponse
+	35, // 84: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
+	38, // 85: urdr.v1.AdminService.ListStreams:output_type -> urdr.v1.ListStreamsResponse
+	41, // 86: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
+	43, // 87: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
+	45, // 88: urdr.v1.AdminService.GetStreamState:output_type -> urdr.v1.GetStreamStateResponse
+	47, // 89: urdr.v1.AdminService.WatchEvents:output_type -> urdr.v1.WatchEventsResponse
+	50, // 90: urdr.v1.AdminService.ListScheduledCommands:output_type -> urdr.v1.ListScheduledCommandsResponse
+	53, // 91: urdr.v1.AdminService.CancelScheduledCommand:output_type -> urdr.v1.CancelScheduledCommandResponse
+	55, // 92: urdr.v1.AdminService.RebookScheduledCommand:output_type -> urdr.v1.RebookScheduledCommandResponse
+	57, // 93: urdr.v1.AdminService.ReviewScheduledCommands:output_type -> urdr.v1.ReviewScheduledCommandsResponse
+	76, // [76:94] is the sub-list for method output_type
+	58, // [58:76] is the sub-list for method input_type
 	58, // [58:58] is the sub-list for extension type_name
 	58, // [58:58] is the sub-list for extension extendee
 	0,  // [0:58] is the sub-list for field type_name
@@ -6973,7 +6812,7 @@ func file_urdr_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_admin_proto_rawDesc), len(file_urdr_v1_admin_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   57,
+			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

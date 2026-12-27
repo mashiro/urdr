@@ -24,10 +24,10 @@ import (
 type observed struct {
 	*fixture
 	view   *urdr.View
-	relay  *urdr.Relay
+	sender *urdr.View
 	broker *broker
-	// copies is a Relay with a name of its own in each App.
-	copies *urdr.Relay
+	// copies is a View with a name of its own in each App.
+	copies *urdr.View
 	copied *broker
 	ask    func(context.Context, *testv1.GetAccountRequest) (*testv1.GetAccountResponse, error)
 	mu     sync.Mutex
@@ -44,10 +44,8 @@ func observe(t *testing.T, c urdr.Cell, view string) *observed {
 		o.seen = append(o.seen, d.Position)
 		return nil
 	})
-	o.relay = urdr.NewRelay(o.app, "broker", o.broker)
-	urdr.Publish(o.relay, o.accounts)
-	o.copies = urdr.NewRelay(o.app, view+"-copies", o.copied)
-	urdr.Publish(o.copies, o.accounts)
+	o.sender = o.broker.view(o.app, "broker", o.accounts)
+	o.copies = o.copied.view(o.app, view+"-copies", o.accounts)
 	o.ask = urdr.StateQuery(o.accounts, (*testv1.GetAccountRequest).GetAccountId,
 		func(a Account, _ context.Context, _ *testv1.GetAccountRequest) (*testv1.GetAccountResponse, error) {
 			return testv1.GetAccountResponse_builder{Balance: a.Balance}.Build(), nil
@@ -208,7 +206,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 	}
 
 	// Every subscriber is paused, also one with a name that the backup does
-	// not have. The relay goes on after the events it published.
+	// not have. The View goes on after the events it sent.
 	run(t, after.app)
 	res, err := after.deposit.Execute(ctx, depositReq("1", 4))
 	if err != nil {
@@ -239,7 +237,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 	paused := []interface {
 		ops.Group
 		Await(context.Context, string) error
-	}{after.view, after.relay, after.copies}
+	}{after.view, after.sender, after.copies}
 	for _, s := range paused {
 		short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		err := s.Await(short, res.Token)
@@ -248,7 +246,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			t.Fatal("a subscriber got an event before its resume")
 		}
 	}
-	if n := len(after.delivered()) + len(after.broker.messages()) + len(after.copied.messages()); n != 0 {
+	if n := len(after.delivered()) + len(after.broker.events()) + len(after.copied.events()); n != 0 {
 		t.Fatalf("paused subscribers got %d events", n)
 	}
 	for _, s := range paused {
@@ -259,11 +257,11 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := append(ids(before.broker.messages()), ids(after.broker.messages())...); !slices.Equal(got, all) {
-		t.Errorf("published %q, want %q", got, all)
+	if got := append(positions(before.broker.events()), positions(after.broker.events())...); !slices.Equal(got, all) {
+		t.Errorf("sent %q, want %q", got, all)
 	}
-	if got := ids(after.copied.messages()); !slices.Equal(got, all) {
-		t.Errorf("a new relay published %q, want %q", got, all)
+	if got := positions(after.copied.events()); !slices.Equal(got, all) {
+		t.Errorf("a new View sent %q, want %q", got, all)
 	}
 	if got := after.delivered(); !slices.Equal(got, all) {
 		t.Errorf("a new subscriber got %q, want %q", got, all)

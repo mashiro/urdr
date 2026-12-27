@@ -1514,8 +1514,6 @@ func TestTrackedViewRegistration(t *testing.T) {
 		"no case": func() {
 			urdr.ProjectBatch(other, accounts, applyTo("v1"), urdr.WithCase(func(*testv1.AccountEvent) *testv1.Opened { return nil }))
 		},
-		"a copy":                  func() { urdr.NewTrackedView(app, "copy", "v1", b, urdr.WithStart(urdr.FromRelay("others"))) },
-		"a copy of it":            func() { urdr.NewAction(app, "copy", urdr.WithStart(urdr.FromRelay("ledger@v1"))) },
 		"another View's query":    func() { urdr.AppliedQuery(view, after, read, urdr.WithGeneration(other, read)) },
 		"a generation twice":      func() { urdr.AppliedQuery(view, after, read, urdr.WithGeneration(view, read)) },
 		"a query without a token": func() { urdr.AppliedQuery(view, nil, read) },

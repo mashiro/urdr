@@ -734,7 +734,7 @@ release wait in the same way before activation.
   send also needs its decision, and the import installs the decision or Step
   for whichever release registers the processing ID.
 
-- **Delivery**. Views, Actions and relays run across shards. Each subscriber
+- **Delivery**. Views and Actions run across shards. Each subscriber
   advances by acknowledging a grant or its completed prefix. The Cell reads the
   current generation, failure and skips in the transaction that grants the work.
   HTTP workers require the server to advertise support for parked streams. A
@@ -748,8 +748,7 @@ release wait in the same way before activation.
   no unread event, it rejoins the shard. At most `WithMaxParked` streams are
   parked per shard. Streams that wait for a process of a later release do not
   count, unless the bound is 0. At the bound the checkpoint stops before the next failed
-  event of another stream. A pause and resume, or another handler version,
-  makes every parked stream due.
+  event of another stream. A pause and resume makes every parked stream due.
 - **State in an Action**. A handler can take the stream's state as of the
   event. It is folded from the events up to that version, so later events are
   never in it and a redelivery gets the same state while the handlers' code
@@ -783,34 +782,24 @@ release wait in the same way before activation.
 - **Skipping**. An operator, or `WithGiveUpAfter`, skips a failed event. In an
   Action every handler of the event's case has to be optional. The
   mark, the operator record and the retry commit together. The mark holds in
-  every generation and handler version until the subscriber has passed the
+  every generation until the subscriber has passed the
   event, and then goes. An optional handler that returns `urdr.Skip` finishes the
   event as a success does: nothing is stored for it, and a crash before Ack
   repeats the handler.
 - **Handler versions**. The version of a View or an Action is part of its
-  contract. The version of a relay is zero until a
-  release raises it with `WithHandlerVersion`. Only workers at that version
-  receive grants. Raising it revokes outstanding grants in the same
-  transaction, so an older worker cannot acknowledge, give up on an event or
-  record a failure afterwards. The lease of a revoked grant still delays its
-  redelivery. An old relay that ignores its context can overlap the new
-  one, as after any lost lease. Seeding never lowers the version. An
-  operator can, and the change is recorded. Relays that change without a
-  new version share the position with no such protection.
-- **Awaiting**: `Await(ctx, token)` of a View, an Action or a relay returns once
+  contract. A release with another version cannot run it until an operation
+  hands the group over.
+- **Awaiting**: `Await(ctx, token)` of a View or an Action returns once
   it has handled every event of the token on this database, whether its
   handler succeeded or the event was skipped. An event of a parked stream
   is not handled, even though the checkpoint has passed it. It is a wait, not a
   guarantee of success: a failing or paused subscriber keeps it waiting until
   the context ends. A subscriber that started after any event of the command
-  returns `OutOfRange`, except for events of parked streams it took over. A
+  returns `OutOfRange`. A
   command without events needs no wait. A deleted stream returns
   `FailedPrecondition`.
 - **New subscribers** start at the beginning of each shard. `WithStart` can
-  choose the ends captured by migration or the first Run, or, for a relay, the
-  positions another relay has acknowledged. Copied positions come from one
-  snapshot. Copying fails if a shard has events and the other relay has not
-  started. A subscriber cannot start at an arbitrary event or time. A pause before
+  choose the ends captured by migration or the first Run. A subscriber cannot start at an arbitrary event or time. A pause before
   the first start survives seeding and leaves the starting positions undecided
   until then.
 - **Process managers and timers**. Actions send deduplicated commands
@@ -850,14 +839,8 @@ release wait in the same way before activation.
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream
   consumption.
-- **Relays**: publish events to Kafka (`publish/kafka`) or Redis Streams
-  (`publish/redis`) per shard via `publish.Publisher`, at least once and
-  in per-stream order. With parking disabled a relay offers one message
-  at a time in shard order. A failed send blocks the remaining messages
-  on that shard until the failure is resolved or skipped. This orders
-  attempts within a grant. It cannot recall a send after a grant expires.
 
-- **Destination failures**. A relay, View or Action with `WithDestination`
+- **Destination failures**. A View or Action with `WithDestination`
   shares its attempt budget with all users of the same `Destination` in
   that process. Connection failures and overload pause pulls and reduce
   concurrency. A worker returns untouched work or commits the finished
@@ -887,7 +870,7 @@ upcaster changes.
   `ReadFailure` and `ListParked`.
 - Progress reads use shard counters, subscriber checkpoints and parked
   streams. The oldest unread event determines lag. What an operator
-  does (pause, resume, skip, handler version, cancellation) is recorded in
+  does (pause, resume, skip, cancellation) is recorded in
   the same transaction.
 
 ## 9. Multi-node delivery

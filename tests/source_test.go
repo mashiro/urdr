@@ -13,7 +13,7 @@ import (
 
 func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	a, b := newFixture(t), newFixture(t)
-	reactor := reacting.NewRelay(b.app, "other")
+	reactor := reacting.NewView(b.app, "other", b.accounts)
 	a.migrate(t)
 	b.migrate(t)
 	first, err := a.deposit.Execute(t.Context(), depositReq("1", 1))

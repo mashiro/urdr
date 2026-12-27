@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
@@ -16,7 +15,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/ops"
-	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -145,31 +143,11 @@ func TestClusterEndToEnd(t *testing.T) {
 	}
 }
 
-type memPublisher struct {
-	mu   sync.Mutex
-	msgs []publish.Message
-}
-
-func (p *memPublisher) Publish(_ context.Context, msgs []publish.Message) error {
-	p.mu.Lock()
-	p.msgs = append(p.msgs, msgs...)
-	p.mu.Unlock()
-	return nil
-}
-
-func (p *memPublisher) snapshot() []publish.Message {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := make([]publish.Message, len(p.msgs))
-	copy(out, p.msgs)
-	return out
-}
-
-func TestClusterCrossCellSagaAndRelay(t *testing.T) {
+func TestClusterCrossCellSagaAndView(t *testing.T) {
 	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "source-actor"), "corr-42")
 
 	// Two independent cells: sourceCell drives targetCell with an Action,
-	// and publishes outbox events through a broker relay.
+	// and its events go to a View in batches.
 	sourceApp := urdr.New(urdrtest.NewCluster())
 	sourceTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](sourceApp, "task")
 	srcCreate := task.NewTaskServiceCreateTaskCommand(sourceTasks, tasks.Task.Create)
@@ -259,9 +237,15 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 		return nil
 	})
 
-	pub := &memPublisher{}
-	relay := urdr.NewRelay(sourceApp, "broker", pub)
-	urdr.Publish(relay, sourceTasks)
+	var seenMu sync.Mutex
+	var seen []urdr.Delivery[*task.TaskEvent]
+	broker := urdr.NewView(sourceApp, "broker")
+	urdr.ObserveBatch(broker, sourceTasks, func(_ context.Context, batch []urdr.Delivery[*task.TaskEvent]) error {
+		seenMu.Lock()
+		defer seenMu.Unlock()
+		seen = append(seen, batch...)
+		return nil
+	})
 
 	urdrtest.Run(t, sourceApp)
 
@@ -275,8 +259,8 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	}
 
 	urdrtest.Settle(t, sourceApp)
-	if err := relay.Await(ctx, resConflict.Token); err != nil {
-		t.Fatalf("relay.Await = %v", err)
+	if err := broker.Await(ctx, resConflict.Token); err != nil {
+		t.Fatalf("broker.Await = %v", err)
 	}
 
 	// Verify mirror succeeded in targetCell with CorrelationID and Actor propagated.
@@ -302,19 +286,13 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	}
 	remoteMu.Unlock()
 
-	// Verify broker relay published all 3 source events with scoped positions as Message.ID and Event.position.
-	msgs := pub.snapshot()
-	if len(msgs) != 3 {
-		t.Fatalf("published %d messages, want 3", len(msgs))
+	// The View got all 3 source events.
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("the View got %d events, want 3", len(seen))
 	}
-	if msgs[0].ID != tokens.End(t, resOK.Token) || msgs[0].Key != "task-ok-1" {
-		t.Fatalf("msg[0] = ID=%q Key=%q, want ID=%q Key=task-ok-1", msgs[0].ID, msgs[0].Key, tokens.End(t, resOK.Token))
-	}
-	var ev urdrv1.Event
-	if err := proto.Unmarshal(msgs[0].Value, &ev); err != nil {
-		t.Fatalf("unmarshal published event = %v", err)
-	}
-	if ev.GetPosition() != tokens.End(t, resOK.Token) || ev.GetStreamId() != "ok-1" {
-		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetPosition(), ev.GetStreamId(), tokens.End(t, resOK.Token))
+	if d := seen[0]; d.Position != tokens.End(t, resOK.Token) || d.ID != "ok-1" {
+		t.Fatalf("the first event is %q at %q, want ok-1 at %q", d.ID, d.Position, tokens.End(t, resOK.Token))
 	}
 }

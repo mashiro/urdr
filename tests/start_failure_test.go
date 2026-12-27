@@ -183,9 +183,8 @@ func TestErrShowsEachReasonOnce(t *testing.T) {
 func TestErrKeepsAFailureThatWasNotTriedAgain(t *testing.T) {
 	t.Parallel()
 	g, f := newStartGate(t)
-	// Each round registers a handler version again.
-	first := reacting.NewRelay(f.app, "first", urdr.WithHandlerVersion(1))
-	second := reacting.NewRelay(f.app, "second", urdr.WithHandlerVersion(1))
+	first := reacting.NewView(f.app, "first", f.accounts)
+	second := reacting.NewView(f.app, "second", f.accounts)
 	away := map[error]int{errStartAway: 1}
 	g.hold("first", "second")
 	run(t, f.app)
@@ -214,76 +213,6 @@ func TestErrKeepsAFailureThatWasNotTriedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErrs(t, "once started", second, nil)
-}
-
-// Migrate reports the failure that ends the round. Run also reports the
-// earlier wait for a missing copy source on the relay that needs it.
-func TestErrKeepsTheWaitForASource(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []urdr.GroupOption
-	}{
-		{"during copy", []urdr.GroupOption{urdr.WithStart(urdr.FromRelay("another"))}},
-		{"after copy", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			g, f := newStartGate(t)
-			depositTo(t, f, "1", 5)
-			moved := reacting.NewRelay(f.app, "moved", urdr.WithStart(urdr.FromRelay("elsewhere")))
-			other := reacting.NewRelay(f.app, "other", tc.opts...)
-			g.hold("moved", "other")
-			ctx := awaitCtx(t)
-			migrated := make(chan error, 1)
-			go func() { migrated <- f.app.Migrate(ctx) }()
-			g.next(t, "moved")(nil)
-			g.next(t, "other")(errStartAway)
-			if err := <-migrated; !errors.Is(err, errStartAway) {
-				t.Errorf("Migrate() = %v, want %v", err, errStartAway)
-			}
-
-			stop := run(t, f.app)
-			g.next(t, "moved")(nil)
-			g.next(t, "other")(errStartAway)
-			g.next(t, "moved") // The second round has begun.
-			wantErrs(t, "during retry", other, map[error]int{errStartAway: 1})
-			if err := moved.Err(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "elsewhere") {
-				t.Errorf("moved.Err() = %v, want the wait for elsewhere", err)
-			}
-			stop()
-			if err := moved.Err(); err != nil {
-				t.Errorf("after stopping, moved.Err() = %v", err)
-			}
-		})
-	}
-}
-
-// A relay gets its position before it gets its version. A failure of the
-// first step is over once that step is done, also if another relay then ends
-// the round.
-func TestErrForgetsAFailureOnceThePositionIsCopied(t *testing.T) {
-	t.Parallel()
-	g, f := newStartGate(t)
-	reacting.NewRelay(f.app, "other")
-	reacting.NewRelay(f.app, "source")
-	moved := reacting.NewRelay(f.app, "moved", urdr.WithHandlerVersion(1), urdr.WithStart(urdr.FromRelay("source")))
-	g.hold("other", "moved")
-	run(t, f.app)
-	g.next(t, "moved")(errStartAway)
-	answer := g.next(t, "moved")
-	wantErrs(t, "before the position is copied", moved, map[error]int{errStartAway: 1})
-	answer(nil)
-	answer = g.next(t, "other")
-	wantErrs(t, "once the position is copied", moved, nil)
-	answer(nil)
-	g.next(t, "moved")(nil)
-	out, err := f.deposit.Execute(t.Context(), depositReq("1", 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := moved.Await(awaitCtx(t), out.Token); err != nil {
-		t.Fatal(err)
-	}
 }
 
 type logHook struct{ handle func(slog.Record) }

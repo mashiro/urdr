@@ -1215,23 +1215,20 @@ one. Do not use a loop index that may change on retry.
   every failed event at once, including those `WithMaxRetries` left.
 - An error text is cut at 4096 bytes. The counter `urdr.events.skipped` counts
   all skips per group.
-- A View and a relay fail, wait and pause in the same way. A View has no
-  `ops.SkipFailed`.
+- A View fails, waits and pauses in the same way. It has no `ops.SkipFailed`.
 
 **Limiting calls to a service.** Create one `d := urdr.NewDestination(8, 200)`
-per service in a process. Pass `urdr.WithDestination(d)` to each group or
-relay using that service, including those in other Apps. This example
+per service in a process. Pass `urdr.WithDestination(d)` to each group
+using that service, including those in other Apps. This example
 admits up to eight concurrent calls and 200 starts in any one second.
 Both arguments must be positive. A batch counts once. Each individual
 attempt to isolate a rejected input counts again. A handler that performs
 several operations still counts as one call. Client retries are internal
-to that call. A relay defaults to its own limit of one concurrent call
-per worker and 10,000 starts per second. Views and Actions opt in.
+to that call. A group without the option has no limit.
 
 - Report a service outage with `Unavailable`, `ResourceExhausted` or
   `DeadlineExceeded`. Network errors and timeouts while the worker
-  context is live also count. The Kafka and Redis publishers classify
-  broker failures for you. Use a different error for invalid input.
+  context is live also count. Use a different error for invalid input.
 - During an outage the worker acknowledges only completed work or
   returns its grant unchanged. It leaves a failed batch intact. The
   pause applies to everyone sharing `d`. `RemoteCommand.Send` looks up a
@@ -1253,7 +1250,7 @@ if err := fulfilment.Await(ctx, res.Token); err != nil {
 ```
 
 While the Action keeps failing or is paused, `Await` waits until `ctx` ends. The
-work still happens later. Views, Actions and relays are `urdr.Awaiter`s, so
+work still happens later. Views and Actions are `urdr.Awaiter`s, so
 `urdr.AwaitQuery(view, (*Req).GetAfter, handler)` answers a query after the
 events were handled.
 
@@ -1279,21 +1276,55 @@ events were handled.
   ```
   `subscriber.Checkpoint` loads and saves the opaque `string` cursor.
   `subscriber.IdempotencyKey(e, effect)` matches `Envelope.IdempotencyKey`.
-- **Broker relay (`urdr.NewRelay`, `urdr.Publish`)**: publishes exposed
-  streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
-  using sharded workers and the options of a group.
-  By default a relay can publish a batch and park a failing stream.
-  With `urdr.WithMaxParked(0)` the relay sends one message at a time per
-  shard. It waits for the publisher to accept each message before sending
-  the next, even for a different stream. A failure leaves the shard at the
-  confirmed prefix. Use the same setting on every worker for this relay.
-  A lost acknowledgement can repeat a send, and a call that outlives its
-  grant can arrive late. A receiver that needs ordering across retries
-  must also check the messages it accepts.
-  Each `publish.Message` carries `Key`
-  (`"<type>-<id>"`), `ID` (the event's position), `Value`
-  (serialized `urdr.v1.Event`, which names the stream too), and headers (`urdr-stream-type`,
-  `urdr-event`, `traceparent`).
+
+### Sending events to Kafka or Redis
+
+A View can send the events to a broker with the broker's own client. Send each
+batch as a whole and return only after the broker has confirmed all of it.
+Returning earlier loses events when the process stops.
+
+```go
+client, err := kgo.NewClient(kgo.SeedBrokers("localhost:9092"),
+    // Give up when ctx ends, also while the brokers do not answer.
+    kgo.AllowIdempotentProduceCancellation())
+
+urdr.ObserveBatch(urdr.NewView(app, "kafka-carts"), carts,
+    func(ctx context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
+        records := make([]*kgo.Record, len(batch))
+        for i, d := range batch {
+            value, err := proto.Marshal(d.Event)
+            if err != nil {
+                return err
+            }
+            records[i] = &kgo.Record{Topic: "carts", Key: []byte(d.ID), Value: value,
+                Headers: []kgo.RecordHeader{{Key: "id", Value: []byte(d.Position)}}}
+        }
+        return client.ProduceSync(ctx, records...).FirstErr()
+    })
+```
+
+The same with a Redis stream and `go-redis`:
+
+```go
+urdr.ObserveBatch(urdr.NewView(app, "redis-carts"), carts,
+    func(ctx context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
+        _, err := client.TxPipelined(ctx, func(p redis.Pipeliner) error {
+            for _, d := range batch {
+                value, err := proto.Marshal(d.Event)
+                if err != nil {
+                    return err
+                }
+                p.XAdd(ctx, &redis.XAddArgs{Stream: "carts", Values: []any{"id", d.Position, "key", d.ID, "value", value}})
+            }
+            return nil
+        })
+        return err
+    })
+```
+
+An event can be sent again after an error or a crash. Consumers skip an `id`
+that they have handled. The Kafka key keeps the events of one cart in one
+partition, in order.
 
 ## 8. Changing events and snapshots
 
@@ -1671,8 +1702,8 @@ the console offer the common ones without code.
   other error. `urdr.queue_us` on the span is how long the command waited for
   its turn on the stream.
 - **Status & health**: `ops.ReadStatus(ctx, app)` returns aggregated `TotalEvents`,
-  `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
-  every View, Action and relay. It also has what is
+  `Behind`, `Lag`, `Parked`, `Paused`, and `Err` (with `Failing`, the event's position) for
+  every View and Action. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
   parking, events that wait for a View, tracked sends without a result, operator
   skips, whether a handover froze the group (`Frozen`), the state of the
@@ -1692,7 +1723,7 @@ the console offer the common ones without code.
   For a company login, put an authenticating proxy in front, or call an OIDC library in `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
-  `status`, `pause`, `resume`, `handler-version <relay> <version>`,
+  `status`, `pause`, `resume`,
   `skip [--event <position>]`,
   `parked <name>`, `requests [--operation <id>] [--since <time>] [--until <time>]`, `scheduled`,
   `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `evidence`, `streams`, `read`, `event <position>`, `state`,
@@ -1776,7 +1807,7 @@ example also passes a pgx tracer to its PostgreSQL driver.
 
 ### Running background work in its own processes
 
-By default every process serves requests and runs the Views, Actions, relays
+By default every process serves requests and runs the Views, Actions
 and scheduled commands. To scale or deploy them separately, register the same
 application in both and choose what each one runs:
 
@@ -1803,10 +1834,6 @@ the same `DATABASE_URL`. On one host they also need different `ADDR`s.
   elsewhere. Work that no process runs waits, including scheduled commands.
 - `Await` works in the API for a View that a worker runs. An index kept
   in memory does not, so use a shared destination.
-- Separate processes do not protect events during a rolling deploy. Two
-  releases of a relay still share one position. See
-  [Changing what a relay publishes](OPERATIONS.md#changing-what-a-relay-publishes)
-  for the deployment order.
 
 ### Adding authentication
 
@@ -1865,7 +1892,7 @@ app := urdr.New(cell,
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
   and seeds new subscribers. Applications migrate their own databases.
 - `app.Run(ctx, opts...)`: unlike `urdr.Run`, serves nothing. It runs
-  Views, Actions, relays and scheduled commands (`urdr.Only(...)`,
+  Views, Actions and scheduled commands (`urdr.Only(...)`,
   `urdr.Except(...)`, `urdr.Schedules`).
 - `app.Serve(ctx, addr, opts...)`: starts extensions, runs `app.Run`
   (configured via `urdr.RunWith`), and serves Connect/gRPC/gRPC-Web over
@@ -1936,8 +1963,7 @@ app := urdr.New(cell,
   `postgrestest.Open(t, postgres.WithShards(4))` keeps status checks
   small while exercising multiple shards.
   Use `urdrtest.Run(t, app)` and `urdrtest.Settle(t, app)`
-  instead of sleeping. Use `redistest.Client(t)` + `redistest.Prefix(t)`
-  for Redis publisher tests.
+  instead of sleeping.
 
 ## 11. What the compiler checks
 
@@ -1956,12 +1982,12 @@ app := urdr.New(cell,
 ## 12. Packages
 
 One Go module: `github.com/mashiro/urdr`. Heavy dependencies (`pgx/v5`,
-`go-redis`, `franz-go`, OpenTelemetry SDK) live only in the packages that
-need them — never in `urdr`, `store` or `publish`.
+OpenTelemetry SDK) live only in the packages that
+need them — never in `urdr` or `store`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -1969,12 +1995,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
-| `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
 | `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
-| `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
-| `github.com/mashiro/urdr/publish/kafka` | Kafka `Publisher` (`franz-go`) |
-| `github.com/mashiro/urdr/publish/redis` | Redis Streams `Publisher` (`go-redis/v9`) |
-| `github.com/mashiro/urdr/publish/publishtest` | Publisher contract test suite |
 | `github.com/mashiro/urdr/urdrtest` | Unit and integration testing helpers |
 | `github.com/mashiro/urdr/httpjson` | Plain HTTP+JSON adapter for external web frameworks |
 | `github.com/mashiro/urdr/subscriber` | Go client for `EventService` with opaque shard cursors |
@@ -2228,7 +2249,7 @@ After a restore, registration reads the ledger once and remembers the
 confirmed positions for its processing IDs. A different handler at the
 same position can still run.
 
-`WithGiveUpAfter` on a View and `FromRelay` on a View or an Action panic at
+`WithGiveUpAfter` on a View panics at
 registration. Pause stops new
 grants and allows outstanding work to finish.
 
@@ -2670,21 +2691,13 @@ func TestCell(t *testing.T) {
 
 On a Cell, `Migrate` seeds each subscriber once. `Run` seeds any selected
 subscriber still missing. `FromNow` starts at the first seed's
-shard ends, and a relay with `FromRelay` at the positions another relay has
-acknowledged by then. `Migrate` copies positions before it raises any
-handler version. Pausing or resuming before that seed leaves the choice of
+shard ends. Pausing or resuming before that seed leaves the choice of
 starting position open. Seeding preserves the pause. `Pause` prevents
 new grants and allows workers to finish and acknowledge grants they hold.
 `Resume` restarts delivery at the durable checkpoints. Repeating either
 transition returns `FailedPrecondition`. A client that calls
 `PullDelivery` without seeding starts every shard from its beginning with
 its first grant.
-
-`StartSubscriber` raises the subscriber's handler version and returns the
-current one. `ops.SetHandlerVersion` can also lower it. Either change gives
-outstanding grants a new ID, so their holders can neither renew nor
-acknowledge them, and leaves the leases in place. `PullDelivery` at any
-other version returns an empty grant with `superseded` set.
 
 `AdminServer` and `AdminHandler` expose application metadata, status,
 activity, pause and resume, and the streams named by `AdminStreams`.
@@ -2693,7 +2706,7 @@ next page. `WatchEvents` starts at the captured ends of all shards and can
 send the latest events first. `ServeEvents` uses audited replay to deliver
 events to external consumers. Operator reads can access the log during a delivery audit halt.
 
-An App runs one `PullDelivery` loop per View, Action or relay by default.
+An App runs one `PullDelivery` loop per View or Action by default.
 This subscriber RPC returns the grant, its control generation, any recorded
 failure and the indexes of skipped records from one transaction. A failed
 event is retried under a later grant, which reads that state again.
@@ -2780,8 +2793,7 @@ Gateway supplies pages.
 
 `State` / `StateAt` read the current state or a particular version. Apps
 support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
-`ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
-`Relay.Await`), Actions (`Command.Send`, `RemoteCommand.Send`,
+`ObserveTo`, `ObserveBatch`, Actions (`Command.Send`, `RemoteCommand.Send`,
 `Step`), and `Await`.
 `ops.ReadStatus`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
 subscriber's progress. A Cell supports administration, steps,
@@ -2795,8 +2807,8 @@ once on the App, with `urdr.NewStream` or its generated function. A type name mu
 valid UTF-8, at most 512 bytes and free of NUL bytes. Registering the
 same type twice on one App panics. To add a type, register it when
 building the App and reopen the same database.
-Only types registered on that App can be exposed through its admin server,
-subscriptions or relays. The standalone console uses the App registrations
+Only types registered on that App can be exposed through its admin server
+or subscriptions. The standalone console uses the App registrations
 recorded in the Cell.
 Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
@@ -2940,7 +2952,7 @@ with the event, so a parked event or a paused Action never repeats a command.
 
 Both databases support single-stream commands
 (`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,
-`Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
+`Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`),
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
 services, as [The Cell contract](#the-cell-contract) lists. A Cell also runs Actions with `Command.Send`, `Step` and
 `StepResult`. Timers, `WithGiveUpAfter` and skipping are
@@ -2958,7 +2970,7 @@ deduplicate by `Delivery.Position`.
 `Delivery.Position` is the permanent ID of an event. It names the database's
 source, the epoch in which the event was committed, the shard and the place in
 the shard. Every way to see the event gives the same position: delivery, replay,
-subscriptions, relays, the admin API and `caused_by`. A restore of the database starts another epoch, and
+subscriptions, the admin API and `caused_by`. A restore of the database starts another epoch, and
 only events committed afterwards have it. Treat positions as opaque, including
 failure positions. Compare them with `Cell.ComparePositions`, which orders two
 events of one shard. Never order epochs. Positions and cursors have a checksum,
@@ -3345,7 +3357,7 @@ was changed, lost a stream or came from another database or epoch with
 `InvalidArgument`. The signature hides nothing. Anyone who holds a token can
 read its stream types and IDs, and a token gives no access to a stream.
 
-`View.Await`, `Action.Await`, `Relay.Await` and `AwaitQuery` check both streams
+`View.Await`, `Action.Await` and `AwaitQuery` check both streams
 at one read version:
 
 | The subscriber | `Await` |
@@ -3358,9 +3370,7 @@ at one read version:
 | any, and one of the streams was deleted | `FailedPrecondition` |
 | any, and the query period of the token is over | `FailedPrecondition` |
 
-A relay that starts with `FromRelay` also gets the unread events of the
-streams that were parked for the other one. Those stay in its range after it
-catches up. An empty string is no token, and `Await` returns nil for it at once.
+An empty string is no token, and `Await` returns nil for it at once.
 
 `Applied` and `AppliedQuery` of a [tracked View](#tracked-views) take the same
 tokens and check what the View has applied.

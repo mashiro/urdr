@@ -54,11 +54,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("timer-skips", func(t *testing.T) { checkTimerSkips(t, open(t)) })
 	t.Run("timer-ledger", func(t *testing.T) { checkTimerLedger(t, open(t)) })
 	t.Run("release", func(t *testing.T) { checkRelease(t, open(t)) })
-	t.Run("group-late-source", func(t *testing.T) {
-		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })
-		t.Run("written", func(t *testing.T) { checkGroupLateSource(t, open(t), true) })
-	})
-	t.Run("group-cross-source", func(t *testing.T) { checkGroupCrossSource(t, open(t)) })
 	t.Run("group-lost-contract", func(t *testing.T) { checkGroupLostContract(t, open(t)) })
 	t.Run("group-generation", func(t *testing.T) { checkGroupGeneration(t, open(t)) })
 	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
@@ -560,7 +555,17 @@ func checkLimits(t *testing.T, c urdr.Cell) {
 	}
 }
 
-// pullGrant pulls for a subscriber without a handler version.
+// pullGroup pulls for a registered View or Action.
+func pullGroup(ctx context.Context, c urdr.Cell, name string) (*v.PullResponse, error) {
+	registered, err := cellstate.Contracts(ctx, c, []string{name})
+	if err != nil {
+		return nil, err
+	}
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: cellstate.ContractID(registered[0])}.Build())
+	return d.GetGrant(), err
+}
+
+// pullGrant pulls for a subscriber without a contract.
 func pullGrant(ctx context.Context, c interface {
 	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
 }, name string) (*v.PullResponse, error) {

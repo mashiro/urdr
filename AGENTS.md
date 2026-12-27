@@ -167,8 +167,7 @@ rerun the affected check and finish any checks that did not run.
 
 ### Where tests go
 
-- Behavior every Cell or publisher shares goes in `celltest` or
-  `publish/publishtest`. Application-level cases go in `tests/`, which
+- Behavior every Cell shares goes in `celltest`. Application-level cases go in `tests/`, which
   runs unchanged on PostgreSQL, memory and FoundationDB.
 - Map [Quint models](proofs/README.md) to the code and tests they cover.
 - Do not add a check that neither `mise run check` nor CI runs.
@@ -200,8 +199,8 @@ Never edit generated files. Change the source and run the task:
 
 - Keep one Go module. `admin/web/go.mod` only keeps `node_modules` out of
   it.
-- Keep `pgx`, `go-redis`, `franz-go`, the OpenTelemetry SDK and the
-  FoundationDB binding out of `urdr`, `store` and `publish`.
+- Keep `pgx`, the OpenTelemetry SDK and the FoundationDB binding out of
+  `urdr` and `store`.
 - No package, command or example imports both PostgreSQL and FoundationDB,
   except tests and `tools/fleet/fdbload`.
 - Run `mise run tidy` after a dependency changes.

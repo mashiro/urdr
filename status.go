@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 )
 
-// Progress summarizes a group or relay across all shards. ops.ReadStatus reads it
+// Progress summarizes a group across all shards. ops.ReadStatus reads it
 // for an App.
 type Progress struct {
 	Source string // Database identity for cluster progress.
@@ -115,7 +115,7 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	}
 	out := make([]adminsvc.Progress, len(ps))
 	for i, p := range ps {
-		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion, Standing: cellstate.Standing(p.Outstanding)}
+		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, Standing: cellstate.Standing(p.Outstanding)}
 		if p.Stopped {
 			out[i].Halt(p.Err)
 		}

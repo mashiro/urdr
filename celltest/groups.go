@@ -14,7 +14,6 @@ import (
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -58,106 +57,6 @@ func checkGroupSource(t *testing.T, c urdr.Cell) {
 	stored, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{cellstate.ContractKey("source"), cellstate.ContractKey("copy")}}.Build())
 	if err != nil || stored.GetEntries()[0].GetVersion() != 1 || stored.GetEntries()[1].GetVersion() != 0 {
 		t.Fatal(stored, err)
-	}
-}
-
-// triedCell tells when the Cell has answered the first start of a subscriber.
-type triedCell struct {
-	urdr.Cell
-	name  string
-	tried chan error
-}
-
-func (c triedCell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	out, err := c.Cell.StartSubscriber(ctx, r)
-	if r.GetSubscriber() == c.name {
-		select {
-		case c.tried <- err:
-		default:
-		}
-	}
-	return out, err
-}
-
-// checkGroupLateSource starts a relay from a View that no process has started
-// yet. Waiting for the View repairs that, but not another subscriber under its
-// name.
-func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	if err := c.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	release := func(c urdr.Cell) (*urdr.App, *urdr.View, *urdr.Relay, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
-		app := urdr.New(c)
-		s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		nothing := func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil }
-		list := urdr.NewView(app, "list")
-		urdr.Observe(list, s, nothing)
-		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("list")))
-		return app, list, heir, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
-	}
-	tried := triedCell{c, "heir", make(chan error, 1)}
-	first, _, heir, create := release(tried)
-	write := func(id string) string {
-		t.Helper()
-		out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out.Token
-	}
-	before := ""
-	if written {
-		before = write("before")
-	}
-
-	// A subscriber without a contract, started or not, under the same names.
-	copyFrom := func(name, from, contract string) error {
-		_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromSubscriber: &from, FromContractId: &contract}.Build())
-		return err
-	}
-	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "reactor"}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyFrom("wrong", "reactor", "contract"); !cellstate.Incompatible(err) {
-		t.Errorf("copying a View from a relay = %v, want an incompatible contract", err)
-	}
-	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "paused", Paused: true}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	for _, from := range []string{"nobody", "paused"} {
-		for _, contract := range []string{"", "contract"} {
-			err := copyFrom("early-"+from+contract, from, contract)
-			if cellstate.Incompatible(err) || (connect.CodeOf(err) == connect.CodeFailedPrecondition) != written {
-				t.Errorf("copying contract %q from %s = %v", contract, from, err)
-			}
-		}
-	}
-
-	urdrtest.Run(t, first, urdr.Only(heir))
-	select {
-	case err := <-tried.tried:
-		if (err != nil) != written {
-			t.Errorf("the first start = %v", err)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	second, list, _, _ := release(c)
-	urdrtest.Run(t, second, urdr.Only(list))
-	if err := list.Await(ctx, before); err != nil {
-		t.Fatal("list", err)
-	}
-	// The relay has its place only after it started from the View.
-	if before != "" {
-		if err := heir.Await(ctx, before); err != nil && connect.CodeOf(err) != connect.CodeOutOfRange {
-			t.Fatal("heir", err, heir.Err())
-		}
-	}
-	if err := heir.Await(ctx, write("after")); err != nil {
-		t.Fatal("heir", err, heir.Err())
 	}
 }
 
@@ -312,57 +211,6 @@ func checkGroups(t *testing.T, c urdr.Cell) {
 	}
 	if a, b := <-sent, <-sent; a == b {
 		t.Fatal("two processing IDs shared a key")
-	}
-}
-
-// checkGroupCrossSource runs two processes that each start a relay from a
-// group of the other one. Neither may hold back what the other waits for, over
-// one step or several.
-func checkGroupCrossSource(t *testing.T, c urdr.Cell) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	if err := c.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// Each relay that copies names its source.
-	sources := map[string]string{"a": "", "b": "", "from-a": "a", "from-b": "b", "relay": "from-a", "end": "relay"}
-	release := func() (*urdr.App, map[string]*urdr.Relay, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
-		app := urdr.New(c)
-		s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-		all := map[string]*urdr.Relay{}
-		for name, source := range sources {
-			opts := []urdr.GroupOption{urdr.WithHandlerVersion(2)}
-			if source != "" {
-				opts = append(opts, urdr.WithStart(urdr.FromRelay(source)))
-			}
-			all[name] = reacting.NewRelay(app, name, opts...)
-		}
-		return app, all, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
-	}
-	first, one, create := release()
-	second, two, _ := release()
-	write := func(id string) string {
-		t.Helper()
-		out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out.Token
-	}
-	before := write("before")
-	urdrtest.Run(t, first, urdr.Only(one["a"], one["from-b"], one["relay"]))
-	urdrtest.Run(t, second, urdr.Only(two["b"], two["from-a"], two["end"]))
-	for name := range sources {
-		if err := one[name].Await(ctx, before); err != nil && connect.CodeOf(err) != connect.CodeOutOfRange {
-			t.Fatal(name, err)
-		}
-	}
-	after := write("after")
-	for name := range sources {
-		if err := one[name].Await(ctx, after); err != nil {
-			t.Fatal(name, err)
-		}
 	}
 }
 

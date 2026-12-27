@@ -229,10 +229,6 @@ work could resume and which work must stay stopped.
   committed. Even if the old Group passes first, the new owner can obtain the
   same value without recomputing it. The value is not collected before the new
   owner passes, and a type mismatch stops the work.
-- **Copying progress and parked streams.** Park A1, advance through B1 and then
-  copy with `FromRelay`. A1 changes from not passed to passed, and B1 stays
-  out of range throughout. The result is the same after a restart, and a whole
-  token that includes both is out of range.
 - **Mixed optional and required handlers.** For one event, only the first
   handler, which is optional, fails, and a required handler comes later. No
   operator skip, automatic give-up or Split bypasses the required handler. If
@@ -507,7 +503,7 @@ Four choices shape how the proposal handles retries and projections.
 - Hold later events of a failed stream and retain its first unprocessed
   position. Reread the rest from the stream index.
 - Define order across redelivery and overtaking. Assignment to a worker
-  alone cannot establish that order. A strict relay stops at the first
+  alone cannot establish that order. A View in shard order stops at the first
   unresolved event.
 - Build a replacement View generation alongside the current one. Check
   its evidence in the application database and account for Actions that

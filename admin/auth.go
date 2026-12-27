@@ -140,7 +140,6 @@ var changes = []string{
 	urdrv1connect.AdminServiceSkipFailedEventProcedure,
 	urdrv1connect.AdminServicePauseReactorProcedure,
 	urdrv1connect.AdminServiceResumeReactorProcedure,
-	urdrv1connect.AdminServiceSetReactorHandlerVersionProcedure,
 	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,
 	urdrv1connect.AdminServiceRebookScheduledCommandProcedure,
 }
