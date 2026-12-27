@@ -429,14 +429,14 @@ message SkipFailureResponse {
 message PullDeliveryRequest {
   string subscriber = 1;
   // How many streams the subscriber may park on each shard.
-  uint32 max_parked = 3;
-  string contract_id = 4;
+  uint32 max_parked = 2;
+  string contract_id = 3;
   // A random ID that the caller uses for this call alone. With it, the caller can
   // release a grant that it never learned of.
-  string request_id = 5;
+  string request_id = 4;
   // Those of the names in PullDeliveryResponse.needs whose event the worker knows, or of
   // which it has handled one. It gets what waits for them.
-  repeated string knows = 6;
+  repeated string knows = 5;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -469,13 +469,13 @@ message StartSubscriberRequest {
   // Start at the end of each shard and not at its beginning. Only the first
   // registration chooses.
   bool from_now = 2;
-  GroupContract contract = 5;
+  GroupContract contract = 3;
   // Latest confirmed omission on each affected shard when a tracked View
   // restores its evidence from the ledger. No lane advances.
-  repeated string restored_omissions = 7;
+  repeated string restored_omissions = 4;
 }
 message StartSubscriberResponse {
-  string contract_id = 2;
+  string contract_id = 1;
 }
 
 message PauseSubscriberRequest {

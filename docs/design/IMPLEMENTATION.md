@@ -79,8 +79,6 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   replies, interrupted cancellation, pending dependencies and restarts. The [reservation](../../internal/emission/view.go) excludes
   generation changes and checks dependent Actions. [Registration](../../view_recovery.go)
   restores exclusions [after rollback](../../tests/view_recovery_test.go).
-  [Copied starts](../../tests/start_test.go) keep the source's parked work
-  and skips even when [only one lane needs a copy](../../celltest/lostcopy.go).
   [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)

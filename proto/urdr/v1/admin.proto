@@ -333,7 +333,7 @@ message Progress {
   bool paused = 10;
   // The streams that wait for a failed event of theirs (ListParkedStreams).
   // Their events count in behind and lag.
-  uint32 parked = 12;
+  uint32 parked = 11;
   // The opaque position of the oldest event that is not resolved: one the
   // reactor has not passed, or one that waits in a parked stream. Empty when
   // there is none. lag is its age.
@@ -461,7 +461,7 @@ message Request {
   google.protobuf.Timestamp requested_at = 7;
   // Why the operator said that RebookScheduledCommand is safe, or the command
   // ID of a reconciled send and what its destination decided.
-  string evidence = 9;
+  string evidence = 8;
   // The operation that the request belongs to: the ID of the omission of a View
   // update, the ID of an Action skip in its ledger or the key of a scheduled
   // command, or the ID of a change, a handover or a switch. Empty when the
@@ -481,15 +481,15 @@ enum RequestKind {
   // CancelScheduledCommand; its name is the command's key.
   REQUEST_KIND_UNSCHEDULE = 3;
   // CancelScheduledCommand of a committed firing with give_up.
-  REQUEST_KIND_GIVE_UP_FIRING = 7;
+  REQUEST_KIND_GIVE_UP_FIRING = 6;
   // RebookScheduledCommand; its name is the key of the held command.
-  REQUEST_KIND_REBOOK = 8;
+  REQUEST_KIND_REBOOK = 7;
   // PauseReactor, or ops.Pause.
   REQUEST_KIND_PAUSE = 4;
   // Recovery of a View update that committed before an operator omission.
-  REQUEST_KIND_VIEW_APPLIED = 6;
+  REQUEST_KIND_VIEW_APPLIED = 5;
   // ops.ReconcileSend; its name is the Action's.
-  REQUEST_KIND_RECONCILE_SEND = 9;
+  REQUEST_KIND_RECONCILE_SEND = 8;
   // A change of the emission contract (ops.BeginEmissionChange). It has an
   // entry for each stage that it reached, like the next two.
   REQUEST_KIND_EMISSION_CHANGE = 90;

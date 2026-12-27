@@ -274,8 +274,8 @@ second call to record a new result. After Ack it checks passage and the
 owner's contract before removing the result. At startup an App with active
 Actions also scans Action steps once per shard to retry cleanup after a
 lost Ack. Results for parked events remain. If a restore lost a result for
-an inherited event, stop and reconcile the choice against independent
-evidence. A missing record does not prove the callback never ran.
+an event, stop and reconcile the choice against independent evidence. A missing
+record does not prove the callback never ran.
 
 A retired Action or an interrupted scan can leave records until an owner of the
 processing ID runs again or the stream is deleted. See

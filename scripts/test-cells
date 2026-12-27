@@ -108,7 +108,7 @@ run_suite() {
             TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestErasedProof TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
-            TestLostCopies TestExpiredGrantsOnFoundationDB
+            TestExpiredGrantsOnFoundationDB
             TestTrackedViewBranches
             TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
             TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult

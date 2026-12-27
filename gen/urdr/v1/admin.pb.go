@@ -34,15 +34,15 @@ const (
 	// CancelScheduledCommand; its name is the command's key.
 	RequestKind_REQUEST_KIND_UNSCHEDULE RequestKind = 3
 	// CancelScheduledCommand of a committed firing with give_up.
-	RequestKind_REQUEST_KIND_GIVE_UP_FIRING RequestKind = 7
+	RequestKind_REQUEST_KIND_GIVE_UP_FIRING RequestKind = 6
 	// RebookScheduledCommand; its name is the key of the held command.
-	RequestKind_REQUEST_KIND_REBOOK RequestKind = 8
+	RequestKind_REQUEST_KIND_REBOOK RequestKind = 7
 	// PauseReactor, or ops.Pause.
 	RequestKind_REQUEST_KIND_PAUSE RequestKind = 4
 	// Recovery of a View update that committed before an operator omission.
-	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
+	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 5
 	// ops.ReconcileSend; its name is the Action's.
-	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 9
+	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 8
 	// A change of the emission contract (ops.BeginEmissionChange). It has an
 	// entry for each stage that it reached, like the next two.
 	RequestKind_REQUEST_KIND_EMISSION_CHANGE RequestKind = 90
@@ -60,11 +60,11 @@ var (
 		1:  "REQUEST_KIND_RESUME",
 		2:  "REQUEST_KIND_SKIP_FAILED",
 		3:  "REQUEST_KIND_UNSCHEDULE",
-		7:  "REQUEST_KIND_GIVE_UP_FIRING",
-		8:  "REQUEST_KIND_REBOOK",
+		6:  "REQUEST_KIND_GIVE_UP_FIRING",
+		7:  "REQUEST_KIND_REBOOK",
 		4:  "REQUEST_KIND_PAUSE",
-		6:  "REQUEST_KIND_VIEW_APPLIED",
-		9:  "REQUEST_KIND_RECONCILE_SEND",
+		5:  "REQUEST_KIND_VIEW_APPLIED",
+		8:  "REQUEST_KIND_RECONCILE_SEND",
 		90: "REQUEST_KIND_EMISSION_CHANGE",
 		91: "REQUEST_KIND_GROUP_HANDOVER",
 		92: "REQUEST_KIND_VIEW_SWITCH",
@@ -74,11 +74,11 @@ var (
 		"REQUEST_KIND_RESUME":          1,
 		"REQUEST_KIND_SKIP_FAILED":     2,
 		"REQUEST_KIND_UNSCHEDULE":      3,
-		"REQUEST_KIND_GIVE_UP_FIRING":  7,
-		"REQUEST_KIND_REBOOK":          8,
+		"REQUEST_KIND_GIVE_UP_FIRING":  6,
+		"REQUEST_KIND_REBOOK":          7,
 		"REQUEST_KIND_PAUSE":           4,
-		"REQUEST_KIND_VIEW_APPLIED":    6,
-		"REQUEST_KIND_RECONCILE_SEND":  9,
+		"REQUEST_KIND_VIEW_APPLIED":    5,
+		"REQUEST_KIND_RECONCILE_SEND":  8,
 		"REQUEST_KIND_EMISSION_CHANGE": 90,
 		"REQUEST_KIND_GROUP_HANDOVER":  91,
 		"REQUEST_KIND_VIEW_SWITCH":     92,
@@ -2244,7 +2244,7 @@ type Progress struct {
 	xxx_hidden_Since         *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=since,proto3"`
 	xxx_hidden_UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3"`
 	xxx_hidden_Paused        bool                   `protobuf:"varint,10,opt,name=paused,proto3"`
-	xxx_hidden_Parked        uint32                 `protobuf:"varint,12,opt,name=parked,proto3"`
+	xxx_hidden_Parked        uint32                 `protobuf:"varint,11,opt,name=parked,proto3"`
 	xxx_hidden_Oldest        string                 `protobuf:"bytes,90,opt,name=oldest,proto3"`
 	xxx_hidden_OldestAt      *timestamppb.Timestamp `protobuf:"bytes,91,opt,name=oldest_at,json=oldestAt,proto3"`
 	xxx_hidden_FullShards    uint32                 `protobuf:"varint,92,opt,name=full_shards,json=fullShards,proto3"`
@@ -3553,7 +3553,7 @@ type Request struct {
 	xxx_hidden_Error       string                 `protobuf:"bytes,5,opt,name=error,proto3"`
 	xxx_hidden_Actor       string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
 	xxx_hidden_RequestedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
-	xxx_hidden_Evidence    string                 `protobuf:"bytes,9,opt,name=evidence,proto3"`
+	xxx_hidden_Evidence    string                 `protobuf:"bytes,8,opt,name=evidence,proto3"`
 	xxx_hidden_OperationId string                 `protobuf:"bytes,90,opt,name=operation_id,json=operationId,proto3"`
 	xxx_hidden_Stage       RunningOperation_Stage `protobuf:"varint,91,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
 	unknownFields          protoimpl.UnknownFields
@@ -6397,7 +6397,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"updated_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x16\n" +
 	"\x06paused\x18\n" +
 	" \x01(\bR\x06paused\x12\x16\n" +
-	"\x06parked\x18\f \x01(\rR\x06parked\x12\x16\n" +
+	"\x06parked\x18\v \x01(\rR\x06parked\x12\x16\n" +
 	"\x06oldest\x18Z \x01(\tR\x06oldest\x127\n" +
 	"\toldest_at\x18[ \x01(\v2\x1a.google.protobuf.TimestampR\boldestAt\x12\x1f\n" +
 	"\vfull_shards\x18\\ \x01(\rR\n" +
@@ -6453,7 +6453,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05error\x18\x05 \x01(\tR\x05error\x12\x14\n" +
 	"\x05actor\x18\x06 \x01(\tR\x05actor\x12=\n" +
 	"\frequested_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12\x1a\n" +
-	"\bevidence\x18\t \x01(\tR\bevidence\x12!\n" +
+	"\bevidence\x18\b \x01(\tR\bevidence\x12!\n" +
 	"\foperation_id\x18Z \x01(\tR\voperationId\x125\n" +
 	"\x05stage\x18[ \x01(\x0e2\x1f.urdr.v1.RunningOperation.StageR\x05stage\"\x83\x01\n" +
 	"\x12ListStreamsRequest\x12\x1f\n" +
@@ -6588,11 +6588,11 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
 	"\x18REQUEST_KIND_SKIP_FAILED\x10\x02\x12\x1b\n" +
 	"\x17REQUEST_KIND_UNSCHEDULE\x10\x03\x12\x1f\n" +
-	"\x1bREQUEST_KIND_GIVE_UP_FIRING\x10\a\x12\x17\n" +
-	"\x13REQUEST_KIND_REBOOK\x10\b\x12\x16\n" +
+	"\x1bREQUEST_KIND_GIVE_UP_FIRING\x10\x06\x12\x17\n" +
+	"\x13REQUEST_KIND_REBOOK\x10\a\x12\x16\n" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12\x1d\n" +
-	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12\x1f\n" +
-	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t\x12 \n" +
+	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x05\x12\x1f\n" +
+	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\b\x12 \n" +
 	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
 	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[\x12\x1c\n" +
 	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\*\xd9\x02\n" +

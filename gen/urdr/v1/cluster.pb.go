@@ -4846,10 +4846,10 @@ func (b0 SkipFailureResponse_builder) Build() *SkipFailureResponse {
 type PullDeliveryRequest struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Subscriber string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
-	xxx_hidden_MaxParked  uint32                 `protobuf:"varint,3,opt,name=max_parked,json=maxParked,proto3"`
-	xxx_hidden_ContractId string                 `protobuf:"bytes,4,opt,name=contract_id,json=contractId,proto3"`
-	xxx_hidden_RequestId  string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3"`
-	xxx_hidden_Knows      []string               `protobuf:"bytes,6,rep,name=knows,proto3"`
+	xxx_hidden_MaxParked  uint32                 `protobuf:"varint,2,opt,name=max_parked,json=maxParked,proto3"`
+	xxx_hidden_ContractId string                 `protobuf:"bytes,3,opt,name=contract_id,json=contractId,proto3"`
+	xxx_hidden_RequestId  string                 `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3"`
+	xxx_hidden_Knows      []string               `protobuf:"bytes,5,rep,name=knows,proto3"`
 	xxx_hidden_Emission   *EmissionPermit        `protobuf:"bytes,30,opt,name=emission,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
@@ -5172,8 +5172,8 @@ type StartSubscriberRequest struct {
 	state                        protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Subscriber        string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
 	xxx_hidden_FromNow           bool                   `protobuf:"varint,2,opt,name=from_now,json=fromNow,proto3"`
-	xxx_hidden_Contract          *GroupContract         `protobuf:"bytes,5,opt,name=contract,proto3"`
-	xxx_hidden_RestoredOmissions []string               `protobuf:"bytes,7,rep,name=restored_omissions,json=restoredOmissions,proto3"`
+	xxx_hidden_Contract          *GroupContract         `protobuf:"bytes,3,opt,name=contract,proto3"`
+	xxx_hidden_RestoredOmissions []string               `protobuf:"bytes,4,rep,name=restored_omissions,json=restoredOmissions,proto3"`
 	unknownFields                protoimpl.UnknownFields
 	sizeCache                    protoimpl.SizeCache
 }
@@ -5284,7 +5284,7 @@ func (b0 StartSubscriberRequest_builder) Build() *StartSubscriberRequest {
 
 type StartSubscriberResponse struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_ContractId string                 `protobuf:"bytes,2,opt,name=contract_id,json=contractId,proto3"`
+	xxx_hidden_ContractId string                 `protobuf:"bytes,1,opt,name=contract_id,json=contractId,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -12042,12 +12042,12 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x18\x01 \x01(\tR\n" +
 	"subscriber\x12\x1d\n" +
 	"\n" +
-	"max_parked\x18\x03 \x01(\rR\tmaxParked\x12\x1f\n" +
-	"\vcontract_id\x18\x04 \x01(\tR\n" +
+	"max_parked\x18\x02 \x01(\rR\tmaxParked\x12\x1f\n" +
+	"\vcontract_id\x18\x03 \x01(\tR\n" +
 	"contractId\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x05 \x01(\tR\trequestId\x12\x14\n" +
-	"\x05knows\x18\x06 \x03(\tR\x05knows\x123\n" +
+	"request_id\x18\x04 \x01(\tR\trequestId\x12\x14\n" +
+	"\x05knows\x18\x05 \x03(\tR\x05knows\x123\n" +
 	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\xa4\x02\n" +
 	"\x14PullDeliveryResponse\x12+\n" +
 	"\x05grant\x18\x01 \x01(\v2\x15.urdr.v1.PullResponseR\x05grant\x12\x1e\n" +
@@ -12067,10 +12067,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x18\x01 \x01(\tR\n" +
 	"subscriber\x12\x19\n" +
 	"\bfrom_now\x18\x02 \x01(\bR\afromNow\x122\n" +
-	"\bcontract\x18\x05 \x01(\v2\x16.urdr.v1.GroupContractR\bcontract\x12-\n" +
-	"\x12restored_omissions\x18\a \x03(\tR\x11restoredOmissions\":\n" +
+	"\bcontract\x18\x03 \x01(\v2\x16.urdr.v1.GroupContractR\bcontract\x12-\n" +
+	"\x12restored_omissions\x18\x04 \x03(\tR\x11restoredOmissions\":\n" +
 	"\x17StartSubscriberResponse\x12\x1f\n" +
-	"\vcontract_id\x18\x02 \x01(\tR\n" +
+	"\vcontract_id\x18\x01 \x01(\tR\n" +
 	"contractId\"f\n" +
 	"\x16PauseSubscriberRequest\x12\x1e\n" +
 	"\n" +
