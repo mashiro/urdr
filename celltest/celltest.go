@@ -115,7 +115,7 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 	if err := c.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// An HTTP client refuses a Cell that is beyond the limits of a position.
+	// Parse refuses a Cell that is beyond the limits of a position.
 	if log, err := logposition.Parse(c.PositionInfo()); err != nil || log.Shards() != c.Shards() {
 		t.Fatalf("the Cell has %d shards and describes them as %v, %v", c.Shards(), c.PositionInfo(), err)
 	}

@@ -16,7 +16,7 @@ Each App uses one `urdr.Cell`. Import the [opener](docs/API.md#choosing-a-databa
 for PostgreSQL or [FoundationDB](docs/FOUNDATIONDB.md) and pass it to
 `urdr.Config.Open`. Both stores implement the same command, delivery and
 administration APIs. Only FoundationDB needs cgo and the native client.
-You can also pass a Cell directly to `urdr.New` or connect over HTTP.
+You can also pass a Cell directly to `urdr.New`.
 
 ## What it does
 
@@ -31,7 +31,6 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, Views, Actions and
   relays share one database across App instances.
-- **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
 - **[Lists](docs/API.md#lists)**: `NewList` keeps a row for each stream, and
   `By` finds and sorts the rows by their values. The Cell changes them in the
   transaction that stores the events, so a page has every command that

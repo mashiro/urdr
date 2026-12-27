@@ -91,7 +91,7 @@ type timerRecorder interface {
 
 // Read returns the ledgers that the Cell requires for its timers and for the
 // groups.
-func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Cell, reactors []string) ([]*v.LedgerStatus, error) {
+func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Storage, reactors []string) ([]*v.LedgerStatus, error) {
 	var out []*v.LedgerStatus
 	timers, err := p.timers(ctx, c)
 	if err != nil {
@@ -129,7 +129,7 @@ func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Cell, reactors []str
 
 // timers reads the first and the last shard. Migrate marks them in order, and a
 // recovery that drops the ledger changes all of them at once.
-func (p *LedgerProbe) timers(ctx context.Context, c cellstate.Cell) (*v.LedgerStatus, error) {
+func (p *LedgerProbe) timers(ctx context.Context, c cellstate.Storage) (*v.LedgerStatus, error) {
 	var first, last cellstate.TimerLedgerMark
 	if _, err := cellstate.Get(ctx, c, 0, cellstate.TimerLedgerKey, &first); err != nil {
 		return nil, err

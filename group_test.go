@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,7 +17,6 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -161,20 +159,6 @@ func TestEffectNamesTheMissingPosition(t *testing.T) {
 	}
 }
 
-// cells runs a test on a Cell used directly and over HTTP.
-func cells(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
-	t.Run("direct", func(t *testing.T) { test(t, urdrtest.NewCluster()) })
-	t.Run("http", func(t *testing.T) {
-		srv := httptest.NewServer(cluster.Handler(urdrtest.NewCluster()))
-		t.Cleanup(srv.Close)
-		cell, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-		if err != nil {
-			t.Fatal(err)
-		}
-		test(t, cell)
-	})
-}
-
 type taskStream = urdr.Stream[tasks.Task, *task.TaskEvent]
 
 func taskApp(cell urdr.Cell) (*urdr.App, *taskStream) {
@@ -211,138 +195,134 @@ func wantRefused(t *testing.T, what string, err error, texts ...string) {
 // A Relay under the name of a fixed group stops alone, with the relays
 // that would take its place from it.
 func TestRunIsolatesRelayNamedLikeAGroup(t *testing.T) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		old, s := taskApp(cell)
-		observeNothing(urdr.NewView(old, "x"), s)
-		reacting.NewRelay(old, "running", urdr.WithStart(urdr.FromRelay("x")))
-		if err := old.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		app, s := taskApp(cell)
-		x := reacting.NewRelay(app, "x")
-		// It has a position of its own and needs its source no more.
-		running := reacting.NewRelay(app, "running", urdr.WithStart(urdr.FromRelay("x")))
-		// The View's position says nothing about what this Relay "x" did.
-		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("x")))
-		third := reacting.NewRelay(app, "third", urdr.WithStart(urdr.FromRelay("heir")))
-		healthy := urdr.NewView(app, "healthy")
-		observeNothing(healthy, s)
-		token := createTask(t, s)
-		if err := app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Fatalf("Migrate = %v, want FailedPrecondition", err)
-		}
-		urdrtest.Run(t, app)
-		if err := healthy.Await(ctx, token); err != nil {
-			t.Fatal("the healthy View does not run:", err)
-		}
-		if err := running.Await(ctx, token); err != nil {
-			t.Fatal("the relay that had started does not run:", err)
-		}
-		wantRefused(t, "x", x.Err(), `"x"`, "View")
-		wantRefused(t, "heir", heir.Err(), `"x"`)
-		wantRefused(t, "third", third.Err(), `"heir"`)
-		if err := errors.Join(healthy.Err(), running.Err()); err != nil {
-			t.Error(err)
-		}
-	})
+	cell := urdrtest.NewCluster()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	old, s := taskApp(cell)
+	observeNothing(urdr.NewView(old, "x"), s)
+	reacting.NewRelay(old, "running", urdr.WithStart(urdr.FromRelay("x")))
+	if err := old.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app, s := taskApp(cell)
+	x := reacting.NewRelay(app, "x")
+	// It has a position of its own and needs its source no more.
+	running := reacting.NewRelay(app, "running", urdr.WithStart(urdr.FromRelay("x")))
+	// The View's position says nothing about what this Relay "x" did.
+	heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("x")))
+	third := reacting.NewRelay(app, "third", urdr.WithStart(urdr.FromRelay("heir")))
+	healthy := urdr.NewView(app, "healthy")
+	observeNothing(healthy, s)
+	token := createTask(t, s)
+	if err := app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("Migrate = %v, want FailedPrecondition", err)
+	}
+	urdrtest.Run(t, app)
+	if err := healthy.Await(ctx, token); err != nil {
+		t.Fatal("the healthy View does not run:", err)
+	}
+	if err := running.Await(ctx, token); err != nil {
+		t.Fatal("the relay that had started does not run:", err)
+	}
+	wantRefused(t, "x", x.Err(), `"x"`, "View")
+	wantRefused(t, "heir", heir.Err(), `"x"`)
+	wantRefused(t, "third", third.Err(), `"heir"`)
+	if err := errors.Join(healthy.Err(), running.Err()); err != nil {
+		t.Error(err)
+	}
 }
 
 // A group that the Cell refuses never starts, so waiting for its position
 // would hold up everything else.
 func TestRunRefusesACopyOfARefusedGroup(t *testing.T) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		notify := func(app *urdr.App, s *taskStream, name string) *urdr.Action {
-			action := urdr.NewAction(app, name)
-			urdr.On(action, s, (*task.TaskEvent).GetCreated, "mail", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
-			return action
-		}
-		old, s := taskApp(cell)
-		notify(old, s, "owner")
-		if err := old.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		app, s := taskApp(cell)
-		thief := notify(app, s, "thief")
-		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("thief")))
-		healthy := urdr.NewView(app, "healthy")
-		observeNothing(healthy, s)
-		token := createTask(t, s)
-		urdrtest.Run(t, app)
-		if err := healthy.Await(ctx, token); err != nil {
-			t.Fatal(err)
-		}
-		wantRefused(t, "thief", thief.Err(), `"mail"`, `"owner"`)
-		wantRefused(t, "heir", heir.Err(), `"thief"`)
-	})
+	cell := urdrtest.NewCluster()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	notify := func(app *urdr.App, s *taskStream, name string) *urdr.Action {
+		action := urdr.NewAction(app, name)
+		urdr.On(action, s, (*task.TaskEvent).GetCreated, "mail", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+		return action
+	}
+	old, s := taskApp(cell)
+	notify(old, s, "owner")
+	if err := old.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app, s := taskApp(cell)
+	thief := notify(app, s, "thief")
+	heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("thief")))
+	healthy := urdr.NewView(app, "healthy")
+	observeNothing(healthy, s)
+	token := createTask(t, s)
+	urdrtest.Run(t, app)
+	if err := healthy.Await(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "thief", thief.Err(), `"mail"`, `"owner"`)
+	wantRefused(t, "heir", heir.Err(), `"thief"`)
 }
 
 // A source that another process has yet to start is worth waiting for.
 func TestRunWaitsForASourceBesideARefusedRelay(t *testing.T) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		old, s := taskApp(cell)
-		observeNothing(urdr.NewView(old, "x"), s)
-		if err := old.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		app, s := taskApp(cell)
-		heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("late")))
-		x := reacting.NewRelay(app, "x")
-		token := createTask(t, s)
-		urdrtest.Run(t, app)
-		other, _ := taskApp(cell)
-		reacting.NewRelay(other, "late")
-		if err := other.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := heir.Await(ctx, token); err != nil {
-			t.Fatal("the relay gave up on its source:", err, heir.Err())
-		}
-		wantRefused(t, "x", x.Err(), `"x"`)
-	})
+	cell := urdrtest.NewCluster()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	old, s := taskApp(cell)
+	observeNothing(urdr.NewView(old, "x"), s)
+	if err := old.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app, s := taskApp(cell)
+	heir := reacting.NewRelay(app, "heir", urdr.WithStart(urdr.FromRelay("late")))
+	x := reacting.NewRelay(app, "x")
+	token := createTask(t, s)
+	urdrtest.Run(t, app)
+	other, _ := taskApp(cell)
+	reacting.NewRelay(other, "late")
+	if err := other.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := heir.Await(ctx, token); err != nil {
+		t.Fatal("the relay gave up on its source:", err, heir.Err())
+	}
+	wantRefused(t, "x", x.Err(), `"x"`)
 }
 
 // The error says what to compare, without a look at the database.
 func TestContractMismatchNamesTheDifference(t *testing.T) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx := t.Context()
-		old, s := taskApp(cell)
-		observeNothing(urdr.NewView(old, "list"), s)
-		if err := old.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		for want, register := range map[string]func(*urdr.App, *taskStream){
-			"revision": func(a *urdr.App, s *taskStream) {
-				observeNothing(urdr.NewView(a, "list", urdr.WithHandlerVersion(2)), s)
-			},
-			"order": func(a *urdr.App, s *taskStream) { observeNothing(urdr.NewView(a, "list", urdr.WithMaxParked(0)), s) },
-			"batch": func(a *urdr.App, s *taskStream) {
-				urdr.ObserveBatch(urdr.NewView(a, "list"), s, func(context.Context, []urdr.Delivery[*task.TaskEvent]) error { return nil })
-			},
-			"renamed": func(a *urdr.App, s *taskStream) {
-				urdr.ObserveTo(urdr.NewView(a, "list"), s, (*task.TaskEvent).GetCreated,
-					func(context.Context, urdr.Delivery[*task.TaskEvent], *task.Created) error { return nil })
-			},
-			"Action": func(a *urdr.App, s *taskStream) {
-				urdr.On(urdr.NewAction(a, "list"), s, (*task.TaskEvent).GetCreated, "list", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
-			},
-			"Relay": func(a *urdr.App, _ *taskStream) { reacting.NewRelay(a, "list") },
-		} {
-			app, s := taskApp(cell)
-			register(app, s)
-			wantRefused(t, want, app.Migrate(ctx), `"list"`, want)
-		}
-		empty, _ := taskApp(cell)
-		urdr.NewView(empty, "forgotten")
-		if err := empty.Migrate(ctx); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), `"forgotten"`) {
-			t.Errorf("Migrate without a handler = %v, want InvalidArgument naming the View", err)
-		}
-	})
+	cell := urdrtest.NewCluster()
+	ctx := t.Context()
+	old, s := taskApp(cell)
+	observeNothing(urdr.NewView(old, "list"), s)
+	if err := old.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for want, register := range map[string]func(*urdr.App, *taskStream){
+		"revision": func(a *urdr.App, s *taskStream) {
+			observeNothing(urdr.NewView(a, "list", urdr.WithHandlerVersion(2)), s)
+		},
+		"order": func(a *urdr.App, s *taskStream) { observeNothing(urdr.NewView(a, "list", urdr.WithMaxParked(0)), s) },
+		"batch": func(a *urdr.App, s *taskStream) {
+			urdr.ObserveBatch(urdr.NewView(a, "list"), s, func(context.Context, []urdr.Delivery[*task.TaskEvent]) error { return nil })
+		},
+		"renamed": func(a *urdr.App, s *taskStream) {
+			urdr.ObserveTo(urdr.NewView(a, "list"), s, (*task.TaskEvent).GetCreated,
+				func(context.Context, urdr.Delivery[*task.TaskEvent], *task.Created) error { return nil })
+		},
+		"Action": func(a *urdr.App, s *taskStream) {
+			urdr.On(urdr.NewAction(a, "list"), s, (*task.TaskEvent).GetCreated, "list", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+		},
+		"Relay": func(a *urdr.App, _ *taskStream) { reacting.NewRelay(a, "list") },
+	} {
+		app, s := taskApp(cell)
+		register(app, s)
+		wantRefused(t, want, app.Migrate(ctx), `"list"`, want)
+	}
+	empty, _ := taskApp(cell)
+	urdr.NewView(empty, "forgotten")
+	if err := empty.Migrate(ctx); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), `"forgotten"`) {
+		t.Errorf("Migrate without a handler = %v, want InvalidArgument naming the View", err)
+	}
 }
 
 // Only an operator can repair a damaged contract. The rest must not wait.
@@ -356,28 +336,27 @@ func TestRunIsolatesADamagedContract(t *testing.T) {
 }
 
 func runBesideADamagedContract(t *testing.T, damage *v.StateChange) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		app, s := taskApp(cell)
-		broken, healthy := urdr.NewView(app, "broken"), urdr.NewView(app, "healthy")
-		observeNothing(broken, s)
-		observeNothing(healthy, s)
-		if err := app.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := cellstate.Apply(ctx, cell, 0, damage); err != nil {
-			t.Fatal(err)
-		}
-		token := createTask(t, s)
-		urdrtest.Run(t, app)
-		if err := healthy.Await(ctx, token); err != nil {
-			t.Fatal(err)
-		}
-		if err := broken.Err(); connect.CodeOf(err) != connect.CodeDataLoss {
-			t.Errorf("Err = %v, want DataLoss", err)
-		}
-	})
+	cell := urdrtest.NewCluster()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	app, s := taskApp(cell)
+	broken, healthy := urdr.NewView(app, "broken"), urdr.NewView(app, "healthy")
+	observeNothing(broken, s)
+	observeNothing(healthy, s)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := cellstate.Apply(ctx, cell, 0, damage); err != nil {
+		t.Fatal(err)
+	}
+	token := createTask(t, s)
+	urdrtest.Run(t, app)
+	if err := healthy.Await(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := broken.Err(); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Errorf("Err = %v, want DataLoss", err)
+	}
 }
 
 // An alert has to see a group that never pulls.
@@ -447,86 +426,84 @@ func (c startRecorder) want(t *testing.T, calls ...string) {
 // place, once and without a new version. That one could move a source on before
 // its position is copied.
 func TestRunPlacesTheOthersWhileOneWaits(t *testing.T) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		c := startRecorder{cell, make(chan string, 64)}
-		app, s := taskApp(c)
-		relay := func(name, from string, opts ...urdr.GroupOption) *urdr.Relay {
-			if from != "" {
-				opts = append(opts, urdr.WithStart(urdr.FromRelay(from)))
-			}
-			return reacting.NewRelay(app, name, opts...)
+	cell := urdrtest.NewCluster()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c := startRecorder{cell, make(chan string, 64)}
+	app, s := taskApp(c)
+	relay := func(name, from string, opts ...urdr.GroupOption) *urdr.Relay {
+		if from != "" {
+			opts = append(opts, urdr.WithStart(urdr.FromRelay(from)))
 		}
-		version := urdr.WithHandlerVersion(2)
-		relay("elsewhere", "")
-		list := urdr.NewView(app, "list")
-		observeNothing(list, s)
-		a, heir := relay("a", "", version), relay("heir", "a", version)
-		late, end := relay("late", "elsewhere", version), relay("end", "late")
-		token := createTask(t, s)
-		urdrtest.Run(t, app, urdr.Only(list, a, heir, late, end))
-		c.want(t, "a", "heir", "late failed", "end failed", "list")
-		c.want(t, "late failed", "end failed")
-		if _, err := cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "elsewhere"}.Build()); err != nil {
-			t.Fatal(err)
+		return reacting.NewRelay(app, name, opts...)
+	}
+	version := urdr.WithHandlerVersion(2)
+	relay("elsewhere", "")
+	list := urdr.NewView(app, "list")
+	observeNothing(list, s)
+	a, heir := relay("a", "", version), relay("heir", "a", version)
+	late, end := relay("late", "elsewhere", version), relay("end", "late")
+	token := createTask(t, s)
+	urdrtest.Run(t, app, urdr.Only(list, a, heir, late, end))
+	c.want(t, "a", "heir", "late failed", "end failed", "list")
+	c.want(t, "late failed", "end failed")
+	if _, err := cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "elsewhere"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for call := range c.calls {
+		if call == "late" {
+			break
 		}
-		for call := range c.calls {
-			if call == "late" {
-				break
-			}
-			if call != "late failed" && call != "end failed" {
-				t.Fatal("a retry repeats", call)
-			}
+		if call != "late failed" && call != "end failed" {
+			t.Fatal("a retry repeats", call)
 		}
-		c.want(t, "end", "a@2", "heir@2", "late@2")
-		for _, r := range []*urdr.Relay{a, heir, late, end} {
-			if err := r.Await(ctx, token); err != nil {
-				t.Error(err)
-			}
+	}
+	c.want(t, "end", "a@2", "heir@2", "late@2")
+	for _, r := range []*urdr.Relay{a, heir, late, end} {
+		if err := r.Await(ctx, token); err != nil {
+			t.Error(err)
 		}
-		if n := len(c.calls); n != 0 {
-			t.Errorf("%d more calls, first %s", n, <-c.calls)
-		}
+	}
+	if n := len(c.calls); n != 0 {
+		t.Errorf("%d more calls, first %s", n, <-c.calls)
+	}
 
-		// Migrate has nothing to wait for and asks once, or twice for a version.
-		next, s := taskApp(c)
-		observeNothing(urdr.NewView(next, "list"), s)
-		reacting.NewRelay(next, "elsewhere")
-		reacting.NewRelay(next, "late", version, urdr.WithStart(urdr.FromRelay("elsewhere")))
-		reacting.NewRelay(next, "alone", version)
-		if err := next.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		c.want(t, "elsewhere", "late", "list", "late@2", "alone@2")
-	})
+	// Migrate has nothing to wait for and asks once, or twice for a version.
+	next, s := taskApp(c)
+	observeNothing(urdr.NewView(next, "list"), s)
+	reacting.NewRelay(next, "elsewhere")
+	reacting.NewRelay(next, "late", version, urdr.WithStart(urdr.FromRelay("elsewhere")))
+	reacting.NewRelay(next, "alone", version)
+	if err := next.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.want(t, "elsewhere", "late", "list", "late@2", "alone@2")
 }
 
 // Separate programs migrate one after the other. A failed one still leaves what
 // the next one needs.
 func TestMigratePlacesTheOthersWhileOneWaits(t *testing.T) {
-	cells(t, func(t *testing.T, cell urdr.Cell) {
-		ctx := t.Context()
-		migrate := func(name, from string) error {
-			app, _ := taskApp(cell)
-			reacting.NewRelay(app, name)
-			reacting.NewRelay(app, "from-"+from, urdr.WithStart(urdr.FromRelay(from)))
-			return app.Migrate(ctx)
+	cell := urdrtest.NewCluster()
+	ctx := t.Context()
+	migrate := func(name, from string) error {
+		app, _ := taskApp(cell)
+		reacting.NewRelay(app, name)
+		reacting.NewRelay(app, "from-"+from, urdr.WithStart(urdr.FromRelay(from)))
+		return app.Migrate(ctx)
+	}
+	app, s := taskApp(cell)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	createTask(t, s)
+	if err := migrate("a", "b"); connect.CodeOf(err) != connect.CodeFailedPrecondition || cellstate.Incompatible(err) {
+		t.Fatalf("Migrate before its source = %v", err)
+	}
+	for _, names := range [][2]string{{"b", "a"}, {"a", "b"}} {
+		if err := migrate(names[0], names[1]); err != nil {
+			t.Fatal(names, err)
 		}
-		app, s := taskApp(cell)
-		if err := app.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		createTask(t, s)
-		if err := migrate("a", "b"); connect.CodeOf(err) != connect.CodeFailedPrecondition || cellstate.Incompatible(err) {
-			t.Fatalf("Migrate before its source = %v", err)
-		}
-		for _, names := range [][2]string{{"b", "a"}, {"a", "b"}} {
-			if err := migrate(names[0], names[1]); err != nil {
-				t.Fatal(names, err)
-			}
-		}
-	})
+	}
 }
 
 // clearedCell answers a worker as a Cell does whose healthy shards have nothing

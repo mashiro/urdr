@@ -71,8 +71,8 @@ A timer that is moved or canceled after its firing was committed still runs
 its command. The firing is a record of its own, so its end leaves the timer
 that replaced it alone.
 
-`tests/crash_test.go` keeps the Cell in the parent and kills a child App
-connected over HTTP with SIGKILL during commands, Actions and timers.
+`tests/crash_test.go` runs an App in a child process on PostgreSQL or
+FoundationDB and kills it with SIGKILL during commands, Actions and timers.
 `mise run crash` repeats the experiment at random points under load on
 PostgreSQL and verifies the resulting history.
 
@@ -120,12 +120,6 @@ the service. That needs a load balancer that chooses a server for each request. 
 that chooses it for each connection can send every attempt to the same server. If
 the client still returns `Unimplemented`, send the same request again. If
 you roll back all servers, prepared requests wait until the new version is back.
-A server whose Cell is reached over HTTP needs a Cell server of the
-new version too. An old Cell server refuses the commit of a prepared request
-because its command id is empty. A lookup of a prepared request that finds no
-outcome there is `Unavailable`, because the old server does not say whether it
-has forgotten one. Deploy the Cell servers before the
-application servers. Commands that were not prepared work with both.
 
 A client from before the service sends its prepared requests to the command's
 own RPC. A new server refuses them with `InvalidArgument` and decides nothing.
@@ -133,7 +127,7 @@ Deploy such clients again, and settle what they had sent by comparing the
 business data. Their requests cannot be looked up by an old server.
 
 Before relying on a final expiry answer, upgrade every process that can
-decide a request, including Cell servers and direct writers. Drain older
+decide a request. Drain older
 writers first. A writer that checks only the stream head can miss a
 concurrent expiry check on the outcome key.
 
@@ -199,8 +193,8 @@ instead from sending twice.
 
 An App keeps to the source that it read first. When the Cell behind its
 connection later has another one, for example because an address now points to
-another shop's database, every command fails with `SOURCE_MISMATCH`, and
-`App.Check` and `/readyz` fail too. The App never moves to the other log by
+another shop's database, every command fails, and `App.Check` and `/readyz`
+fail too. The App never moves to the other log by
 itself, because its events, tokens and checkpoints are of the first one.
 
 1. Compare the address and the database with the shop that the process is for.
@@ -265,12 +259,6 @@ carries a `urdr.v1.Decision`.
 
 ### Background work and recovery
 
-Upgrade all HTTP Cell servers before deploying new workers. A client
-that cannot confirm support for parked streams refuses to connect with
-`FailedPrecondition`. If an older server receives the Ack of a prefix or a
-failure after a rolling change, it cannot advance the checkpoint. Expect
-redelivery after the grant expires.
-
 A pause before first startup survives migration. A zero checkpoint
 alone cannot distinguish a pause before first startup from a subscriber
 that started at the beginning and has yet to acknowledge an event.
@@ -321,7 +309,7 @@ another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
 committed. A process that stops during an attempt gives the command back at once.
-While a Cell server restarts, the process repeats the result of the attempt. If the
+While the database is away, the process repeats the result of the attempt. If the
 answer to its request for the attempt was lost, it gives the attempt back.
 After a crash, another process tries it when the lease of a minute is over.
 
@@ -520,7 +508,7 @@ The give-up interval starts again at the first failure after resume. The pause a
 decision to grant work serialize on the same row or key. Workers may
 finish an outstanding batch and acknowledge it. A process that stops
 acknowledges the events that it has handled and gives the others back, so
-that another process has them at once. While a Cell server restarts, a process repeats
+that another process has them at once. While the database is away, a process repeats
 the acknowledgement until the lease expires, or for three seconds once it stops.
 In the same way it gives back events that the Cell may have granted without an
 answer. After a crash, or if the Cell does not answer in that time, an
@@ -530,13 +518,11 @@ again leaves its checkpoint and pause flag intact.
 
 During a FoundationDB audit halt, operators can inspect events, stream
 heads and activity. External event delivery still requires a successful
-audit. Restrict the storage service to trusted callers with permission
-to inspect the entire log.
+audit.
 
 ### Operating fixed groups
 
-Upgrade every HTTP Cell server and process with direct database access
-before registering Views or Actions. Older workers may ignore contract
+Upgrade every process before registering Views or Actions. Older workers may ignore contract
 checks. Use a fresh FoundationDB domain and source for layout 59. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
@@ -567,9 +553,6 @@ subscribers their place in the log, so that processes which copy
 from each other all start, in any order. It raises no handler version until
 every position it copies is there. It starts only what `Only` and `Except`
 select.
-
-If the error says that the Cell server does not support Views and Actions or
-does not know the contract, upgrade the server.
 
 The admin service cannot change a fixed group's handler version. An
 optional Action handler can decline its own work on one delivery. Skipping
@@ -1022,8 +1005,8 @@ started. Pausing or resuming another App's group before its first start
 leaves its starting position undecided, so it does not block deletion.
 An external reader with only a subscription cursor has no stored progress
 to check.
-During an upgrade, update all direct writers that delete streams and all
-Cell servers before relying on this check. An old implementation can
+During an upgrade, update all processes that delete streams before relying on
+this check. An old implementation can
 still delete events after checking only the calling App's groups.
 
 `FailedPrecondition` lists up to five unread subscribers in name order
@@ -1258,7 +1241,7 @@ earlier requests.
 Follow the steps for every restore of an event database, also for a failover
 that lost the last commits.
 
-1. **Stop everything.** Stop every App, `cluster.Handler` and console that uses
+1. **Stop everything.** Stop every App and console that uses
    the database, and revoke their database access. Until step 3 has finished,
    nothing can tell a restored database from the original. A process that opens
    or writes to it before then undoes the guarantee. Never let two copies with
@@ -1468,7 +1451,7 @@ that View or Action.
 
 #### Old processes and their work
 
-A process with an old connection or remote client can neither write nor read
+A process with an old connection can neither write nor read
 after `Isolate`, even if step 1 missed it. Each call checks the epoch in the
 transaction or statement that does the work, so a query fails also when it finds
 no new event for a state in memory. Commands, queries, handlers and changes of
@@ -1524,19 +1507,6 @@ An old process can keep reporting no work during the intervals below.
 
 Such an answer does no work. The process must claim a timer or sweep a claim in a
 transaction, and that is refused.
-
-After discovery, `urdr.Connect` also sends `Urdr-Cell-Source`, a fingerprint of
-the log it opened. Forward it unchanged. A mismatch returns `SOURCE_MISMATCH`
-before checking the epoch, and `/readyz` returns 421. The fingerprint identifies
-the destination and does not authenticate the caller.
-
-A client of `cluster.Handler` names its epoch in the header `Urdr-Cell-Epoch`.
-The server refuses a request without it with `FailedPrecondition`, because it
-cannot tell when that client connected. Only `DescribeCell`, which tells the
-epoch, and probes of `/readyz` work without it or with an empty one. A proxy must
-pass it on unchanged. The server refuses every request with several values, in
-one line or more and also when they are equal, because it cannot tell which one
-is from the client. `/readyz` answers those with status 400.
 
 ### Checking a restored database
 
@@ -1693,10 +1663,7 @@ A release that sends something else, or nothing, finishes the recorded send
 does not have the `RemoteCommand` of that destination. The error of the parked
 stream and a warning then name the destination. Deploy a release that has the
 constructor. Leave one out only when `urdr pending-sends` lists nothing for its
-destination. With a Cell behind
-HTTP, upgrade its servers before the applications. An older server does not tell
-a worker about the open sends that no handler makes now, and refuses to pass
-their events.
+destination.
 
 Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
 with `--cursor` and the value printed after the page. Each row identifies
@@ -1775,14 +1742,10 @@ a name can skip history needed by the new destination.
    lag, `urdr.events.skipped` and totals before switching readers. Keep the old
    data for rollback. Migration does not drop legacy tables or copy rows.
 
-### Serving a cell
+### The event database
 
-[Mount `cluster.Handler(cell)`](API.md#independent-storage-service) after
-`cell.Migrate(ctx)`. Keep the shard count and durable identity fixed.
-To add a stream type, deploy the App with another `urdr.NewStream`
-registration. The storage service can stay running. Serve only
-trusted clients. Bind to loopback or use an authenticating TLS proxy on a
-shared network. Stop the server before closing storage.
+Keep the shard count and durable identity fixed. To add a stream type, deploy
+the App with another `urdr.NewStream` registration.
 
 PostgreSQL uses one event database. Back up `urdr_grants` together with
 the log, command outcomes, and metadata. The database clock controls
@@ -1799,13 +1762,9 @@ For an offline rebuild, stop all writers to that read model and the
 corresponding group on every process. Keep the source event log and
 group checkpoints. Prepare an empty destination, including empty deduplication
 state, and run `stream.Replay(ctx, apply)` for the registered stream type.
-Migrate a cell before exposing it with `cluster.Handler`. HTTP clients
-read its configuration on connection. An HTTP `Migrate` verifies the same
-configuration and probes readiness. It cannot create or alter a schema.
-Reconnect after changing the endpoint to a different cell.
 
 On every App, `Replay` and
-`ReplayBatch` capture the initial shard heads from the storage endpoint.
+`ReplayBatch` capture the initial shard heads.
 The application owns the destination schema and credentials. A crash can
 leave a partial result. Restart replay with the same idempotent handler.
 Keep reads off the partial result. Switch to the rebuilt destination,

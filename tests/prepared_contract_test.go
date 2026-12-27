@@ -4,22 +4,18 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -121,8 +117,8 @@ func TestAWaitAloneLooksNothingUpAgain(t *testing.T) {
 	}
 }
 
-// TestARequestOfAnOldServerIsNotRun has clients and an application server that
-// are newer than what they reach. Nothing may be decided there, not even after
+// TestARequestOfAnOldServerIsNotRun has clients that are newer than the
+// application server they reach. Nothing may be decided there, not even after
 // the time in which the request may be decided.
 func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	t.Parallel()
@@ -144,123 +140,6 @@ func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	}
 	asks.Wait()
 	wantEvents(t, f, 0, "sending to an old application server")
-
-	// An old Cell server decodes the fields that it knows, and hands them to
-	// the Cell.
-	mux := http.NewServeMux()
-	mux.Handle("/", cluster.Handler(f.cell))
-	server := connect.NewServer()
-	urdrv1connect.RegisterClusterServiceHandler(server, forgetsPrepared{f.cell})
-	urdrv1connect.RegisterCellAtomicServiceHandler(server, forgetsPrepared{f.cell})
-	oldMux := http.NewServeMux()
-	connecthttp.Mount(oldMux, server)
-	var old atomic.Value
-	old.Store("/Commit")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if method := old.Load().(string); method != "" && strings.Contains(r.URL.Path, method) {
-			oldMux.ServeHTTP(w, r)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	cell, err := urdr.Connect(ctx, srv.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := newFixtureFor(nil, func() urdr.Cell { return cell })
-	move := newTransfer(app)
-	pair, err := move.Prepare(ctx, transferReq("x", "y", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	send := map[string]func() error{
-		"one stream":  func() error { _, err := app.open.Execute(ctx, saved); return err },
-		"two streams": func() error { _, err := move.Execute(ctx, pair); return err },
-	}
-	for name, execute := range send {
-		if err := execute(); err == nil {
-			t.Errorf("an old Cell server decided a prepared request on %s", name)
-		}
-	}
-	wantEvents(t, f, 0, "sending to an old Cell server")
-	// A plain request still runs there, and the prepared ones once it is new.
-	if _, err := app.deposit.Execute(ctx, depositReq("plain", 1)); err != nil {
-		t.Error(err)
-	}
-	// One that answers a lookup did not check the time of the request. It finds
-	// nothing, and that proves nothing.
-	old.Store("/Lookup")
-	latePair := proto.CloneOf(pair)
-	latePair.GetResend().SetDecideBefore(late.GetResend().GetDecideBefore())
-	ask := map[string]func() (*urdrv1.Decision, error){
-		"one stream":              func() (*urdrv1.Decision, error) { return app.open.Lookup(ctx, saved) },
-		"one stream, too late":    func() (*urdrv1.Decision, error) { return app.open.Lookup(ctx, late) },
-		"two streams":             func() (*urdrv1.Decision, error) { return move.Lookup(ctx, pair) },
-		"two streams, too late":   func() (*urdrv1.Decision, error) { return move.Lookup(ctx, latePair) },
-		"one stream, a decision":  func() (*urdrv1.Decision, error) { _, err := app.open.Execute(ctx, saved); return nil, err },
-		"two streams, a decision": func() (*urdrv1.Decision, error) { _, err := move.Execute(ctx, pair); return nil, err },
-	}
-	for name, lookup := range ask {
-		if d, err := lookup(); connect.CodeOf(err) != connect.CodeUnavailable {
-			t.Errorf("an old Cell server on %s: %v, %v; want that the outcome is unknown", name, d, err)
-		}
-	}
-	wantEvents(t, f, 1, "asking an old Cell server")
-	old.Store("")
-	for name, execute := range send {
-		if err := execute(); err != nil {
-			t.Errorf("a new Cell server, %s: %v", name, err)
-		}
-	}
-	// What it finds is an outcome all the same.
-	old.Store("/Lookup")
-	for name, lookup := range map[string]func() (*urdrv1.Decision, error){"one stream": ask["one stream"], "two streams": ask["two streams"]} {
-		if d, err := lookup(); err != nil || d == nil {
-			t.Errorf("an old Cell server on a decided request on %s: %v, %v", name, d, err)
-		}
-	}
-}
-
-// forgetsPrepared is a Cell behind a server that does not know the fields of a
-// prepared request.
-type forgetsPrepared struct{ urdr.Cell }
-
-func (c forgetsPrepared) CommitDecision(ctx context.Context, r *urdrv1.CommitDecisionRequest) (*urdrv1.CommitDecisionResponse, error) {
-	return c.Cell.CommitDecision(ctx, withoutPrepared(r))
-}
-
-func (c forgetsPrepared) CommitAtomic(ctx context.Context, r *urdrv1.CommitAtomicRequest) (*urdrv1.CommitAtomicResponse, error) {
-	var ds []*urdrv1.CommitDecisionRequest
-	for _, d := range r.GetDecisions() {
-		ds = append(ds, withoutPrepared(d))
-	}
-	return c.Cell.CommitAtomic(ctx, urdrv1.CommitAtomicRequest_builder{Decisions: ds, Uniques: r.GetUniques()}.Build())
-}
-
-func (c forgetsPrepared) LookupDecision(ctx context.Context, r *urdrv1.LookupDecisionRequest) (*urdrv1.LookupDecisionResponse, error) {
-	return c.Cell.LookupDecision(ctx, lookupWithoutPrepared(r))
-}
-
-func (c forgetsPrepared) LookupAtomic(ctx context.Context, r *urdrv1.LookupAtomicRequest) (*urdrv1.LookupAtomicResponse, error) {
-	r = proto.CloneOf(r)
-	r.SetFirst(lookupWithoutPrepared(r.GetFirst()))
-	return c.Cell.LookupAtomic(ctx, r)
-}
-
-func lookupWithoutPrepared(r *urdrv1.LookupDecisionRequest) *urdrv1.LookupDecisionRequest {
-	r = proto.CloneOf(r)
-	r.SetPrepared(false)
-	r.ClearDecideBefore()
-	return r
-}
-
-func withoutPrepared(r *urdrv1.CommitDecisionRequest) *urdrv1.CommitDecisionRequest {
-	r = proto.CloneOf(r)
-	r.SetPrepared(false)
-	r.SetGuardedCommandId("")
-	r.ClearDecideBefore()
-	return r
 }
 
 // TestAFixedContractTakesOneRoundTrip prepares requests for the contract that a

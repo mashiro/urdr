@@ -79,7 +79,8 @@ func runs(t *testing.T, app *urdr.App) (stop func()) {
 // accounts do not wait for the switch. It is the same after going back, and the later
 // release handles what waited.
 func TestWorkGoesOnBesideAReleaseWithANewEvent(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		const accounts = 100 // On 4 shards, where 16 streams each may fail.
 		trail := &auditTrail{versions: map[string][]uint64{}, changed: make(chan struct{})}

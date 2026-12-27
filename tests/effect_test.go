@@ -222,6 +222,7 @@ func onlyPendingSend(t *testing.T, app *urdr.App) *v.PendingSend {
 // lost the answer for one event before the restore, and did not begin with another
 // one. Once an operator resumes it, both are done, and each sends once.
 func TestAResumedActionGoesOnAfterARestore(t *testing.T) {
+	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := awaitCtx(t)
 		dst := newFixture(t)

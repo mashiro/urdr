@@ -3,26 +3,34 @@ package urdr
 import (
 	"context"
 	"io"
-	"net/http"
-	"strings"
-
-	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/cellepoch"
-	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/logposition"
 )
 
 // Cell owns one event log, its command outcomes and subscriber progress.
 // All methods support concurrent use.
 type Cell interface {
 	io.Closer
-	urdrv1connect.ClusterServiceClient
+	// Identity names the log that this Cell owns. The source never changes. A
+	// restore of the database starts a new epoch.
+	Identity(context.Context, *v.IdentityRequest) (*v.IdentityResponse, error)
+	ReadHistory(context.Context, *v.ReadHistoryRequest) (*v.ReadHistoryResponse, error)
+	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
+	LookupDecision(context.Context, *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error)
+	CommitDecision(context.Context, *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error)
+	RenewGrant(context.Context, *v.RenewGrantRequest) (*v.RenewGrantResponse, error)
+	// ReleaseGrant returns a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error)
+	Ack(context.Context, *v.AckRequest) (*v.AckResponse, error)
+	// Passed tells how far a subscriber is with everything one command wrote.
+	// It refuses a token that this database did not issue, that names a deleted
+	// stream or that is from before the database was restored.
+	Passed(context.Context, *v.PassedRequest) (*v.PassedResponse, error)
+	// PassedEvent tells whether a subscriber is done with one event, or whether
+	// the event was deleted before its checkpoint.
+	PassedEvent(context.Context, *v.PassedEventRequest) (*v.PassedEventResponse, error)
+	CaptureReplay(context.Context, *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error)
+	ReadReplay(context.Context, *v.ReadReplayRequest) (*v.ReadReplayResponse, error)
 	// Check verifies connectivity, health and the binding to the original source and epoch.
 	Check(context.Context) error
 	// SubscriberProgress reads the progress of all named subscribers at one
@@ -58,210 +66,141 @@ type CellSetup interface {
 	// ComparePositions returns -1, 0 or 1 for positions on the same shard.
 	// Unrelated or invalid positions return ok=false.
 	ComparePositions(a, b string) (cmp int, ok bool)
-	// PositionInfo describes the log to clients of cluster.Handler.
+	// PositionInfo describes the log, its shards and its epochs.
 	PositionInfo() *v.PositionInfo
 }
 
 // CellSubscribers registers subscribers, controls new grants and keeps the
 // failed and skipped events.
 type CellSubscribers interface {
-	urdrv1connect.CellSubscribersServiceClient
+	// PullDelivery reads worker state in the transaction issuing the grant.
+	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
+	StartSubscriber(context.Context, *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error)
+	PauseSubscriber(context.Context, *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error)
+	// SetHandlerVersion moves a subscriber to any handler version, including
+	// an older one after a rollback. StartSubscriber only raises it.
+	SetHandlerVersion(context.Context, *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error)
+	// ReadFailure returns an event the subscriber fails on, for the status.
+	ReadFailure(context.Context, *v.ReadFailureRequest) (*v.ReadFailureResponse, error)
+	// ListParked pages through the parked streams of every shard.
+	ListParked(context.Context, *v.ListParkedRequest) (*v.ListParkedResponse, error)
+	// SkipFailure gives up on a failed event, for an operator or for a worker
+	// that has retried it long enough. In one transaction it marks the event,
+	// records the request and makes the shard or the parked stream due. The next
+	// grant that holds the event lists it as skipped. The call also succeeds,
+	// without another record, when someone else skips the event at the same
+	// time. FailedPrecondition when the subscriber is paused or does not fail on
+	// the event.
+	SkipFailure(context.Context, *v.SkipFailureRequest) (*v.SkipFailureResponse, error)
 }
 
-// CellInspect reads events, stream heads and activity for operators.
+// CellInspect reads events, stream heads and activity for operators. External
+// event consumers use audited replay.
 type CellInspect interface {
-	urdrv1connect.CellInspectServiceClient
+	ReadEvent(context.Context, *v.ReadEventRequest) (*v.ReadEventResponse, error)
+	ReadLatest(context.Context, *v.ReadLatestRequest) (*v.ReadLatestResponse, error)
+	ListStreams(context.Context, *v.Inspection_ListStreamsRequest) (*v.Inspection_ListStreamsResponse, error)
+	ReadActivity(context.Context, *v.ReadActivityRequest) (*v.ReadActivityResponse, error)
+	// ReadAudit also answers while the audit is missing, has expired or stopped
+	// the Cell.
+	ReadAudit(context.Context, *v.ReadAuditRequest) (*v.ReadAuditResponse, error)
 }
 
-// CellAtomic writes one or two streams and their unique claims together.
+// CellAtomic writes one or two streams and their unique claims together. The
+// first stream owns the outcome, including the versions of both streams.
 type CellAtomic interface {
-	urdrv1connect.CellAtomicServiceClient
+	DeleteStream(context.Context, *v.DeleteStreamRequest) (*v.DeleteStreamResponse, error)
+	CommitAtomic(context.Context, *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error)
+	LookupAtomic(context.Context, *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error)
+	LookupUnique(context.Context, *v.LookupUniqueRequest) (*v.LookupUniqueResponse, error)
+	// SweepUnique removes at most one page of invalidated claims.
+	SweepUnique(context.Context, *v.SweepUniqueRequest) (*v.SweepUniqueResponse, error)
+	// ListRows returns a page of a list in the order of their sort values and stream
+	// IDs. It has every command that returned before the call.
+	ListRows(context.Context, *v.ListRowsRequest) (*v.ListRowsResponse, error)
 }
 
-// CellEmission controls which events writers may store. The Cell checks each
-// write against its contract in the transaction that commits it.
+// CellEmission controls which events writers may store. The Cell checks every
+// decision against the active contract in the transaction that commits it. Each
+// change of what writers may do makes a new contract version.
+//
+// A change of a contract that has events is an operation: Begin closes the
+// affected events and finds the end of every shard, and Activate or Abort opens
+// them again. The Cell runs one operation at a time.
+//
+// An operation can also hand the work of Views and Actions over to other
+// contracts and owners. FreezeGroups then ends the grants of the former owners,
+// MoveGroups checks and copies what they leave, and Activate installs the new
+// owners together with the contract.
 type CellEmission interface {
-	urdrv1connect.CellEmissionServiceClient
+	// ReadEmission returns the active contract with the source and its epoch.
+	ReadEmission(context.Context, *v.ReadEmissionRequest) (*v.ReadEmissionResponse, error)
+	// ExtendEmission adds the declared stream types, event cases and required
+	// processing that no stored event can contradict. It leaves out the rest,
+	// which needs an operation, and returns the contract that is then active.
+	ExtendEmission(context.Context, *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error)
+	// BeginEmissionChange closes the events that the change affects. The other
+	// events of the Cell stay open. Repeating a call returns the operation.
+	BeginEmissionChange(context.Context, *v.BeginEmissionChangeRequest) (*v.BeginEmissionChangeResponse, error)
+	// RebuildClaims records one page of the claims that the new rules make for
+	// stored events. AlreadyExists when two streams claim one value.
+	RebuildClaims(context.Context, *v.RebuildClaimsRequest) (*v.RebuildClaimsResponse, error)
+	// StoreRows stores rows of a list that no command has made, unless a newer one
+	// is there. The row of a stream that has another version by now stays
+	// outdated. All can stay so while commands change many of the streams. A
+	// command never waits for rows to be made. On PostgreSQL one on
+	// the same stream waits for this transaction.
+	StoreRows(context.Context, *v.StoreRowsRequest) (*v.StoreRowsResponse, error)
+	// CheckRows compares rows with the stored ones. The processes of a release go
+	// through a list together, a page at a time. Unavailable for a page while the
+	// list does not have the rows of all stored events.
+	CheckRows(context.Context, *v.CheckRowsRequest) (*v.CheckRowsResponse, error)
+	// RetireLists records that the caller uses its lists. It forgets the others of
+	// the same stream types that nobody has used for some time. A release that
+	// still has one registers it again and makes its rows from the events.
+	RetireLists(context.Context, *v.RetireListsRequest) (*v.RetireListsResponse, error)
+	// RecordProcess says that a process is there and what its release knows. A process
+	// calls it before its first commit and then at least every 15 seconds. The Cell
+	// forgets one that has not done so for a minute, by the Cell's clock.
+	RecordProcess(context.Context, *v.RecordProcessRequest) (*v.RecordProcessResponse, error)
+	// ListProcesses returns the processes that are there.
+	ListProcesses(context.Context, *v.ListProcessesRequest) (*v.ListProcessesResponse, error)
+	// FreezeGroups stops new grants and renewals of the groups that the operation
+	// changes, and then ends their grants. FailedPrecondition while one of them
+	// has work to finish, an effect without a known outcome or a grant that has
+	// not expired: call it again. The operation goes back to CLOSED, and the
+	// groups go on, when their last worker left something to finish.
+	FreezeGroups(context.Context, *v.FreezeGroupsRequest) (*v.FreezeGroupsResponse, error)
+	// MoveGroups copies one page of what the frozen groups have parked and skipped
+	// to those that split off.
+	MoveGroups(context.Context, *v.MoveGroupsRequest) (*v.MoveGroupsResponse, error)
+	// ActivateEmission makes the new contract the active one and opens its events.
+	// FailedPrecondition while an owner still has events before the change.
+	ActivateEmission(context.Context, *v.ActivateEmissionRequest) (*v.ActivateEmissionResponse, error)
+	// AbortEmission opens the events again under the former contract.
+	AbortEmission(context.Context, *v.AbortEmissionRequest) (*v.AbortEmissionResponse, error)
+
+	// ReadOperations returns the operations that began and have not ended.
+	ReadOperations(context.Context, *v.ReadOperationsRequest) (*v.ReadOperationsResponse, error)
 }
 
-// CellState stores versioned steps, timers and operator state.
+// CellState stores versioned steps, timers and operator state, one shard per
+// call.
 type CellState interface {
-	urdrv1connect.CellStateServiceClient
+	GetState(context.Context, *v.GetStateRequest) (*v.GetStateResponse, error)
+	ScanState(context.Context, *v.ScanStateRequest) (*v.ScanStateResponse, error)
+	ApplyState(context.Context, *v.ApplyStateRequest) (*v.ApplyStateResponse, error)
+	// ApplyDelivery changes the steps of an event that a Reactor handles, in the
+	// transaction that checks its grant. FailedPrecondition once the grant is not
+	// valid any more, and Aborted when an entry has another version, as for
+	// ApplyState. RecordEffect records the steps of an Action.
+	ApplyDelivery(context.Context, *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error)
+	// RecordEffect orders a tracked send and its outcome against revocation of the grant.
+	RecordEffect(context.Context, *v.RecordEffectRequest) (*v.RecordEffectResponse, error)
+	// ChangeTimer changes one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error)
 }
 
 // AnyVersion permits an unconditional state write.
 const AnyVersion int64 = -1
-
-type httpCell struct {
-	CellState
-	CellAtomic
-	CellEmission
-	CellInspect
-	CellSubscribers
-	urdrv1connect.ClusterServiceClient
-	logposition.Log
-	sourceKey string
-	info      urdrv1connect.CellInfoServiceClient
-	endpoint  string
-	client    *http.Client
-}
-
-// Connect reads the configuration of a cell served by cluster.Handler.
-// Supply an HTTP client with the endpoint's TLS and authentication settings.
-// A nil client selects http.DefaultClient. The caller owns the client.
-func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	endpoint = strings.TrimRight(endpoint, "/")
-	transport := connecthttp.NewTransport(client, endpoint)
-	desc, err := describeCell(ctx, urdrv1connect.NewCellInfoServiceClient(connect.NewClient(transport, cellVerdicts)))
-	if err != nil {
-		return nil, err
-	}
-	log, err := logposition.Parse(desc.GetPositions())
-	if err != nil {
-		return nil, err
-	}
-	key := cellepoch.SourceKey(desc.GetPositions().GetSource())
-	rpc := connect.NewClient(transport, cellVerdicts, cellepoch.Send(log.Epoch(), key))
-	return &httpCell{sourceKey: key,
-		CellAtomic:           urdrv1connect.NewCellAtomicServiceClient(rpc),
-		CellEmission:         urdrv1connect.NewCellEmissionServiceClient(rpc),
-		CellState:            urdrv1connect.NewCellStateServiceClient(rpc),
-		CellInspect:          urdrv1connect.NewCellInspectServiceClient(rpc),
-		CellSubscribers:      urdrv1connect.NewCellSubscribersServiceClient(rpc),
-		ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc),
-		Log:                  log, info: urdrv1connect.NewCellInfoServiceClient(rpc), endpoint: endpoint, client: client,
-	}, nil
-}
-
-func describeCell(ctx context.Context, info urdrv1connect.CellInfoServiceClient) (*v.DescribeCellResponse, error) {
-	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
-	if err != nil {
-		return nil, err
-	}
-	if !desc.GetSupportsParkedStreams() {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support parked streams")
-	}
-	return desc, nil
-}
-
-// Close leaves the caller-owned HTTP client open.
-func (*httpCell) Close() error { return nil }
-
-func (c *httpCell) Check(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/readyz", nil)
-	if err != nil {
-		return err
-	}
-	cellepoch.SetHeader(req.Header, c.Epoch(), c.sourceKey)
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return connect.NewError(connect.CodeUnavailable, "storage endpoint unavailable")
-	}
-	_ = resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return nil
-	case cellepoch.StatusSourceMismatch:
-		return cellatomic.SourceMismatch()
-	case cellepoch.StatusRestored:
-		return cellatomic.Restored()
-	}
-	return connect.NewError(connect.CodeUnavailable, "storage endpoint not ready")
-}
-
-func (c *httpCell) Migrate(ctx context.Context) error {
-	desc, err := describeCell(ctx, c.info)
-	if err != nil {
-		return err
-	}
-	if !proto.Equal(c.PositionInfo(), desc.GetPositions()) {
-		return connect.NewError(connect.CodeFailedPrecondition, "cell configuration changed")
-	}
-	return c.Check(ctx)
-}
-
-// Ack keeps the full-grant ID off the wire unless the whole grant was handled.
-// A rolling deployment can route this call to an older server after discovery.
-func (c *httpCell) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
-	if req.GetThroughPosition() != "" || len(req.GetPark()) > 0 || req.HasBlocked() {
-		req = proto.CloneOf(req)
-		req.SetPrefixGrantId(req.GetGrantId())
-		req.SetGrantId("")
-	}
-	return c.ClusterServiceClient.Ack(ctx, req)
-}
-
-// CommitDecision keeps the command ID of a prepared request and of an effect off
-// the wire, as Ack does the grant ID. A server that does not know them would
-// decide the request after its time, or the effect again on another stream. It
-// then refuses them for the missing ID instead.
-func (c *httpCell) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	return c.ClusterServiceClient.CommitDecision(ctx, sentGuarded(req))
-}
-
-// CommitAtomic is as CommitDecision for its first decision, which has the
-// command ID.
-func (c *httpCell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
-	if ds := req.GetDecisions(); len(ds) > 0 && guardedCommit(ds[0]) {
-		req = proto.CloneOf(req)
-		hideCommandID(req.GetDecisions()[0])
-	}
-	return c.CellAtomic.CommitAtomic(ctx, req)
-}
-
-func guardedCommit(req *v.CommitDecisionRequest) bool { return req.GetPrepared() || req.HasEffect() }
-
-func sentGuarded(req *v.CommitDecisionRequest) *v.CommitDecisionRequest {
-	if !guardedCommit(req) {
-		return req
-	}
-	req = proto.CloneOf(req)
-	hideCommandID(req)
-	return req
-}
-
-func hideCommandID(req *v.CommitDecisionRequest) {
-	req.SetGuardedCommandId(req.GetCommandId())
-	req.SetCommandId("")
-}
-
-func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Progress, error) {
-	resp, err := c.info.ReadSubscriberProgress(ctx, v.ReadSubscriberProgressRequest_builder{Subscribers: names}.Build())
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Progress, len(resp.GetSubscribers()))
-	for i, s := range resp.GetSubscribers() {
-		p := s.GetProgress()
-		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Parked: int(p.GetParked()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion(), Outstanding: Outstanding(cellstate.StandingOf(p))}
-		if p.HasSince() {
-			item.Since = p.GetSince().AsTime()
-		}
-		if p.HasUpdatedAt() {
-			item.UpdatedAt = p.GetUpdatedAt().AsTime()
-		}
-		if s.GetErrorCode() != 0 {
-			item.Err = connect.NewError(connect.Code(s.GetErrorCode()), p.GetError())
-		}
-		out[i] = item
-	}
-	return out, nil
-}
-
-// Errors from the trusted cell are part of the application's RPC contract.
-func cellVerdicts(next connect.ClientFunc) connect.ClientFunc {
-	return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
-		stream, err := next(ctx, spec)
-		if err != nil {
-			return nil, localVerdict(err)
-		}
-		return verdictStream{stream}, nil
-	}
-}
-
-type verdictStream struct{ connect.ClientStream }
-
-func (s verdictStream) Receive(msg any) error { return localVerdict(s.ClientStream.Receive(msg)) }

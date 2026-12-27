@@ -8,7 +8,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
@@ -17,8 +16,15 @@ import (
 
 // CellReader provides the storage calls used by the application admin server.
 type CellReader interface {
-	cellstate.Cell
-	urdrv1connect.CellInspectServiceClient
+	cellstate.Storage
+	PauseSubscriber(context.Context, *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error)
+	SetHandlerVersion(context.Context, *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error)
+	ReadFailure(context.Context, *v.ReadFailureRequest) (*v.ReadFailureResponse, error)
+	ListParked(context.Context, *v.ListParkedRequest) (*v.ListParkedResponse, error)
+	SkipFailure(context.Context, *v.SkipFailureRequest) (*v.SkipFailureResponse, error)
+	ReadEvent(context.Context, *v.ReadEventRequest) (*v.ReadEventResponse, error)
+	ReadActivity(context.Context, *v.ReadActivityRequest) (*v.ReadActivityResponse, error)
+	ListStreams(context.Context, *v.Inspection_ListStreamsRequest) (*v.Inspection_ListStreamsResponse, error)
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error)
 	LookupAtomic(context.Context, *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error)
@@ -135,7 +141,8 @@ func (p *Progress) Halt(err error) {
 
 // StatusCell is what ReadCellStatus reads.
 type StatusCell interface {
-	cellstate.Cell
+	cellstate.Storage
+	ReadFailure(context.Context, *v.ReadFailureRequest) (*v.ReadFailureResponse, error)
 	OperationsCell
 }
 

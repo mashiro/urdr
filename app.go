@@ -245,18 +245,10 @@ func (r *reactor) seed(ctx context.Context) error {
 	if err := r.loadActionSkips(ctx); err != nil {
 		return err
 	}
-	started, err := r.app.cell.StartSubscriber(ctx, request)
-	if err != nil {
-		return err
-	}
-	if err := contract.Registered(started.GetContractId()); err != nil {
+	if _, err := r.app.cell.StartSubscriber(ctx, request); err != nil {
 		return err
 	}
 	r.contractID.Store(contract.ID)
-	// A server that does not know versions leaves the field empty.
-	if started.GetHandlerVersion() < r.version {
-		return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
-	}
 	r.setAccepted()
 	return nil
 }

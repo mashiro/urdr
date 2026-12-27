@@ -105,8 +105,7 @@ task, report it.
 - **Application developers build their application.** They select a
   direct adapter by import. A PostgreSQL application builds without cgo
   or the FoundationDB client. Only the direct FoundationDB adapter needs
-  cgo and the [native client](docs/FOUNDATIONDB.md). An HTTP client can
-  use either backend without linking its driver.
+  cgo and the [native client](docs/FOUNDATIONDB.md).
 - **Framework contributors build and test all adapters.** Repository-wide
   builds, lint and tests require cgo and the FoundationDB client and
   headers. Docker runs disposable test services. Run `mise install` for
@@ -139,7 +138,7 @@ task, report it.
   the diff and any changed references.
 - Use existing fixtures and commands with the smallest useful filter,
   such as `go test -run '^TestName$' ./package`. Start with memory for
-  shared logic. Exercise a specific database or HTTP when the change
+  shared logic. Exercise a specific database when the change
   depends on it. Extend shared tests so final integration covers the
   matrix. Avoid custom runners, repeated load tests and broad mutation
   sweeps unless the task requires them.
@@ -151,7 +150,7 @@ task, report it.
   root to lint the workflows and their lockfile.
 - Use `mise run test:cells memory --run '^TestName$'` for application
   tests. Substitute `postgres` or `foundationdb` as needed. For a Cell
-  contract, use e.g. `mise run test:cells memory --run '^TestMemoryCell$/^direct$/^short$' .`.
+  contract, use e.g. `mise run test:cells memory --run '^TestMemoryCell$/^short$' .`.
   Always include `--run` during development. The task handles services,
   shared caches and cleanup.
 - To run FoundationDB tests without that container, see

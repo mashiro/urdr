@@ -1887,7 +1887,6 @@ type CommitDecisionRequest struct {
 	xxx_hidden_Epoch            string                 `protobuf:"bytes,17,opt,name=epoch,proto3"`
 	xxx_hidden_Prepared         bool                   `protobuf:"varint,18,opt,name=prepared,proto3"`
 	xxx_hidden_DecideBefore     *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=decide_before,json=decideBefore,proto3"`
-	xxx_hidden_GuardedCommandId string                 `protobuf:"bytes,20,opt,name=guarded_command_id,json=guardedCommandId,proto3"`
 	xxx_hidden_Firing           bool                   `protobuf:"varint,21,opt,name=firing,proto3"`
 	xxx_hidden_Moved            bool                   `protobuf:"varint,22,opt,name=moved,proto3"`
 	xxx_hidden_Effect           *EffectSource          `protobuf:"bytes,23,opt,name=effect,proto3"`
@@ -2056,13 +2055,6 @@ func (x *CommitDecisionRequest) GetDecideBefore() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *CommitDecisionRequest) GetGuardedCommandId() string {
-	if x != nil {
-		return x.xxx_hidden_GuardedCommandId
-	}
-	return ""
-}
-
 func (x *CommitDecisionRequest) GetFiring() bool {
 	if x != nil {
 		return x.xxx_hidden_Firing
@@ -2173,10 +2165,6 @@ func (x *CommitDecisionRequest) SetDecideBefore(v *timestamppb.Timestamp) {
 	x.xxx_hidden_DecideBefore = v
 }
 
-func (x *CommitDecisionRequest) SetGuardedCommandId(v string) {
-	x.xxx_hidden_GuardedCommandId = v
-}
-
 func (x *CommitDecisionRequest) SetFiring(v bool) {
 	x.xxx_hidden_Firing = v
 }
@@ -2268,11 +2256,6 @@ type CommitDecisionRequest_builder struct {
 	// keeps the outcome until then at least.
 	Prepared     bool
 	DecideBefore *timestamppb.Timestamp
-	// The command_id of a prepared request or an effect on the way to a Cell
-	// server, which has command_id empty then. A server that would ignore
-	// prepared, decide_before or effect finds no command ID and refuses the
-	// request.
-	GuardedCommandId string
 	// Set for the command of a committed firing. It can run again for as long as
 	// the firing is there, so the Cell never forgets the outcome.
 	Firing bool
@@ -2315,7 +2298,6 @@ func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
 	x.xxx_hidden_Epoch = b.Epoch
 	x.xxx_hidden_Prepared = b.Prepared
 	x.xxx_hidden_DecideBefore = b.DecideBefore
-	x.xxx_hidden_GuardedCommandId = b.GuardedCommandId
 	x.xxx_hidden_Firing = b.Firing
 	x.xxx_hidden_Moved = b.Moved
 	x.xxx_hidden_Effect = b.Effect
@@ -2964,7 +2946,6 @@ func (b0 ReleaseGrantResponse_builder) Build() *ReleaseGrantResponse {
 type AckRequest struct {
 	state                       protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_ThroughPosition  string                 `protobuf:"bytes,3,opt,name=through_position,json=throughPosition,proto3"`
-	xxx_hidden_PrefixGrantId    string                 `protobuf:"bytes,4,opt,name=prefix_grant_id,json=prefixGrantId,proto3"`
 	xxx_hidden_Subscriber       string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
 	xxx_hidden_GrantId          string                 `protobuf:"bytes,2,opt,name=grant_id,json=grantId,proto3"`
 	xxx_hidden_Park             *[]*ParkedEvent        `protobuf:"bytes,5,rep,name=park,proto3"`
@@ -3005,13 +2986,6 @@ func (x *AckRequest) ProtoReflect() protoreflect.Message {
 func (x *AckRequest) GetThroughPosition() string {
 	if x != nil {
 		return x.xxx_hidden_ThroughPosition
-	}
-	return ""
-}
-
-func (x *AckRequest) GetPrefixGrantId() string {
-	if x != nil {
-		return x.xxx_hidden_PrefixGrantId
 	}
 	return ""
 }
@@ -3064,10 +3038,6 @@ func (x *AckRequest) SetThroughPosition(v string) {
 	x.xxx_hidden_ThroughPosition = v
 }
 
-func (x *AckRequest) SetPrefixGrantId(v string) {
-	x.xxx_hidden_PrefixGrantId = v
-}
-
 func (x *AckRequest) SetSubscriber(v string) {
 	x.xxx_hidden_Subscriber = v
 }
@@ -3086,7 +3056,7 @@ func (x *AckRequest) SetBlocked(v *ParkedEvent) {
 
 func (x *AckRequest) SetMaxRetries(v uint32) {
 	x.xxx_hidden_MaxRetries = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 6, 8)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 5, 7)
 }
 
 func (x *AckRequest) SetMaxBackoffMillis(v int64) {
@@ -3104,7 +3074,7 @@ func (x *AckRequest) HasMaxRetries() bool {
 	if x == nil {
 		return false
 	}
-	return protoimpl.X.Present(&(x.XXX_presence[0]), 6)
+	return protoimpl.X.Present(&(x.XXX_presence[0]), 5)
 }
 
 func (x *AckRequest) ClearBlocked() {
@@ -3112,7 +3082,7 @@ func (x *AckRequest) ClearBlocked() {
 }
 
 func (x *AckRequest) ClearMaxRetries() {
-	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 6)
+	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 5)
 	x.xxx_hidden_MaxRetries = 0
 }
 
@@ -3122,12 +3092,8 @@ type AckRequest_builder struct {
 	// Last completed position, inclusive. Empty acknowledges the entire grant.
 	// The next grant starts after the acknowledged prefix.
 	ThroughPosition string
-	// urdr.Connect sends the grant ID here instead of grant_id unless the whole
-	// grant was handled. A server that ignores through_position, park or blocked
-	// then has no grant to acknowledge.
-	PrefixGrantId string
-	Subscriber    string
-	GrantId       string
+	Subscriber      string
+	GrantId         string
 	// Park the streams of these events, which must be in the acknowledged part.
 	// Such an event and the later ones of its stream are delivered again, in
 	// order, while the other streams of the shard go on.
@@ -3148,13 +3114,12 @@ func (b0 AckRequest_builder) Build() *AckRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_ThroughPosition = b.ThroughPosition
-	x.xxx_hidden_PrefixGrantId = b.PrefixGrantId
 	x.xxx_hidden_Subscriber = b.Subscriber
 	x.xxx_hidden_GrantId = b.GrantId
 	x.xxx_hidden_Park = &b.Park
 	x.xxx_hidden_Blocked = b.Blocked
 	if b.MaxRetries != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 6, 8)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 5, 7)
 		x.xxx_hidden_MaxRetries = *b.MaxRetries
 	}
 	x.xxx_hidden_MaxBackoffMillis = b.MaxBackoffMillis
@@ -11847,7 +11812,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x16LookupDecisionResponse\x129\n" +
 	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\x126\n" +
 	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\x120\n" +
-	"\x14undecided_command_id\x18\x10 \x01(\tR\x12undecidedCommandId\"\xe1\x06\n" +
+	"\x14undecided_command_id\x18\x10 \x01(\tR\x12undecidedCommandId\"\xb3\x06\n" +
 	"\x15CommitDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
@@ -11870,8 +11835,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x06source\x18\x10 \x01(\tR\x06source\x12\x14\n" +
 	"\x05epoch\x18\x11 \x01(\tR\x05epoch\x12\x1a\n" +
 	"\bprepared\x18\x12 \x01(\bR\bprepared\x12?\n" +
-	"\rdecide_before\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBefore\x12,\n" +
-	"\x12guarded_command_id\x18\x14 \x01(\tR\x10guardedCommandId\x12\x16\n" +
+	"\rdecide_before\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBefore\x12\x16\n" +
 	"\x06firing\x18\x15 \x01(\bR\x06firing\x12\x14\n" +
 	"\x05moved\x18\x16 \x01(\bR\x05moved\x12-\n" +
 	"\x06effect\x18\x17 \x01(\v2\x15.urdr.v1.EffectSourceR\x06effect\x123\n" +
@@ -11912,11 +11876,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\bgrant_id\x18\x02 \x01(\tR\agrantId\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x03 \x01(\tR\trequestId\"\x16\n" +
-	"\x14ReleaseGrantResponse\"\xd8\x02\n" +
+	"\x14ReleaseGrantResponse\"\xb0\x02\n" +
 	"\n" +
 	"AckRequest\x12)\n" +
-	"\x10through_position\x18\x03 \x01(\tR\x0fthroughPosition\x12&\n" +
-	"\x0fprefix_grant_id\x18\x04 \x01(\tR\rprefixGrantId\x12\x1e\n" +
+	"\x10through_position\x18\x03 \x01(\tR\x0fthroughPosition\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
 	"subscriber\x12\x19\n" +
@@ -12397,53 +12360,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\tstream_id\x18\x02 \x01(\tR\bstreamId\x12\x1a\n" +
 	"\breactors\x18\x03 \x03(\tR\breactors\x12/\n" +
 	"\x13ignored_subscribers\x18\x04 \x03(\tR\x12ignoredSubscribers\"\x16\n" +
-	"\x14DeleteStreamResponse2\xf6\x06\n" +
-	"\x0eClusterService\x12?\n" +
-	"\bIdentity\x12\x18.urdr.v1.IdentityRequest\x1a\x19.urdr.v1.IdentityResponse\x12H\n" +
-	"\vReadHistory\x12\x1b.urdr.v1.ReadHistoryRequest\x1a\x1c.urdr.v1.ReadHistoryResponse\x12Q\n" +
-	"\x0eReadStreamPage\x12\x1e.urdr.v1.ReadStreamPageRequest\x1a\x1f.urdr.v1.ReadStreamPageResponse\x12Q\n" +
-	"\x0eLookupDecision\x12\x1e.urdr.v1.LookupDecisionRequest\x1a\x1f.urdr.v1.LookupDecisionResponse\x12Q\n" +
-	"\x0eCommitDecision\x12\x1e.urdr.v1.CommitDecisionRequest\x1a\x1f.urdr.v1.CommitDecisionResponse\x12E\n" +
-	"\n" +
-	"RenewGrant\x12\x1a.urdr.v1.RenewGrantRequest\x1a\x1b.urdr.v1.RenewGrantResponse\x12K\n" +
-	"\fReleaseGrant\x12\x1c.urdr.v1.ReleaseGrantRequest\x1a\x1d.urdr.v1.ReleaseGrantResponse\x120\n" +
-	"\x03Ack\x12\x13.urdr.v1.AckRequest\x1a\x14.urdr.v1.AckResponse\x129\n" +
-	"\x06Passed\x12\x16.urdr.v1.PassedRequest\x1a\x17.urdr.v1.PassedResponse\x12H\n" +
-	"\vPassedEvent\x12\x1b.urdr.v1.PassedEventRequest\x1a\x1c.urdr.v1.PassedEventResponse\x12N\n" +
-	"\rCaptureReplay\x12\x1d.urdr.v1.CaptureReplayRequest\x1a\x1e.urdr.v1.CaptureReplayResponse\x12E\n" +
-	"\n" +
-	"ReadReplay\x12\x1a.urdr.v1.ReadReplayRequest\x1a\x1b.urdr.v1.ReadReplayResponse2\xc8\x04\n" +
-	"\x16CellSubscribersService\x12K\n" +
-	"\fPullDelivery\x12\x1c.urdr.v1.PullDeliveryRequest\x1a\x1d.urdr.v1.PullDeliveryResponse\x12T\n" +
-	"\x0fStartSubscriber\x12\x1f.urdr.v1.StartSubscriberRequest\x1a .urdr.v1.StartSubscriberResponse\x12T\n" +
-	"\x0fPauseSubscriber\x12\x1f.urdr.v1.PauseSubscriberRequest\x1a .urdr.v1.PauseSubscriberResponse\x12Z\n" +
-	"\x11SetHandlerVersion\x12!.urdr.v1.SetHandlerVersionRequest\x1a\".urdr.v1.SetHandlerVersionResponse\x12H\n" +
-	"\vReadFailure\x12\x1b.urdr.v1.ReadFailureRequest\x1a\x1c.urdr.v1.ReadFailureResponse\x12E\n" +
-	"\n" +
-	"ListParked\x12\x1a.urdr.v1.ListParkedRequest\x1a\x1b.urdr.v1.ListParkedResponse\x12H\n" +
-	"\vSkipFailure\x12\x1b.urdr.v1.SkipFailureRequest\x1a\x1c.urdr.v1.SkipFailureResponse2\x90\x03\n" +
-	"\x12CellInspectService\x12B\n" +
-	"\tReadEvent\x12\x19.urdr.v1.ReadEventRequest\x1a\x1a.urdr.v1.ReadEventResponse\x12E\n" +
-	"\n" +
-	"ReadLatest\x12\x1a.urdr.v1.ReadLatestRequest\x1a\x1b.urdr.v1.ReadLatestResponse\x12^\n" +
-	"\vListStreams\x12&.urdr.v1.Inspection.ListStreamsRequest\x1a'.urdr.v1.Inspection.ListStreamsResponse\x12K\n" +
-	"\fReadActivity\x12\x1c.urdr.v1.ReadActivityRequest\x1a\x1d.urdr.v1.ReadActivityResponse\x12B\n" +
-	"\tReadAudit\x12\x19.urdr.v1.ReadAuditRequest\x1a\x1a.urdr.v1.ReadAuditResponse2\xc5\x03\n" +
-	"\x10CellStateService\x12?\n" +
-	"\bGetState\x12\x18.urdr.v1.GetStateRequest\x1a\x19.urdr.v1.GetStateResponse\x12B\n" +
-	"\tScanState\x12\x19.urdr.v1.ScanStateRequest\x1a\x1a.urdr.v1.ScanStateResponse\x12E\n" +
-	"\n" +
-	"ApplyState\x12\x1a.urdr.v1.ApplyStateRequest\x1a\x1b.urdr.v1.ApplyStateResponse\x12N\n" +
-	"\rApplyDelivery\x12\x1d.urdr.v1.ApplyDeliveryRequest\x1a\x1e.urdr.v1.ApplyDeliveryResponse\x12K\n" +
-	"\fRecordEffect\x12\x1c.urdr.v1.RecordEffectRequest\x1a\x1d.urdr.v1.RecordEffectResponse\x12H\n" +
-	"\vChangeTimer\x12\x1b.urdr.v1.ChangeTimerRequest\x1a\x1c.urdr.v1.ChangeTimerResponse2\xd2\x03\n" +
-	"\x11CellAtomicService\x12K\n" +
-	"\fDeleteStream\x12\x1c.urdr.v1.DeleteStreamRequest\x1a\x1d.urdr.v1.DeleteStreamResponse\x12K\n" +
-	"\fCommitAtomic\x12\x1c.urdr.v1.CommitAtomicRequest\x1a\x1d.urdr.v1.CommitAtomicResponse\x12K\n" +
-	"\fLookupAtomic\x12\x1c.urdr.v1.LookupAtomicRequest\x1a\x1d.urdr.v1.LookupAtomicResponse\x12K\n" +
-	"\fLookupUnique\x12\x1c.urdr.v1.LookupUniqueRequest\x1a\x1d.urdr.v1.LookupUniqueResponse\x12H\n" +
-	"\vSweepUnique\x12\x1b.urdr.v1.SweepUniqueRequest\x1a\x1c.urdr.v1.SweepUniqueResponse\x12?\n" +
-	"\bListRows\x12\x18.urdr.v1.ListRowsRequest\x1a\x19.urdr.v1.ListRowsResponseB\x84\x01\n" +
+	"\x14DeleteStreamResponseB\x84\x01\n" +
 	"\vcom.urdr.v1B\fClusterProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_cluster_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
@@ -12655,80 +12572,8 @@ var file_urdr_v1_cluster_proto_depIdxs = []int32{
 	103, // 80: urdr.v1.ListRowsResponse.rows:type_name -> urdr.v1.ListedRow
 	102, // 81: urdr.v1.ListRowsResponse.outdated:type_name -> urdr.v1.OutdatedRow
 	120, // 82: urdr.v1.Inspection.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
-	5,   // 83: urdr.v1.ClusterService.Identity:input_type -> urdr.v1.IdentityRequest
-	9,   // 84: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
-	11,  // 85: urdr.v1.ClusterService.ReadStreamPage:input_type -> urdr.v1.ReadStreamPageRequest
-	15,  // 86: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
-	18,  // 87: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
-	23,  // 88: urdr.v1.ClusterService.RenewGrant:input_type -> urdr.v1.RenewGrantRequest
-	25,  // 89: urdr.v1.ClusterService.ReleaseGrant:input_type -> urdr.v1.ReleaseGrantRequest
-	27,  // 90: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
-	30,  // 91: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
-	32,  // 92: urdr.v1.ClusterService.PassedEvent:input_type -> urdr.v1.PassedEventRequest
-	34,  // 93: urdr.v1.ClusterService.CaptureReplay:input_type -> urdr.v1.CaptureReplayRequest
-	37,  // 94: urdr.v1.ClusterService.ReadReplay:input_type -> urdr.v1.ReadReplayRequest
-	46,  // 95: urdr.v1.CellSubscribersService.PullDelivery:input_type -> urdr.v1.PullDeliveryRequest
-	48,  // 96: urdr.v1.CellSubscribersService.StartSubscriber:input_type -> urdr.v1.StartSubscriberRequest
-	50,  // 97: urdr.v1.CellSubscribersService.PauseSubscriber:input_type -> urdr.v1.PauseSubscriberRequest
-	52,  // 98: urdr.v1.CellSubscribersService.SetHandlerVersion:input_type -> urdr.v1.SetHandlerVersionRequest
-	40,  // 99: urdr.v1.CellSubscribersService.ReadFailure:input_type -> urdr.v1.ReadFailureRequest
-	42,  // 100: urdr.v1.CellSubscribersService.ListParked:input_type -> urdr.v1.ListParkedRequest
-	44,  // 101: urdr.v1.CellSubscribersService.SkipFailure:input_type -> urdr.v1.SkipFailureRequest
-	57,  // 102: urdr.v1.CellInspectService.ReadEvent:input_type -> urdr.v1.ReadEventRequest
-	59,  // 103: urdr.v1.CellInspectService.ReadLatest:input_type -> urdr.v1.ReadLatestRequest
-	109, // 104: urdr.v1.CellInspectService.ListStreams:input_type -> urdr.v1.Inspection.ListStreamsRequest
-	61,  // 105: urdr.v1.CellInspectService.ReadActivity:input_type -> urdr.v1.ReadActivityRequest
-	54,  // 106: urdr.v1.CellInspectService.ReadAudit:input_type -> urdr.v1.ReadAuditRequest
-	83,  // 107: urdr.v1.CellStateService.GetState:input_type -> urdr.v1.GetStateRequest
-	85,  // 108: urdr.v1.CellStateService.ScanState:input_type -> urdr.v1.ScanStateRequest
-	87,  // 109: urdr.v1.CellStateService.ApplyState:input_type -> urdr.v1.ApplyStateRequest
-	89,  // 110: urdr.v1.CellStateService.ApplyDelivery:input_type -> urdr.v1.ApplyDeliveryRequest
-	79,  // 111: urdr.v1.CellStateService.RecordEffect:input_type -> urdr.v1.RecordEffectRequest
-	67,  // 112: urdr.v1.CellStateService.ChangeTimer:input_type -> urdr.v1.ChangeTimerRequest
-	106, // 113: urdr.v1.CellAtomicService.DeleteStream:input_type -> urdr.v1.DeleteStreamRequest
-	91,  // 114: urdr.v1.CellAtomicService.CommitAtomic:input_type -> urdr.v1.CommitAtomicRequest
-	95,  // 115: urdr.v1.CellAtomicService.LookupAtomic:input_type -> urdr.v1.LookupAtomicRequest
-	97,  // 116: urdr.v1.CellAtomicService.LookupUnique:input_type -> urdr.v1.LookupUniqueRequest
-	104, // 117: urdr.v1.CellAtomicService.SweepUnique:input_type -> urdr.v1.SweepUniqueRequest
-	99,  // 118: urdr.v1.CellAtomicService.ListRows:input_type -> urdr.v1.ListRowsRequest
-	6,   // 119: urdr.v1.ClusterService.Identity:output_type -> urdr.v1.IdentityResponse
-	10,  // 120: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
-	12,  // 121: urdr.v1.ClusterService.ReadStreamPage:output_type -> urdr.v1.ReadStreamPageResponse
-	17,  // 122: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
-	19,  // 123: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
-	24,  // 124: urdr.v1.ClusterService.RenewGrant:output_type -> urdr.v1.RenewGrantResponse
-	26,  // 125: urdr.v1.ClusterService.ReleaseGrant:output_type -> urdr.v1.ReleaseGrantResponse
-	29,  // 126: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
-	31,  // 127: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
-	33,  // 128: urdr.v1.ClusterService.PassedEvent:output_type -> urdr.v1.PassedEventResponse
-	36,  // 129: urdr.v1.ClusterService.CaptureReplay:output_type -> urdr.v1.CaptureReplayResponse
-	38,  // 130: urdr.v1.ClusterService.ReadReplay:output_type -> urdr.v1.ReadReplayResponse
-	47,  // 131: urdr.v1.CellSubscribersService.PullDelivery:output_type -> urdr.v1.PullDeliveryResponse
-	49,  // 132: urdr.v1.CellSubscribersService.StartSubscriber:output_type -> urdr.v1.StartSubscriberResponse
-	51,  // 133: urdr.v1.CellSubscribersService.PauseSubscriber:output_type -> urdr.v1.PauseSubscriberResponse
-	53,  // 134: urdr.v1.CellSubscribersService.SetHandlerVersion:output_type -> urdr.v1.SetHandlerVersionResponse
-	41,  // 135: urdr.v1.CellSubscribersService.ReadFailure:output_type -> urdr.v1.ReadFailureResponse
-	43,  // 136: urdr.v1.CellSubscribersService.ListParked:output_type -> urdr.v1.ListParkedResponse
-	45,  // 137: urdr.v1.CellSubscribersService.SkipFailure:output_type -> urdr.v1.SkipFailureResponse
-	58,  // 138: urdr.v1.CellInspectService.ReadEvent:output_type -> urdr.v1.ReadEventResponse
-	60,  // 139: urdr.v1.CellInspectService.ReadLatest:output_type -> urdr.v1.ReadLatestResponse
-	110, // 140: urdr.v1.CellInspectService.ListStreams:output_type -> urdr.v1.Inspection.ListStreamsResponse
-	62,  // 141: urdr.v1.CellInspectService.ReadActivity:output_type -> urdr.v1.ReadActivityResponse
-	55,  // 142: urdr.v1.CellInspectService.ReadAudit:output_type -> urdr.v1.ReadAuditResponse
-	84,  // 143: urdr.v1.CellStateService.GetState:output_type -> urdr.v1.GetStateResponse
-	86,  // 144: urdr.v1.CellStateService.ScanState:output_type -> urdr.v1.ScanStateResponse
-	88,  // 145: urdr.v1.CellStateService.ApplyState:output_type -> urdr.v1.ApplyStateResponse
-	90,  // 146: urdr.v1.CellStateService.ApplyDelivery:output_type -> urdr.v1.ApplyDeliveryResponse
-	80,  // 147: urdr.v1.CellStateService.RecordEffect:output_type -> urdr.v1.RecordEffectResponse
-	74,  // 148: urdr.v1.CellStateService.ChangeTimer:output_type -> urdr.v1.ChangeTimerResponse
-	107, // 149: urdr.v1.CellAtomicService.DeleteStream:output_type -> urdr.v1.DeleteStreamResponse
-	94,  // 150: urdr.v1.CellAtomicService.CommitAtomic:output_type -> urdr.v1.CommitAtomicResponse
-	96,  // 151: urdr.v1.CellAtomicService.LookupAtomic:output_type -> urdr.v1.LookupAtomicResponse
-	98,  // 152: urdr.v1.CellAtomicService.LookupUnique:output_type -> urdr.v1.LookupUniqueResponse
-	105, // 153: urdr.v1.CellAtomicService.SweepUnique:output_type -> urdr.v1.SweepUniqueResponse
-	101, // 154: urdr.v1.CellAtomicService.ListRows:output_type -> urdr.v1.ListRowsResponse
-	119, // [119:155] is the sub-list for method output_type
-	83,  // [83:119] is the sub-list for method input_type
+	83,  // [83:83] is the sub-list for method output_type
+	83,  // [83:83] is the sub-list for method input_type
 	83,  // [83:83] is the sub-list for extension type_name
 	83,  // [83:83] is the sub-list for extension extendee
 	0,   // [0:83] is the sub-list for field type_name
@@ -12770,7 +12615,7 @@ func file_urdr_v1_cluster_proto_init() {
 			NumEnums:      5,
 			NumMessages:   106,
 			NumExtensions: 0,
-			NumServices:   5,
+			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_cluster_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_cluster_proto_depIdxs,

@@ -20,14 +20,14 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// PositionInfo is all that a client needs to check, compare and resume from the
-// event positions of a Cell without another call. A position has the source, the
+// PositionInfo is all that is needed to check, compare and resume from the event
+// positions of a Cell without another call. A position has the source, the
 // epoch in which the event was committed, the shard and a key. The events of one
 // shard are in the order of their keys, compared byte by byte. The key means
-// nothing to a client: keys can have different lengths, and the keys of two
+// nothing to a reader: keys can have different lengths, and the keys of two
 // successive events tell nothing about the distance. A source has up to 512
 // bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
-// client refuses a Cell that claims more.
+// description that claims more is refused.
 type PositionInfo struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Source     string                 `protobuf:"bytes,1,opt,name=source,proto3"`
@@ -204,364 +204,11 @@ func (b0 PastEpoch_builder) Build() *PastEpoch {
 	return m0
 }
 
-type DescribeCellRequest struct {
-	state         protoimpl.MessageState `protogen:"opaque.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DescribeCellRequest) Reset() {
-	*x = DescribeCellRequest{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DescribeCellRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DescribeCellRequest) ProtoMessage() {}
-
-func (x *DescribeCellRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-type DescribeCellRequest_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-}
-
-func (b0 DescribeCellRequest_builder) Build() *DescribeCellRequest {
-	m0 := &DescribeCellRequest{}
-	b, x := &b0, m0
-	_, _ = b, x
-	return m0
-}
-
-type DescribeCellResponse struct {
-	state                            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Positions             *PositionInfo          `protobuf:"bytes,1,opt,name=positions,proto3"`
-	xxx_hidden_SupportsAckPrefix     bool                   `protobuf:"varint,2,opt,name=supports_ack_prefix,json=supportsAckPrefix,proto3"`
-	xxx_hidden_SupportsParkedStreams bool                   `protobuf:"varint,3,opt,name=supports_parked_streams,json=supportsParkedStreams,proto3"`
-	unknownFields                    protoimpl.UnknownFields
-	sizeCache                        protoimpl.SizeCache
-}
-
-func (x *DescribeCellResponse) Reset() {
-	*x = DescribeCellResponse{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DescribeCellResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DescribeCellResponse) ProtoMessage() {}
-
-func (x *DescribeCellResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-func (x *DescribeCellResponse) GetPositions() *PositionInfo {
-	if x != nil {
-		return x.xxx_hidden_Positions
-	}
-	return nil
-}
-
-func (x *DescribeCellResponse) GetSupportsAckPrefix() bool {
-	if x != nil {
-		return x.xxx_hidden_SupportsAckPrefix
-	}
-	return false
-}
-
-func (x *DescribeCellResponse) GetSupportsParkedStreams() bool {
-	if x != nil {
-		return x.xxx_hidden_SupportsParkedStreams
-	}
-	return false
-}
-
-func (x *DescribeCellResponse) SetPositions(v *PositionInfo) {
-	x.xxx_hidden_Positions = v
-}
-
-func (x *DescribeCellResponse) SetSupportsAckPrefix(v bool) {
-	x.xxx_hidden_SupportsAckPrefix = v
-}
-
-func (x *DescribeCellResponse) SetSupportsParkedStreams(v bool) {
-	x.xxx_hidden_SupportsParkedStreams = v
-}
-
-func (x *DescribeCellResponse) HasPositions() bool {
-	if x == nil {
-		return false
-	}
-	return x.xxx_hidden_Positions != nil
-}
-
-func (x *DescribeCellResponse) ClearPositions() {
-	x.xxx_hidden_Positions = nil
-}
-
-type DescribeCellResponse_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-	Positions         *PositionInfo
-	SupportsAckPrefix bool
-	// The server understands park and blocked of AckRequest, and has the calls
-	// for failures and skipped events.
-	SupportsParkedStreams bool
-}
-
-func (b0 DescribeCellResponse_builder) Build() *DescribeCellResponse {
-	m0 := &DescribeCellResponse{}
-	b, x := &b0, m0
-	_, _ = b, x
-	x.xxx_hidden_Positions = b.Positions
-	x.xxx_hidden_SupportsAckPrefix = b.SupportsAckPrefix
-	x.xxx_hidden_SupportsParkedStreams = b.SupportsParkedStreams
-	return m0
-}
-
-type ReadSubscriberProgressRequest struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Subscribers []string               `protobuf:"bytes,1,rep,name=subscribers,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
-}
-
-func (x *ReadSubscriberProgressRequest) Reset() {
-	*x = ReadSubscriberProgressRequest{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadSubscriberProgressRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadSubscriberProgressRequest) ProtoMessage() {}
-
-func (x *ReadSubscriberProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-func (x *ReadSubscriberProgressRequest) GetSubscribers() []string {
-	if x != nil {
-		return x.xxx_hidden_Subscribers
-	}
-	return nil
-}
-
-func (x *ReadSubscriberProgressRequest) SetSubscribers(v []string) {
-	x.xxx_hidden_Subscribers = v
-}
-
-type ReadSubscriberProgressRequest_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-	Subscribers []string
-}
-
-func (b0 ReadSubscriberProgressRequest_builder) Build() *ReadSubscriberProgressRequest {
-	m0 := &ReadSubscriberProgressRequest{}
-	b, x := &b0, m0
-	_, _ = b, x
-	x.xxx_hidden_Subscribers = b.Subscribers
-	return m0
-}
-
-type SubscriberProgress struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Source    string                 `protobuf:"bytes,1,opt,name=source,proto3"`
-	xxx_hidden_Progress  *Progress              `protobuf:"bytes,2,opt,name=progress,proto3"`
-	xxx_hidden_ErrorCode uint32                 `protobuf:"varint,3,opt,name=error_code,json=errorCode,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
-}
-
-func (x *SubscriberProgress) Reset() {
-	*x = SubscriberProgress{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SubscriberProgress) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SubscriberProgress) ProtoMessage() {}
-
-func (x *SubscriberProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-func (x *SubscriberProgress) GetSource() string {
-	if x != nil {
-		return x.xxx_hidden_Source
-	}
-	return ""
-}
-
-func (x *SubscriberProgress) GetProgress() *Progress {
-	if x != nil {
-		return x.xxx_hidden_Progress
-	}
-	return nil
-}
-
-func (x *SubscriberProgress) GetErrorCode() uint32 {
-	if x != nil {
-		return x.xxx_hidden_ErrorCode
-	}
-	return 0
-}
-
-func (x *SubscriberProgress) SetSource(v string) {
-	x.xxx_hidden_Source = v
-}
-
-func (x *SubscriberProgress) SetProgress(v *Progress) {
-	x.xxx_hidden_Progress = v
-}
-
-func (x *SubscriberProgress) SetErrorCode(v uint32) {
-	x.xxx_hidden_ErrorCode = v
-}
-
-func (x *SubscriberProgress) HasProgress() bool {
-	if x == nil {
-		return false
-	}
-	return x.xxx_hidden_Progress != nil
-}
-
-func (x *SubscriberProgress) ClearProgress() {
-	x.xxx_hidden_Progress = nil
-}
-
-type SubscriberProgress_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-	Source    string
-	Progress  *Progress
-	ErrorCode uint32
-}
-
-func (b0 SubscriberProgress_builder) Build() *SubscriberProgress {
-	m0 := &SubscriberProgress{}
-	b, x := &b0, m0
-	_, _ = b, x
-	x.xxx_hidden_Source = b.Source
-	x.xxx_hidden_Progress = b.Progress
-	x.xxx_hidden_ErrorCode = b.ErrorCode
-	return m0
-}
-
-type ReadSubscriberProgressResponse struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Subscribers *[]*SubscriberProgress `protobuf:"bytes,1,rep,name=subscribers,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
-}
-
-func (x *ReadSubscriberProgressResponse) Reset() {
-	*x = ReadSubscriberProgressResponse{}
-	mi := &file_urdr_v1_cell_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadSubscriberProgressResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadSubscriberProgressResponse) ProtoMessage() {}
-
-func (x *ReadSubscriberProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_cell_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-func (x *ReadSubscriberProgressResponse) GetSubscribers() []*SubscriberProgress {
-	if x != nil {
-		if x.xxx_hidden_Subscribers != nil {
-			return *x.xxx_hidden_Subscribers
-		}
-	}
-	return nil
-}
-
-func (x *ReadSubscriberProgressResponse) SetSubscribers(v []*SubscriberProgress) {
-	x.xxx_hidden_Subscribers = &v
-}
-
-type ReadSubscriberProgressResponse_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-	Subscribers []*SubscriberProgress
-}
-
-func (b0 ReadSubscriberProgressResponse_builder) Build() *ReadSubscriberProgressResponse {
-	m0 := &ReadSubscriberProgressResponse{}
-	b, x := &b0, m0
-	_, _ = b, x
-	x.xxx_hidden_Subscribers = &b.Subscribers
-	return m0
-}
-
 var File_urdr_v1_cell_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\n" +
-	"\x12urdr/v1/cell.proto\x12\aurdr.v1\x1a\x13urdr/v1/admin.proto\"\x89\x01\n" +
+	"\x12urdr/v1/cell.proto\x12\aurdr.v1\"\x89\x01\n" +
 	"\fPositionInfo\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x16\n" +
 	"\x06shards\x18\x02 \x01(\rR\x06shards\x12\x14\n" +
@@ -570,51 +217,21 @@ const file_urdr_v1_cell_proto_rawDesc = "" +
 	"pastEpochs\"5\n" +
 	"\tPastEpoch\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\tR\x05epoch\x12\x12\n" +
-	"\x04ends\x18\x02 \x03(\fR\x04ends\"\x15\n" +
-	"\x13DescribeCellRequest\"\xb3\x01\n" +
-	"\x14DescribeCellResponse\x123\n" +
-	"\tpositions\x18\x01 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\x12.\n" +
-	"\x13supports_ack_prefix\x18\x02 \x01(\bR\x11supportsAckPrefix\x126\n" +
-	"\x17supports_parked_streams\x18\x03 \x01(\bR\x15supportsParkedStreams\"A\n" +
-	"\x1dReadSubscriberProgressRequest\x12 \n" +
-	"\vsubscribers\x18\x01 \x03(\tR\vsubscribers\"z\n" +
-	"\x12SubscriberProgress\x12\x16\n" +
-	"\x06source\x18\x01 \x01(\tR\x06source\x12-\n" +
-	"\bprogress\x18\x02 \x01(\v2\x11.urdr.v1.ProgressR\bprogress\x12\x1d\n" +
-	"\n" +
-	"error_code\x18\x03 \x01(\rR\terrorCode\"_\n" +
-	"\x1eReadSubscriberProgressResponse\x12=\n" +
-	"\vsubscribers\x18\x01 \x03(\v2\x1b.urdr.v1.SubscriberProgressR\vsubscribers2\xc9\x01\n" +
-	"\x0fCellInfoService\x12K\n" +
-	"\fDescribeCell\x12\x1c.urdr.v1.DescribeCellRequest\x1a\x1d.urdr.v1.DescribeCellResponse\x12i\n" +
-	"\x16ReadSubscriberProgress\x12&.urdr.v1.ReadSubscriberProgressRequest\x1a'.urdr.v1.ReadSubscriberProgressResponseB\x81\x01\n" +
+	"\x04ends\x18\x02 \x03(\fR\x04endsB\x81\x01\n" +
 	"\vcom.urdr.v1B\tCellProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_cell_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_urdr_v1_cell_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_urdr_v1_cell_proto_goTypes = []any{
-	(*PositionInfo)(nil),                   // 0: urdr.v1.PositionInfo
-	(*PastEpoch)(nil),                      // 1: urdr.v1.PastEpoch
-	(*DescribeCellRequest)(nil),            // 2: urdr.v1.DescribeCellRequest
-	(*DescribeCellResponse)(nil),           // 3: urdr.v1.DescribeCellResponse
-	(*ReadSubscriberProgressRequest)(nil),  // 4: urdr.v1.ReadSubscriberProgressRequest
-	(*SubscriberProgress)(nil),             // 5: urdr.v1.SubscriberProgress
-	(*ReadSubscriberProgressResponse)(nil), // 6: urdr.v1.ReadSubscriberProgressResponse
-	(*Progress)(nil),                       // 7: urdr.v1.Progress
+	(*PositionInfo)(nil), // 0: urdr.v1.PositionInfo
+	(*PastEpoch)(nil),    // 1: urdr.v1.PastEpoch
 }
 var file_urdr_v1_cell_proto_depIdxs = []int32{
 	1, // 0: urdr.v1.PositionInfo.past_epochs:type_name -> urdr.v1.PastEpoch
-	0, // 1: urdr.v1.DescribeCellResponse.positions:type_name -> urdr.v1.PositionInfo
-	7, // 2: urdr.v1.SubscriberProgress.progress:type_name -> urdr.v1.Progress
-	5, // 3: urdr.v1.ReadSubscriberProgressResponse.subscribers:type_name -> urdr.v1.SubscriberProgress
-	2, // 4: urdr.v1.CellInfoService.DescribeCell:input_type -> urdr.v1.DescribeCellRequest
-	4, // 5: urdr.v1.CellInfoService.ReadSubscriberProgress:input_type -> urdr.v1.ReadSubscriberProgressRequest
-	3, // 6: urdr.v1.CellInfoService.DescribeCell:output_type -> urdr.v1.DescribeCellResponse
-	6, // 7: urdr.v1.CellInfoService.ReadSubscriberProgress:output_type -> urdr.v1.ReadSubscriberProgressResponse
-	6, // [6:8] is the sub-list for method output_type
-	4, // [4:6] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	1, // [1:1] is the sub-list for method output_type
+	1, // [1:1] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_cell_proto_init() }
@@ -622,16 +239,15 @@ func file_urdr_v1_cell_proto_init() {
 	if File_urdr_v1_cell_proto != nil {
 		return
 	}
-	file_urdr_v1_admin_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_cell_proto_rawDesc), len(file_urdr_v1_cell_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   2,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_cell_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_cell_proto_depIdxs,

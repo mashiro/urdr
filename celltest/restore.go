@@ -553,7 +553,7 @@ func checkIsolated(t *testing.T, s Storage) {
 	checkStale(t, stale, old)
 
 	w := r.open()
-	// A remote Cell is as old as its client, also behind a new server.
+	// The old Cell stays old when a process opens the new one.
 	checkStale(t, stale, old)
 	w.heads = map[string]uint64{"a": 3, "b": 1}
 	w.next = 100

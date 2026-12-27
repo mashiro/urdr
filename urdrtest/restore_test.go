@@ -7,7 +7,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
-	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -35,14 +34,12 @@ func (s memoryStorage) Backup(*testing.T) func() celltest.Storage {
 }
 
 func TestRestore(t *testing.T) {
-	remotetest.RunRestore(t, func(t *testing.T) celltest.Storage {
+	celltest.RunRestore(t, func(t *testing.T) celltest.Storage {
 		return memoryStorage{urdrtest.NewCluster(), recovery.EpochDirectory(t.TempDir())}
 	})
 }
 
 func TestTokenExpiry(t *testing.T) {
 	const lifetime = 500 * time.Millisecond
-	remotetest.CheckTokenExpiry(t, lifetime, func(*testing.T) (urdr.Cell, error) {
-		return urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{TokenLifetime: lifetime}), nil
-	})
+	celltest.CheckTokenExpiry(t, urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{TokenLifetime: lifetime}), lifetime)
 }

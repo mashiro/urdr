@@ -44,8 +44,8 @@ Opening an App does not move data or change ownership.
   Connect server would.
 - **Commands, events and queries are types defined in `.proto`.**
 - **Storage sits behind the Cell contract**. The direct adapters are
-  `store/foundationdb` and `store/postgres`. An HTTP client and an in-memory
-  implementation for tests implement the same contract.
+  `store/foundationdb` and `store/postgres`. An in-memory implementation for
+  tests has the same contract.
 - **Read models belong to applications.** Current state is available
   immediately, and so are lists with one row for each stream (`List`), which the
   Cell keeps. For everything else applications own their connections and write
@@ -290,7 +290,7 @@ more if its own rules still hold.
 
 A connection belongs to the epoch that it was opened under. After a
 [restore](OPERATIONS.md#restoring-an-earlier-state) the Cell refuses every read
-and write of an older one, directly and over HTTP. So an App never stores a
+and write of an older one. So an App never stores a
 decision that it made from the state before, even at the same stream version.
 The command fails with `Aborted`, which is not a decision. The App does not
 decide it again: an attempt whose answer got lost may have succeeded before the
@@ -577,7 +577,7 @@ release wait in the same way before activation.
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
   group out and runs the others. A group with another contract
   stands by until an operation gives it to that process. These checks assume trusted
-  workers and a Cell server that supports fixed groups.
+  workers.
 - **Required processing**. `WithRequiredProcessing` makes the required handlers of a
   View or an Action part of the emission contract. A case that a handler
   requires can be stored only while the contract names an owner for it. For
@@ -830,11 +830,9 @@ that were deleted after the backup come back. See
 - Adapters for an application's own database, except for the receipts and the
   evidence of `receipts/postgres`.
 
-## Connected storage
+## Storage
 
 The application owns the typed decision and projection.
-[`cluster.Handler`](API.md#independent-storage-service) exposes one
-`urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
 PostgreSQL and FoundationDB keep the source and shard count fixed.
 Only `urdr.NewStream`, or the generated function calling it, registers
 stream types. Adding a type leaves existing
@@ -847,19 +845,15 @@ streams it was made. A command checks a stream even if it emits no events for it
 PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.
-An expired grant allows redelivery. An application can expose either Cell
-with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
-releases the resources it owns.
-Clients fetch the source identity, the epochs and the shard
-count at connection time. They name the epoch in every call. A server that
-opened the database after a restore refuses the older clients, and every server
-refuses a call without an epoch. They can compare positions within a shard and
-identify the shard of an event without contacting the server.
+An expired grant allows redelivery. Closing a Cell releases the resources it
+owns. A Cell reads the source identity, the epochs and the shard count when it
+opens. It can compare positions within a shard and identify the shard of an
+event without I/O.
 The App can reuse an immutable prefix of the stream. A current read always
-contacts the owner to discover the head and fetch missing events.
-The owner can include the first history page in a command lookup miss.
+reads the database to discover the head and fetch missing events.
+The Cell can include the first history page in a command lookup miss.
 Saved outcomes take precedence over current history.
-The owner checks the stream version when recording every decision.
+The Cell checks the stream version when recording every decision.
 A retried command returns its original result at the recorded version.
 Delivery is at least once per original source and shard. An App
 can run concurrent Pull loops per subscriber. Only one unexpired grant

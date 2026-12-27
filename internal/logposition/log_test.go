@@ -29,7 +29,7 @@ var logs = map[string]struct {
 	"looks like another position": {2, []string{"0:9", "7:19", "v1\x07abcdefghijkl"}},
 }
 
-// both returns the log as the storage process and as an HTTP client has it.
+// both returns the log as the Cell has it and as its description tells.
 func both(t *testing.T, source string, shards int) map[string]logposition.Log {
 	t.Helper()
 	direct := logposition.New(source, shards, logposition.Started("first"))

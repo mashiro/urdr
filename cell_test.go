@@ -13,7 +13,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -66,109 +65,70 @@ func TestMemoryCellRetention(t *testing.T) {
 
 func testCellRetention(t *testing.T, open func(t *testing.T, retention time.Duration) urdr.Cell) {
 	t.Parallel()
-	for _, mode := range []string{"direct", "http"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			celltest.RunRetention(t, func(t *testing.T, retention time.Duration) urdr.Cell {
-				if mode == "direct" {
-					return open(t, retention)
-				}
-				return overHTTP(t, open(t, retention))
-			})
-		})
-	}
-}
-
-// overHTTP serves the Cell and returns its client.
-func overHTTP(t *testing.T, c urdr.Cell) urdr.Cell {
-	t.Helper()
-	if err := c.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(cluster.Handler(c))
-	t.Cleanup(srv.Close)
-	remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return remote
+	celltest.RunRetention(t, open)
 }
 
 func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
-	for _, mode := range []string{"direct", "http"} {
-		t.Run(mode, func(t *testing.T) {
-			fresh := func(t *testing.T) urdr.Cell {
-				t.Helper()
-				if mode == "direct" {
-					return open(t)
-				}
-				return overHTTP(t, open(t))
+	t.Run("contract", func(t *testing.T) { celltest.Run(t, open) })
+	t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, open(t)) })
+	t.Run("resolved-prefix", func(t *testing.T) { cellResolvedPrefix(t, open(t)) })
+	t.Run("grant-control", func(t *testing.T) { grantControl(t, open(t)) })
+	t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, open(t), "failure") })
+	t.Run("short", func(t *testing.T) { cellShortGrant(t, open(t)) })
+	t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, open(t)) })
+	t.Run("pause-failure", func(t *testing.T) { cellPauseDuringFailure(t, open(t)) })
+	t.Run("deleted-prefix", func(t *testing.T) { cellDeletedPrefix(t, open(t)) })
+	t.Run("prefix", func(t *testing.T) { cellRetryPrefix(t, open(t)) })
+	t.Run("redelivery", func(t *testing.T) { cellRedelivery(t, open(t)) })
+	t.Run("reactions", func(t *testing.T) { cellReactions(t, open(t)) })
+	t.Run("operators", func(t *testing.T) { cellOperators(t, open(t)) })
+	t.Run("app", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		reads := &grantReads{Cell: open(t)}
+		app := urdr.New(reads)
+		stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+		add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
+		reactor := urdr.NewView(app, "items")
+		seen := make(chan string, 1)
+		urdr.Observe(reactor, stream, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+			select {
+			case seen <- d.Position:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh) })
-			t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, fresh(t)) })
-			t.Run("resolved-prefix", func(t *testing.T) { cellResolvedPrefix(t, fresh(t)) })
-			if mode == "http" {
-				t.Run("old-server", func(t *testing.T) { cellOldServer(t, open(t)) })
-			}
-			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
-			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })
-			t.Run("short", func(t *testing.T) { cellShortGrant(t, fresh(t)) })
-			t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, fresh(t)) })
-			t.Run("pause-failure", func(t *testing.T) { cellPauseDuringFailure(t, fresh(t)) })
-			t.Run("deleted-prefix", func(t *testing.T) { cellDeletedPrefix(t, fresh(t)) })
-			t.Run("prefix", func(t *testing.T) { cellRetryPrefix(t, fresh(t)) })
-			t.Run("redelivery", func(t *testing.T) { cellRedelivery(t, fresh(t)) })
-			t.Run("reactions", func(t *testing.T) { cellReactions(t, fresh(t)) })
-			t.Run("operators", func(t *testing.T) { cellOperators(t, fresh(t)) })
-			t.Run("app", func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-				defer cancel()
-				reads := &grantReads{Cell: fresh(t)}
-				app := urdr.New(reads)
-				stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
-				add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
-				reactor := urdr.NewView(app, "items")
-				seen := make(chan string, 1)
-				urdr.Observe(reactor, stream, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
-					select {
-					case seen <- d.Position:
-						return nil
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-				})
-				if err := app.Migrate(ctx); err != nil {
-					t.Fatal(err)
-				}
-				urdrtest.Run(t, app)
-				out, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: "cart", CommandId: "k", Sku: "tea", Quantity: 2}.Build())
-				if err != nil || out.State.Lines["tea"] != 2 {
-					t.Fatal(out, err)
-				}
-				if err := reactor.Await(ctx, out.Token); err != nil {
-					t.Fatal(err)
-				}
-				urdrtest.Settle(t, app)
-				if reads.sweeps.Load() != 0 || reads.atomicCalls.Load() != 0 || reads.lookups.Load() != 0 {
-					t.Errorf("without Unique: sweeps %d, atomic commits %d, lookups %d, want zero", reads.sweeps.Load(), reads.atomicCalls.Load(), reads.lookups.Load())
-				}
-				if reads.afterPull.Load() != 0 {
-					t.Errorf("separate grant reads %d, want zero", reads.afterPull.Load())
-				}
-				if len(seen) != 1 || <-seen != tokens.End(t, out.Token) {
-					t.Fatal("wrong delivery")
-				}
-				var replayed []string
-				err = stream.Replay(ctx, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
-					replayed = append(replayed, d.Position)
-					return nil
-				})
-				if err != nil || len(replayed) != 1 || replayed[0] != tokens.End(t, out.Token) {
-					t.Fatal(replayed, err)
-				}
-			})
 		})
-	}
+		if err := app.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Run(t, app)
+		out, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: "cart", CommandId: "k", Sku: "tea", Quantity: 2}.Build())
+		if err != nil || out.State.Lines["tea"] != 2 {
+			t.Fatal(out, err)
+		}
+		if err := reactor.Await(ctx, out.Token); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Settle(t, app)
+		if reads.sweeps.Load() != 0 || reads.atomicCalls.Load() != 0 || reads.lookups.Load() != 0 {
+			t.Errorf("without Unique: sweeps %d, atomic commits %d, lookups %d, want zero", reads.sweeps.Load(), reads.atomicCalls.Load(), reads.lookups.Load())
+		}
+		if reads.afterPull.Load() != 0 {
+			t.Errorf("separate grant reads %d, want zero", reads.afterPull.Load())
+		}
+		if len(seen) != 1 || <-seen != tokens.End(t, out.Token) {
+			t.Fatal("wrong delivery")
+		}
+		var replayed []string
+		err = stream.Replay(ctx, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+			replayed = append(replayed, d.Position)
+			return nil
+		})
+		if err != nil || len(replayed) != 1 || replayed[0] != tokens.End(t, out.Token) {
+			t.Fatal(replayed, err)
+		}
+	})
 }
 
 func cellOperators(t *testing.T, c urdr.Cell) {

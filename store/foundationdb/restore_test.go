@@ -25,7 +25,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
-	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -176,15 +175,17 @@ func (s fdbStorage) restart(t *testing.T) {
 }
 
 func TestRestore(t *testing.T) {
-	remotetest.RunRestore(t, func(t *testing.T) celltest.Storage { return newFDBStorage(t, 4) })
+	celltest.RunRestore(t, func(t *testing.T) celltest.Storage { return newFDBStorage(t, 4) })
 }
 
 func TestTokenExpiry(t *testing.T) {
 	const lifetime = 2 * time.Second
-	remotetest.CheckTokenExpiry(t, lifetime, func(t *testing.T) (urdr.Cell, error) {
-		s := newFDBStorage(t, 2)
-		return OpenDomain(s.file, s.domain, s.domain, s.shards, WithTokenLifetime(lifetime))
-	})
+	s := newFDBStorage(t, 2)
+	c, err := OpenDomain(s.file, s.domain, s.domain, s.shards, WithTokenLifetime(lifetime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	celltest.CheckTokenExpiry(t, c, lifetime)
 }
 
 // A backup of a cluster that is ahead has stamps that the other cluster would
@@ -1262,7 +1263,7 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 
 func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 
-func TestLostCopies(t *testing.T) { remotetest.CheckLostCopies(t, openLoss) }
+func TestLostCopies(t *testing.T) { celltest.CheckLostCopies(t, openLoss) }
 
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	s := newFDBStorage(t, 3)

@@ -5713,23 +5713,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\toperation\x18\x01 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"\x17\n" +
 	"\x15ReadOperationsRequest\"L\n" +
 	"\x16ReadOperationsResponse\x122\n" +
-	"\x06change\x18\x01 \x01(\v2\x1a.urdr.v1.EmissionOperationR\x06change2\xe9\b\n" +
-	"\x13CellEmissionService\x12K\n" +
-	"\fReadEmission\x12\x1c.urdr.v1.ReadEmissionRequest\x1a\x1d.urdr.v1.ReadEmissionResponse\x12Q\n" +
-	"\x0eExtendEmission\x12\x1e.urdr.v1.ExtendEmissionRequest\x1a\x1f.urdr.v1.ExtendEmissionResponse\x12`\n" +
-	"\x13BeginEmissionChange\x12#.urdr.v1.BeginEmissionChangeRequest\x1a$.urdr.v1.BeginEmissionChangeResponse\x12N\n" +
-	"\rRebuildClaims\x12\x1d.urdr.v1.RebuildClaimsRequest\x1a\x1e.urdr.v1.RebuildClaimsResponse\x12B\n" +
-	"\tStoreRows\x12\x19.urdr.v1.StoreRowsRequest\x1a\x1a.urdr.v1.StoreRowsResponse\x12B\n" +
-	"\tCheckRows\x12\x19.urdr.v1.CheckRowsRequest\x1a\x1a.urdr.v1.CheckRowsResponse\x12H\n" +
-	"\vRetireLists\x12\x1b.urdr.v1.RetireListsRequest\x1a\x1c.urdr.v1.RetireListsResponse\x12N\n" +
-	"\rRecordProcess\x12\x1d.urdr.v1.RecordProcessRequest\x1a\x1e.urdr.v1.RecordProcessResponse\x12N\n" +
-	"\rListProcesses\x12\x1d.urdr.v1.ListProcessesRequest\x1a\x1e.urdr.v1.ListProcessesResponse\x12K\n" +
-	"\fFreezeGroups\x12\x1c.urdr.v1.FreezeGroupsRequest\x1a\x1d.urdr.v1.FreezeGroupsResponse\x12E\n" +
-	"\n" +
-	"MoveGroups\x12\x1a.urdr.v1.MoveGroupsRequest\x1a\x1b.urdr.v1.MoveGroupsResponse\x12W\n" +
-	"\x10ActivateEmission\x12 .urdr.v1.ActivateEmissionRequest\x1a!.urdr.v1.ActivateEmissionResponse\x12N\n" +
-	"\rAbortEmission\x12\x1d.urdr.v1.AbortEmissionRequest\x1a\x1e.urdr.v1.AbortEmissionResponse\x12Q\n" +
-	"\x0eReadOperations\x12\x1e.urdr.v1.ReadOperationsRequest\x1a\x1f.urdr.v1.ReadOperationsResponseB\x85\x01\n" +
+	"\x06change\x18\x01 \x01(\v2\x1a.urdr.v1.EmissionOperationR\x06changeB\x85\x01\n" +
 	"\vcom.urdr.v1B\rEmissionProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_emission_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
@@ -5855,36 +5839,8 @@ var file_urdr_v1_emission_proto_depIdxs = []int32{
 	12, // 54: urdr.v1.ReadOperationsResponse.change:type_name -> urdr.v1.EmissionOperation
 	58, // 55: urdr.v1.ListUses.UsedAtEntry.value:type_name -> google.protobuf.Timestamp
 	58, // 56: urdr.v1.ListUses.DecidedAtEntry.value:type_name -> google.protobuf.Timestamp
-	17, // 57: urdr.v1.CellEmissionService.ReadEmission:input_type -> urdr.v1.ReadEmissionRequest
-	19, // 58: urdr.v1.CellEmissionService.ExtendEmission:input_type -> urdr.v1.ExtendEmissionRequest
-	21, // 59: urdr.v1.CellEmissionService.BeginEmissionChange:input_type -> urdr.v1.BeginEmissionChangeRequest
-	26, // 60: urdr.v1.CellEmissionService.RebuildClaims:input_type -> urdr.v1.RebuildClaimsRequest
-	30, // 61: urdr.v1.CellEmissionService.StoreRows:input_type -> urdr.v1.StoreRowsRequest
-	34, // 62: urdr.v1.CellEmissionService.CheckRows:input_type -> urdr.v1.CheckRowsRequest
-	36, // 63: urdr.v1.CellEmissionService.RetireLists:input_type -> urdr.v1.RetireListsRequest
-	38, // 64: urdr.v1.CellEmissionService.RecordProcess:input_type -> urdr.v1.RecordProcessRequest
-	40, // 65: urdr.v1.CellEmissionService.ListProcesses:input_type -> urdr.v1.ListProcessesRequest
-	46, // 66: urdr.v1.CellEmissionService.FreezeGroups:input_type -> urdr.v1.FreezeGroupsRequest
-	48, // 67: urdr.v1.CellEmissionService.MoveGroups:input_type -> urdr.v1.MoveGroupsRequest
-	50, // 68: urdr.v1.CellEmissionService.ActivateEmission:input_type -> urdr.v1.ActivateEmissionRequest
-	52, // 69: urdr.v1.CellEmissionService.AbortEmission:input_type -> urdr.v1.AbortEmissionRequest
-	54, // 70: urdr.v1.CellEmissionService.ReadOperations:input_type -> urdr.v1.ReadOperationsRequest
-	18, // 71: urdr.v1.CellEmissionService.ReadEmission:output_type -> urdr.v1.ReadEmissionResponse
-	20, // 72: urdr.v1.CellEmissionService.ExtendEmission:output_type -> urdr.v1.ExtendEmissionResponse
-	23, // 73: urdr.v1.CellEmissionService.BeginEmissionChange:output_type -> urdr.v1.BeginEmissionChangeResponse
-	45, // 74: urdr.v1.CellEmissionService.RebuildClaims:output_type -> urdr.v1.RebuildClaimsResponse
-	32, // 75: urdr.v1.CellEmissionService.StoreRows:output_type -> urdr.v1.StoreRowsResponse
-	35, // 76: urdr.v1.CellEmissionService.CheckRows:output_type -> urdr.v1.CheckRowsResponse
-	44, // 77: urdr.v1.CellEmissionService.RetireLists:output_type -> urdr.v1.RetireListsResponse
-	39, // 78: urdr.v1.CellEmissionService.RecordProcess:output_type -> urdr.v1.RecordProcessResponse
-	41, // 79: urdr.v1.CellEmissionService.ListProcesses:output_type -> urdr.v1.ListProcessesResponse
-	47, // 80: urdr.v1.CellEmissionService.FreezeGroups:output_type -> urdr.v1.FreezeGroupsResponse
-	49, // 81: urdr.v1.CellEmissionService.MoveGroups:output_type -> urdr.v1.MoveGroupsResponse
-	51, // 82: urdr.v1.CellEmissionService.ActivateEmission:output_type -> urdr.v1.ActivateEmissionResponse
-	53, // 83: urdr.v1.CellEmissionService.AbortEmission:output_type -> urdr.v1.AbortEmissionResponse
-	55, // 84: urdr.v1.CellEmissionService.ReadOperations:output_type -> urdr.v1.ReadOperationsResponse
-	71, // [71:85] is the sub-list for method output_type
-	57, // [57:71] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for method output_type
+	57, // [57:57] is the sub-list for method input_type
 	57, // [57:57] is the sub-list for extension type_name
 	57, // [57:57] is the sub-list for extension extendee
 	0,  // [0:57] is the sub-list for field type_name
@@ -5904,7 +5860,7 @@ func file_urdr_v1_emission_proto_init() {
 			NumEnums:      1,
 			NumMessages:   57,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_emission_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_emission_proto_depIdxs,

@@ -2,25 +2,16 @@ syntax = "proto3";
 
 package urdr.v1;
 
-import "urdr/v1/admin.proto";
-
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
-// CellInfoService exposes read-only configuration and delivery progress.
-// Only the storage process may migrate the database.
-service CellInfoService {
-  rpc DescribeCell(DescribeCellRequest) returns (DescribeCellResponse);
-  rpc ReadSubscriberProgress(ReadSubscriberProgressRequest) returns (ReadSubscriberProgressResponse);
-}
-
-// PositionInfo is all that a client needs to check, compare and resume from the
-// event positions of a Cell without another call. A position has the source, the
+// PositionInfo is all that is needed to check, compare and resume from the event
+// positions of a Cell without another call. A position has the source, the
 // epoch in which the event was committed, the shard and a key. The events of one
 // shard are in the order of their keys, compared byte by byte. The key means
-// nothing to a client: keys can have different lengths, and the keys of two
+// nothing to a reader: keys can have different lengths, and the keys of two
 // successive events tell nothing about the distance. A source has up to 512
 // bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
-// client refuses a Cell that claims more.
+// description that claims more is refused.
 message PositionInfo {
   string source = 1;
   uint32 shards = 2;
@@ -35,28 +26,4 @@ message PastEpoch {
   string epoch = 1;
   // The key of the last event on each shard, empty for a shard without events.
   repeated bytes ends = 2;
-}
-
-message DescribeCellRequest {}
-
-message DescribeCellResponse {
-  PositionInfo positions = 1;
-  bool supports_ack_prefix = 2;
-  // The server understands park and blocked of AckRequest, and has the calls
-  // for failures and skipped events.
-  bool supports_parked_streams = 3;
-}
-
-message ReadSubscriberProgressRequest {
-  repeated string subscribers = 1;
-}
-
-message SubscriberProgress {
-  string source = 1;
-  Progress progress = 2;
-  uint32 error_code = 3;
-}
-
-message ReadSubscriberProgressResponse {
-  repeated SubscriberProgress subscribers = 1;
 }

@@ -125,7 +125,8 @@ func openWith(id, command, email string) *testv1.OpenRequest {
 // Commands in two processes that decide at once never take more places than there
 // are, and a rejection is for a full list.
 func TestDecidingOnAList(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		apps := []*limiter{newLimiter(open(nil).cell, emptyAccounts), newLimiter(open(nil).cell, emptyAccounts)}
 		var wg sync.WaitGroup
@@ -184,7 +185,8 @@ func TestDecidingOnAList(t *testing.T) {
 // A prepared request is decided on the rows that are there when it commits, and
 // its own row is in the list.
 func TestDecidingAPreparedRequestOnAList(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		var late meddler
 		l := newLimiter(open(func(cell urdr.Cell) urdr.Cell { late.Cell = cell; return &late }).cell, emptyAccounts)
@@ -222,7 +224,8 @@ func TestDecidingAPreparedRequestOnAList(t *testing.T) {
 
 // The input is loaded once, unless rows that it comes from have changed.
 func TestLoadingRowsAgain(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		m := &meddler{}
 		l := newLimiter(open(func(c urdr.Cell) urdr.Cell { m.Cell = c; return m }).cell, emptyAccounts)
@@ -277,7 +280,8 @@ func TestLoadingRowsAgain(t *testing.T) {
 // A command decides on the rows under two values, next to the state of a stream
 // that is not in the list.
 func TestDecidingOnTwoValues(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		m := &meddler{}
 		r := open(func(c urdr.Cell) urdr.Cell { m.Cell = c; return m })
@@ -312,7 +316,8 @@ func TestDecidingOnTwoValues(t *testing.T) {
 
 // A command does not decide on a part of the rows.
 func TestDecidingOnTooManyRows(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		l := newLimiter(open(nil).cell, func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 			return urdr.By(urdr.NewList(accounts, "all", Account.Row), "one", func(*accountRow) string { return "ada" })
@@ -336,7 +341,8 @@ func TestDecidingOnTooManyRows(t *testing.T) {
 // A release that does not have the list yet leaves its rows outdated. A command
 // that decides on them makes them first, and does not miss one.
 func TestDecidingBesideAReleaseWithoutTheList(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		former := open(nil)
 		opened := func(id string) {
@@ -446,7 +452,8 @@ func TestDecidingRepairsNoMoreThanItNeeds(t *testing.T) {
 		"another state": {withState("1", Account.Empty), withState("2", Account.Empty, "1"), withState("2", Account.Empty), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				m := &meddler{}
 				one, last := newLimiter(open(nil).cell, c.first), newLimiter(open(nil).cell, c.last)
@@ -488,6 +495,7 @@ func TestDecidingRepairsNoMoreThanItNeeds(t *testing.T) {
 // While a release replaces another one, both decide on the version of the list
 // that both make, and nobody waits for the other.
 func TestDecidingWhileAListChanges(t *testing.T) {
+	t.Parallel()
 	first := func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 		return byEmail(urdr.NewList(accounts, "empty", Account.emptyBefore))
 	}
@@ -499,7 +507,7 @@ func TestDecidingWhileAListChanges(t *testing.T) {
 	third := func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 		return byEmail(urdr.NewList(accounts, "empty", Account.Empty, urdr.WithListVersion[*accountRow]("2")))
 	}
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		var outdated atomic.Int64
 		start := func(list listOf) *limiter {
@@ -644,7 +652,8 @@ func TestDecidingBesideAReleaseThatMissesAnEvent(t *testing.T) {
 var otherVersion = urdr.WithSameRowsAsState[*accountRow]("other")
 
 func testMissedEvent(t *testing.T, snapshots, ignorable bool) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
 			t.Helper()
@@ -716,7 +725,8 @@ func testMissedEvent(t *testing.T, snapshots, ignorable bool) {
 // The former release has another Apply. Its rows must not stay in the list of the
 // release that comes after it.
 func TestDecidingAfterAReleaseWithAnotherApply(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		app := urdr.New(open(nil).cell)
 		accounts := urdr.NewStream[formerAccount, *testv1.AccountEvent](app, "account")
@@ -771,7 +781,8 @@ func TestDecidingAfterAReleaseWithAnotherApply(t *testing.T) {
 
 // A release that was refused is started again with the former list.
 func TestAddingTheFormerListLater(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		first := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 			return byEmail(urdr.NewList(a, "empty", Account.emptyBefore))
@@ -800,7 +811,8 @@ func TestAddingTheFormerListLater(t *testing.T) {
 
 // Nobody makes the rows of both releases any more.
 func TestAReleaseComesBackTooLate(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		first := func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
 			return byEmail(urdr.NewList(a, "empty", Account.emptyBefore))
@@ -829,7 +841,8 @@ func TestAReleaseComesBackTooLate(t *testing.T) {
 
 // The order of the index changes with the release.
 func TestRowsHaveTheOrderOfTheRelease(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		row := func(a Account, id string) *accountRow { return a.Row(id) }
 		deposits := map[*urdr.App]*urdr.Command[Account, *testv1.DepositRequest]{}
@@ -882,7 +895,8 @@ func TestRowsHaveTheOrderOfTheRelease(t *testing.T) {
 
 // The release before has the list without the index, and does not decide on it.
 func TestDecidingOnANewIndex(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		app := urdr.New(open(nil).cell)
 		urdr.NewList(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), "empty", Account.Empty)
@@ -915,7 +929,8 @@ func TestDecidingOnANewIndex(t *testing.T) {
 // A command reads the rows under a value as often as it likes, but not under any
 // number of them.
 func TestDecidingOnManyValues(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		r := open(nil)
 		rows := urdr.RowsBy(emptyAccounts(r.accounts), (*testv1.TransferRequest).GetToId)
@@ -948,7 +963,8 @@ func firstRelease(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*ac
 
 // A refused release is rolled back. The one before starts another process.
 func TestARefusedReleaseLeavesNothingBehind(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		prepare := func(l listOf) error { return ops.PrepareLists(ctx, newLimiter(open(nil).cell, l).app) }
 		if err := prepare(firstRelease); err != nil {
@@ -980,7 +996,8 @@ func (k kept) Row(id string) *accountRow {
 }
 
 func TestRowsOfAnotherReleaseLeaveTheStateAlone(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		wire := func(cell urdr.Cell, former bool) (*urdr.App, *urdr.Command[kept, *testv1.OpenRequest]) {
 			app := urdr.New(cell)
@@ -1161,7 +1178,8 @@ func TestARuleThatHasGone(t *testing.T) {
 
 // The other release retires the lists too early. A process of the former one goes on.
 func TestRetiringTheListOfARunningRelease(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := t.Context()
 		var index *urdr.Index[*accountRow, string]
 		one := newLimiter(open(nil).cell, func(a *urdr.Stream[Account, *testv1.AccountEvent]) *urdr.Index[*accountRow, string] {
@@ -1200,7 +1218,8 @@ func TestRetiringTheListOfARunningRelease(t *testing.T) {
 
 // A process that does not call PrepareLists, until the obstacle has gone.
 func TestARefusedReleaseGoesOnLater(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		one := newLimiter(open(nil).cell, firstRelease)
 		if err := ops.PrepareLists(ctx, one.app); err != nil {
@@ -1251,7 +1270,8 @@ func (c *during) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest)
 
 // Two releases that cannot run side by side start at the same moment.
 func TestTwoReleasesStartTogether(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		one := newLimiter(open(nil).cell, firstRelease)
 		m := &during{do: func() {
@@ -1271,7 +1291,8 @@ func TestTwoReleasesStartTogether(t *testing.T) {
 
 // Both versions are there without a rule. Then both releases get one at the same moment.
 func TestTwoReleasesGetARuleTogether(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		for _, l := range []listOf{firstRelease, withoutFormer} {
 			app := urdr.New(open(nil).cell)
@@ -1298,7 +1319,8 @@ func TestTwoReleasesGetARuleTogether(t *testing.T) {
 
 // A refused release does not record its rule, also when its version is there.
 func TestARefusedReleaseRecordsNoRule(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		app := urdr.New(open(nil).cell)
 		withoutFormer(urdr.NewStream[Account, *testv1.AccountEvent](app, "account")) // The version is there without a rule.
@@ -1359,7 +1381,8 @@ func (c *intruder) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (
 func TestACommandIsNotOvertakenForever(t *testing.T) {
 	for _, only := range []string{"decides", "changes"} {
 		t.Run(only, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				in := new(intruder)
 				app := urdr.New(open(func(c urdr.Cell) urdr.Cell { in.Cell = c; return in }).cell)
@@ -1403,7 +1426,8 @@ func TestACommandIsNotOvertakenForever(t *testing.T) {
 func TestAnotherProcessIsFaster(t *testing.T) {
 	for name, opts := range map[string][]urdr.Option{"default": nil, "two attempts": {urdr.WithMaxAttempts(2)}} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				in := &intruder{apart: true}
 				start := func(cell urdr.Cell, opts ...urdr.Option) *urdr.Command[Account, *testv1.OpenRequest] {

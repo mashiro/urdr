@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
@@ -73,7 +71,8 @@ func TestActionChecksLedgerAtStartup(t *testing.T) {
 }
 
 func TestStandbyCannotSkip(t *testing.T) {
-	overBoth(t, func(t *testing.T, c urdr.Cell) {
+	t.Parallel()
+	onCell(t, func(t *testing.T, c urdr.Cell) {
 		ctx := awaitCtx(t)
 		gate := &staleSkip{Cell: c}
 		owner := func(dir recovery.SkipDirectory) (*fixture, *urdr.Action) {
@@ -276,26 +275,13 @@ func skipLedgerID(t *testing.T, ledger recovery.ActionSkipLedger) string {
 	return id
 }
 
-// overBoth runs a test on a Cell in the process and on one behind HTTP.
-func overBoth(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			t.Parallel()
-			_, open := testStore(t)
-			cell := open()
-			if err := cell.Migrate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if over == "http" {
-				srv := httptest.NewServer(cluster.Handler(cell))
-				t.Cleanup(srv.Close)
-				remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				cell = remote
-			}
-			test(t, cell)
-		})
+// onCell runs a test on a migrated Cell.
+func onCell(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
+	t.Helper()
+	_, open := testStore(t)
+	cell := open()
+	if err := cell.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
 	}
+	test(t, cell)
 }
