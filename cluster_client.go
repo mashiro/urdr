@@ -760,18 +760,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 
 	var reactors []*reactor
 	for _, r := range a.reactors {
-		switch {
-		case !c.runs(r.asFollower()):
-		case r.bind != nil || r.waits != nil:
-			// It also needs the application's database, or a View that does. The
-			// others do not wait for that one.
-			wg.Go(func() {
-				if a.seedForRun(ctx, []*reactor{r}) && (c.has(r) || r.standsBy(r.refusal()) && r.standBy(ctx)) {
-					r.startWorkers(ctx, &wg)
-					a.recoverActionSteps(ctx, r)
-				}
-			})
-		default:
+		if c.runs(r.asFollower()) {
 			reactors = append(reactors, r)
 		}
 	}

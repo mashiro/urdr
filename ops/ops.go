@@ -16,7 +16,7 @@ import (
 	"github.com/mashiro/urdr/internal/operator"
 )
 
-// Group is a View, an Action, a relay or a generation of a tracked View.
+// Group is a View, an Action or a relay.
 type Group interface {
 	urdr.Follower
 	operator.Target[operator.Group]
@@ -35,7 +35,7 @@ func Resume(ctx context.Context, group Group) error { return operations(group).R
 // failing shard if position is empty. The group never handles the event again.
 // The Cell skips an event of an Action only if all its handlers there are
 // optional (urdr.WithOptionalProcessing) and no send at the position is pending.
-// A View cannot leave an event out. See OmitFailed for a tracked one.
+// A View cannot leave an event out.
 func SkipFailed[G *urdr.Action | *urdr.Relay](ctx context.Context, group G, position string) error {
 	return operations(any(group).(Group)).SkipFailed(ctx, position)
 }
@@ -51,7 +51,7 @@ func SetHandlerVersion(ctx context.Context, relay *urdr.Relay, n int) error {
 }
 
 // Parked is a stream that waits because an event of it failed, or waits for a
-// View, while its group or relay goes on with other streams (urdr.WithMaxParked).
+// later release, while its group or relay goes on with other streams (urdr.WithMaxParked).
 type Parked struct {
 	Type, ID string
 	// Version is that of the event, at Position. Later events follow in order.
@@ -65,10 +65,9 @@ type Parked struct {
 	// RetryAt is when it is tried again. It is zero when the stream waits for
 	// an operator (urdr.WithMaxRetries). Nothing is retried during a pause.
 	RetryAt time.Time
-	// Waiting says that the event did not fail, but waits for a View
-	// (urdr.WithPublicView, urdr.WithAppliedView) or for a process of a later
-	// release (urdr.ReasonEventUnknown). Error says for what. Since is
-	// when it began to wait, and Failures counts the ones before.
+	// Waiting says that the event did not fail, but waits for a process of a later
+	// release (urdr.ReasonEventUnknown). Error says for what. Since is when it
+	// began to wait, and Failures counts the ones before.
 	Waiting bool
 }
 

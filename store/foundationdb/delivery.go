@@ -60,29 +60,6 @@ type lane struct {
 	request string
 }
 
-// limitKey holds how many events of the shard the lane may be granted, while a
-// View is switched or after its generation has retired. It is apart from the
-// lane, which deliveries write all the time: a switch writes the limit without
-// a read, and every transaction that issues a grant reads it. So the switch does
-// not wait for deliveries, and no grant misses it.
-func (g *gateway) limitKey(j int, name string) fdb.Key { return g.key(j, "lane-limit", name) }
-
-// reach returns how far grants may go on a shard with this tail.
-func reach(limit []byte, tail uint64) (uint64, error) {
-	if limit == nil {
-		return tail, nil
-	}
-	fields, err := tuple.Unpack(limit)
-	if err != nil || len(fields) != 1 {
-		return 0, gap()
-	}
-	n, ok := fields[0].(int64)
-	if !ok || n < 0 {
-		return 0, gap()
-	}
-	return min(tail, uint64(n)), nil
-}
-
 // fromFirst is the Start of a lane that gets every event.
 const fromFirst = "first"
 
@@ -306,10 +283,6 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			key := g.key(j, "lane", name)
 			current := tx.Get(key)
 			permit := tx.Get(g.controlKey(j))
-			var limit fdb.FutureByteSlice
-			if r.GetContractId() != "" { // No switch limits a relay.
-				limit = tx.Get(g.limitKey(j, name))
-			}
 			c, err := g.running(permit.MustGet())
 			if err != nil {
 				return nil, err
@@ -357,15 +330,6 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				l = g.startLanes(tx, name, s)[j].lane
 			}
 			end := tail
-			if limit != nil {
-				if end, err = reach(limit.MustGet(), tail); err != nil {
-					damaged = err
-					continue
-				}
-				if l.Checkpoint > end {
-					continue // Its parked streams stop as well.
-				}
-			}
 			if err := g.recount(tx, j, name, &l); err != nil {
 				return nil, err
 			}
@@ -900,7 +864,6 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			}
 		}
 		out := v.StartSubscriberResponse_builder{ContractId: contract.ID}
-		first := slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Unstarted })
 		for j := range lanes {
 			l := &lanes[j]
 			if !l.Unstarted {
@@ -935,9 +898,6 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
 				return nil, err
 			}
-		}
-		if err := emission.Accept(&emissionTx{g: g, tx: tx}, r, first); err != nil {
-			return nil, err
 		}
 		out.HandlerVersion = lanes[0].HandlerVersion
 		return out.Build(), nil

@@ -31,8 +31,10 @@ type ActionSkipLedger interface {
 	VisitActionSkips(context.Context, string, func(ActionSkip, bool) error) error
 }
 
+const skipPrefix = "action-skip-"
+
 func (s ActionSkip) key() string {
-	return fmt.Sprintf("action-skip-%x", sha256.Sum256([]byte(s.Operation)))
+	return fmt.Sprintf(skipPrefix+"%x", sha256.Sum256([]byte(s.Operation)))
 }
 
 func (s ActionSkip) validate() error {
@@ -56,21 +58,18 @@ func (s ActionSkip) validate() error {
 
 // PrepareActionSkip reserves a stable operation ID for the entire event.
 func (d SkipDirectory) PrepareActionSkip(ctx context.Context, ledger string, s ActionSkip) error {
-	return writeSkip(ctx, d, ledger, s, Preparing)
+	return writeSkip(ctx, d, ledger, s, preparing)
 }
 
 // FinishActionSkip records a committed skip, including an automatic give-up.
 func (d SkipDirectory) FinishActionSkip(ctx context.Context, ledger string, s ActionSkip) error {
-	return writeSkip(ctx, d, ledger, s, Omitted)
+	return writeSkip(ctx, d, ledger, s, omitted)
 }
 
 // VisitActionSkips calls visit with each request and whether the Cell decision
 // is confirmed. Fence writers before scanning for recovery.
 func (d SkipDirectory) VisitActionSkips(ctx context.Context, ledger string, visit func(ActionSkip, bool) error) error {
-	return visitSkips(ctx, d, ledger, "action-skip-", func(s ActionSkip, result SkipResult) error {
-		if result != Preparing && result != Omitted {
-			return invalidSkip()
-		}
-		return visit(s, result == Omitted)
+	return visitSkips(ctx, d, ledger, func(s ActionSkip, result string) error {
+		return visit(s, result == omitted)
 	})
 }

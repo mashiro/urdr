@@ -200,9 +200,6 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		}
 		return err
 	}
-	// An Action that waits for a View can start only after it.
-	reactors = append(slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return r.waits != nil }),
-		slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return r.waits == nil })...)
 	// Copy positions before raising any version. The other way round, the new
 	// release could move a group on before its position is copied.
 	waiting := map[*reactor]bool{}
@@ -240,13 +237,6 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 func (r *reactor) seed(ctx context.Context) error {
 	req := r.startRequest()
 	req.HandlerVersion = r.version
-	var accepted func(context.Context) error
-	if r.bind != nil {
-		var err error
-		if req.Contract, accepted, err = r.bind(ctx, &req); err != nil {
-			return err
-		}
-	}
 	request := req.Build()
 	contract, err := cellstate.Registration(request)
 	if err != nil {
@@ -261,11 +251,6 @@ func (r *reactor) seed(ctx context.Context) error {
 	}
 	if err := contract.Registered(started.GetContractId()); err != nil {
 		return err
-	}
-	if accepted != nil {
-		if err := accepted(ctx); err != nil {
-			return err
-		}
 	}
 	r.contractID.Store(contract.ID)
 	// A server that does not know versions leaves the field empty.
@@ -318,9 +303,6 @@ func copyOrder(reactors []*reactor) []*reactor {
 
 // checkStart panics if following the sources from r leads back to r.
 func (a *App) checkStart(r *reactor) {
-	if strings.Contains(r.start.reactor, "@") {
-		panic(fmt.Sprintf("urdr: group %q cannot start from a tracked View, whose progress belongs to its tables", r.name))
-	}
 	for from := r.start.reactor; from != ""; {
 		if from == r.name {
 			panic(fmt.Sprintf("urdr: group %q starts from itself", r.name))
@@ -392,9 +374,9 @@ func refusedForGood(err error) bool {
 
 // standsBy tells whether r can start after all, once an operation replaces the
 // contract that the Cell has for it, or takes a processing ID from another
-// group. The generation of a tracked View never comes back that way.
+// group.
 func (r *reactor) standsBy(err error) bool {
-	return r.contract != nil && r.bind == nil && cellstate.Incompatible(err)
+	return r.contract != nil && cellstate.Incompatible(err)
 }
 
 // standBy waits until the Cell accepts r. It returns false when it never will.
@@ -527,8 +509,8 @@ func (a *App) register(what string) {
 
 // checkFollowerName panics for a name that urdr could build itself.
 func checkFollowerName(name string) {
-	if strings.ContainsAny(name, "#@") {
-		panic(fmt.Sprintf("urdr: the name %q contains a reserved character (# or @)", name))
+	if strings.Contains(name, "#") {
+		panic(fmt.Sprintf("urdr: the name %q contains the reserved character #", name))
 	}
 }
 

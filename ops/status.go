@@ -31,7 +31,7 @@ type LedgerKind string
 
 const (
 	LedgerTimers LedgerKind = "timers" // RecordTimers
-	LedgerSkips  LedgerKind = "skips"  // RecordSkips or AllowOmissions
+	LedgerSkips  LedgerKind = "skips"  // RecordSkips
 )
 
 // LedgerState tells whether this process can use a ledger.
@@ -61,8 +61,7 @@ type Ledger struct {
 	State LedgerState
 	// ID is the identity that the Cell requires.
 	ID string
-	// Groups are the Actions and View generations that use it. LedgerTimers has
-	// none.
+	// Groups are the Actions that use it. LedgerTimers has none.
 	Groups []string
 }
 
@@ -99,8 +98,6 @@ type OperationKind string
 
 const (
 	OperationEmissionChange OperationKind = "emission_change"
-	OperationViewSwitch     OperationKind = "view_switch"
-	OperationViewOmission   OperationKind = "view_omission"
 	// OperationGroupHandover is an emission change with WithReplace or WithSplit.
 	OperationGroupHandover OperationKind = "group_handover"
 )
@@ -113,11 +110,6 @@ const (
 	StageClosing OperationStage = "closing"
 	// StageCut knows the cut. Groups finish the work before it.
 	StageCut OperationStage = "cut"
-	// StagePrepared lets the application publish the new generation.
-	StagePrepared OperationStage = "prepared"
-	// StageReserved is the stage of an omission whose effect may have been
-	// committed.
-	StageReserved OperationStage = "reserved"
 	// StageFreezing gives the groups of a handover no new events. A worker can
 	// finish what it has.
 	StageFreezing OperationStage = "freezing"
@@ -134,10 +126,8 @@ type Operation struct {
 	Kind  OperationKind
 	ID    string
 	Stage OperationStage
-	// Number is the one of a change or a switch.
-	Number uint64
-	// View is the one of a switch or an omission.
-	View    string
+	// Number counts the changes of the emission contract.
+	Number  uint64
 	BegunAt time.Time
 	// Groups are the ones of a handover: each one that changes, and then those
 	// that split off it.
@@ -155,7 +145,7 @@ func ReadStatus(ctx context.Context, app *urdr.App) (Status, error) {
 	for _, op := range st.Operations {
 		out.Operations = append(out.Operations, Operation{
 			Kind: OperationKind(adminsvc.EnumName(op.GetKind(), "KIND_")), ID: op.GetId(), Stage: OperationStage(adminsvc.EnumName(op.GetStage(), "STAGE_")),
-			Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt().AsTime(), Groups: op.GetGroups(),
+			Number: op.GetNumber(), BegunAt: op.GetBegunAt().AsTime(), Groups: op.GetGroups(),
 		})
 	}
 	for _, l := range st.Ledgers {

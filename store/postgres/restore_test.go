@@ -21,7 +21,6 @@ import (
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
-	"github.com/mashiro/urdr/tests/viewtest"
 )
 
 type pgStorage struct {
@@ -68,10 +67,6 @@ func (s pgStorage) Backup(t *testing.T) func() celltest.Storage {
 
 func TestRestore(t *testing.T) {
 	remotetest.RunRestore(t, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
-}
-
-func TestTrackedViewBranches(t *testing.T) {
-	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
 }
 
 func TestTokenExpiry(t *testing.T) {

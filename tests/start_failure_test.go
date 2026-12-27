@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -329,5 +330,17 @@ func TestErrShowsARefusalOnceWhenItIsLogged(t *testing.T) {
 			t.Fatal("the refusal is not logged")
 		}
 		stop()
+	}
+}
+
+// wantFailure waits until the View reports one.
+func wantFailure(t *testing.T, view interface{ Err() error }) {
+	t.Helper()
+	ctx := awaitCtx(t)
+	for view.Err() == nil {
+		if ctx.Err() != nil {
+			t.Fatal("the View reports no failure")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

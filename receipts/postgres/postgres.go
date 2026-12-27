@@ -1,6 +1,5 @@
-// Package postgres keeps the receipts of urdr.ApplyOnce, and the evidence of
-// tracked Views (Views), in the PostgreSQL database of a read model that is
-// written through pgx. The database urdr stores its events in does not matter.
+// Package postgres keeps the receipts of urdr.ApplyOnce in the PostgreSQL
+// database of a read model that is written through pgx. The database urdr stores its events in does not matter.
 //
 //	import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 //

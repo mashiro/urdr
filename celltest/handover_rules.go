@@ -11,7 +11,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
-	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -215,46 +214,6 @@ func checkHandoverOptional(t *testing.T, e *handoverCell) {
 	e.must(e.start("orders", four))
 	e.place("e", 0, paid)
 	e.must(e.skip("orders", e.fail("orders", four)["e"]))
-}
-
-// checkHandoverOmission changes the owner of a View while an operator omits an
-// event. The former contract has to finish the omission.
-func checkHandoverOmission(t *testing.T, e *handoverCell) {
-	view := func(batch bool) *v.GroupContract {
-		return v.GroupContract_builder{View: true, Batch: batch, Generation: "first", SkipLedger: "skips", Handlers: []*v.GroupHandler{on("", "paid")}}.Build()
-	}
-	one, two := view(false), view(true)
-	e.must(e.start("totals@v1", one))
-	swapped := view(true)
-	swapped.SetSkipLedger("other")
-	_, err := e.beginMove("swapped", declare(orders()), nil, replace("totals@v1", swapped))
-	e.want("a View with another skip ledger", err, refused)
-	e.place("a", 0, paid)
-	e.place("b", 0, paid)
-	failed := e.fail("totals@v1", one)
-	omit := func(id string, result recovery.SkipResult) error {
-		o := cellstate.Omission{
-			Skip:       recovery.ViewSkip{View: "totals", Generation: "first", Position: failed[id], Operation: "omit-" + id, Source: "ledger", Epoch: e.epoch},
-			Subscriber: "totals@v1", Contract: cellstate.ContractID(one), Actor: "operator",
-		}
-		_, err := o.Change(t.Context(), e, result)
-		return err
-	}
-	op := e.mustMove("two", declare(orders()), replace("totals@v1", two))
-	e.must(omit("a", recovery.Preparing))
-	_, err = e.freeze(op)
-	e.want("a freeze beside a pending omission", err, emission.IsDraining)
-	e.must(omit("a", recovery.Omitted))
-	if out, err := e.freeze(op); err != nil || out.GetStage() != v.EmissionOperation_STAGE_FREEZING {
-		t.Fatal(out, err)
-	}
-	e.want("an omission while the group is frozen", omit("b", recovery.Preparing), code(connect.CodeFailedPrecondition))
-	e.finishFrom(op)
-	e.want("an omission under the former contract", omit("b", recovery.Preparing), code(connect.CodeFailedPrecondition))
-	e.must(e.start("totals@v1", two))
-	if skipped, handled := e.left("totals@v1", two); !slices.Equal(skipped, []string{"a"}) || !slices.Equal(handled, []string{"b"}) {
-		t.Fatalf("the new owner skipped %v and handled %v", skipped, handled)
-	}
 }
 
 // checkHandoverRelease lets a worker give its grant back to a frozen group.

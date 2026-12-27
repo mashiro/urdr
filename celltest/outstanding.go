@@ -85,7 +85,7 @@ func checkOutstanding(t *testing.T, c urdr.Cell) {
 	p.acked(p.granted(2, "b1"), v.AckRequest_builder{})
 	see("", 0, 0, 1)
 
-	// An event that waits for a View has not failed. Without parking it holds
+	// An event that waits for a later release has not failed. Without parking it holds
 	// the shard.
 	p.add(last, 1)
 	waits := p.fails(last, 2)

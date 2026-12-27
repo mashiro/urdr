@@ -21,15 +21,6 @@ type Target[T any] interface{ access() T }
 // Of returns the operations of x.
 func Of[T any](x Target[T]) T { return x.access() }
 
-// ViewAccess is Access for a tracked View, which embeds the Access of its group
-// too.
-type ViewAccess[Tx any] func() View[Tx]
-
-func (a ViewAccess[Tx]) viewAccess() View[Tx] { return a() }
-
-// OfView returns the operations of a tracked View.
-func OfView[Tx any](x interface{ viewAccess() View[Tx] }) View[Tx] { return x.viewAccess() }
-
 // App has the operations of an App.
 type App interface {
 	ReadStatus(ctx context.Context) (adminsvc.Status, error)
@@ -66,20 +57,4 @@ type Group interface {
 	SkipFailed(ctx context.Context, position string) error
 	SetHandlerVersion(ctx context.Context, n int) error
 	RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error
-}
-
-// View has the operations of a tracked View.
-type View[Tx any] interface {
-	BeginSwitch(ctx context.Context, operationID string) (ViewSwitch[Tx], error)
-	BeginRebuild(ctx context.Context, operationID string) (ViewSwitch[Tx], error)
-	AbortSwitch(ctx context.Context, operationID string) error
-	Retire(ctx context.Context, generation string) error
-	AllowOmissions(ctx context.Context, ledger recovery.SkipLedger) error
-	// OmitFailed returns a urdr.ViewResult.
-	OmitFailed(ctx context.Context, position, operation, actor string) (int, error)
-}
-
-// ViewSwitch is a switch of the public generation that has begun.
-type ViewSwitch[Tx any] interface {
-	Complete(ctx context.Context, compare func(ctx context.Context, tx Tx) error) error
 }

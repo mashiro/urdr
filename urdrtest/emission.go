@@ -155,49 +155,6 @@ func (tx *emissionTx) Handled(name string, ends []string) (bool, error) {
 	return true, nil
 }
 
-func (tx *emissionTx) Hold(names []string) error {
-	tx.limit(names, func(int) *uint64 { return new(uint64(0)) })
-	return nil
-}
-
-func (tx *emissionTx) Cut(names []string) ([]string, error) {
-	tx.limit(names, func(j int) *uint64 { return new(uint64(len(tx.c.logs[j]))) })
-	return tx.Ends()
-}
-
-func (tx *emissionTx) Open(names []string) error {
-	tx.limit(names, func(int) *uint64 { return nil })
-	return nil
-}
-
-func (tx *emissionTx) limit(names []string, at func(shard int) *uint64) {
-	tx.change()
-	for _, name := range names {
-		for j := range tx.c.shards {
-			if l := tx.c.lanes[laneKey{name, j}]; l != nil {
-				l.limit = at(j)
-			}
-		}
-	}
-}
-
-func (tx *emissionTx) Starts(name string) ([]string, error) {
-	starts := make([]string, tx.c.shards)
-	for j := range starts {
-		if l := tx.c.lanes[laneKey{name, j}]; l != nil && l.start > 0 {
-			starts[j] = tx.c.position(j, l.start)
-		}
-	}
-	return starts, nil
-}
-
-func (tx *emissionTx) ShardOf(position string) (int, error) {
-	j, _, err := tx.c.place(position)
-	return j, err
-}
-
-func (tx *emissionTx) ComparePositions(a, b string) (int, bool) { return tx.c.ComparePositions(a, b) }
-
 func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	if tx.c.deleted[cellatomic.Ref(r.GetDecisions()[0])] {
 		return nil

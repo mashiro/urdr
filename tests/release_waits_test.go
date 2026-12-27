@@ -8,11 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
@@ -66,43 +64,6 @@ func auditDeposits[S urdr.State[S, E], E proto.Message](app *urdr.App, accounts 
 	})
 }
 
-// bothReleases is the evidence of a View as two releases see it whose unions have
-// different names (formerCell). Otherwise their Views are the same.
-type bothReleases struct{ urdr.ViewStore[pgx.Tx] }
-
-func (b bothReleases) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) (urdr.ViewGeneration, error) {
-	own := g.Contract
-	g.Contract = "of both"
-	out, err := b.ViewStore.Register(ctx, tx, g)
-	out.Contract = own
-	return out, err
-}
-
-func (b bothReleases) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, positions []string) ([]string, error) {
-	g.Contract = "of both"
-	return b.ViewStore.Claim(ctx, tx, g, positions)
-}
-
-func (b bothReleases) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration, positions []string) (urdr.ViewEvidence, error) {
-	contract := own.Contract
-	own.Contract = "of both"
-	out, err := b.ViewStore.Evidence(ctx, tx, own, positions)
-	out.Generation.Contract = contract
-	return out, err
-}
-
-// viewDeposits registers a tracked View of the deposits. The streams have an upcaster, so
-// an event that the release does not know can become one.
-func viewDeposits[S urdr.State[S, E], E proto.Message](app *urdr.App, accounts *urdr.Stream[S, E], get func(E) *testv1.Deposited, db urdr.ViewStore[pgx.Tx], trail *auditTrail) {
-	view := urdr.NewTrackedView(app, "audit", "v1", db)
-	urdr.ProjectBatch(view, accounts, func(_ context.Context, _ pgx.Tx, batch []urdr.Envelope[E]) error {
-		for _, e := range batch {
-			trail.add(e.ID, e.Version)
-		}
-		return nil
-	}, urdr.WithCase(get))
-}
-
 // runs starts the work of an App. The returned function stops it, as a deployment does.
 func runs(t *testing.T, app *urdr.App) (stop func()) {
 	ctx, cancel := context.WithCancel(t.Context())
@@ -118,34 +79,15 @@ func runs(t *testing.T, app *urdr.App) (stop func()) {
 // accounts do not wait for the switch. It is the same after going back, and the later
 // release handles what waited.
 func TestWorkGoesOnBesideAReleaseWithANewEvent(t *testing.T) {
-	t.Run("action", func(t *testing.T) {
-		testWorkBesideANewEvent(t, func(cell urdr.Cell, now *deployment, trail *auditTrail) *formerRelease {
-			former := newFormerRelease(cell)
-			auditDeposits(former.app, former.accounts, (*testv1.FormerAccountEvent).GetDeposited, trail)
-			auditDeposits(now.app, now.accounts, (*testv1.AccountEvent).GetDeposited, trail)
-			return former
-		})
-	})
-	t.Run("view", func(t *testing.T) {
-		testWorkBesideANewEvent(t, func(cell urdr.Cell, now *deployment, trail *auditTrail) *formerRelease {
-			db := bothReleases{newBooks(t)}
-			former := newConvertingRelease(cell)
-			now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
-			viewDeposits(former.app, former.accounts, (*testv1.FormerAccountEvent).GetDeposited, db, trail)
-			viewDeposits(now.app, now.accounts, (*testv1.AccountEvent).GetDeposited, db, trail)
-			return former
-		})
-	})
-}
-
-func testWorkBesideANewEvent(t *testing.T, releases func(former urdr.Cell, now *deployment, trail *auditTrail) *formerRelease) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		const accounts = 100 // On 4 shards, where 16 streams each may fail.
 		trail := &auditTrail{versions: map[string][]uint64{}, changed: make(chan struct{})}
 		want := map[string][]uint64{}
 		now := open(nil)
-		former := releases(open(nil).cell, now, trail)
+		former := newFormerRelease(open(nil).cell)
+		auditDeposits(former.app, former.accounts, (*testv1.FormerAccountEvent).GetDeposited, trail)
+		auditDeposits(now.app, now.accounts, (*testv1.AccountEvent).GetDeposited, trail)
 		former.start(t)
 		if err := now.app.Migrate(ctx); err != nil {
 			t.Fatal(err)
@@ -196,72 +138,4 @@ func testWorkBesideANewEvent(t *testing.T, releases func(former urdr.Cell, now *
 			}
 		}
 	})
-}
-
-// retriedCell counts how often a worker got each event again that had failed.
-type retriedCell struct {
-	urdr.Cell
-	mu    *sync.Mutex
-	again map[string]int
-}
-
-func (c retriedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
-	out, err := c.Cell.PullDelivery(ctx, r)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, f := range out.GetFailures() {
-		c.again[f.GetPosition()]++
-	}
-	return out, err
-}
-
-// A View of every case has to handle the event, although a decision may ignore it.
-// So the former release does not get it again and again.
-func TestAViewWaitsForAnIgnorableEvent(t *testing.T) {
-	for name, converts := range map[string]bool{"every case": false, "an upcaster": true} {
-		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-				retried := retriedCell{mu: new(sync.Mutex), again: map[string]int{}}
-				cell := open(func(c urdr.Cell) urdr.Cell { retried.Cell = c; return retried }).cell
-				now := open(nil)
-				urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
-				former := newFormerRelease(cell)
-				var cases []urdr.ProjectOption[*testv1.FormerAccountEvent]
-				if converts {
-					former = newConvertingRelease(cell)
-					now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
-					cases = append(cases, urdr.WithCase((*testv1.FormerAccountEvent).GetDeposited))
-				}
-				trail := &auditTrail{versions: map[string][]uint64{}, changed: make(chan struct{})}
-				view := urdr.NewTrackedView(former.app, "audit", "v1", bothReleases{newBooks(t)})
-				urdr.ProjectBatch(view, former.accounts, func(_ context.Context, _ pgx.Tx, batch []urdr.Envelope[*testv1.FormerAccountEvent]) error {
-					for _, e := range batch {
-						trail.add(e.ID, e.Version)
-					}
-					return nil
-				}, cases...)
-				former.start(t)
-				runs(t, former.app)
-				storeWithdrawal(t, now, "new", 1)
-				trail.wait(t, "new", 1, 5*time.Second)
-				// The shard takes turns with what a worker can retry.
-				for i := range 40 {
-					id := fmt.Sprint(i)
-					if _, err := former.deposit.Execute(awaitCtx(t), depositReq(id, 1)); err != nil {
-						t.Fatal(err)
-					}
-					trail.wait(t, id, 1, 5*time.Second)
-				}
-				s, err := ops.ReadStatus(awaitCtx(t), former.app)
-				if err != nil || s.Groups[0].Parked != 1 {
-					t.Errorf("the status shows %+v, %v, want one stream that waits", s.Groups, err)
-				}
-				retried.mu.Lock()
-				defer retried.mu.Unlock()
-				for position, n := range retried.again {
-					t.Errorf("the former release got the event at %s again %d times", position, n)
-				}
-			})
-		})
-	}
 }

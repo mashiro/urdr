@@ -14,7 +14,7 @@ and [API guide](../API.md).
 
 [Go example](#usage) · [Writes](#writes) · [Delivery](#delivery) ·
 [Deployment](#deploy) · [Effects and timers](#effects) ·
-[Views](#views) · [Restore](#restore) · [Implementation order](#cost)
+[Restore](#restore) · [Implementation order](#cost)
 
 **Implementation status on 2026-12-24**
 
@@ -24,11 +24,10 @@ A successful wait reports subscriber progress. It cannot establish that
 an external database committed a change or that a recipient accepted a
 request. A fixed group rejects changes to its registered contract.
 
-The examples below also use proposed features. In particular, tracked
-Views with `Applied`, changing a contract with `Replace` or `Split`, and
-restoring a Cell under a new epoch are design goals. Each Quint model
-checks specific rules under its own assumptions. The acceptance tests
-describe what an implementation still needs to demonstrate.
+The examples below also use proposed features. In particular, changing a
+contract with `Replace` or `Split`, and restoring a Cell under a new epoch are
+design goals. Each Quint model checks specific rules under its own assumptions.
+The acceptance tests describe what an
 
 ## 1. Decisions in this version
 
@@ -48,9 +47,8 @@ atomicity across shops, a mandatory broker or a resident deployment server.
 | --- | --- | --- |
 | Add to a cart and read its contents right away | A Command and a query of stream state | The command's outcome and history. No subscription is needed |
 | Build totals by SKU | A View. Process in batches and deduplicate in the application database | For additions, store a record of application together with the update |
-| Confirm that a list reflects a change to an order | A View whose records of application can be queried, and `Applied` | Checking every matching event, and reading from the same database |
-| Send mail to the address as of order confirmation | An Action that uses the event or the state at its version | Destination idempotency or tracking of delivery state. No dependency on the list |
-| Notify only after confirming that the list is public and has applied the change | An explicit View dependency and a check of the public generation | Keeping generations, waiting, and handing over at a switch |
+| Read a list after a change to an order | A View and a query that waits for the token of the change | Waiting until the View has passed the events |
+| Send mail to the address as of order confirmation | An Action that uses the event or the state at its version | Destination idempotency or tracking of delivery state. |
 | Issue payment receipts that an old release cannot skip | Register required processing in the emission contract | An incompatible deployment can stop emission of the matching events |
 
 ### Decisions changed from version 2
@@ -58,10 +56,6 @@ atomicity across shops, a mandatory broker or a resident deployment server.
 - **Command IDs are scoped to the first stream again.** Different carts can use
   the same ID. For business uniqueness across all orders, use `Unique` or a
   dedicated business stream.
-- **Switching View generations is optional.** A simple subscription needs no
-  management rows for deployment operations and no send records. Types require
-  the necessary capabilities from the destination store only when an
-  application uses the API that reports application, skips or online switching.
 - **Ordinary remote commands gain no uniform write before sending.** The design
   separates paths where the same destination can safely accept the same request
   again from paths that must record an unknown delivery.
@@ -80,9 +74,8 @@ address and version 8 confirms the order.
 1. The buyer receives a token for version 8 and the range [7, 8]. The order
    details can be read immediately. The order can commit without waiting for a
    response from the notification destination.
-2. If the list needs both events, a receipt for version 8 alone does not make
-   `Applied` succeed. Even when versions 7 and 8 are applied in one
-   transaction, two pieces of evidence of application remain.
+2. If the list needs both events, a query that waits for the token waits until
+   the View has passed versions 7 and 8.
 3. The confirmation mail goes to the address as of version 8. If its delivery
    is unknown, notifications for order A are parked and another order B can
    proceed. Skipping required processing such as billing is not a way to clear
@@ -92,10 +85,8 @@ address and version 8 confirms the order.
    destination of a mail that is still unsettled.
 
 The design separates the two uses of the Reactor at the baseline commit.
-A `View` updates a read model and an `Action` can send a request. Each has
-its own `Group` as the unit of delivery. A simple subscription uses existing
-progress. The application opts in to additional evidence of application or
-generation switching.
+A `View` updates a read model and an `Action` can send a request. Each has its
+own `Group` as the unit of delivery.
 
 <a id="usage"></a>
 
@@ -128,10 +119,10 @@ events not yet applied, in the same transaction. The unit of deduplication is a
 single event, even if a batch is split or sent again.
 
 ```go
-func registerOrders(app *urdr.App, db *OrderDB) {
+func registerOrders(app *urdr.App, receipts urdr.Receipts[pgx.Tx]) {
     orders := shopv1.NewOrderStream[Order](app)
-    list := urdr.NewTrackedView(app, "order-list", "v2", db)
-    urdr.ProjectBatch(list, orders, updateList)
+    list := urdr.NewView(app, "order-list")
+    urdr.ObserveBatch(list, orders, urdr.ApplyOnce(receipts, updateList))
 
     notify := urdr.NewAction(app, "notifications")
     urdr.On(notify, orders, (*shopv1.OrderEvent).GetConfirmed,
@@ -144,11 +135,10 @@ func sendConfirmation(ctx context.Context, a urdr.ActionContext,
 }
 ```
 
-- A `NewView` handler receives only typed deliveries. `NewTrackedView` also
-  keeps the transaction type of the application database and commits the needed
-  updates together with the records of application. The function passed to
-  `ProjectBatch` uses only that transaction. A View receives no context for
-  sending. External I/O performed directly from Go is outside the guarantee.
+- A `NewView` handler receives only typed deliveries and no context for sending.
+  `ApplyOnce` commits the updates of the application database together with a
+  receipt for each event. External I/O performed directly from Go is outside the
+  guarantee.
 - `NewAction` creates a set of handlers. `"confirmation"` is a processing ID
   that stays the same when the handler moves. `Confirmed` includes the
   destination as of confirmation, so a later address change does not change
@@ -163,24 +153,18 @@ func sendConfirmation(ctx context.Context, a urdr.ActionContext,
   cgo remain. Adding a business type does not require every client to reopen
   storage and register its list of types again.
 
-### Choosing which completion to wait for
+### What each result confirms
 
 | Operation | Fact it confirms | What it cannot confirm |
 | --- | --- | --- |
 | The committed outcome of `Execute` | The decision for the target and any state transition are committed. A business rejection can also be a decision | Completion of read models or notifications |
 | `Passed(group, token)` | Progress has reached the target positions and none of the specified events remains parked. This includes events outside the filter and permitted skips | Application to the read destination |
-| `Applied(view, token)` | Evidence of application exists for every event the specified generation needs | That the rows still exist, or that the data is from the same point in time as another database |
 | `Accepted` | The destination accepted the operation | Later business results, such as arrival of the mail |
 
-The way a query waits on `after` is declared at generation time. State queries,
-waits for passage and queries that verify application before reading are
-registered as separate types. A query that needs application never falls back to
-`Passed` automatically. When a query reads the public View, it confirms the public
-generation, checks application and fetches the data in the same snapshot of the
-same database. Even if a later cancellation has removed a row, its past
-application remains a fact. If the existence of a row or the state of an order
-is also a condition, check that business condition separately in the same read.
-Release the transaction while waiting and check again on resuming.
+The way a query waits on `after` is declared when it is registered. State
+queries and queries that wait for passage are separate types. If the existence
+of a row or the state of an order is also a condition, the query checks that
+business condition in its own read.
 
 <a id="writes"></a>
 
@@ -288,12 +272,10 @@ process, use a queue of limited length per target and return overload early
 when it is full. Acquire two targets in a fixed order. Correct commits through
 the Cell's verification are required even without this limit.
 
-### 3.2 Positions and evidence of application
+### 3.2 Positions and tokens
 
 **A token at the baseline commit holds only final positions and does not
-identify every event to be applied.** For example, if one decision writes A1,
-which the list needs, and A2, which it does not, the position of A2 alone
-cannot prove the update for A1.
+identify every event that was written.**
 
 - The immutable ID of an event is `(source, epoch at recording, shard,
   ordering key)`. Callers receive it as one opaque `Delivery.Position`.
@@ -315,31 +297,18 @@ cannot prove the update for A1.
   format that lets the Cell verify what it issued. Direct and HTTP connections
   both authorize it and check it for tampering. A request that drops one of the
   ranges is rejected.
-- `Passed` and `Applied` both reject a token with another source, an old epoch
-  or an expired query period, a token for a deleted stream, and an invalid
-  token. If all ranges are empty, they report that nothing was written. If a
-  range includes an event outside the subscription, they report that it is out
-  of range. The scope follows section 5.1 and is never inferred from progress.
-  `Passed` also checks that progress has reached the end of every range
-  written. While the first unhandled version of a specified stream covers the
-  target, the target has not passed. A parked event on another stream does not
-  block it.
-- Only a request for `Applied` resolves the actual events and immutable IDs
-  from the stream index for the ranges and selects targets with the View's
-  fixed contract. The generation also fixes the version of the `Upcast`
-  conversion rules. Ordinary delivery, rebuilding and checks of application use
-  the same converted types. The stored type alone does not decide that an event
-  is outside the target set. An empty target set, missing history and a
-  committed prohibition of the update each end the wait with their reason.
-  Waiting for application is distinguished from a failure to obtain evidence,
-  and neither counts as success. If the public generation changes, evaluate
-  again. Resolve a large range page by page and pass the settled target set to
-  the application side, which reads in one snapshot.
+- `Passed` rejects a token with another source, an old epoch or an expired query
+  period, a token for a deleted stream, and an invalid token. If all ranges are
+  empty, it reports that nothing was written. If a range includes an event
+  outside the subscription, it reports that it is out of range. The scope
+  follows section 5.1 and is never inferred from progress. `Passed` also checks
+  that progress has reached the end of every range written. While the first
+  unhandled version of a specified stream covers the target, the target has not
+  passed. A parked event on another stream does not block it.
 
 **Each path converts an event once.** A conversion depends only on the stored
-bytes and the fixed conversion version. State restoration, `Unique`, delivery
-and checks of application each decode their own input and convert it exactly
-once. An `Upcast` that destroys its input is allowed, and a pointer that has
+bytes and the fixed conversion version. State restoration, `Unique` and delivery
+each decode their own input and convert it exactly once. An `Upcast` that destroys its input is allowed, and a pointer that has
 already been converted is never passed to another conversion. The contract at
 commit includes the command side's conversion version and claim rules. A change
 invalidates caches and snapshots that do not match. For a change that affects
@@ -429,8 +398,7 @@ independently.
 
 A Group is the unit that shares order, starting position and failure. It can be
 chosen independently of the number of Apps, the number of workers and how
-storage is partitioned. Each View generation that runs at the same time has its
-own Group ID. There is one persistent progress record per `(Group, shard)`.
+storage is partitioned. There is one persistent progress record per `(Group, shard)`.
 That row is called a lane. A grant is the right to deliver from that lane for a
 limited time. An Ack commits the range that was handled, and a handler can be
 called more than once.
@@ -484,72 +452,21 @@ operation and the number of events committed during failures separately.
 | --- | --- | --- |
 | Full replacement with the latest state | The last version per stream. Keep the version after a cancellation too | Rejects old write-backs. Provides no evidence of application for individual events |
 | Aggregates of independent increments and decrements | A unique `ApplyOnce` receipt in the same transaction as the update | Deduplication. If the transaction fails, both are rolled back |
-| A View with evidence | The processing result, with `(view ID, internal generation, eventID)` as its primary key | `Applied`. Skips and public switching too, where the destination store supports them |
 
 One receipt proves all the updates needed for its event. Updates that commit
-separately belong in separate Views. The contract of a generation is immutable.
-To add processing, create a new empty generation. The application owns the
+separately belong in separate Views. To add processing, register a View under a
+new name and fill it from the history. The application owns the
 schema, connections and migration. SQL additions can select only the
 unprocessed events from a batch, group them by SKU and update in a fixed order.
 Using the version comparison meant for full replacement on arbitrary updates
 loses additions along the way.
 
-### 4.3 Blocking old work after a skip commits first
+### 4.3 Skipping an event of an Action
 
-**A View does not skip by default.** Only a View whose events may be discarded
-can enable operator skips, and only on a destination store that implements the
-operations below. Skips are rejected for required processing, for a View being
-rebuilt and for an event on which an unfinished Action depends. This holds even
-if the dependent Action is optional and has not acquired the event yet. A
-successful return from a handler alone must not be presented as application.
+The Cell keeps a skip mark until the event is passed or deleted. Do not create a
+permanent list that is always consulted or a `Retry` queue.
 
-```text
-Unique key in the application DB (view, generation, eventID)
-    no record ── same transaction as the update ──────→ Applied   never applied again
-        └─────── same transaction as the prohibition ─→ Omitted   later writes rejected
-There is no transition between the two final states
-```
-
-1. In the Cell, pin the failed position and an operation ID. Stop the target
-   from being acquired again, new deliveries and Acks of later events on the
-   same stream, and conflicting contract changes. A transaction that has
-   already started can commit A1 and A2 together. In that case the application
-   of A1 is committed too.
-2. An operation worker on the application side conditionally inserts `Omitted`
-   under the same unique key as the ordinary update. The ordinary update also
-   claims this key first in its transaction. The first result to commit wins.
-   If it is already `Applied`, do not remove it. When the result is unknown,
-   read the key again. While the application database remains down, later
-   events are not released.
-3. Return the committed result and operation ID to the Cell, which reflects
-   them in progress only when the conditions match. History keeps `Applied` as
-   recovery of an update already applied and `Omitted` as an operator skip.
-   After an interruption, resume with the same ID. Once the application side
-   has committed the prohibition, it cannot be cancelled.
-
-Suppose the registration of an order in A1 times out, the cancellation in A2 is
-processed after a skip, and the old A1 returns. The order does not reappear. If
-A1 had committed first, the cancellation applies as usual. `Passed` can succeed
-in both cases. `Applied` succeeds only when an `Applied` row exists for every
-needed event.
-
-**Additional condition when restores are allowed.** For operator skips only,
-after step 1 and before step 2 starts, record `(source, epoch, operation ID,
-View, internal generation, eventID, preparing)` in a ledger that never rolls
-back. Confirm the result of the transaction in step 2 and commit `Applied` or
-`Omitted` to the ledger entry of the same operation before going to step 3.
-Never change a committed result. If the ledger's response is unknown, do not go
-further, and reconcile the same operation. Ordinary View updates do not have
-this additional write.
-
-**Retention.** The Cell keeps a skip mark until the event is passed or deleted.
-Do not create a permanent list that is always consulted or a `Retry` queue. The
-prohibition record on the application side defends against late workers and
-replay. Keep it for the lifetime of the View generation, as for records of
-application. Expiry of the token's query period alone does not remove it.
-Section 7 defines how rebuilding treats it.
-
-**Skips in an Action.** Skips are rejected for a required handler. If the same
+Skips are rejected for a required handler. If the same
 Group has even one required handler for the same event, operator skips and
 passing the whole event with `WithGiveUpAfter` are forbidden too. `urdr.Skip`
 returned by an optional handler counts as success of that handler, which can
@@ -577,8 +494,7 @@ fire later. The result of the operation shows the IDs of the affected
 reservations and their state when checked. If firing must be prevented, confirm
 that the owner's cancellation preceded the right to fire. Where an action
 cannot be cancelled, an ordinary skip must not carry that meaning. Process an
-event again through a separate business command. Repair a read model by
-rebuilding it as a new generation.
+event again through a separate business command.
 
 <a id="deploy"></a>
 
@@ -588,7 +504,7 @@ rebuilding it as a new generation.
 
 The deployment contract is extracted from the registration. It consists of the
 Group's persistent ID, the kind of processing, the target events, the ordered
-processing IDs, the ordering rule, the dependencies, the effect namespace, the
+processing IDs, the ordering rule, the effect namespace, the
 version of the destination settings and an explicit code revision. During
 development, the first start can create everything at once. When a worker starts
 with a contract that differs from the existing one, the Cell issues no grant of
@@ -627,14 +543,8 @@ before P, the check covers the whole of every range in the token.
 
 **Baseline data and the range of a wait.** When an aggregate is inherited and
 delivery starts after position K, the standard range covers only what follows K.
-Including K and earlier requires verifying the range the owner has passed. In a
-generation that offers application evidence, the receipts and prohibition
-records of every target in that range must also be verified or rebuilt under the
-same contract. This holds even when no Action depends on the View. When the
-range shrinks, the change is stated before publication, and an earlier token
-that falls outside the range gets an immediate answer. If a record is missing
-for a position that has already passed and will produce no further evidence, the
-call returns a failure and stops waiting for application.
+When the range shrinks, the change is stated before activation, and an earlier
+token that falls outside the range gets an immediate answer.
 
 Processing that first arises from this copy gets a different processing ID. A
 copy is rejected if stronger ordering would contradict a history in which the
@@ -654,12 +564,8 @@ returns its result. An old operation is not executed again even after its result
 has been discarded. A retry never takes a new number on its own.
 
 The same rules apply to setting and releasing the acquisition limit in the Cell
-and to resuming. They also apply to freezing, publishing and aborting in the
-application database. Suppose the response to operation A's release is lost, the
+and to resuming. Suppose the response to operation A's release is lost, the
 next operation B sets a limit, and then A arrives. B's limit does not change.
-Several databases are not committed at the same time. An operation reads the
-record on the other side and then moves to the next stage. While the state of an
-operation is unknown, the affected acquisition and publication stay stopped.
 
 ### 5.3 Required processing and rollback
 
@@ -675,8 +581,7 @@ making processing required uses the following procedure.
    old writer is either included in C or its transaction conflicts. Unrelated
    types are not stopped.
 2. **Drain or hand over.** Let the current owner acquire work through C. Check
-   work that is not yet acquired, running, parked or waiting on a dependency,
-   along with unresolved effects, Steps and timers. Required work must be
+   work that is not yet acquired, running or parked, along with unresolved effects, Steps and timers. Required work must be
    resolved or moved to an owner that continues equivalent processing. If
    completion needs emission that is closed, prepare a compatible owner or
    abort. New obligations start after C as a rule. Removing a requirement needs
@@ -708,8 +613,7 @@ forbidden.
 A processing ID is movable and unique within a source. Different independent
 processing gets different IDs. A move freezes the Group and copies the progress,
 the heads of the parked streams and the unconsumed skip marks into a private
-area. A dependency wait moves only to the side that takes over the processing
-ID, and the unneeded wait is removed from the other side. Unprocessed work
+area. Unprocessed work
 before the progress position is not discarded until the side that must execute
 it has resolved the park. Each page leaves a point to resume from. If another
 operation conflicts during the copy, the state is checked again.
@@ -877,7 +781,7 @@ write before a send, it reconciles the delivered range not yet passed, the
 request reproduced from the fixed processing contract and the destination's
 final decision. It then records them under the effect key only if nothing is
 registered. An identical existing record is reused, and a contradiction is
-isolated. Section 8.1 applies when a restore lost the record. This authority
+isolated. Section 7.1 applies when a restore lost the record. This authority
 allows no new send, no ordinary acknowledgement and no overwriting of an
 outcome. After resuming, the owner reads the confirmed outcome, processes the
 rest and then acknowledges.
@@ -936,7 +840,7 @@ rest and then acknowledges.
   the first target epoch. A direct reservation stores an ID that is never
   reused, one for each reservation. Reconciling the original reservation uses
   the original ID even after a restore. A new reservation after a restore
-  follows section 8.1 and uses a different ID. If something must be sent
+  follows section 7.1 and uses a different ID. If something must be sent
   externally after a local firing, an Action handles the committed event. A
   direct timer to another Cell is outside this scope.
 
@@ -964,141 +868,11 @@ and only queries are allowed for an old epoch.
   However many times the cancellation of an old reservation A is resent, its
   successor B remains. Resending the schedule of A does not fire it again.
 
-<a id="views"></a>
-
-## 7. Switching and depending on Views
-
-### 7.1 Where generations are required
-
-A View that is switched online uses an independent subscription, data and
-receipts for each generation. The application database holds the public pointer,
-write authority, recovery generation and operation stages. An
-ordinary update serializes with an authority change of its target
-in the same database transaction. For example, it checks the management row
-under a shared lock, while a freeze locks it exclusively. The
-management row is not updated on every write. Revoked processing is forbidden
-from obtaining authority for a new generation.
-
-This feature is the application's choice, and the standard Cell takes no
-connection or SQL of the application database. Switching separate databases all
-at once is not offered. For a destination without support, the application
-handles deployment and restore itself, and the API offers no guarantee that it
-cannot verify.
-
-### 7.2 When an Action waits for a View
-
-If the state at the time the order was confirmed is enough, use an API
-equivalent to `ReactToWithState`. If the condition is that the list has actually
-been updated, the Action declares its range of targets and the View generation
-it depends on. **Application and publication are separate conditions.** When
-publication is required, the application database is checked for evidence that
-the generation was public and the needed application held at the same time.
-Nothing guarantees that the publication lasts until after the send.
-
-If the event has not been applied, the dependency, the eventID and the time of
-the next check are recorded as a parked head or an unprocessed head. The
-processing slot, database connection and grant are released. The View must be
-able to make progress even with one free slot, and rechecks stay fair even when
-a notification is lost. **Conditions for accepting a dependency.** The following
-checks run at first registration, a retroactive addition, Replace, Split, a
-switch and a restore. A skip in progress is settled first. From the check until
-activation, conflicting skips, generation changes and other added
-dependencies are excluded.
-
-- A wait covers only the application of the same event. For each processing ID
-  and range of targets, the targets after conversion must all fall in the View's
-  processing range. Position 99 cannot be requested from a View with Tail=100. A
-  dependency that includes history needs an existing record of application, or
-  history that can still be delivered along with its unprocessed position. A
-  mere baseline aggregate is not evidence for an individual event.
-- Cycles, types out of scope, stores that cannot produce evidence and targets
-  that are already `Omitted` are rejected. A publication condition needs a
-  generation that is actually public and cannot be added to an old generation
-  after its retirement. A new dependency on the generation being switched to is
-  activated after its publication is committed as in section 7.3. If the
-  registration conditions cannot be guaranteed, the needed range is rebuilt
-  first.
-
-**Strengthening a condition later.** Adding a wait for publication, a wait for
-application or a different precondition for a past effect does not apply
-retroactively to the range that could run under the old contract. Emission and
-acquisition are closed, the old authority is revoked, and the new condition
-covers what follows the committed end. Among events already emitted, it can
-apply only to the range for which it can be shown that no executable grant for
-that processing was ever handed out under the old contract. The upper bound of
-what was delivered is not underestimated across a copy, a Split or a restore,
-and retroactive use is rejected if it is unknown. Finding nothing at the
-destination does not prove that nothing was delivered. Work added from the start
-as separate business processing gets a new processing ID. Changing the
-processing ID of the same effect must not be used to get around this condition.
-
-### 7.3 Two boundaries in a switch
-
-The following procedure moves a healthy public v1 to v2. For a first
-publication, or when the safe old version is lost, use the standalone rebuild in
-section 8.1.
-
-**C is the position at which both generations are verified, and D is the last
-emitted position that depends on the old generation.** Both are sets of
-positions, one for each shard. Positions are compared only within the same
-shard. Merely keeping the v1 tables does not add evidence that was never
-created.
-
-1. Let v2 catch up in a new area, from the head or from verified baseline data.
-   Skips are forbidden while v2 is being built. Decide in advance whether to
-   repair the events that v1 omitted in the past or to include the intentional
-   exclusion in the new contract. Do not migrate a prohibition record as a
-   receipt of success.
-2. **Close the old dependencies.** Pause only the emission that depends on v1.
-   Settle the order against transactions that are emitting, and save D. Stop new
-   grants of v1 and v2, let existing ones finish or expire, and then fix the end
-   C of every shard in one snapshot. Require D ≤ C on every shard. Writes of
-   types without the dependency can continue.
-3. **Catch up to C.** Resume only grants at or below C on both sides. Resolve
-   work not yet acquired, parked streams and unconfirmed updates up to C. For
-   Actions that need the public v1, confirm before changing the public pointer
-   that every target through D has passed and its park is resolved. Losing an
-   acknowledgement right after confirming the publication means that the
-   re-execution needs v1 to be public. Having confirmed the publication once is
-   therefore not enough to switch. If application is the only condition, the
-   switch can proceed while the needed evidence is kept. Dependencies count even
-   before a waiting row exists. Abort if this cannot be confirmed.
-4. **Freeze and verify.** Revoke the write authority of both generations in the
-   application database and wait for running transactions. Fix the generations,
-   C, the deletion generation and the operation ID, and compare counts, business
-   keys and totals at the same position. Define the expected conversion
-   beforehand for values that differ because the specification changed. Prepare
-   privately the processing contracts and dependencies needed after publication.
-   Check under section 7.2 that the new generation can apply the targets that
-   will continue to be emitted. Abort if any activation condition other than
-   publication is not met.
-5. **Publish and resume.** In the application database, check again the old
-   public pointer, the operation stage, the freeze, the deletion generation and
-   whether publication is possible. Update the public pointer and the operation
-   outcome together. After reading the commit, register the range owned by v2 in
-   the Cell and release the limit with the new authority. Point dependencies
-   after D to v2, and then resume emission. A v2 that has been published is
-   never treated as aborted.
-6. **Failure and retirement.** On a verification mismatch or a timeout before
-   publication, persist the abort and resume
-   acquisition and emission on the safe v1. If the response was lost, query the
-   facts with the same operation ID. Keep the evidence of v1 until its
-   unacquired, parked, running and dependency-waiting work has finished or been
-   explicitly migrated to equivalent evidence, and its old writes are rejected.
-   Let a rollback candidate catch up again, and follow the same procedure when
-   going back.
-
-For example, a plan that stops v1 at C=100 does not emit 101 while it still
-depends on v1. If 101 already depends on v1, run v1 at least through 101 and
-take C again. An application that cannot stop emitting the target types keeps
-acquisition and writes on v1, and postpones the switch until it can fix a
-boundary after which no old dependency is added.
-
 <a id="restore"></a>
 
-## 8. What to keep through a failure and what to stop on a restore
+## 7. What to keep through a failure and what to stop on a restore
 
-### 8.1 Restarting and restoring to the past
+### 7.1 Restarting and restoring to the past
 
 After an ordinary crash, work resumes from the same history. If a response is
 lost during processing, the same ID is used to find the outcome, and an
@@ -1113,10 +887,9 @@ original history keep their original eventID, and only events first committed
 after the restore get the new epoch. Two histories that claim the same source
 never run at the same time.
 
-1. **Isolate.** Stop writes, delivery, sends, publication, Query and `Applied`.
+1. **Isolate.** Stop writes, delivery, sends and queries.
    Stop the processes and also revoke old connections and credentials. Issue a
-   new epoch that rolling back a backup cannot reuse, and set it in both the
-   Cell and the participating application databases. Do not publish until the
+   new epoch that rolling back a backup cannot reuse. Do not resume until the
    rejection of old authority is confirmed.
 2. **Check consistency.** Inspect the log, outcomes,
    subscriptions, unfinished deployments, authority and timers. On FoundationDB,
@@ -1124,14 +897,10 @@ never run at the same time.
    old audit deadline and `audit_cut`, and audit the entire history again. The
    current `Audit` skips lanes that are already `Halted`. Reconcile isolated
    lanes individually and do not resume them until they are repaired or rebuilt.
-3. **Rebuild reads.** Reuse only a generation whose history, processing range,
-   progress, parked streams and deletion state match and that has been
-   reconciled with the View skip ledger described below. For the others, carry
-   the standalone rebuild described below through verification, and commit the
-   public pointer after the next step reconciles external deliveries. Attaching
-   a different eventID does not remove past aggregate values. The rebuild gets
-   only dedicated acquisition and write authority that cannot send externally.
-   Ordinary queries, delivery and sends stay stopped.
+3. **Rebuild reads.** Keep the data of a View only if its history, processing
+   range, progress and parked streams match the restored Cell. Rebuild the others
+   from the history under a new name. Attaching a different eventID does not
+   remove past aggregate values. Ordinary delivery and sends stay stopped.
 4. **Reconcile external deliveries.** Examine also what was recorded before the
    restore point and first sent after it. Search the destination and records
    that are never rolled back for sends from events that the restore removed.
@@ -1154,32 +923,11 @@ never run at the same time.
    and the new reservation. Redelivery of the original event does not revive an
    invalidated reservation. A reservation that a person makes as a new business
    decision is distinguished from one carried over by the restore.
-5. **Resume.** Check the roles, emission conditions and dependencies again, and
+5. **Resume.** Check the roles and emission conditions again, and
    give new processing authority only to the proven range. Do not resend an old
    operation with its epoch replaced. Carry it over as a new recovery operation
    built from the reconciled records. Where history is insufficient, show the
    unknown IDs and the missing evidence so that a person can decide what to do.
-
-**Recovering the prohibition records of a View.** Even when the Cell and the
-application database return to the same point in time, the generation resumes
-only after the ledger in section 4.3 confirms the operator decisions made after
-the restore point. A rollback never reuses an internal generation
-ID for another generation.
-
-- An `Omitted` record whose original history and generation match is restored
-  under the same key in the application database while ordinary updates stay
-  closed. Then the needed unconsumed skip marks are restored in the Cell.
-  Progress does not jump ahead, and the prohibition also remains for the range
-  already passed. After an interruption, the same recovery operation resumes.
-- An `Applied` entry in the ledger is not the update itself. If the restored
-  database does not have both the update and its evidence, the entry is not
-  copied to report success, and the data is rebuilt from history. For an entry
-  in preparation, the original committed records show how it was settled. The
-  generation does not resume when reconciliation is impossible, records
-  contradict each other or it is unknown whether all decisions after the restore
-  point are covered. Publication is considered again only after an empty new
-  generation is verified under an explicit policy of exclusion or repair. A
-  prohibition that cannot be confirmed is never lifted silently.
 
 **Keeping a decision not to send after a rollback.** Operator skips and
 automatic give-ups of an Action must remain recoverable after they have passed,
@@ -1225,36 +973,6 @@ During isolation, ordinary redelivery does not fill this gap.
   insufficient evidence or a contradiction, re-execution and the issuing of
   alternative effects also stop.
 
-**Standalone rebuild when there is no old public pointer.** This is used for a
-first build and disaster recovery.
-Even if unacquired Actions that need the old generation to be public remain, it
-does not wait for the draining of the old generation in section 7.3.
-
-1. Close the affected emission, dependency changes, ordinary processing and
-   external publication, and fix the end C of the history. Enumerate outstanding dependencies, including unacquired, parked and
-   re-executed work. For a restore, prepare a new internal generation with the
-   same contract and conversion rules as the old one. For a first build, use a
-   new contract.
-2. Build an empty area up to C. If baseline data is used, also verify the
-   evidence for each event that dependencies need. Never treat a past skip
-   silently as applied. Restore the needed exclusions or make an explicit
-   repair. Compare the verification items in section 7.3 with expected values
-   derived independently from the history. A range in which the
-   evidence of all inherited dependencies, the grounds for exclusions or the
-   state of external deliveries cannot be reconciled stays closed, and the
-   reason is reported.
-3. For a restore, finish the reconciliation of external deliveries above by this
-   point. Prepare privately the mapping of dependencies from the old generation
-   to the new one. If publication is a condition, this is limited to cases where
-   republishing the same contract satisfies it. Following section 5.2, commit
-   the public pointer and the operation outcome in the application database, and
-   then activate the mapping in the Cell. After an interruption, reconcile
-   whether publication happened and continue. The processing IDs, original
-   eventIDs and effect keys do not change. For a first build or a restore, run
-   this before ordinary processing resumes. Ordinary processing, including
-   external reads, stays closed until the conditions for resuming after the
-   restore are met. After resuming, the Action checks publication and
-   application again.
 
 **The contract between resends and restores.** The epoch is never added to the
 outcome key in section 3.1 to allow a separate new execution. Generated clients
@@ -1274,20 +992,20 @@ send, and a resend without it is refused. Prevention of double execution cannot
 be promised when a client that lost this information issues the request again as
 a new operation.
 
-### 8.2 The scope of a failure and the operator's decision
+### 7.2 The scope of a failure and the operator's decision
 
 | Observation | Automatic response | Evidence needed to resume |
 | --- | --- | --- |
 | One order fails repeatedly | Park the stream. Stop the shard if the ordering contract requires it | Failed position, next attempt, parking slots, permitted resolving operations |
 | A whole destination does not respond | Limit concurrency and the attempt rate. Set aside operations with unknown outcomes | Results of probe requests, number of unique acceptances after recovery |
-| One lane is damaged | Stop that lane. Do not guess its progress | Reconciliation of history with external receipts, or a rebuild in a new generation |
+| One lane is damaged | Stop that lane. Do not guess its progress | Reconciliation of history with external receipts, or a rebuild under a new name |
 | The FoundationDB audit is not fresh enough | Pause the affected delivery | A successful new audit. Show staleness and damage separately |
 | The log or its reference indexes are damaged | Stop writes and delivery of the Cell | A consistent restore and a full audit. Merely clearing the stop mark is not allowed |
-| The administrative process stops in the middle of a switch | Fetch the stage on both sides again for each operation ID | How far publication or a change of owner has committed |
+| The administrative process stops in the middle of a switch | Fetch the stage on both sides again for each operation ID | How far the change of owner has committed |
 
 In addition to the last position passed, monitoring shows the oldest unresolved
 position and its age, the number of parked streams and how long parking has been
-full, dependency waits, unknown deliveries, the age of the audit and the stage
+full, unknown deliveries, the age of the audit and the stage
 of deployment operations. Stream IDs and error text are not used as metric
 labels. Operation history is paged by target, time and operation ID. The number
 of operator skips is counted over the range whose passing an acknowledgement has
@@ -1296,16 +1014,16 @@ reconciliation.
 
 <a id="cost"></a>
 
-## 9. Cost and order of adoption
+## 8. Cost and order of adoption
 
-### 9.1 State that grows and where load concentrates
+### 8.1 State that grows and where load concentrates
 
 | Unit | What grows | Limits and measures in the design |
 | --- | --- | --- |
 | Log | Events, stream indexes, outcomes and claims. The head of a popular SKU is contended | Measure the number of new streams and concentrated updates separately. Do not silently split strict uniqueness |
-| Number of shards S, number of running subscriptions G | Emission control O(S), and progress and the search for work O(G×S). Concurrent new generations count toward G | The number of shards is chosen at creation. Resharding without downtime is out of scope. Also measure empty reads, audits and the release of waits |
+| Number of shards S, number of running subscriptions G | Emission control O(S), and progress and the search for work O(G×S). | The number of shards is chosen at creation. Resharding without downtime is out of scope. Also measure empty reads, audits and the release of waits |
 | Parking | By default at most 16×G×S parked heads. Stop positions, unconsumed skip marks and wait information add to this | Keeps no copy of later events. The amount of operation history grows separately |
-| View | Keeping the latest version is proportional to the number of streams. Increments and evidence are proportional to the number of targets in each generation | Collect one generation at a time after resolving old authority and unacquired dependencies. Measure contention on the publication management row and on popular aggregate rows |
+| View | Keeping the latest version is proportional to the number of streams. Increments and receipts are proportional to the number of events | Remove the receipts of a name that no longer runs. Measure contention on popular aggregate rows |
 | Actions, timers and administration | Unfinished Steps, delivery records, last changes, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
 
 FoundationDB keeps a structure in which several streams of one shard can commit
@@ -1316,7 +1034,7 @@ index of Unique, audits, aggregate rows in the external database and the
 destination of sends. Adding capacity does not change the meaning of processing
 authority or processing IDs.
 
-### 9.2 What to build first
+### 8.2 What to build first
 
 1. **Get the minimal configuration working.** Run the generated cart API,
    commands, state queries, a list owned by the application and independent
@@ -1328,8 +1046,8 @@ authority or processing IDs.
    compatibility checks, Replace and Split. Verify recovery from a total outage
    and an incompatible rollback. A registration that asks for an unimplemented
    guarantee is rejected.
-3. **Strengthen only the Views that need it.** Add `Applied`, skips, switching
-   of publication, tracking of external sends and restore. Try lost
+3. **Add what fewer applications need.** Add skips, tracking of external sends
+   and restore. Try lost
    responses and restarts with a separate database, and pass the
    [counterexamples from both reviews](EVIDENCE.md#reviews). The corresponding
    operations are not enabled until all of these are in place.

@@ -58,11 +58,6 @@ extend google.protobuf.FieldOptions {
   // In a command's response, marks the string field for the command token,
   // which a query's after awaits.
   bool token = 369845;
-  // In a query's request without a stream, marks the string field that holds
-  // the token of the command whose events a tracked View must have applied
-  // (urdr.AppliedQuery). It is another promise than after's, which only waits
-  // until a View or an Action has passed the events.
-  bool applied = 369850;
   // In a query's response, marks the repeated field for the rows of a list
   // (urdr.NewList), whose message is the row. The query answers a page, so the
   // request has the fields page_size (int32) and page_token (string), and the

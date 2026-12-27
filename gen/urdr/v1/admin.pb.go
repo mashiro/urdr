@@ -41,16 +41,12 @@ const (
 	RequestKind_REQUEST_KIND_PAUSE RequestKind = 4
 	// SetReactorHandlerVersion, or ops.SetHandlerVersion.
 	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
-	// Recovery of a View update that committed before an operator omission.
-	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
 	// A change of the emission contract (ops.BeginEmissionChange). It has an
-	// entry for each stage that it reached, like the next two.
+	// entry for each stage that it reached, like the next one.
 	RequestKind_REQUEST_KIND_EMISSION_CHANGE RequestKind = 90
 	// A change with ops.WithReplace or ops.WithSplit. Each group that it changes
 	// and each one that splits off has an entry.
 	RequestKind_REQUEST_KIND_GROUP_HANDOVER RequestKind = 91
-	// ops.BeginSwitch or BeginRebuild.
-	RequestKind_REQUEST_KIND_VIEW_SWITCH RequestKind = 92
 )
 
 // Enum value maps for RequestKind.
@@ -64,10 +60,8 @@ var (
 		8:  "REQUEST_KIND_REBOOK",
 		4:  "REQUEST_KIND_PAUSE",
 		5:  "REQUEST_KIND_HANDLER_VERSION",
-		6:  "REQUEST_KIND_VIEW_APPLIED",
 		90: "REQUEST_KIND_EMISSION_CHANGE",
 		91: "REQUEST_KIND_GROUP_HANDOVER",
-		92: "REQUEST_KIND_VIEW_SWITCH",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED":     0,
@@ -78,10 +72,8 @@ var (
 		"REQUEST_KIND_REBOOK":          8,
 		"REQUEST_KIND_PAUSE":           4,
 		"REQUEST_KIND_HANDLER_VERSION": 5,
-		"REQUEST_KIND_VIEW_APPLIED":    6,
 		"REQUEST_KIND_EMISSION_CHANGE": 90,
 		"REQUEST_KIND_GROUP_HANDOVER":  91,
-		"REQUEST_KIND_VIEW_SWITCH":     92,
 	}
 )
 
@@ -179,7 +171,7 @@ const (
 	LedgerStatus_KIND_UNSPECIFIED LedgerStatus_Kind = 0
 	// Scheduled commands (ops.RecordTimers).
 	LedgerStatus_KIND_TIMERS LedgerStatus_Kind = 1
-	// Action skips and tracked View omissions.
+	// Action skips.
 	LedgerStatus_KIND_SKIPS LedgerStatus_Kind = 2
 )
 
@@ -342,13 +334,9 @@ const (
 	RunningOperation_KIND_UNSPECIFIED RunningOperation_Kind = 0
 	// A change of the emission contract.
 	RunningOperation_KIND_EMISSION_CHANGE RunningOperation_Kind = 1
-	// A switch to another generation of a tracked View.
-	RunningOperation_KIND_VIEW_SWITCH RunningOperation_Kind = 2
-	// An operator rules out one update of a tracked View.
-	RunningOperation_KIND_VIEW_OMISSION RunningOperation_Kind = 3
 	// A change of the emission contract that also gives groups to other
 	// contracts or owners.
-	RunningOperation_KIND_GROUP_HANDOVER RunningOperation_Kind = 4
+	RunningOperation_KIND_GROUP_HANDOVER RunningOperation_Kind = 2
 )
 
 // Enum value maps for RunningOperation_Kind.
@@ -356,16 +344,12 @@ var (
 	RunningOperation_Kind_name = map[int32]string{
 		0: "KIND_UNSPECIFIED",
 		1: "KIND_EMISSION_CHANGE",
-		2: "KIND_VIEW_SWITCH",
-		3: "KIND_VIEW_OMISSION",
-		4: "KIND_GROUP_HANDOVER",
+		2: "KIND_GROUP_HANDOVER",
 	}
 	RunningOperation_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED":     0,
 		"KIND_EMISSION_CHANGE": 1,
-		"KIND_VIEW_SWITCH":     2,
-		"KIND_VIEW_OMISSION":   3,
-		"KIND_GROUP_HANDOVER":  4,
+		"KIND_GROUP_HANDOVER":  2,
 	}
 )
 
@@ -399,22 +383,18 @@ const (
 	RunningOperation_STAGE_CLOSING RunningOperation_Stage = 1
 	// The cut is known. Owners finish the work before it.
 	RunningOperation_STAGE_CUT RunningOperation_Stage = 2
-	// The application may publish the new generation.
-	RunningOperation_STAGE_PREPARED RunningOperation_Stage = 3
-	// The omission is reserved. Its effect may have been committed.
-	RunningOperation_STAGE_RESERVED RunningOperation_Stage = 4
 	// The groups get no new grants. A worker can finish the one that it has.
-	RunningOperation_STAGE_FREEZING RunningOperation_Stage = 5
+	RunningOperation_STAGE_FREEZING RunningOperation_Stage = 3
 	// No grant of the groups is valid any more. What they parked and skipped is
 	// copied to the groups that split off.
-	RunningOperation_STAGE_FROZEN RunningOperation_Stage = 6
+	RunningOperation_STAGE_FROZEN RunningOperation_Stage = 4
 	// Everything is copied. The groups stand still until the operation ends.
-	RunningOperation_STAGE_MOVED RunningOperation_Stage = 7
+	RunningOperation_STAGE_MOVED RunningOperation_Stage = 5
 	// The operation has ended with its change in force. Only the history has this
 	// stage and STAGE_ABORTED.
-	RunningOperation_STAGE_ACTIVATED RunningOperation_Stage = 8
+	RunningOperation_STAGE_ACTIVATED RunningOperation_Stage = 6
 	// The operation has ended, and everything is as before it.
-	RunningOperation_STAGE_ABORTED RunningOperation_Stage = 9
+	RunningOperation_STAGE_ABORTED RunningOperation_Stage = 7
 )
 
 // Enum value maps for RunningOperation_Stage.
@@ -423,25 +403,21 @@ var (
 		0: "STAGE_UNSPECIFIED",
 		1: "STAGE_CLOSING",
 		2: "STAGE_CUT",
-		3: "STAGE_PREPARED",
-		4: "STAGE_RESERVED",
-		5: "STAGE_FREEZING",
-		6: "STAGE_FROZEN",
-		7: "STAGE_MOVED",
-		8: "STAGE_ACTIVATED",
-		9: "STAGE_ABORTED",
+		3: "STAGE_FREEZING",
+		4: "STAGE_FROZEN",
+		5: "STAGE_MOVED",
+		6: "STAGE_ACTIVATED",
+		7: "STAGE_ABORTED",
 	}
 	RunningOperation_Stage_value = map[string]int32{
 		"STAGE_UNSPECIFIED": 0,
 		"STAGE_CLOSING":     1,
 		"STAGE_CUT":         2,
-		"STAGE_PREPARED":    3,
-		"STAGE_RESERVED":    4,
-		"STAGE_FREEZING":    5,
-		"STAGE_FROZEN":      6,
-		"STAGE_MOVED":       7,
-		"STAGE_ACTIVATED":   8,
-		"STAGE_ABORTED":     9,
+		"STAGE_FREEZING":    3,
+		"STAGE_FROZEN":      4,
+		"STAGE_MOVED":       5,
+		"STAGE_ACTIVATED":   6,
+		"STAGE_ABORTED":     7,
 	}
 )
 
@@ -1586,7 +1562,7 @@ type LedgerStatus_builder struct {
 	State LedgerStatus_State
 	// The identity that the Cell requires.
 	Id string
-	// The Actions and View generations that use it, for skips.
+	// The Actions that use it, for skips.
 	Reactors []string
 }
 
@@ -1720,9 +1696,8 @@ type RunningOperation struct {
 	xxx_hidden_Id      string                 `protobuf:"bytes,2,opt,name=id,proto3"`
 	xxx_hidden_Stage   RunningOperation_Stage `protobuf:"varint,3,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
 	xxx_hidden_Number  uint64                 `protobuf:"varint,4,opt,name=number,proto3"`
-	xxx_hidden_View    string                 `protobuf:"bytes,5,opt,name=view,proto3"`
-	xxx_hidden_BegunAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=begun_at,json=begunAt,proto3"`
-	xxx_hidden_Groups  []string               `protobuf:"bytes,7,rep,name=groups,proto3"`
+	xxx_hidden_BegunAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=begun_at,json=begunAt,proto3"`
+	xxx_hidden_Groups  []string               `protobuf:"bytes,6,rep,name=groups,proto3"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1780,13 +1755,6 @@ func (x *RunningOperation) GetNumber() uint64 {
 	return 0
 }
 
-func (x *RunningOperation) GetView() string {
-	if x != nil {
-		return x.xxx_hidden_View
-	}
-	return ""
-}
-
 func (x *RunningOperation) GetBegunAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.xxx_hidden_BegunAt
@@ -1817,10 +1785,6 @@ func (x *RunningOperation) SetNumber(v uint64) {
 	x.xxx_hidden_Number = v
 }
 
-func (x *RunningOperation) SetView(v string) {
-	x.xxx_hidden_View = v
-}
-
 func (x *RunningOperation) SetBegunAt(v *timestamppb.Timestamp) {
 	x.xxx_hidden_BegunAt = v
 }
@@ -1846,10 +1810,8 @@ type RunningOperation_builder struct {
 	Kind  RunningOperation_Kind
 	Id    string
 	Stage RunningOperation_Stage
-	// The number of a change or a switch.
-	Number uint64
-	// The View of a switch or an omission.
-	View    string
+	// The number of the operation.
+	Number  uint64
 	BegunAt *timestamppb.Timestamp
 	// The groups of a handover: each one that changes, and then those that split
 	// off it.
@@ -1864,7 +1826,6 @@ func (b0 RunningOperation_builder) Build() *RunningOperation {
 	x.xxx_hidden_Id = b.Id
 	x.xxx_hidden_Stage = b.Stage
 	x.xxx_hidden_Number = b.Number
-	x.xxx_hidden_View = b.View
 	x.xxx_hidden_BegunAt = b.BegunAt
 	x.xxx_hidden_Groups = b.Groups
 	return m0
@@ -2639,8 +2600,7 @@ type Progress_builder struct {
 	// when the first of them has.
 	FullShards uint32
 	FullSince  *timestamppb.Timestamp
-	// The events that wait for a View or a later release, and since when the first of
-	// them does.
+	// The events that wait for a later release, and since when the first of them does.
 	Waiting      uint32
 	WaitingSince *timestamppb.Timestamp
 	// The tracked sends without a recorded decision, and when the first of them
@@ -2649,8 +2609,8 @@ type Progress_builder struct {
 	UnknownSends uint64
 	UnknownSince *timestamppb.Timestamp
 	// The events that an operator skipped and an acknowledgement has passed. A
-	// skip that has not taken effect, one after urdr.WithGiveUpAfter and an
-	// update that turned out to be applied do not count.
+	// skip that has not taken effect and one after urdr.WithGiveUpAfter do not
+	// count.
 	OperatorSkips uint64
 	// A handover keeps the reactor from new events, until the operation ends.
 	Frozen bool
@@ -3415,8 +3375,7 @@ type ParkedStream_builder struct {
 	// When it is retried next, unless the reactor is paused; unset when it waits
 	// for an operator.
 	RetryAt *timestamppb.Timestamp
-	// The event did not fail, but waits for a tracked View or for a process of a later
-	// release, as error says.
+	// The event did not fail, but waits for a process of a later release, as error says.
 	Waiting bool
 }
 
@@ -3564,8 +3523,8 @@ func (x *ListRequestsRequest) ClearUntil() {
 type ListRequestsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// What the requests were about: the name of a reactor or a View, or the key of
-	// a scheduled command. Empty for every request.
+	// What the requests were about: the name of a reactor or the key of a
+	// scheduled command. Empty for every request.
 	Name string
 	// List the requests before the one with this id; 0 from the newest. Pass the
 	// next of the page before.
@@ -3850,8 +3809,7 @@ type Request_builder struct {
 	// Orders the requests by time. Two of one time have different ids.
 	Id   uint64
 	Kind RequestKind
-	// The reactor's name, the key of the scheduled command or the View that it was
-	// about. Empty for a change of the emission contract.
+	// The reactor's name or the key of the scheduled command that it was about. Empty for a change of the emission contract.
 	Name string
 	// The opaque position of the event that a skip gave up on, or that the
 	// reconciled send belongs to.
@@ -3868,13 +3826,11 @@ type Request_builder struct {
 	HandlerVersion uint64
 	// Why the operator said that RebookScheduledCommand is safe.
 	Evidence string
-	// The operation that the request belongs to: the ID of the omission of a View
-	// update, the ID of an Action skip in its ledger or the key of a scheduled
-	// command, or the ID of a change, a handover or a switch. Empty when the
-	// request is the whole operation.
+	// The operation that the request belongs to: the ID of an Action skip in its
+	// ledger, the key of a scheduled command, or the ID of a change or a handover.
+	// Empty when the request is the whole operation.
 	OperationId string
-	// The stage that the change, the handover or the switch has reached with this
-	// request.
+	// The stage that the change or the handover has reached with this request.
 	Stage RunningOperation_Stage
 }
 
@@ -6481,32 +6437,27 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\rSTATE_PENDING\x10\x02\x12\x0f\n" +
 	"\vSTATE_FRESH\x10\x03\x12\x0f\n" +
 	"\vSTATE_STALE\x10\x04\x12\x11\n" +
-	"\rSTATE_DAMAGED\x10\x05\"\xd1\x04\n" +
+	"\rSTATE_DAMAGED\x10\x05\"\xe7\x03\n" +
 	"\x10RunningOperation\x122\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1e.urdr.v1.RunningOperation.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x125\n" +
 	"\x05stage\x18\x03 \x01(\x0e2\x1f.urdr.v1.RunningOperation.StageR\x05stage\x12\x16\n" +
-	"\x06number\x18\x04 \x01(\x04R\x06number\x12\x12\n" +
-	"\x04view\x18\x05 \x01(\tR\x04view\x125\n" +
-	"\bbegun_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\abegunAt\x12\x16\n" +
-	"\x06groups\x18\a \x03(\tR\x06groups\"}\n" +
+	"\x06number\x18\x04 \x01(\x04R\x06number\x125\n" +
+	"\bbegun_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\abegunAt\x12\x16\n" +
+	"\x06groups\x18\x06 \x03(\tR\x06groups\"O\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x18\n" +
-	"\x14KIND_EMISSION_CHANGE\x10\x01\x12\x14\n" +
-	"\x10KIND_VIEW_SWITCH\x10\x02\x12\x16\n" +
-	"\x12KIND_VIEW_OMISSION\x10\x03\x12\x17\n" +
-	"\x13KIND_GROUP_HANDOVER\x10\x04\"\xc7\x01\n" +
+	"\x14KIND_EMISSION_CHANGE\x10\x01\x12\x17\n" +
+	"\x13KIND_GROUP_HANDOVER\x10\x02\"\x9f\x01\n" +
 	"\x05Stage\x12\x15\n" +
 	"\x11STAGE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rSTAGE_CLOSING\x10\x01\x12\r\n" +
 	"\tSTAGE_CUT\x10\x02\x12\x12\n" +
-	"\x0eSTAGE_PREPARED\x10\x03\x12\x12\n" +
-	"\x0eSTAGE_RESERVED\x10\x04\x12\x12\n" +
-	"\x0eSTAGE_FREEZING\x10\x05\x12\x10\n" +
-	"\fSTAGE_FROZEN\x10\x06\x12\x0f\n" +
-	"\vSTAGE_MOVED\x10\a\x12\x13\n" +
-	"\x0fSTAGE_ACTIVATED\x10\b\x12\x11\n" +
-	"\rSTAGE_ABORTED\x10\t\"z\n" +
+	"\x0eSTAGE_FREEZING\x10\x03\x12\x10\n" +
+	"\fSTAGE_FROZEN\x10\x04\x12\x0f\n" +
+	"\vSTAGE_MOVED\x10\x05\x12\x13\n" +
+	"\x0fSTAGE_ACTIVATED\x10\x06\x12\x11\n" +
+	"\rSTAGE_ABORTED\x10\a\"z\n" +
 	"\x12GetActivityRequest\x121\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x06window\x121\n" +
 	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\x81\x02\n" +
@@ -6727,7 +6678,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\fhandler_name\x18\n" +
 	" \x01(\tR\vhandlerName\x12\x1f\n" +
 	"\veffect_name\x18\v \x01(\tR\n" +
-	"effectName*\xf3\x02\n" +
+	"effectName*\xb6\x02\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -6736,11 +6687,9 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x1bREQUEST_KIND_GIVE_UP_FIRING\x10\a\x12\x17\n" +
 	"\x13REQUEST_KIND_REBOOK\x10\b\x12\x16\n" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
-	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
-	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12 \n" +
+	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12 \n" +
 	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
-	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[\x12\x1c\n" +
-	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\*\xd9\x02\n" +
+	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[*\xd9\x02\n" +
 	"\x17ScheduledCommandVerdict\x12)\n" +
 	"%SCHEDULED_COMMAND_VERDICT_UNSPECIFIED\x10\x00\x12%\n" +
 	"!SCHEDULED_COMMAND_VERDICT_UNFIRED\x10\x01\x12&\n" +

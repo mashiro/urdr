@@ -175,7 +175,7 @@ message LedgerStatus {
     KIND_UNSPECIFIED = 0;
     // Scheduled commands (ops.RecordTimers).
     KIND_TIMERS = 1;
-    // Action skips and tracked View omissions.
+    // Action skips.
     KIND_SKIPS = 2;
   }
   enum State {
@@ -197,7 +197,7 @@ message LedgerStatus {
   State state = 2;
   // The identity that the Cell requires.
   string id = 3;
-  // The Actions and View generations that use it, for skips.
+  // The Actions that use it, for skips.
   repeated string reactors = 4;
 }
 
@@ -230,13 +230,9 @@ message RunningOperation {
     KIND_UNSPECIFIED = 0;
     // A change of the emission contract.
     KIND_EMISSION_CHANGE = 1;
-    // A switch to another generation of a tracked View.
-    KIND_VIEW_SWITCH = 2;
-    // An operator rules out one update of a tracked View.
-    KIND_VIEW_OMISSION = 3;
     // A change of the emission contract that also gives groups to other
     // contracts or owners.
-    KIND_GROUP_HANDOVER = 4;
+    KIND_GROUP_HANDOVER = 2;
   }
   enum Stage {
     STAGE_UNSPECIFIED = 0;
@@ -244,34 +240,28 @@ message RunningOperation {
     STAGE_CLOSING = 1;
     // The cut is known. Owners finish the work before it.
     STAGE_CUT = 2;
-    // The application may publish the new generation.
-    STAGE_PREPARED = 3;
-    // The omission is reserved. Its effect may have been committed.
-    STAGE_RESERVED = 4;
     // The groups get no new grants. A worker can finish the one that it has.
-    STAGE_FREEZING = 5;
+    STAGE_FREEZING = 3;
     // No grant of the groups is valid any more. What they parked and skipped is
     // copied to the groups that split off.
-    STAGE_FROZEN = 6;
+    STAGE_FROZEN = 4;
     // Everything is copied. The groups stand still until the operation ends.
-    STAGE_MOVED = 7;
+    STAGE_MOVED = 5;
     // The operation has ended with its change in force. Only the history has this
     // stage and STAGE_ABORTED.
-    STAGE_ACTIVATED = 8;
+    STAGE_ACTIVATED = 6;
     // The operation has ended, and everything is as before it.
-    STAGE_ABORTED = 9;
+    STAGE_ABORTED = 7;
   }
   Kind kind = 1;
   string id = 2;
   Stage stage = 3;
-  // The number of a change or a switch.
+  // The number of the operation.
   uint64 number = 4;
-  // The View of a switch or an omission.
-  string view = 5;
-  google.protobuf.Timestamp begun_at = 6;
+  google.protobuf.Timestamp begun_at = 5;
   // The groups of a handover: each one that changes, and then those that split
   // off it.
-  repeated string groups = 7;
+  repeated string groups = 6;
 }
 
 message GetActivityRequest {
@@ -347,8 +337,7 @@ message Progress {
   // when the first of them has.
   uint32 full_shards = 92;
   google.protobuf.Timestamp full_since = 93;
-  // The events that wait for a View or a later release, and since when the first of
-  // them does.
+  // The events that wait for a later release, and since when the first of them does.
   uint32 waiting = 94;
   google.protobuf.Timestamp waiting_since = 95;
   // The tracked sends without a recorded decision, and when the first of them
@@ -357,8 +346,8 @@ message Progress {
   uint64 unknown_sends = 96;
   google.protobuf.Timestamp unknown_since = 97;
   // The events that an operator skipped and an acknowledgement has passed. A
-  // skip that has not taken effect, one after urdr.WithGiveUpAfter and an
-  // update that turned out to be applied do not count.
+  // skip that has not taken effect and one after urdr.WithGiveUpAfter do not
+  // count.
   uint64 operator_skips = 98;
   // A handover keeps the reactor from new events, until the operation ends.
   bool frozen = 99;
@@ -421,14 +410,13 @@ message ParkedStream {
   // When it is retried next, unless the reactor is paused; unset when it waits
   // for an operator.
   google.protobuf.Timestamp retry_at = 8;
-  // The event did not fail, but waits for a tracked View or for a process of a later
-  // release, as error says.
+  // The event did not fail, but waits for a process of a later release, as error says.
   bool waiting = 9;
 }
 
 message ListRequestsRequest {
-  // What the requests were about: the name of a reactor or a View, or the key of
-  // a scheduled command. Empty for every request.
+  // What the requests were about: the name of a reactor or the key of a
+  // scheduled command. Empty for every request.
   string name = 1;
   // List the requests before the one with this id; 0 from the newest. Pass the
   // next of the page before.
@@ -456,8 +444,7 @@ message Request {
   // Orders the requests by time. Two of one time have different ids.
   uint64 id = 1;
   RequestKind kind = 2;
-  // The reactor's name, the key of the scheduled command or the View that it was
-  // about. Empty for a change of the emission contract.
+  // The reactor's name or the key of the scheduled command that it was about. Empty for a change of the emission contract.
   string name = 3;
   // The opaque position of the event that a skip gave up on, or that the
   // reconciled send belongs to.
@@ -474,13 +461,11 @@ message Request {
   uint64 handler_version = 8;
   // Why the operator said that RebookScheduledCommand is safe.
   string evidence = 9;
-  // The operation that the request belongs to: the ID of the omission of a View
-  // update, the ID of an Action skip in its ledger or the key of a scheduled
-  // command, or the ID of a change, a handover or a switch. Empty when the
-  // request is the whole operation.
+  // The operation that the request belongs to: the ID of an Action skip in its
+  // ledger, the key of a scheduled command, or the ID of a change or a handover.
+  // Empty when the request is the whole operation.
   string operation_id = 90;
-  // The stage that the change, the handover or the switch has reached with this
-  // request.
+  // The stage that the change or the handover has reached with this request.
   RunningOperation.Stage stage = 91;
 }
 
@@ -500,16 +485,12 @@ enum RequestKind {
   REQUEST_KIND_PAUSE = 4;
   // SetReactorHandlerVersion, or ops.SetHandlerVersion.
   REQUEST_KIND_HANDLER_VERSION = 5;
-  // Recovery of a View update that committed before an operator omission.
-  REQUEST_KIND_VIEW_APPLIED = 6;
   // A change of the emission contract (ops.BeginEmissionChange). It has an
-  // entry for each stage that it reached, like the next two.
+  // entry for each stage that it reached, like the next one.
   REQUEST_KIND_EMISSION_CHANGE = 90;
   // A change with ops.WithReplace or ops.WithSplit. Each group that it changes
   // and each one that splits off has an entry.
   REQUEST_KIND_GROUP_HANDOVER = 91;
-  // ops.BeginSwitch or BeginRebuild.
-  REQUEST_KIND_VIEW_SWITCH = 92;
 }
 
 message ListStreamsRequest {

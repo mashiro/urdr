@@ -345,23 +345,21 @@ An upcaster does not get an event that the release does not know, so it cannot h
 A prepared request that is refused can be sent again to any process: its command ID
 keeps it from being decided twice. The generated client does so for up to ten seconds if
 a process runs that knows the event, and the server closes the connection that it
-answered on. A command without an ID is
-refused for this reason only if no commit of it may have gone through. Otherwise its
-outcome is unknown, and the error says so. A handler of an Action that meets such a
-refusal leaves its event to a worker of a later release. The failure names the event
-that the worker did not know, and each worker names the ones it knows, so the Cell
-offers the retry to a worker that knows it, and at once. A decision of an Action can
-leave out an event that is declared ignorable, so its worker counts such an event as
-known. A tracked View has to apply every event that it takes, so its worker knows only
-those in its own code. A worker that names an event and still cannot handle what waits
-for it stops naming it until the emission contract changes or it handles one of the
-others. A worker that is behind gets
-the event only if the unknown event is of another stream, because that one can be
-deleted. It does after 30 seconds. When more than 240 streams of a shard wait for the
-same event of other streams, it does after 125 milliseconds for each of them, so these
-tries take a bounded part of the time however many wait. When one of them succeeds, the
-worker asks for the others at once. It counts as no failure and is never given up.
-A scheduled command is tried again two seconds after each refusal, which is no attempt.
+answered on. A command without an ID is refused for this reason only if no commit of it
+may have gone through. Otherwise its outcome is unknown, and the error says so. A
+handler of an Action that meets such a refusal leaves its event to a worker of a later
+release. The failure names the event that the worker did not know, and each worker names
+the ones it knows, so the Cell offers the retry to a worker that knows it, and at once.
+A decision of an Action can leave out an event that is declared ignorable, so its worker
+counts such an event as known. A worker that names an event and still cannot handle what
+waits for it stops naming it until the emission contract changes or it handles one of
+the others. A worker that is behind gets the event only if the unknown event is of
+another stream, because that one can be deleted. It does after 30 seconds. When more
+than 240 streams of a shard wait for the same event of other streams, it does after 125
+milliseconds for each of them, so these tries take a bounded part of the time however
+many wait. When one of them succeeds, the worker asks for the others at once. It counts
+as no failure and is never given up. A scheduled command is tried again two seconds
+after each refusal, which is no attempt.
 
 **Changing.** An App that starts adds what cannot contradict a stored event: a
 new stream type, a new event case, and the processing required for them. While
@@ -410,7 +408,7 @@ new epoch can complete or abort. The Cell runs one operation at a time.
 **Handing groups over.** An operation can give a View or an Action another
 registration, and move processing IDs of an Action to new Actions. The Cell
 refuses it at the beginning when the new owners could not go on with the work:
-if the kind, the event union or the place of a View's data changes, if a
+if the kind or the event union changes, if a
 conversion changes that the operation does not change in the contract too, if a
 split would separate work whose order counts across streams or handlers that
 share timers, if a new name or
@@ -421,9 +419,9 @@ stages come between the rebuild and the activation:
    finish what it has. Once no grant is valid, the Cell takes the grants away in
    the transaction that also checks again what the former owner has to finish
    itself: the events up to the cut whose work the new registration drops or
-   converts in another way, every effect without a known outcome, every
-   omission of a View's update without a result, and for a new shard order every parked stream. If something is left, the former owner goes
-   on until it is done.
+   converts in another way, every effect without a known outcome,
+   and for a new shard order every parked stream. If something is left, the former
+   owner goes on until it is done.
 2. *Move* gives each group that splits off the position, the parked streams and
    the skips of the first one, in pages. A repeated page changes nothing. The
    copies count as records of the new group from the start, so the deletion of
@@ -436,15 +434,6 @@ the contract in one transaction. At every moment the Cell gives grants to at
 most one owner of a processing ID. After the fence, no acknowledgement, step,
 timer or effect record of a former grant gets into the Cell. A request that a
 worker has already sent to another system is outside this rule.
-
-A condition on a View stays with the processing ID. The activation makes the
-group that has the handler a dependent of the View and removes one that has no
-such handler left, in the same transaction. Until then the View asks the former
-group, which has every event that a new owner can still wait for. A switch and
-a handover exclude each other. A stronger condition covers only events after the
-change. The Cell closes these events first, and the former owner finishes the
-stored ones. A new contract of the public generation has to keep the events of
-all dependents.
 
 No skip can begin while a group is frozen. A handler that was required and is
 optional in the new registration counts as dropped work, because it no longer
@@ -530,69 +519,6 @@ release wait in the same way before activation.
   `ApplyOnce` filters out events with a receipt. The application supplies
   the transaction and stores the receipts, in any database. `receipts/postgres`
   does both for a read model written through `pgx`.
-- **Tracked Views** (optional): one generation of a View commits its updates
-  together with one record per event, under the View's name, the generation's
-  random ID and the event's position. A record is `applied` or `omitted` and
-  never changes, and an event with one is never applied again. The store
-  accepts operator requests only for the public generation. Recovery can
-  restore confirmed omissions into a private generation before publication. An update
-  and an omission compete for the same record. The first commit wins. The
-  Cell accepts an operator skip only for an opted-in tracked View. Its
-  contract fixes the identity of the ledger. Once the public generation has
-  one, the Cell refuses a new generation and a switch with another ledger. It
-  first blocks generation changes and new dependencies and checks that
-  no dependent Action needs the event. It reserves the failure and revokes the outstanding grant. Before requesting
-  an omission the operator records intent outside both databases. Only
-  after that ledger confirms the committed result may the Cell release
-  the failure and record the operation. Ordinary updates need no ledger
-  access. Registration restores confirmed omissions for surviving events
-  before delivery can start. A new generation must replay applied events
-  to produce its own evidence. A dependent Action must have passed any
-  exclusion before that generation can take over. The stream's
-  current event, converted once from the stored bytes, decides whether the View
-  applies it. The contract of a generation is immutable and covers the stream
-  types, cases, conversion versions, revision and order. The application's database
-  stores it with the Cell's source and epoch, and the Cell binds the View's
-  progress to the generation's ID. Either side refuses the other when they do not
-  match. The application's database accepts updates and publications of one epoch
-  per source, checked in the transaction that commits them. The first
-  registration in a later epoch of the same history moves it forward, and waits
-  for the updates that run. Only an operator moves it to another history. A
-  restore of the Cell thus ends every earlier generation. Until the application's
-  database has the new epoch, an old process can still commit there what the Cell
-  had delivered to it. The two databases never commit together. The
-  first generation that the Cell accepts becomes public, and a refused one never
-  does. Only an operation replaces it (see *Switching generations*). Registration can be repeated after any interruption. An event whose case
-  a release does not know fails, unless the View selects other cases and the
-  stream has no conversion. An ordinary View stores none of this.
-- **Switching generations**. An operation makes another generation of a tracked
-  View public. The application's database holds one record per View with the
-  public generation, the retired ones and the last operation. A transaction of
-  that database decides the operation, and the Cell follows once it has read the
-  committed decision. An operation has an ID and a number, and every step
-  compares them, the epoch and the stage in its transaction, so a late or
-  repeated step changes nothing.
-  1. *Close*. The Cell closes the events of the Actions that need the public
-     generation and gives neither generation new work.
-  2. *Cut*. In one snapshot the Cell finds the end of every shard. Both
-     generations go on up to there.
-  3. *Prepare*. Both have handled everything before the cut, and the Actions the
-     events that needed the former generation, with no stream parked.
-  4. *Freeze and compare*. The application's database takes the authority to
-     write from both, waits for running updates and lets the application compare
-     them in one snapshot.
-  5. *Publish*. One transaction makes the new generation public, unless the
-     operation was aborted. The Cell then opens the events and both generations go on.
-
-  An abort is possible until the publication and restores everything. Switching
-  back is another operation. A generation is retired explicitly and never when an
-  Action still needs evidence that only older generations have. A *rebuild*
-  replaces a generation that is lost or can get no more events. It stops the
-  Actions that need the public generation instead of waiting for them. They go on
-  under the same processing IDs and need a generation with the same handlers that
-  has evidence of all their open events. A restore of the Cell in the middle
-  leaves an operation that can only be aborted. One operation runs per Cell,
-  together with those of the [emission contract](#emission-contract).
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   committed with the command's events and outcome. A Cell limits each
@@ -611,16 +537,7 @@ release wait in the same way before activation.
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
 - **Queries** read stream state or call application handlers. Generated
-  queries with `after` can wait on the View that feeds the index. Queries
-  with `applied` need evidence from a tracked View for every event of the
-  command that the View applies, on both streams. They ask the Cell about the
-  public generation alone. They then check the evidence, check that the
-  generation is still public and read, in one snapshot of the application's
-  database. After that they ask the Cell again, and do not answer if it was
-  restored or the token expired. A query without a token asks the Cell only then.
-  They distinguish an event that waits from one that is out of range, omitted,
-  deleted or without evidence, a command without targets or events, and a
-  database that cannot be read. None of these counts as applied.
+  queries with `after` can wait on the View that feeds the index.
 
 ## 6. Reacting to events
 
@@ -639,7 +556,7 @@ release wait in the same way before activation.
   the backup first and confirms it after the Cell commits. The contract
   fixes the identity of that ledger. The Cell checks that the skip still
   belongs to the registered contract and ledger when it revokes the grant.
-  For Actions and Views, each write and scan checks the identity of the
+  Each write and scan checks the identity of the
   opened skip ledger. A retry confirms a result only on its original ledger.
   A restart, a replacement and a split
   are refused with another one. After a restore,
@@ -647,13 +564,10 @@ release wait in the same way before activation.
   position, including under a new group name. An unresolved intent
   prevents the affected group from starting.
   Fixed groups reject copied starts. Views reject automatic give-up.
-  Only a tracked View that explicitly allows omissions accepts an operator
-  skip through its own API.
   Returning `Skip` from a required handler fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered
-  stream types, event unions, cases, processing IDs and optionality, and for a tracked View
-  the ID of its generation and how each stream converts stored events. Each Action
+  stream types, event unions, cases, processing IDs and optionality. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same
   transaction. Only an operation that [hands the group
@@ -669,18 +583,9 @@ release wait in the same way before activation.
   requires can be stored only while the contract names an owner for it. For
   a stream type that has events, the obligation starts after the cut of an
   operation. Removing the handler from the code does not remove it from the
-  contract. An operation ends it when the caller names it. A tracked View cannot
-  have the option, because each generation would be another owner. The contract
+  contract. An operation ends it when the caller names it. The contract
   proves that the owner is registered and has passed the events up to a cut.
   It does not prove that a handler wrote its data.
-- **Waiting for a View**. A handler of an Action can require that a tracked View
-  has applied the event, in the public generation or in any that the release
-  names. The condition is part of the contract of the group. Registration checks that
-  the View applies every event of the handler from the Action's start on. The
-  check reads the public generation and the evidence in one snapshot before the
-  handler runs and locks nothing afterwards. An event that waits gives back its
-  grant and parks its stream. It is looked at again within two seconds and never
-  counts as a failure. Evidence that is lost or an omitted update is one.
 - **Action keys** derive from the source-scoped event position, processing
   ID, effect name and optional item ID. An item can be any string. An empty
   item differs from none. Keys survive worker changes and retries. The

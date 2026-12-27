@@ -84,7 +84,6 @@ type Tx interface {
 	StoreRows(streamType string, rows []*v.StreamRow, fill bool) error
 	// Differ compares rows with the stored ones, all at one moment.
 	Differ(streamType string, rows []*v.StreamRow) (Difference, error)
-	Lanes
 }
 
 // Difference is what a comparison of rows with the stored ones finds. A deleted
@@ -547,11 +546,6 @@ func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionCha
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if other, err := tx.Get(switchKey + id); err != nil {
-		return nil, nil, nil, err
-	} else if other != nil {
-		return nil, nil, nil, conflict("the operation %q did something else: use another ID", id)
-	}
 	number := state.GetOperationNumber() + 1
 	if found {
 		if !running(op) {
@@ -567,9 +561,6 @@ func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionCha
 	}
 	p, err := change(active, declared, r.GetEnded(), moves, remembered(tx), number)
 	if err != nil {
-		return nil, nil, nil, err
-	}
-	if err := moves.waits(planned{tx, moves}, p); err != nil {
 		return nil, nil, nil, err
 	}
 	for _, m := range moves {

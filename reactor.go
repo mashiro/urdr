@@ -36,9 +36,7 @@ type reactor struct {
 	handlers map[string][]reactionHandler
 	// takes tells, for each handler of a stream type, the cases of the
 	// type's events it takes; nil for every case.
-	takes map[string][]func() []string
-	// waits holds, for each stream type, the handlers that wait for Views.
-	waits       map[string][]handlerWait
+	takes       map[string][]func() []string
 	workers     int
 	destination *Destination
 	// Keep splitting a rejected batch across rate windows, even if the
@@ -63,10 +61,6 @@ type reactor struct {
 	skipIdentity  func(context.Context) (string, error)
 	restoredSkips atomic.Pointer[skipIndex]
 	batch         func(context.Context, []store.Record) (int, error)
-	// bind returns the contract to register, once the application's database
-	// has the generation it names, and what to do when the Cell has accepted it.
-	// It is nil when contract is complete.
-	bind func(context.Context, *v.StartSubscriberRequest_builder) (contract *v.GroupContract, accepted func(context.Context) error, err error)
 	// required makes the handlers of a group part of the emission contract.
 	required bool
 

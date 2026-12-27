@@ -16,8 +16,7 @@ type LedgerIdentity func(context.Context) (string, error)
 // LedgerProbe asks the ledgers of one process. One on a filesystem that hangs
 // ignores the context, so at most one question to each is open at a time.
 type LedgerProbe struct {
-	// Skips returns the ledger of Action skips or View omissions that this process
-	// uses for a group, or nil.
+	// Skips returns the ledger of Action skips.
 	Skips func(reactor string) LedgerIdentity
 
 	mu   sync.Mutex

@@ -105,16 +105,15 @@ const (
 )
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
-// and multiple workers can lease distinct shards of the same subscription. A
-// lane with a limit reaches no further, and gets nothing if it is beyond it.
+// and multiple workers can lease distinct shards of the same subscription.
 const claimLane = `
 WITH candidate AS (
- SELECT g.shard, g.checkpoint, g.unstarted, least(r.seq,g.checkpoint+256) AS stop, r.seq AS head, g.epoch, g.failed, g.parked, g.needs,
+ SELECT g.shard, g.checkpoint, g.unstarted, least(s.seq,g.checkpoint+256) AS stop, s.seq AS head, g.epoch, g.failed, g.parked, g.needs,
  ` + due + ` AS retry,
- g.checkpoint<r.seq AND ` + unblocked + ` AS fresh, g.shard_turn
- FROM urdr_grants g JOIN urdr_shards s USING(shard) CROSS JOIN LATERAL (SELECT least(s.seq,g.limit_seq) AS seq) r
- WHERE g.name=$1 AND NOT g.paused AND NOT g.frozen AND coalesce(g.checkpoint<=g.limit_seq,true)
- AND (g.checkpoint<r.seq AND ` + unblocked + ` OR ` + due + `)
+ g.checkpoint<s.seq AND ` + unblocked + ` AS fresh, g.shard_turn
+ FROM urdr_grants g JOIN urdr_shards s USING(shard)
+ WHERE g.name=$1 AND NOT g.paused AND NOT g.frozen
+ AND (g.checkpoint<s.seq AND ` + unblocked + ` OR ` + due + `)
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
@@ -801,9 +800,6 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 			if _, err := tx.Exec(ctx, notFormerSQL, id, name); err != nil {
 				return err
 			}
-		}
-		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, r, started < c.db.shards); err != nil {
-			return err
 		}
 		if len(shards) == 0 {
 			return nil

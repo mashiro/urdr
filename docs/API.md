@@ -266,7 +266,7 @@ addItemRPC := urdr.Respond(addItem, func(r urdr.Result[Cart]) *cartv1.AddItemRes
 | `Type`, `ID` | The stream type and ID (first stream for `NewCommand2`) |
 | `IDs` | All stream IDs in command order |
 | `Version`, `Versions` | Stream version(s) after the command |
-| `Token` | Opaque token for everything the command wrote; pass to `Await`, `AwaitQuery`, `Applied` or `AppliedQuery` |
+| `Token` | Opaque token for everything the command wrote; pass to `Await` or `AwaitQuery` |
 | `State` | Post-command state `S` (`urdr.Both[A, B]` for `NewCommand2`) |
 | `Decision` | The recorded decision. `Respond` puts it in the response's `urdr.v1.Decision` |
 
@@ -775,7 +775,6 @@ Every other field that urdr uses is marked too, whatever its name:
 | `(urdr.v1.command_id) = true` | `string` in a command's request | Deduplicates retries (`WithCommandID`). The request then needs a `urdr.v1.Resend` and the response a `urdr.v1.Decision` |
 | `(urdr.v1.expected_version) = true` | `uint64` in a command's request | Refuses a stale client (`WithExpectedVersion`) |
 | `(urdr.v1.after) = true` | `string` in the request of a query without a stream | Waits for a command's token (`AwaitQuery`) |
-| `(urdr.v1.applied) = true` | `string` in the request of a query without a stream | Waits for the evidence that a tracked View applied a command (`AppliedQuery`) |
 | `(urdr.v1.rows) = true` | `repeated` message in the response of a query without a stream | The rows of a page of a [list](#lists) |
 | `(urdr.v1.by) = true` | A value in the request of a query with `rows` | The value to find the rows by. The query then takes an index |
 | `(urdr.v1.version) = true` | `uint64` in the response of a command or of a query on a stream | The stream's version (the first stream's, of two) |
@@ -809,8 +808,7 @@ for a field that means something else.
 - `<Service>Commands` and `Bind<Service>Commands`
 - `New<Service><RPC>Query` (`urdr.StateQuery` for a query that marks a
   stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`;
-  `urdr.AppliedQuery` taking a tracked View for one that marks `applied`; a page of a
-  `urdr.List` or `urdr.Index` for one whose response marks `rows`)
+  a page of a `urdr.List` or `urdr.Index` for one whose response marks `rows`)
 - `<Service>Queries` and `Bind<Service>Queries`
 - `Serve<Service>` in `<pkg>connect`, and `Serve<Service>WithResend` when
   `Bind<Service>Commands` is there and a command marks its ID
@@ -1050,9 +1048,6 @@ read the actor with `urdr.ActorFrom(ctx)`.
 - **Application queries**: pass a View to
   `urdr.AwaitQuery(view, (*Req).GetAfter, handler)`. The handler
   reads the destination after the View reaches the supplied token.
-- **Queries that need evidence**: `urdr.AppliedQuery` answers from a
-  [tracked View](#tracked-views) once it has applied the command, and reads in
-  the snapshot that proves it.
 - **Keyset pagination (`Paginate`)**: for custom SQL lists,
   `urdr.Paginate(ctx, token, size, fetch, keyFn, urdr.WithPageSize(def, max))`
   returns `urdr.Page[T]` with `Items` and `Next`.
@@ -1515,12 +1510,6 @@ stopped. Each gets the streams that `billing` had parked.
 - Handlers that share timers through `WithTimersOf` stay in one Action.
   `ops.BeginEmissionChange` refuses a split that separates them, because the owner
   of a timer checks the order of its changes in one group.
-- A condition on a [View](#actions-that-wait-for-a-view) goes with its handler.
-  An event that waits also waits in the new Action. A condition that the
-  handler did not have, or `WithPublicView` in place of `WithAppliedView`,
-  holds for the events after the change only, because the handler can have run
-  without it before. Its events are closed until the former release has handled
-  all that are stored.
 - A handler or an event case that the new registration leaves out has to be
   named with `ops.WithEndedProcessing`. Required work is different: without the
   name, the former release handles what is stored, and then nobody can store
@@ -1538,8 +1527,7 @@ Processes of both releases can run all the time. A group stands by in `Run`
 while the Cell has another registration for it, and `Err` says so. It starts
 once an operation gives it to this release. The former release stops taking
 work then, and takes it up again if an operation gives the group back.
-`Migrate` fails before the handover, so run it afterwards. A tracked View
-changes by a new [generation](#tracked-views) instead.
+`Migrate` fails before the handover, so run it afterwards.
 
 #### Renaming a handler or an effect
 
@@ -1676,7 +1664,7 @@ the console offer the common ones without code.
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every View, Action and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
-  parking, events that wait for a View, tracked sends without a result, operator
+  parking, events that wait for a later release, tracked sends without a result, operator
   skips, whether a handover froze the group (`Frozen`), the state of the
   audit, the operations in progress and the ledgers that the Cell requires
   (`Ledgers`). `app.Check()` checks database connectivity.
@@ -1951,8 +1939,6 @@ app := urdr.New(cell,
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
 | Sending a command, running a step or setting a timer outside of an Action's handler | compiler (`ActionContext`) |
-| Serving a query that needs evidence with one that only waits for passage | compiler (`AppliedHandler`) |
-| Writing a tracked View through another kind of database transaction | compiler (`TrackedView[Tx]`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
 
 ## 12. Packages
@@ -1963,16 +1949,16 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records that a restore needs: `RecordTimers`, `RecordSkips` |
-| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, and the records that a restore needs: `RecordTimers`, `RecordSkips` |
+| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `ActionSkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
-| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
+| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
 | `github.com/mashiro/urdr/publish/kafka` | Kafka `Publisher` (`franz-go`) |
 | `github.com/mashiro/urdr/publish/redis` | Redis Streams `Publisher` (`go-redis/v9`) |
@@ -2178,8 +2164,7 @@ Call `ops.RecordSkips(ctx, action, recovery.SkipDirectory(path))` before startup
 to retain operator and automatic skips outside the backup, and check its
 error. All owners of these processing IDs must use the same ledger. The
 registration fixes the ledger's stable `Identity`. Implementations of
-`recovery.ActionSkipLedger` and `recovery.SkipLedger` receive the expected
-identity after the context on every write and scan. Check it against the
+`recovery.ActionSkipLedger` receive the expected identity after the context on every write and scan. Check it against the
 storage opened for that operation, even on an empty scan. A restart, a
 replacement owner and a group split from a protected Action are refused
 with another ledger or without one. An Action without a ledger can adopt one
@@ -2333,8 +2318,7 @@ retry. `indexer.Await(ctx, result.Token)` and generated queries with an `after`
 field wait for progress. Events that the View filters out count as handled. A
 command from before the View started returns `OutOfRange`. This wait cannot
 verify the contents of the destination. If the handler enqueues work, the wait
-covers enqueueing only. A [tracked View](#tracked-views) can prove what it
-applied.
+covers enqueueing only.
 
 To handle a single event case without writing a `switch`, use `ObserveTo`:
 
@@ -3039,314 +3023,6 @@ returns `InvalidArgument`. Deleting a stream does not move the end of its shard.
 A shard that never had events and one that a subscription leaves out and that is
 not in its cursor cause no error.
 
-### Tracked Views
-
-A tracked View records which events it applied, in the same transaction as its
-updates. A query can then prove that a list includes a command before it reads
-the list. An ordinary View stores nothing extra. Use a tracked one when passing
-an event is not proof enough, for example when a customer must see an order that
-was just placed.
-
-```go
-import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
-
-type OrderDB struct {
-    *pgreceipts.Views // the evidence
-    pool *pgxpool.Pool
-}
-
-list := urdr.NewTrackedView(app, "order-list", "v1", db)
-urdr.ProjectBatch(list, orders, updateList)
-
-func updateList(ctx context.Context, tx pgx.Tx, batch []urdr.Envelope[*shopv1.OrderEvent]) error {
-    // write through tx only
-}
-```
-
-The database is the application's own and can be another one than the Cell's.
-Create the tables of `pgreceipts.ViewSchema` in it with your migrations, before
-`Migrate`. The handler gets events that have no evidence yet, in the order of
-their shard. Its updates and the evidence commit together, or neither does. A
-repeated delivery therefore changes nothing, with any batch boundaries. The
-handler can run again after a failure, so it must write through `tx` only. It
-gets an `Envelope` and nothing to send commands with.
-
-Without an option the View applies every case of the union.
-`urdr.WithCase((*shopv1.OrderEvent).GetPlaced)` limits it, and can be repeated.
-The case counts after the stream's upcaster ran. An event that a later release
-wrote can have a case that this one does not know. With `WithCase` and without an
-upcaster it is none of the selected ones, and the View passes it. Otherwise the
-View may need the event, so it fails and waits for a release that knows the
-case. Deploy such a release
-[before anybody writes the case](OPERATIONS.md#adding-an-event-case-to-a-tracked-view).
-A View can project
-several stream types, each with one `ProjectBatch`. Events of one grant share a
-transaction and reach the handlers in shard order.
-
-**A generation never changes.** The third argument names it. It fixes the
-stream types, the event cases, the version of each stream's upcaster,
-`WithHandlerVersion` and `WithMaxParked(0)`. A process that registers anything
-else is refused, also one that only answers queries. To change the handler, add
-a generation with tables of its own, which starts empty and reads the log from
-the beginning. urdr cannot see a change inside a Go function, an upcaster
-included, so give an upcaster another version and use a new generation for that
-too. In the Cell, in metrics and in the console the group is named
-`order-list@v1`.
-
-A new upcaster version also needs a change of the
-[emission contract](#emission-contract). Until that is complete, the new
-generation gets no events of the stream type, and afterwards the old one gets
-none. Queries read the old generation until you
-[make the new one public](#switching-the-public-generation), so new events are
-missing from them while it catches up. The old generation can never reach a cut
-with the new one, so use `ops.BeginRebuild` and not `ops.BeginSwitch` here.
-
-A tracked View cannot have `WithRequiredProcessing()`. `NewTrackedView` panics
-with it, because each generation is another owner and the obligation could not
-move from one to the next.
-
-The first start stores the generation in the application's database under a
-random ID, and binds the View's progress in the Cell to that ID. After the Cell
-has accepted it, the generation becomes public unless another one already is. A
-start that was interrupted goes on with the same ID. If the
-database is lost, replaced or belongs to another Cell, the View refuses to start
-instead of going on in empty tables. See
-[operating tracked Views](OPERATIONS.md#operating-tracked-views).
-
-**A restore of the Cell ends every generation.** The tables can hold events that
-the Cell no longer has, and evidence cannot tell. A generation therefore belongs
-to the epoch in which it was registered. After the Cell was
-[restored](OPERATIONS.md#restoring-an-earlier-state), queries, `Applied`,
-`Migrate` and the worker of an old generation fail with an error that
-`urdr.BeforeRestore` recognizes, in old processes and in new ones. Register
-another generation with new tables and make it public with `ops.BeginRebuild`.
-[Restoring the Cell under tracked Views](OPERATIONS.md#restoring-the-cell-under-tracked-views)
-has the steps.
-
-**Asking for the evidence.** Mark the token in the query's request with
-`applied`, and pass the generated constructor the View and a function that reads
-it:
-
-```proto
-message ListOrdersRequest {
-  string email = 1;
-  string after = 2 [(urdr.v1.applied) = true];
-}
-```
-
-```go
-listOrders := shopv1.NewOrderServiceListOrdersQuery(list,
-    func(ctx context.Context, tx pgx.Tx, q *shopv1.ListOrdersRequest) (*shopv1.ListOrdersResponse, error) {
-        // read through tx
-    })
-```
-
-The query looks which generation is public and asks the Cell about that one alone.
-It waits until the evidence is there. It then checks the evidence and the
-public generation and calls the function, all in one snapshot. Before it answers
-it asks the Cell once more, because the token can expire and the Cell can be
-restored while the function reads. `Applied` does the same. The query holds no
-transaction while it waits. The function's result includes the command's
-updates, and later ones too: a row that the command inserted can be gone after a
-cancellation. When the state of a row matters, check it in the same function.
-
-`list.Applied(ctx, token)` looks once and returns a status. The query returns an
-error for every status that waiting cannot change, and
-`urdr.AppliedStatusOf(err)` reads the status from it, also in a Connect client.
-
-| Status | Meaning | The query |
-| --- | --- | --- |
-| `AppliedAll` | every event that the View applies has evidence | answers |
-| `AppliedWaiting` | an event is not applied yet | waits until `ctx` ends |
-| `AppliedNoTargets` | the View applies none of the events | `FailedPrecondition` |
-| `AppliedNoWrites` | the command wrote no events | `FailedPrecondition` |
-| `AppliedOutOfRange` | the View started after one of the events | `OutOfRange` |
-| `AppliedOmitted` | the update of an event was ruled out for good | `FailedPrecondition` |
-| `AppliedLost` | the View passed an event, and its evidence is gone, or the record of the public generation is | `DataLoss` |
-| `AppliedDeleted` | one of the streams was deleted | `FailedPrecondition` |
-| `AppliedNotPublic` | no generation is public, or one that the query does not read | `FailedPrecondition` |
-
-A token that is not valid is `InvalidArgument`. An application's database that
-cannot be read is `Unavailable`, because no answer is not a loss. That includes a
-connection that breaks while the function reads, also inside `Paginate`. A token
-past its query period and one from before a restore keep
-[their own reasons](#command-tokens), also when the wait has begun. That the
-token expired says nothing about the evidence, which stays. A
-Connect error that the function itself returns keeps its code. Every one of
-the command's events counts, on both streams, and not just the last. An empty
-token asks for no evidence. The query then reads the public generation at once,
-which must still be registered in the application's database. It still asks the
-Cell once whether it was restored, and returns `Unavailable` while the Cell is
-away. With a token it waits for the Cell until `ctx` ends.
-Send none when a command's result says that it changed nothing the list shows.
-
-`list.Await` only waits until the View has passed the events. It is no
-evidence, and `AppliedQuery` never falls back to it.
-
-**Generations and the public one.** The first generation of a View that the Cell
-accepts is public from then on, and `AppliedQuery` reads only the public one. A
-generation that the Cell refuses never becomes public. A later generation
-builds its tables beside it, and `Applied` tells how far it is. A release that
-knows two generations can answer from whichever is public:
-
-```go
-urdr.AppliedQuery(v2, (*shopv1.ListOrdersRequest).GetAfter, readV2,
-    urdr.WithGeneration(v1, readV1))
-```
-
-`Migrate` fails while the release registers a generation that is refused, for
-example one whose tables were lost. Leave such a generation out of the release
-that [rebuilds the View](OPERATIONS.md#operating-tracked-views).
-
-The query notices a change of the public generation, also while it waits. The
-trouble of the other generation, such as a halted lane, does not reach it. Only an
-opted-in public generation can [omit a failed update](OPERATIONS.md#operator-skips-for-tracked-views).
-
-#### Switching the public generation
-
-A switch makes another generation public while commands, Views and Actions go on.
-Run both generations in the release, let the new one catch up, and make sure that
-every process with the query knows both (`WithGeneration`). Then one process or
-an administrative command calls:
-
-```go
-sw, err := ops.BeginSwitch(ctx, v2, "order-list-v2")
-if err != nil {
-    return err
-}
-err = sw.Complete(ctx, func(ctx context.Context, tx pgx.Tx) error {
-    var before, after int
-    if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM order_list_v1),
-        (SELECT count(*) FROM order_list_v2)`).Scan(&before, &after); err != nil {
-        return err
-    }
-    if before != after {
-        return fmt.Errorf("the list has %d orders and would have %d", before, after)
-    }
-    return nil
-})
-```
-
-`ops.BeginSwitch` finds a common cut of the log at which both generations stop.
-`Complete` waits until they and the Actions that need the public generation have
-handled what lies before it. It then calls the function with one snapshot in
-which both generations are at the cut. If that returns nil, the new generation
-becomes public in one transaction of the application's database, and the Cell
-follows. Commands and the other groups never stop. The two generations stand still
-from the cut to the end of the operation, so a query with a newer token waits
-until then. A query without a token reads the list as of the cut.
-
-Events for which an Action has [`WithPublicView`](#actions-that-wait-for-a-view)
-on this View are closed meanwhile. A command that would store one gets
-`Unavailable`.
-
-An error of the function aborts the switch for good, and the former generation
-goes on. The function decides what must be equal. Leave out what the new
-generation changes on purpose.
-
-The operation ID names one switch forever. Every step can be repeated with it
-from any process, also after a crash or a lost answer. The Cell runs one operation
-at a time, those of `ops.BeginEmissionChange` included. `Complete` without an end
-leaves the operation running. `ops.AbortSwitch(ctx, view, id)` ends it as long as the new
-generation is not public. After that only `Complete` can.
-
-| Function | What it does to the View it gets |
-| --- | --- |
-| `ops.BeginSwitch` | begins to replace the public generation by the one it gets |
-| `ops.BeginRebuild` | the same when the public one cannot go on: its tables or evidence are lost, the Cell was restored, or an upcaster was replaced |
-| `ops.AbortSwitch` | ends either without its change |
-| `ops.Retire` | ends a generation that is not public for good, so that its tables can be dropped |
-
-To go back, switch to the former generation. That needs its workers to keep
-running and the queries to know both generations. After `ops.Retire` there is no way
-back. `ops.BeginRebuild` compares nothing with the lost generation, so its function
-checks the new one alone. The Actions that need the public generation stop during
-a rebuild, because their evidence is gone, and go on with that of the new one under
-the same keys. If they have events left, the new one must have the same handlers,
-cases, revision and order, and start before the first of these events.
-
-The two databases never commit together. The record in the application's database
-decides, and the Cell keeps its limits until it has learned the decision.
-
-#### Actions that wait for a View
-
-An Action can depend on a View. A mail that links to the list should not go out
-before the list shows the order:
-
-```go
-urdr.On(notify, orders, (*shopv1.OrderEvent).GetConfirmed, "confirmation", sendMail,
-    urdr.WithPublicView(list))
-```
-
-`WithPublicView` calls the handler once a public generation has applied the event.
-`WithAppliedView` is satisfied by any of the generations that it names, whether
-public or not. Both take several generations of one View, so that a release can run
-through a switch: `urdr.WithPublicView(v2, v1)`. A handler can wait for several
-Views, with one option each. All conditions of an event are checked before its first
-handler runs.
-
-The check comes before the handler and is no lock. A generation can lose its place
-while the handler runs. A switch waits for the Actions with `WithPublicView`, but
-not for a handler whose grant expired.
-
-An event that waits gives back its grant. The worker, the grant and the connection
-are free for the View, so an App with one worker and one connection makes progress.
-The stream is parked, and its later events wait. Other streams go on, up to
-`WithMaxParked`. The event is checked again within two seconds.
-`ops.ListParked` has `Waiting`, and the console and `urdr parked` say `waiting`.
-Waiting counts as no failure and ends no retry limit. An application's database
-that is away also makes events wait. An event that the View omitted, or whose
-evidence is lost, fails, because waiting cannot help.
-
-The Action has to start after the View or together with it, and the View must
-apply every event of the handler. Registration refuses it otherwise. The condition
-belongs to the contract of the group. To add one, change it or take it away,
-[hand the Action over](#handing-a-group-over).
-
-**Another database.** Implement `urdr.ViewStore` for its transaction type. The
-[source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a
-sample. The interface says what each method guarantees. `Register` stores a
-generation without making it public. `Lock` and `Save` read and change the
-`ViewAuthority` of a View, one record that says which generation is public,
-which are retired and how far a switch is. `Advance` keeps the epoch in which the
-database accepts updates from a Cell. `Claim` must fail for a generation of
-another epoch, or one that the authority does not let write, and hold both records
-against changes until the transaction ends. A snapshot must
-include every commit that finished before it began, so do not point it at a
-replica that lags behind.
-
-The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`
-and `RestoreOmission`.
-In the public generation, `Omit` and `Claim` compete for the same record.
-The first transaction to commit decides the result. Retrying `Omit` returns
-that result, even if an update won. Use the View to coordinate this with
-the Cell and a durable record outside both backups.
-
-Call `ops.AllowOmissions(ctx, view, ledger)` before registration, only for a View whose
-events the business allows an operator to discard. Every process must agree
-on the option and use the same `recovery.SkipLedger`. For example, pass
-`recovery.SkipDirectory("/srv/urdr/skips")` on a shared, durable filesystem.
-Check the error of the call. Registration fixes the ledger's stable `Identity`
-and checks its records before starting workers. Once the public generation has a
-ledger, a new generation and a switch must keep the same one. This also
-refuses a way back to a generation from before the ledger. For a new
-generation after a Cell restore this option chooses exclusion of confirmed
-omissions. `RestoreOmission` can restore the prohibition while the tables
-are still private. It must preserve existing evidence and share the lock
-and epoch checks of `Claim`.
-See [operator skips](OPERATIONS.md#operator-skips-for-tracked-views).
-
-In a trusted operator tool, authenticate the caller and persist a fresh
-operation ID, the actor and the failed position. Call
-`ops.OmitFailed(ctx, view, position, operationID, actor)` on the started public
-generation. Repeat the same call after an uncertain answer. `urdr.ViewApplied`
-means the update committed first. `urdr.ViewOmitted` means that generation
-can never apply the event. In both cases a worker still has to advance
-progress. Neither result tells you that a later event has been applied.
-
-The evidence takes one record per event and generation. Keep it as long as the
-generation's tables.
-
 ### Command tokens
 
 `Result.Token` names everything that one command wrote. For each stream with
@@ -3376,8 +3052,7 @@ before a restore has the reason `CURSOR_RESTORED`. When the process must reopen
 the Cell, commands, queries and `Await` return `Aborted` with `DATABASE_RESTORED`.
 The Cell, event subscription and admin event reads return `FailedPrecondition`
 with that reason. An App that got work of a handler from before a restore
-returns `Aborted` with `EMISSION_RESTORED`. A tracked View
-from before a restore gives `FailedPrecondition` with `VIEW_RESTORED`.
+returns `Aborted` with `EMISSION_RESTORED`.
 `urdr.BeforeRestore` recognizes them all. To decide what to drop, look at the
 code or the reason: after `DATABASE_RESTORED` the token or cursor can still be
 good, and only the process is old.
@@ -3408,12 +3083,8 @@ A relay that starts with `FromRelay` also gets the unread events of the
 streams that were parked for the other one. Those stay in its range after it
 catches up. An empty string is no token, and `Await` returns nil for it at once.
 
-`Applied` and `AppliedQuery` of a [tracked View](#tracked-views) take the same
-tokens and check what the View has applied.
-
 `Cell.Passed` answers the question of `Await` without waiting and gives the
-reason as a status. It also names the versions that the command wrote on each
-stream, which is how a tracked View finds the events without reading the token. `Cell.PassedEvent` takes a position and says whether the checkpoint is
+reason as a status. `Cell.PassedEvent` takes a position and says whether the checkpoint is
 at or after that event and its stream is not parked before it. It does not
 look at where the subscriber started. urdr uses it for its own progress.
 
