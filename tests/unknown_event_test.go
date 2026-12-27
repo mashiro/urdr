@@ -451,29 +451,9 @@ func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 		if _, err := reads.withdraw.Execute(ctx, withdrawReq("a", 1)); err == nil {
 			t.Error("the release that only reads the event stored one")
 		}
-		unused := func() bool {
-			t.Helper()
-			at, err := reads.cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, c := range at.GetContract().GetTypes()[0].GetCases() {
-				if c.GetName() == "withdrawn" {
-					return c.GetUnused()
-				}
-			}
-			t.Fatal("the contract does not have the event")
-			return false
-		}
-		if !unused() {
-			t.Error("the contract does not say that nobody has stored the event")
-		}
 		stores := open(nil)
 		if err := ops.CheckEmission(ctx, stores.app); err != nil {
 			t.Fatal(err)
-		}
-		if err := ops.CheckEmission(ctx, former.app); err != nil {
-			t.Error("before anybody has stored the event:", err)
 		}
 		if _, err := stores.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
 			t.Fatal(err)
@@ -481,9 +461,6 @@ func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 		// Going back to it would refuse commands, as would a later release that has
 		// dropped the event.
 		wantCode(t, ops.CheckEmission(ctx, former.app), connect.CodeFailedPrecondition)
-		if unused() {
-			t.Error("the contract says that nobody has stored the event")
-		}
 		if res, err := reads.deposit.Execute(ctx, depositReq("a", 3)); err != nil || res.State.Balance != 3 {
 			t.Errorf("the release that reads the event decided %+v, %v", res, err)
 		}

@@ -792,7 +792,8 @@ command in a hundred that depends on the event finds none. If one of 100 does, m
 half of them find none. Other clients see
 `Unavailable` with `EVENT_UNKNOWN` and have to send the command again. The
 same happens when you go back from the second release to one before the first.
-`ops.CheckEmission` with the code of the older release says so before you do.
+`ops.CheckEmission` with the code of the older release says so before you do. It fails
+once a process of the first release has run, also while nobody has stored the event.
 
 The first process of the new release adds the case to the
 [emission contract](API.md#emission-contract). Processes of the old release go

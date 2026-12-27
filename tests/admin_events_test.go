@@ -112,8 +112,7 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	}
 	account := contract.GetContract().GetTypes()[0]
 	account.SetCases(append(account.GetCases(), urdrv1.EmissionCase_builder{Number: 99, Name: "newer"}.Build()))
-	if _, err := f.cell.ExtendEmission(ctx, urdrv1.ExtendEmissionRequest_builder{SourceEpoch: contract.GetSourceEpoch(), Declared: contract.GetContract(),
-		Stored: []*urdrv1.StoredCases{urdrv1.StoredCases_builder{StreamType: "account", Numbers: []int32{99}}.Build()}}.Build()); err != nil {
+	if _, err := f.cell.ExtendEmission(ctx, urdrv1.ExtendEmissionRequest_builder{SourceEpoch: contract.GetSourceEpoch(), Declared: contract.GetContract()}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	for i, tt := range []struct{ name, data string }{{"newer", "9a0600"}, {"deposited", "1203980601"}} {

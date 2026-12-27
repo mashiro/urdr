@@ -316,10 +316,6 @@ for:
 - the state that the authorization, `Load` or the handler of a command reads, or the
   handler of a View or an Action.
 
-The contract keeps a new case as unused until a command is about to store the first
-one. That command changes the contract before it commits, if the contract lets it store
-the event at all.
-
 An application can say that an event does not matter (`Ignorable`), which the contract
 keeps for good. A snapshot of a release without the event says that it leaves the event
 out. Only a release that does not know the event either uses it. A release can say that

@@ -290,14 +290,6 @@ func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDeci
 			return none, err
 		}
 		a.useLists(ctx, view)
-		opened, err := a.openEvents(ctx, view, decisions)
-		if emission.IsRefused(err) {
-			err = view.because(err, decisions)
-		}
-		if err != nil {
-			return none, err
-		}
-		view = opened
 		for _, d := range decisions {
 			d.SetEmission(view.permits[d.GetStreamType()])
 		}
