@@ -30,7 +30,7 @@ linters:
             - pkg: github.com/mashiro/urdr/store/
               desc: Accept a Cell and leave database selection to the application.
             - pkg: github.com/mashiro/urdr/receipts/
-              desc: Accept a Receipts or ViewStore implementation from the application.
+              desc: Accept a Receipts implementation from the application.
             - pkg: github.com/jackc/pgx/
               desc: Keep PostgreSQL driver types in the adapter.
             - pkg: github.com/apple/foundationdb/

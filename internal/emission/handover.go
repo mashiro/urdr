@@ -478,11 +478,6 @@ func settled(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
 		if cellstate.ContractID(from) != g.GetFromContractId() {
 			return conflict("%q has another contract than the operation %q hands over: abort it", name, op.GetId())
 		}
-		if open, err := tx.Unresolved(name); err != nil {
-			return err
-		} else if open {
-			return waiting("%q has sent a request without a known outcome: only the release that sent it can finish the event", name)
-		}
 		if from.GetShardOrder() || !g.GetChange().GetContract().GetShardOrder() {
 			continue
 		}

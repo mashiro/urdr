@@ -18,9 +18,8 @@ type EmissionChange interface {
 	// too. It returns nil at once when the operation was activated before.
 	//
 	// It hands each group of WithReplace and WithSplit over once the former
-	// owner has no failed event left that only it can handle, and no effect
-	// without a known outcome (RemoteCommand.Send). Its workers get no more
-	// events then. Complete waits for those that are still busy, for at most
+	// owner has no failed event left that only it can handle. Its workers get
+	// no more events then. Complete waits for those that are still busy, for at most
 	// the time of one grant after they stop, and makes what they do later fail.
 	// The group stands still in between, also when ctx ends.
 	//

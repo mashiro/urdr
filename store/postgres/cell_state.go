@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"math"
 	"slices"
 	"time"
 
@@ -195,8 +194,8 @@ func (s *database) changeLane(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, 
 	var l cellstate.Lane
 	var blocked, full *time.Time
 	var now time.Time
-	err := tx.QueryRow(ctx, `SELECT pending_effects,failed,blocked_until,blocked_needs,parked,needs,park_limit,full_since,clock_timestamp()
- FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE`, name, j).Scan(&l.Effects, &l.Failed, &blocked, &l.BlockedNeeds, &l.Parked, &l.Needs, &l.ParkLimit, &full, &now)
+	err := tx.QueryRow(ctx, `SELECT failed,blocked_until,blocked_needs,parked,needs,park_limit,full_since,clock_timestamp()
+ FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE`, name, j).Scan(&l.Failed, &blocked, &l.BlockedNeeds, &l.Parked, &l.Needs, &l.ParkLimit, &full, &now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Only a lane that was lost leaves failures without one. The next
 		// start clears them.
@@ -210,18 +209,6 @@ func (s *database) changeLane(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, 
 	}
 	if full != nil {
 		l.FullSince = *full
-	}
-	if effects, open := l.Effects.GiveUp(delta.ActionSkip); open {
-		markers, err := scanState(ctx, tx, "", j, cellstate.SendMarkers(delta.ActionSkip), "", math.MaxInt32)
-		if err != nil {
-			return err
-		}
-		gone, err := cellstate.GivenUp(name, markers)
-		if err != nil {
-			return err
-		}
-		batch.Queue("DELETE FROM urdr_cell_state WHERE shard=$1 AND key=ANY($2::text[])", j, gone)
-		batch.Queue("UPDATE urdr_grants SET pending_effects=$3 WHERE name=$1 AND shard=$2", name, j, effects)
 	}
 	if len(delta.Damaged) > 0 {
 		slots, err := allWaits(ctx, tx, j, name)

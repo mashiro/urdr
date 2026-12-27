@@ -13,7 +13,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -36,7 +35,7 @@ func (n namedRelease) shown(stored string) string {
 	return n.prefix + stored
 }
 
-var namedEffects = []string{"charge", "receipt", "copy", "share", "pay", "notice"}
+var namedEffects = []string{"charge", "receipt", "copy", "share", "notice"}
 
 // did is what the runs of a handler did, in all releases.
 type did struct {
@@ -58,9 +57,8 @@ func (d *did) sorted() []string {
 
 // register makes a handler with every kind of name, for the accounts whose name
 // starts with "source". It returns what end returns.
-func (n namedRelease) register(f *fixture, commands urdrv1connect.CommandServiceClient, d *did, end func(context.Context) error) *urdr.Action {
+func (n namedRelease) register(f *fixture, d *did, end func(context.Context) error) *urdr.Action {
 	action := urdr.NewAction(f.app, "payments")
-	bank := remoteTo(f.app, "bank", commands)
 	name := func(s string) string { return n.prefix + s }
 	var opts, cancel []urdr.ActionOption
 	if n.stored {
@@ -98,9 +96,6 @@ func (n namedRelease) register(f *fixture, commands urdrv1connect.CommandService
 		if err := f.deposit.Schedule(ctx, a, "bonus/"+a.ID, time.Now().Add(time.Hour), depositReq("bonus", 1)); err != nil {
 			return err
 		}
-		if _, err := bank.Send(ctx, a, name("pay"), depositReq("target", 1)); err != nil {
-			return err
-		}
 		d.add("done " + a.ID + " with receipt " + receipt.GetId() + " and " + a.Effect(name("notice")) + a.ItemEffect(name("notice"), "x"))
 		return end(ctx)
 	}, opts...)
@@ -123,35 +118,22 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		former, next namedRelease
-		// lost loses the answer about the last send of the former release.
-		lost bool
 	}{
-		"renamed":                  {firstNames, secondNames, false},
-		"renamed during a send":    {firstNames, secondNames, true},
-		"going back":               {secondNames, firstNames, false},
-		"going back during a send": {secondNames, firstNames, true},
-		"renamed again":            {secondNames, thirdNames, true},
+		"renamed":       {firstNames, secondNames},
+		"going back":    {secondNames, firstNames},
+		"renamed again": {secondNames, thirdNames},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			src, dst := newFixture(t), newFixture(t)
-			dst.migrate(t)
-			direct := depositEndpoint(t, dst)
+			src := newFixture(t)
 			former := newFixtureFor(src.db, src.another)
 			begun, all := make(chan struct{}, 1), new(did)
-			bank := direct
-			reached := func() {
+			c.former.register(former, all, func(ctx context.Context) error {
 				select {
 				case begun <- struct{}{}:
 				default:
 				}
-			}
-			if c.lost {
-				bank = &loseAll{CommandServiceClient: signalled{direct, reached}, arrives: true}
-			}
-			c.former.register(former, bank, all, func(ctx context.Context) error {
-				reached()
 				<-ctx.Done()
 				return ctx.Err()
 			})
@@ -169,17 +151,8 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 			stop()
 
 			next := newFixtureFor(src.db, src.another)
-			action := c.next.register(next, direct, all, func(context.Context) error { return nil })
+			action := c.next.register(next, all, func(context.Context) error { return nil })
 			next.migrate(t)
-			if c.lost {
-				open := onlyPendingSend(t, next.app)
-				if open.GetProcessingId() != "pay" || open.GetName() != "pay" {
-					t.Errorf("the open send is stored as %q of %q", open.GetName(), open.GetProcessingId())
-				}
-				if want := c.next.shown("pay"); open.GetHandlerName() != want || open.GetEffectName() != want {
-					t.Errorf("the open send is of %q and %q, want %q", open.GetHandlerName(), open.GetEffectName(), want)
-				}
-			}
 			urdrtest.Run(t, next.app)
 			short, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
@@ -190,9 +163,6 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 				if got := next.balance(t, id); got != want {
 					t.Errorf("%s has %d, want %d", id, got, want)
 				}
-			}
-			if got := accountBalance(t, dst.cell, "target"); got != 1 {
-				t.Errorf("the bank has %d, want 1", got)
 			}
 			got := all.sorted()
 			if got = slices.Compact(got); len(got) != 3 {
@@ -221,11 +191,10 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 func TestARenameWithoutItsStoredName(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	src, dst := newFixture(t), newFixture(t)
-	dst.migrate(t)
-	direct, all := depositEndpoint(t, dst), new(did)
+	src := newFixture(t)
+	all := new(did)
 	ended := make(chan struct{}, 1)
-	firstNames.register(src, direct, all, func(ctx context.Context) error {
+	firstNames.register(src, all, func(ctx context.Context) error {
 		ended <- struct{}{}
 		<-ctx.Done()
 		return ctx.Err()
@@ -239,12 +208,12 @@ func TestARenameWithoutItsStoredName(t *testing.T) {
 	<-ended
 	stop()
 	other := newFixtureFor(src.db, src.another)
-	namedRelease{prefix: "second-"}.register(other, direct, all, func(context.Context) error { return nil })
+	namedRelease{prefix: "second-"}.register(other, all, func(context.Context) error { return nil })
 	if err := other.app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("a handler with another stored name: %v", err)
 	}
 	next := newFixtureFor(src.db, src.another)
-	action := namedRelease{prefix: "second-", stored: true, newEffects: true}.register(next, direct, all, func(context.Context) error { return nil })
+	action := namedRelease{prefix: "second-", stored: true, newEffects: true}.register(next, all, func(context.Context) error { return nil })
 	next.migrate(t)
 	urdrtest.Run(t, next.app)
 	if err := action.Await(ctx, out.Token); err != nil {
@@ -259,15 +228,14 @@ func TestARenameWithoutItsStoredName(t *testing.T) {
 func TestReleasesWithOtherNamesWorkTogether(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	src, dst := newFixture(t), newFixture(t)
-	dst.migrate(t)
-	direct, all := depositEndpoint(t, dst), new(did)
+	src := newFixture(t)
+	all := new(did)
 	var actions []*urdr.Action
 	var apps []*urdr.App
 	const events = 12
 	for i, n := range []namedRelease{firstNames, secondNames, thirdNames} {
 		f := newFixtureFor(src.db, src.another)
-		actions = append(actions, n.register(f, direct, all, func(context.Context) error { return nil }))
+		actions = append(actions, n.register(f, all, func(context.Context) error { return nil }))
 		f.migrate(t)
 		if i == 0 {
 			for e := range events {
@@ -289,23 +257,9 @@ func TestReleasesWithOtherNamesWorkTogether(t *testing.T) {
 		}
 		urdrtest.Settle(t, apps[i])
 	}
-	if got := accountBalance(t, dst.cell, "target"); got != events+1 {
-		t.Errorf("the bank has %d, want %d", got, events+1)
-	}
 	if got := src.balance(t, "share"); got != 2*(events+1) {
 		t.Errorf("share has %d, want %d", got, 2*(events+1))
 	}
-}
-
-// signalled tells when a command arrived.
-type signalled struct {
-	urdrv1connect.CommandServiceClient
-	reached func()
-}
-
-func (s signalled) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
-	defer s.reached()
-	return s.CommandServiceClient.ExecuteCommand(ctx, r)
 }
 
 func scheduledOf(t *testing.T, app *urdr.App, handler string) []*v.ScheduledCommand {

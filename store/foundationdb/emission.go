@@ -431,11 +431,6 @@ func (t *emissionTx) Fence(name string) (bool, error) {
 	return true, nil
 }
 
-func (t *emissionTx) Unresolved(name string) (bool, error) {
-	s, err := t.groupLanes(name)
-	return slices.ContainsFunc(s.lanes, func(l subscriberLane) bool { return len(l.Effects) > 0 }), err
-}
-
 func (t *emissionTx) Fork(from, to, contractID string) error {
 	s, err := t.groupLanes(from)
 	if err != nil {

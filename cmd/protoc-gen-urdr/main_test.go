@@ -724,7 +724,7 @@ func TestTheSecondStreamsIDIsAnswered(t *testing.T) {
 	}
 }
 
-func TestRemoteConstructorsUseDeclaredCommandID(t *testing.T) {
+func TestClientConstructorsUseDeclaredCommandID(t *testing.T) {
 	files, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
 	if err != nil {
 		t.Fatal(err)
@@ -733,9 +733,9 @@ func TestRemoteConstructorsUseDeclaredCommandID(t *testing.T) {
 	for _, text := range files {
 		all.WriteString(text)
 	}
-	for _, want := range []string{"func NewAccountServiceDepositRemote(", "func NewAccountServiceDepositClient(", "(*DepositRequest).SetCommandId", "urdrtest.v1.AccountService.Deposit"} {
+	for _, want := range []string{"func NewAccountServiceDepositClient(", "(*DepositRequest).SetCommandId"} {
 		if !strings.Contains(all.String(), want) {
-			t.Errorf("missing generated remote binding %q", want)
+			t.Errorf("missing generated client binding %q", want)
 		}
 	}
 }
@@ -768,7 +768,7 @@ func TestMarkedRequestFieldsAreTheCommands(t *testing.T) {
 	for _, want := range []string{
 		"urdr.WithCommandID((*WithdrawRequest).GetRequestKey, (*WithdrawRequest).SetRequestKey)",
 		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
-		"func NewAccountServiceWithdrawRemote(",
+		"func NewAccountServiceWithdrawClient(",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)

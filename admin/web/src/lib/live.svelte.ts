@@ -176,7 +176,7 @@ export function troubles(status: GetStatusResponse): Trouble[] {
 	return out;
 }
 
-const ledgerNames = ['work', 'scheduled commands', 'sends and steps', 'skips'];
+const ledgerNames = ['work', 'scheduled commands', 'skips'];
 
 // ledgerName is what a ledger has evidence of.
 export function ledgerName(l: LedgerStatus): string {

@@ -86,7 +86,7 @@ scripts/install-fdb-client
 run_suite() {
     export URDR_TEST_CELL=$1
     local args=(./tests)
-    local required=(TestHandlerDecidesOnTheStreamsState TestActionFindsTheDecisionAfterRestart TestActionUsesFirstStepResult TestActionRetriesALostStartBeforeAcknowledging)
+    local required=(TestHandlerDecidesOnTheStreamsState TestActionUsesFirstStepResult)
     if [[ $1 == foundationdb ]]; then
         start_fdb
         args=(./tests ./store/foundationdb . ./tools/fleet/fdbload)

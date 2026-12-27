@@ -98,7 +98,7 @@ func (c *cell) initialize(ctx context.Context) error {
 	var ready bool
 	if err := c.db.pool.QueryRow(ctx, `SELECT to_regclass('urdr_cell_state') IS NOT NULL
  AND to_regclass('urdr_processors') IS NOT NULL AND to_regclass('urdr_former_processors') IS NOT NULL AND to_regclass('urdr_waits') IS NOT NULL
- AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up','pending_effects','frozen','park_limit','full_since','operator_skips','needs'] <@ ARRAY(
+ AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up','frozen','park_limit','full_since','operator_skips','needs'] <@ ARRAY(
  SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass('urdr_grants') AND NOT attisdropped)`).Scan(&ready); err != nil || ready {
 		return err
 	}
@@ -147,7 +147,6 @@ func (c *cell) initialize(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS retry_at timestamptz,
  ADD COLUMN IF NOT EXISTS blocked_needs text NOT NULL DEFAULT '',
  ADD COLUMN IF NOT EXISTS shard_turn boolean NOT NULL DEFAULT false,
- ADD COLUMN IF NOT EXISTS pending_effects jsonb NOT NULL DEFAULT '{}',
  ADD COLUMN IF NOT EXISTS catch_up jsonb,
  ADD COLUMN IF NOT EXISTS frozen boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS park_limit int8 NOT NULL DEFAULT 0,
@@ -166,7 +165,6 @@ func (c *cell) initialize(ctx context.Context) error {
  name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0, start_seq int8 NOT NULL DEFAULT 0,
  paused boolean NOT NULL DEFAULT false, frozen boolean NOT NULL DEFAULT false, unstarted boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
  failed boolean NOT NULL DEFAULT false,
- pending_effects jsonb NOT NULL DEFAULT '{}',
  contract_id text NOT NULL DEFAULT '',
  handler_version int8 NOT NULL DEFAULT 0,
  blocked_until timestamptz, blocked_needs text NOT NULL DEFAULT '', parked int8 NOT NULL DEFAULT 0, needs jsonb NOT NULL DEFAULT '{}', retry_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb,
@@ -279,8 +277,8 @@ const expiredEffectsSQL = `WITH c AS MATERIALIZED (SELECT key,event_done,event_s
 // restore can leave outdated. Its tables can have many rows that it must not read.
 const searchIndexes = "SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off; SET LOCAL enable_sort=off; "
 
-// purgeEffects removes expired outcomes of effects whose events are done, with the
-// records of requests to other applications, and returns how many it looked at. An event can wait for longer than the
+// purgeEffects removes expired outcomes of effects whose events are done, and
+// returns how many it looked at. An event can wait for longer than the
 // retention, because its stream is parked or its subscriber is paused. The
 // Action then sends again, and must find what was decided.
 //
@@ -339,14 +337,7 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 				seen = append(seen, key)
 			}
 		}
-		open, err := undecidedSends(ctx, tx, done)
-		if err != nil {
-			return err
-		}
-		done = slices.DeleteFunc(done, func(key string) bool { return slices.Contains(open, key) })
-		waiting = append(waiting, open...)
 		batch := new(pgx.Batch)
-		batch.Queue(`DELETE FROM urdr_cell_state s USING urdr_commands c WHERE c.key = ANY($1::text[]) AND s.shard=c.event_shard AND s.key=c.send_key`, done)
 		batch.Queue(`DELETE FROM urdr_commands WHERE key = ANY($1::text[])`, done)
 		const later = `UPDATE urdr_commands SET event_done = $2, expires_at = now() + $3::interval WHERE key = ANY($1::text[])`
 		batch.Queue(later, seen, true, cellatomic.EffectGrace(s.retention))
@@ -354,24 +345,6 @@ func (s *database) purgeEffects(ctx context.Context) (n int, err error) {
 		return tx.SendBatch(ctx, batch).Close()
 	}))
 	return n, err
-}
-
-// undecidedSends returns the keys of the outcomes whose request to another
-// application has no decision, or a damaged record. An operator needs those.
-func undecidedSends(ctx context.Context, tx pgx.Tx, outcomes []string) (open []string, err error) {
-	rows, err := tx.Query(ctx, `SELECT c.key,s.key,s.version,s.value FROM urdr_commands c JOIN urdr_cell_state s ON s.shard=c.event_shard AND s.key=c.send_key WHERE c.key = ANY($1::text[])`, outcomes)
-	if err != nil {
-		return nil, err
-	}
-	var key string
-	var e v.StateEntry_builder
-	_, err = pgx.ForEachRow(rows, []any{&key, &e.Key, &e.Version, &e.Value}, func() error {
-		if record, err := cellstate.ReadEffect(e.Build()); err != nil || !record.HasDecision() {
-			open = append(open, key)
-		}
-		return nil
-	})
-	return open, err
 }
 
 // readParked returns the entries of parked streams by their keys. A key names the

@@ -199,12 +199,10 @@ func TestThePurgeReadsFewRows(t *testing.T) {
 			if statistics == "outdated" {
 				exec(`ANALYZE`)
 			}
-			exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key) SELECT 'c.' || n, 'e', 0, 1, 'kept', 's' || n FROM generate_series(1, $1) n`, many)
+			exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id) SELECT 'c.' || n, 'e', 0, 1, 'kept' FROM generate_series(1, $1) n`, many)
 			exec(`INSERT INTO urdr_commands (key, expires_at) SELECT 'c.other' || n, now() - interval '2 hours' FROM generate_series(1, $1) n`, many)
-			// These are done, so the purge looks for their records too.
-			exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key, event_done, expires_at)
- SELECT 'c.done' || n, 'e', 0, 1, 'nobody', 'done' || n, true, now() - interval '1 hour' FROM generate_series(1, 100) n`)
-			exec(`INSERT INTO urdr_cell_state SELECT 0, id || n, 1, '' FROM unnest(ARRAY['s', 'done']) id, generate_series(1, $1) n`, many)
+			exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, event_done, expires_at)
+ SELECT 'c.done' || n, 'e', 0, 1, 'nobody', true, now() - interval '1 hour' FROM generate_series(1, 100) n`)
 			if statistics == "current" {
 				exec(`ANALYZE`)
 			}

@@ -16,7 +16,6 @@ import (
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
@@ -1062,51 +1061,6 @@ func TestPurgeOfEffects(t *testing.T) {
 	clk.Add(cellatomic.EffectRecheck)
 	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != 0 || count("outcome_exp") != 0 {
 		t.Fatalf("purged %d, %v, and %d outcomes and %d entries are left", n, err, count("outcome"), count("outcome_exp"))
-	}
-}
-
-// A damaged record of a request to another application stays for an operator, and
-// holds up nothing else on its shard.
-func TestPurgeBesideADamagedSend(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	base := time.Now().Truncate(time.Second)
-	clk := newTestClock(base)
-	g, err := openGatewayWithOptions("/tmp/4501.cluster", "ret-damaged", "ret-damaged", 1, WithOutcomeRetention(10*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.setClock(clk.Now)
-	damaged := sentDecision(g, "a", "damaged", 0, 0)
-	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(g.key(0, "state", cellstate.SentRecordKey(damaged.GetCommandId())), []byte("half of it"))
-		_, err := g.begin(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: damaged.GetCommandId(), Effect: damaged.GetEffect()}.Build(), 1)
-		return nil, err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	other := sentDecision(g, "b", "other", 0, 0)
-	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{other}}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
-	for range 3 {
-		if _, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil {
-			t.Fatal(err)
-		}
-		clk.Add(cellatomic.EffectRecheck)
-	}
-	left := func(r *v.CommitDecisionRequest) bool {
-		raw, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-			return tx.Get(g.streamKey("outcome", cellatomic.Home(r, store.StreamRef{}), r.GetCommandId())).MustGet(), nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw.([]byte) != nil
-	}
-	if !left(damaged) || left(other) {
-		t.Errorf("the outcome of the damaged send is left = %v, and the other one = %v", left(damaged), left(other))
 	}
 }
 

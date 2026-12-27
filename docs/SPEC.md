@@ -419,20 +419,18 @@ stages come between the rebuild and the activation:
    finish what it has. Once no grant is valid, the Cell takes the grants away in
    the transaction that also checks again what the former owner has to finish
    itself: the events up to the cut whose work the new registration drops or
-   converts in another way, every effect without a known outcome,
-   and for a new shard order every parked stream. If something is left, the former
+   converts in another way, and for a new shard order every parked stream. If something is left, the former
    owner goes on until it is done.
 2. *Move* gives each group that splits off the position, the parked streams and
    the skips of the first one, in pages. A repeated page changes nothing. The
    copies count as records of the new group from the start, so the deletion of
-   a stream finds them. Nobody works on either group. Steps, timers and effect
-   records need no copy, because their keys have the processing ID and not the
+   a stream finds them. Nobody works on either group. Steps and timers need no copy, because their keys have the processing ID and not the
    group.
 
 *Activate* then changes the registrations, the owners of the processing IDs and
 the contract in one transaction. At every moment the Cell gives grants to at
-most one owner of a processing ID. After the fence, no acknowledgement, step,
-timer or effect record of a former grant gets into the Cell. A request that a
+most one owner of a processing ID. After the fence, no acknowledgement, step
+or timer of a former grant gets into the Cell. A request that a
 worker has already sent to another system is outside this rule.
 
 No skip can begin while a group is frozen. A handler that was required and is
@@ -591,28 +589,10 @@ release wait in the same way before activation.
   item differs from none. Keys survive worker changes and retries. The
   destination must deduplicate them. An application that uses the key
   directly supplies its own evidence of delivery.
-- **Remote sends** of an Action use `RemoteCommand.Send` or `SendItem`.
-  The source Cell checks the grant, event and processing ID and records
-  the prepared request and attempt together. Only the winner sends.
-  A second transaction records the decision under the current grant and
-  attempt. A redelivery with a pending attempt queries the destination
-  before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. The transaction that
-  records it removes the request from the record. The rest of the record stays as
-  long as the outcome of a command of the Action. The first
-  recorded request is the one of the effect for `Send` and `SendItem`. A release
-  whose handler sends another one, or to another destination, goes on with the
-  first. The App knows its destinations before it runs. An event whose recorded
-  destination it does not have waits for a release that has it. A pull names
-  the events that have a pending send, and the worker finishes the sends that
-  the handlers left out after these have succeeded. The Cell
-  refuses an Ack that would pass a pending send. The worker can still
-  park the stream, and other streams can advance. Even an ignored
-  subscriber's undecided send blocks deletion of its source stream. After a
-  source restore, an event that is delivered again goes on like any other
-  redelivery, with what the restored Cell has of its Steps and sends. There is
-  no atomic commit across the two Cells.
-
+- **Other applications**. A handler calls them with their ordinary client and
+  passes the key of the effect as the ID of the request. The source Cell records
+  nothing about the call. The event is not passed before the handler succeeds,
+  and each retry has the same key. There is no atomic commit across two Cells.
 - **Delivery**. Views, Actions and relays run across shards. Each subscriber
   advances by acknowledging a grant or its completed prefix. The Cell reads the
   current generation, failure and skips in the transaction that grants the work.
@@ -742,10 +722,6 @@ release wait in the same way before activation.
   concurrency. A worker returns untouched work or commits the finished
   prefix. The Cell rejects a release after expiry or replacement. A
   release alone cannot advance progress or exhaust a stream's retries.
-  A `RemoteCommand.Send` with an unknown outcome first looks up the command.
-  An unanswered lookup stops the send. A decision supplies the result and only
-  a successful lookup without a decision allows a retry under the same ID.
-  The stricter lookup-only rules for restores and reconciliation still apply.
   Individual input failures still use the parking rules. A restart clears
   the budget. Delivery and deduplication must tolerate a repeated attempt.
 
@@ -886,13 +862,12 @@ This layout is opt-in and does not change PostgreSQL delivery.
 
 Each Cell is authoritative for its own log. Events
 are the source of truth; events and uniqueness share the local transaction.
-Remote commands run from Actions, with named effects, a command id the
-destination binds to the request's payload, destination deduplication, and a
-record of the request before it is sent and of its decision. The recorded request
-names the destination's source, epoch and target rules, and the retries of a
-restored or changed destination are refused. Delivery is at least
-once. A rejection counts only with its recorded decision. Business rejections require explicit transitions/compensation; transport
-failures remain pending and retry. There is no atomic cross-cell commit.
+An Action calls another application with the key of the effect as the ID of the
+request, and the destination has to do one ID once for as long as it can be sent
+again. Delivery is at least once. A rejection counts only with its recorded
+decision. Business rejections require explicit transitions or compensation, and
+after any other failure the outcome is open and the event is retried. There is no
+atomic commit across Cells.
 
 Applications route requests between independent shops. Tokens and
 subscription cursors identify their source database and reject a different source.
@@ -906,5 +881,4 @@ can reconstruct an index without rewinding live consumers.
 
 A typed forwarding helper lets an application explicitly adopt a trusted
 remote service's Connect code, message and details. This does not automatically
-expose every downstream error or supply retries. Effects of an Action continue to
-use durable remote commands.
+expose every downstream error or supply retries.

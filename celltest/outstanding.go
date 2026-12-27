@@ -21,7 +21,6 @@ func outstanding(t *testing.T, c urdr.Cell, name string) urdr.Outstanding {
 		"oldest":  {o.Oldest != "", !o.OldestAt.IsZero()},
 		"full":    {o.FullShards > 0, !o.FullSince.IsZero()},
 		"waiting": {o.Waiting > 0, !o.WaitingSince.IsZero()},
-		"unknown": {o.UnknownSends > 0, !o.UnknownSince.IsZero()},
 	} {
 		if set[0] != set[1] {
 			t.Fatalf("%s has a time without a value, or the reverse: %+v", what, o)

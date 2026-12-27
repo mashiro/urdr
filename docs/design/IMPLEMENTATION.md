@@ -68,7 +68,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
-  check every matching handler and [exclude pending sends](../../celltest/effect.go).
+  [check every matching handler](../../celltest/effect.go).
   [Action skip recovery](../../action_skip.go) preserves prohibitions by
   processing ID [across a rollback](../../tests/action_skip_test.go). Contracts
   fix the identity of the skip ledger for restarts, replacements and splits. A
@@ -85,21 +85,12 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   tests](../../tests/handover_test.go) run both releases side by side. The
   [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
   check. A split cannot be joined again.
-- [x] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
-  command and [fence attempts](../../internal/cellstate/effect.go) with the
-  delivery grant. The [pending index](../../internal/cellstate/pending.go)
-  protects the source event from Ack and deletion until resolution.
-  [Cell tests](../../celltest/effect.go) race senders and
-  [application tests](../../tests/effect_test.go) lose both kinds of reply.
+- [x] §§6.1–6.2. An Action calls another application with the
+  [key of the effect](../../effect.go) as the ID
+  ([tests](../../tests/effect_test.go)).
   [Action steps](../../step.go) preserve a typed choice under the
   processing ID. An event [waits](../../proofs/protocol/StepTypes.qnt) for a
   release that reads the type ([tests](../../tests/step_release_test.go)). [Recovery tests](../../step_recovery_test.go) cover lost Ack.
-  A skip [gives up](../../internal/cellstate/outstanding.go) the sends without a
-  decision, and an event goes on [after a restore](../../celltest/sending.go).
-  A deletion of the source stream is refused while the outcome of a send is
-  open ([races](../../store/foundationdb/delete_race_test.go)). At the destination,
-  [an authorized lookup](../../tests/resend_test.go) can still confirm a decision
-  after either stream was deleted.
 - [x] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and
@@ -121,9 +112,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   The [Cell tests](../../celltest/restore.go) also exercise stale grants,
   subscriptions and interrupted administration. Recovery depends on the
   operator preserving evidence outside the backups and fencing old processes.
-- [x] §§7.2, 8.1. [List pending sends](../../internal/cellstate/outstanding.go)
-  by shard and key. The [status](../../internal/cellstate/standing.go) has the
-  oldest unresolved event, full parking, unknown sends, passed
+- [x] §§7.2, 8.1. The [status](../../internal/cellstate/standing.go) has the
+  oldest unresolved event, full parking, passed
   operator skips, the [age and damage of the audit](../../store/foundationdb/operator.go)
   and the stage of [running operations](../../internal/emission/operations.go)
   with handovers. It also tells whether the
@@ -133,8 +123,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   The console shows these operations and their history. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
   [Destination limits](../../destination.go) slow attempts during outages and
-  [restore concurrency in stages](../../destination_test.go). Tracked sends
-  [look up first](../../proofs/protocol/SendLookups.qnt) after an outage.
+  [restore concurrency in stages](../../destination_test.go).
   [Ledger checks](../../tests/ledger_status_test.go) compare the IDs of work,
   skip and timer ledgers. They do not scan the contents.
   Extensions by `App.Migrate` are outside the operation history.

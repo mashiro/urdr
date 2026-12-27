@@ -58,23 +58,6 @@ Duplicates-normal 1012 once same turns spared informed
 Duplicates-skip informed
 Duplicates-turn turns
 Duplicates-wait spared
-EffectAttempts-again unique
-EffectAttempts-early held
-EffectAttempts-late latest
-EffectAttempts-move fixed
-EffectAttempts-normal 132 unique fixed current latest sealed held goes decided
-EffectAttempts-owner current
-EffectAttempts-pass decided
-EffectAttempts-refuse goes
-EffectAttempts-replace sealed
-EffectAttempts-stale current
-EffectKinds-blind once
-EffectKinds-command command
-EffectKinds-drop settled
-EffectKinds-normal 226 once settled command request
-EffectKinds-race once
-EffectKinds-request request
-EffectKinds-separate once
 EffectOutcomes-absent once
 EffectOutcomes-content open
 EffectOutcomes-early once
@@ -119,13 +102,6 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
-FormerSends-drop settled
-FormerSends-finished finished
-FormerSends-guess honest
-FormerSends-normal 3888 once settled honest taken finished waited
-FormerSends-own once
-FormerSends-taken taken
-FormerSends-waited waited
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated
@@ -150,10 +126,10 @@ Halts-waits reported
 Handover-decide kept
 Handover-drop returned
 Handover-early kept
-Handover-effect finished
 Handover-grant stopped
-Handover-normal 4808 stopped alone finished kept returned named
+Handover-normal 4129 stopped alone finished kept returned named
 Handover-number named
+Handover-order finished
 Handover-page kept
 Handover-pull alone
 Handover-recheck finished
@@ -260,10 +236,9 @@ OperationHistory-normal 433 recorded ordered
 OperationHistory-repeat recorded
 OptionalSkip-again closed
 OptionalSkip-grant revoked
-OptionalSkip-history recorded
+OptionalSkip-history known
 OptionalSkip-mixed optional
-OptionalSkip-normal 15 optional resolved revoked recorded closed
-OptionalSkip-pending resolved
+OptionalSkip-normal 10 optional revoked known closed
 OutcomeKeys-head independent
 OutcomeKeys-missing final
 OutcomeKeys-normal 17 final independent retained
@@ -328,16 +303,6 @@ Restore-order stable
 Restore-reuse unique
 Restore-token truthful
 RunningOperations-stage dated
-SendLookups-failure answered
-SendLookups-normal 7 answered needed
-SendLookups-repeat needed
-SendRecords-early askable
-SendRecords-gone gone
-SendRecords-hasty once
-SendRecords-normal 12 askable once paired kept gone
-SendRecords-note paired
-SendRecords-open kept
-SendRecords-record paired
 SkipCounts-kind counted
 SkipCounts-normal 384 counted
 SkipCounts-parked counted

@@ -74,7 +74,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 // unresolved prints the groups that have more to tell than their lag.
 func (c *cli) unresolved(reactors []*urdrv1.Progress) error {
 	reactors = slices.DeleteFunc(slices.Clone(reactors), func(p *urdrv1.Progress) bool {
-		return p.GetOldest() == "" && p.GetFullShards() == 0 && p.GetWaiting() == 0 && p.GetUnknownSends() == 0 && p.GetOperatorSkips() == 0
+		return p.GetOldest() == "" && p.GetFullShards() == 0 && p.GetWaiting() == 0 && p.GetOperatorSkips() == 0
 	})
 	if len(reactors) == 0 {
 		return nil
@@ -82,10 +82,10 @@ func (c *cli) unresolved(reactors []*urdrv1.Progress) error {
 	if _, err := fmt.Fprintln(c.stdout); err != nil {
 		return err
 	}
-	w := c.table("NAME", "OLDEST", "OLDEST_AT", "FULL_SHARDS", "FULL_SINCE", "WAITING", "WAITING_SINCE", "UNKNOWN_SENDS", "UNKNOWN_SINCE", "OPERATOR_SKIPS")
+	w := c.table("NAME", "OLDEST", "OLDEST_AT", "FULL_SHARDS", "FULL_SINCE", "WAITING", "WAITING_SINCE", "OPERATOR_SKIPS")
 	for _, p := range reactors {
 		row(w, p.GetName(), p.GetOldest(), timeText(p.GetOldestAt()), p.GetFullShards(), timeText(p.GetFullSince()), p.GetWaiting(), timeText(p.GetWaitingSince()),
-			p.GetUnknownSends(), timeText(p.GetUnknownSince()), p.GetOperatorSkips())
+			p.GetOperatorSkips())
 	}
 	return w.Flush()
 }
@@ -454,22 +454,4 @@ func row(w *tabwriter.Writer, cells ...any) {
 		out[i] = s
 	}
 	_, _ = fmt.Fprintln(w, strings.Join(out, "\t"))
-}
-
-func (c *cli) pendingSends(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ListPendingSends(ctx, urdrv1.ListPendingSendsRequest_builder{Cursor: cmd.String("cursor"), Limit: cmd.Uint32("limit")}.Build())
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	w := c.table("KEY", "SUBSCRIBER", "PROCESSING", "EFFECT", "POSITION", "DESTINATION", "ATTEMPT", "ATTEMPTED_AT")
-	for _, s := range res.GetSends() {
-		row(w, s.GetKey(), s.GetSubscriber(), named(s.GetHandlerName(), s.GetProcessingId()), named(s.GetEffectName(), s.GetName()), s.GetPosition(), s.GetDestination(), s.GetAttempt(), timeText(s.GetAttemptedAt()))
-	}
-	if next := res.GetNextCursor(); next != "" {
-		row(w, "--cursor", next)
-	}
-	return w.Flush()
 }

@@ -32,8 +32,6 @@ export const glossary = {
 	oldest: 'The oldest event that the reactor has not passed, or that waits in a parked stream.',
 	fullShards:
 		'Shards with as many parked streams as the reactor allows (WithMaxParked). The next failure there stops the shard.',
-	unknownSends:
-		'Tracked sends without a recorded decision, with those on their way. The destination can have accepted one that takes long.',
 	operatorSkips:
 		'Events that an operator skipped and that the reactor has passed. What it gave up on by itself does not count.'
 } as const;

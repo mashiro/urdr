@@ -317,8 +317,6 @@ type cause struct {
 	// unreadStep is set when a step was recorded in a form that this release
 	// cannot read. It holds whatever error the handler returned.
 	unreadStep bool
-	// started are the effects whose first attempt a RemoteCommand made in this run.
-	started []string
 
 	// effects is set in a test without a Cell (urdrtest.React).
 	effects engine.ReactionEffects
@@ -336,13 +334,6 @@ func (c *cause) once(key string) bool {
 	}
 	c.sent[key] = true
 	return true
-}
-
-// starts notes an effect that no earlier run has sent.
-func (c *cause) starts(effect string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.started = append(c.started, effect)
 }
 
 // forget lets the handlers send key again in this run, after an error.

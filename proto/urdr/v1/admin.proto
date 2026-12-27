@@ -31,8 +31,6 @@ service AdminService {
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
-  // Tracked sends that still need a decision, ordered by shard and key.
-  rpc ListPendingSends(ListPendingSendsRequest) returns (ListPendingSendsResponse);
   // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // The streams of a type that have events, in storage order.
@@ -340,17 +338,12 @@ message Progress {
   // The events that wait for a later release, and since when the first of them does.
   uint32 waiting = 94;
   google.protobuf.Timestamp waiting_since = 95;
-  // The tracked sends without a recorded decision, and when the first of them
-  // began, or one before it for the same event. One that takes long may have
-  // been accepted (ListPendingSends).
-  uint64 unknown_sends = 96;
-  google.protobuf.Timestamp unknown_since = 97;
   // The events that an operator skipped and an acknowledgement has passed. A
   // skip that has not taken effect and one after urdr.WithGiveUpAfter do not
   // count.
-  uint64 operator_skips = 98;
+  uint64 operator_skips = 96;
   // A handover keeps the reactor from new events, until the operation ends.
-  bool frozen = 99;
+  bool frozen = 97;
 }
 
 message SkipFailedEventRequest {
@@ -438,7 +431,7 @@ message ListRequestsResponse {
   uint64 next = 90;
 }
 
-// What an operator did to a reactor, a scheduled command or a tracked send, as
+// What an operator did to a reactor or a scheduled command, as
 // recorded when it was done.
 message Request {
   // Orders the requests by time. Two of one time have different ids.
@@ -729,31 +722,4 @@ enum ScheduledCommandVerdict {
   SCHEDULED_COMMAND_VERDICT_MISSING = 6;
   // The Cell and the ledger contradict each other.
   SCHEDULED_COMMAND_VERDICT_CONFLICT = 7;
-}
-
-message ListPendingSendsRequest {
-  uint32 limit = 1;
-  string cursor = 2;
-}
-
-message ListPendingSendsResponse {
-  repeated PendingSend sends = 1;
-  string next_cursor = 2;
-}
-
-// PendingSend omits the command payload, item ID and credentials.
-message PendingSend {
-  string key = 1;
-  string subscriber = 2;
-  string processing_id = 3;
-  string name = 4;
-  string position = 5;
-  string destination = 6;
-  uint64 attempt = 7;
-  google.protobuf.Timestamp attempted_at = 8;
-  // The RPC of the destination that the request is for.
-  string procedure = 9;
-  // The names of the handler and of the effect in the code, if they were renamed.
-  string handler_name = 10;
-  string effect_name = 11;
 }

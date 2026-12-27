@@ -4,16 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/emission"
-	"github.com/mashiro/urdr/store"
 )
 
 func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
@@ -21,13 +17,12 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		return nil, err
 	}
 	var result *v.RecordEffectResponse
-	var decided *outcome
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
-		result, decided = nil, nil
+		result = nil
 		if err := emission.CheckState(c.Epoch(), r); err != nil {
 			return err
 		}
-		j, granted, err := c.granted(ctx, tx, r.GetSubscriber(), r.GetGrantId(), cellstate.ActionPosition(r))
+		j, granted, err := c.granted(ctx, tx, r.GetSubscriber(), r.GetGrantId(), r.GetStep().GetPosition())
 		if err != nil {
 			return err
 		}
@@ -39,38 +34,15 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		if err != nil {
 			return err
 		}
-		if begins := cellstate.Begins(entries[key], r); begins != nil {
-			expires, err := cellatomic.OutcomeExpiry(begins, c.db.now(), c.db.OutcomeRetention())
-			if err != nil {
-				return err
-			}
-			if decided, err = c.begin(ctx, tx, c.db, begins, expires); err != nil || decided != nil {
-				return err
-			}
-		}
 		out, next, err := cellstate.RecordEffect(entries[key], r)
 		result = out
 		if err != nil || next == nil {
 			return err
 		}
-		if r.HasStep() {
-			tag, err := tx.Exec(ctx, "INSERT INTO urdr_cell_state(shard,key,version,value) VALUES ($1,$2,1,$3) ON CONFLICT DO NOTHING", j, key, next.GetValue())
-			if err == nil && tag.RowsAffected() == 0 {
-				return connect.NewError(connect.CodeAborted, "another worker recorded the step")
-			}
-			return err
+		tag, err := tx.Exec(ctx, "INSERT INTO urdr_cell_state(shard,key,version,value) VALUES ($1,$2,1,$3) ON CONFLICT DO NOTHING", j, key, next.GetValue())
+		if err == nil && tag.RowsAffected() == 0 {
+			return connect.NewError(connect.CodeAborted, "another worker recorded the step")
 		}
-		pending, err := granted.Effects.After(granted.Event, out)
-		if err != nil {
-			return err
-		}
-		marker, entry := cellstate.Outstanding(r.GetSubscriber(), out.GetRecord())
-		_, err = tx.Exec(ctx, `WITH lane AS (
- UPDATE urdr_grants SET pending_effects=$5 WHERE name=$6 AND shard=$1),
- clear AS (DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$7 AND $8::bigint=0)
- INSERT INTO urdr_cell_state(shard,key,version,value)
- SELECT $1,$2::text,$3::bigint,$4::bytea UNION ALL SELECT $1,$7,$8,$9::bytea WHERE $8<>0
- ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, key, next.GetVersion(), next.GetValue(), pending, r.GetSubscriber(), marker, entry.GetVersion(), entry.GetValue())
 		return err
 	})
 	if err != nil {
@@ -79,37 +51,7 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		}
 		return nil, storageError(err)
 	}
-	if decided != nil {
-		out, err := c.atomicResponse(ctx, *decided, nil, "", nil, true, true, nil)
-		if err != nil {
-			return nil, err
-		}
-		return v.RecordEffectResponse_builder{Decided: out}.Build(), nil
-	}
 	return result, nil
-}
-
-// begin records that a send begins (cellstate.Begins). If a command was decided for
-// the effect, it returns the outcome of that one, and the send must not happen.
-func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.CommitDecisionRequest, expires time.Time) (*outcome, error) {
-	event, err := b.eventKey(r.GetEffect().GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	key := decisionKey(cellatomic.Home(r, store.StreamRef{}), r.GetCommandId(), false)
-	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires), TokenExpires: commandtoken.Expiry(s.recordedNow(), s.tokenLifetime),
-		Source: &effectSource{Event: event, ProcessingID: r.GetEffect().GetProcessingId()}}
-	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, recorded_at)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, now()) ON CONFLICT (key) DO NOTHING`,
-		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()))...)
-	if err != nil || tag.RowsAffected() == 1 {
-		return nil, err
-	}
-	o, err = scanOutcome(tx.QueryRow(ctx, outcomeSQL, key))
-	if err == nil && len(o.Streams) == 0 {
-		err = cellatomic.SendLost()
-	}
-	return &o, err
 }
 
 // ApplyDelivery changes the steps of an event that a relay handles.
@@ -147,8 +89,8 @@ func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j 
 	var after, end uint64
 	var raw []byte
 	out.Subscriber = name
-	err = tx.QueryRow(ctx, `SELECT shard,paused,checkpoint,end_seq,catch_up,contract_id,pending_effects FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, id).
-		Scan(&shard, &out.Paused, &after, &end, &raw, &out.ContractID, &out.Effects)
+	err = tx.QueryRow(ctx, `SELECT shard,paused,checkpoint,end_seq,catch_up,contract_id FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, id).
+		Scan(&shard, &out.Paused, &after, &end, &raw, &out.ContractID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, out, connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}

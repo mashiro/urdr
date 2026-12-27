@@ -19,8 +19,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
-	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -319,67 +317,6 @@ func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
 		}
 		wantEvents(t, f, events, "requests with old and new contracts")
 	})
-}
-
-// TestAFixedRemoteContractSurvivesAStop stops the source before it got the reply
-// of a destination that took the request, and restores the destination to a
-// state without it. The source must not send the command as a new one, nor ask
-// for a contract.
-func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	source, base := newFixture(t), newFixture(t)
-	cell := &restoredCell{Cell: base.cell}
-	destination := newFixtureFor(base.db, func() urdr.Cell { return cell })
-	destination.migrate(t)
-	commands := &deployedCommands{CommandServiceClient: depositCommands(destination)}
-	contract, err := testv1.NewAccountServiceDepositClient(commands).Contract(ctx, depositReq("any", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	commands.prepared.Store(0)
-	var sent atomic.Pointer[testv1.DepositRequest]
-	bank := calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
-		sent.Store(r)
-		res, err := sending[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, nil, commands)(ctx, r)
-		if err == nil {
-			err = errNoResponse
-		}
-		return res, err
-	}, commands)
-	remote := testv1.NewAccountServiceDepositRemote(source.app, bank, urdr.WithRemoteContract(contract))
-	delivered := make(chan struct{})
-	reacting.OnEvery(urdr.NewAction(source.app, "sender"), source.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-		if err := remote.SendAccepted(ctx, re.A, "copy", depositReq("x", 1)); err == nil {
-			t.Error("a send without a response succeeded")
-		}
-		close(delivered)
-		<-ctx.Done()
-		return ctx.Err()
-	})
-	stopAfterDelivery(t, source, delivered)
-	cell.forget = sent.Load().GetCommandId()
-	cell.restore("restored")
-
-	next := newFixtureFor(source.db, source.another)
-	again := testv1.NewAccountServiceDepositRemote(next.app, bank, urdr.WithRemoteContract(contract))
-	refused := make(chan error, 1)
-	reacting.OnEvery(urdr.NewAction(next.app, "sender"), next.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-		_, err := again.Send(ctx, re.A, "copy", depositReq("x", 1))
-		select {
-		case refused <- err:
-		default:
-		}
-		return err
-	})
-	urdrtest.Run(t, next.app)
-	wantReason(t, <-refused, urdr.ReasonOutcomeUnknown)
-	if n := countEvents(t, base.cell); n != 1 {
-		t.Errorf("the destination has %d events, want 1", n)
-	}
-	if n := commands.prepared.Load(); n != 0 {
-		t.Errorf("the destination was asked for its contract %d times", n)
-	}
 }
 
 // TestAScheduleMovesWithoutNamedRules schedules commands whose function for the

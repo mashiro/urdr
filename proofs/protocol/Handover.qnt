@@ -14,6 +14,8 @@ module Handover {
   pure val last = 3
   pure val none = { id: 0, event: 0 }
 
+  // The new contract keeps the order of the shard, so it takes no parked event.
+  var ordered: bool
   var stage: str
   var number: int
   // The lanes of the group: its owner, whether it is frozen and its grant.
@@ -23,8 +25,6 @@ module Handover {
   var over: bool
   var issued: int
   var work: int -> str
-  // An event whose effect has no known outcome, or 0.
-  var open: int
   // The parked events of the group that splits off, and how many shards are done.
   var copied: Set[int]
   var cursor: int
@@ -37,19 +37,19 @@ module Handover {
   var own: bool
 
   action init = all {
+    { nondet o = Set(false, true).oneOf() ordered' = o },
     stage' = "open", number' = 0,
     owner' = 1, frozen' = false, lease' = none, over' = false, issued' = 0,
     work' = 1.to(last).mapBy(_ => "unread"),
-    open' = 0,
     copied' = Set(), cursor' = 0,
     held' = none,
     fenced' = 0, parkedAtFence' = Set(), late' = false, own' = true,
   }
 
-  action keepOperation = all { stage' = stage, number' = number, copied' = copied, cursor' = cursor, own' = own }
+  action keepOperation = all { ordered' = ordered, stage' = stage, number' = number, copied' = copied, cursor' = cursor, own' = own }
   action keepLanes = all { owner' = owner, frozen' = frozen }
   action keepGrant = all { lease' = lease, over' = over, issued' = issued, held' = held }
-  action keepWork = all { work' = work, open' = open, late' = late }
+  action keepWork = all { work' = work, late' = late }
   action keepFence = all { fenced' = fenced, parkedAtFence' = parkedAtFence }
 
   action pull(e: int): bool = all {
@@ -77,20 +77,9 @@ module Handover {
   val authorized = held != none and (fault == "grant" or (held == lease and not(over)))
   val lateNow = late or held.id <= fenced
 
-  action send = all {
-    authorized, open == 0,
-    open' = held.event, work' = work, late' = lateNow,
-    keepOperation, keepLanes, keepGrant, keepFence,
-  }
-  action resolve = all {
-    authorized, open == held.event,
-    open' = 0, work' = work, late' = lateNow,
-    keepOperation, keepLanes, keepGrant, keepFence,
-  }
   action acknowledge(result: str): bool = all {
     authorized,
-    result == "done" implies open != held.event,
-    work' = work.set(held.event, result), open' = open, late' = lateNow,
+    work' = work.set(held.event, result), late' = lateNow,
     lease' = none, held' = none, over' = false, issued' = issued,
     keepOperation, keepLanes, keepFence,
   }
@@ -99,7 +88,7 @@ module Handover {
   action release = all {
     authorized,
     lease' = none, held' = none, over' = false, issued' = issued,
-    work' = work, open' = open, late' = lateNow,
+    work' = work, late' = lateNow,
     keepOperation, keepLanes, keepFence,
   }
 
@@ -107,18 +96,20 @@ module Handover {
   // is frozen.
   val decides = owner == 1 and (not(frozen) or fault == "decide")
   action skip(e: int): bool = all {
-    decides, open != e, work.get(e) == "parked", lease.event != e or over,
-    work' = work.set(e, "done"), open' = open, late' = late,
+    decides, work.get(e) == "parked", lease.event != e or over,
+    work' = work.set(e, "done"), late' = late,
     keepOperation, keepLanes, keepGrant, keepFence,
   }
 
   // What only the former owner can finish.
+  val streams = not(ordered and movable.exists(e => work.get(e) == "parked"))
   val settled = and {
     work.get(last) == "done" or fault == "required",
-    open == 0 or fault == "effect",
+    streams or fault == "order",
   }
 
   action begin = all {
+    ordered' = ordered,
     Set("open", "aborted").contains(stage), number < 2,
     stage' = "closed", number' = number + 1,
     copied' = copied, cursor' = 0, own' = own,
@@ -127,12 +118,14 @@ module Handover {
 
   // A request names its operation. It can arrive while another one runs.
   action freeze(n: int): bool = all {
+    ordered' = ordered,
     n == number, stage == "closed", settled,
     stage' = "freezing", frozen' = true,
     number' = number, copied' = copied, cursor' = cursor, own' = own, owner' = owner,
     keepGrant, keepWork, keepFence,
   }
   action fence(n: int): bool = all {
+    ordered' = ordered,
     n == number, stage == "freezing",
     lease == none or over or fault == "wait",
     if (settled or fault == "recheck") all {
@@ -148,6 +141,7 @@ module Handover {
   }
   // A page moves one shard. The caller names the cursor that it has seen.
   action move(n: int, seen: int): bool = all {
+    ordered' = ordered,
     n == number, stage == "frozen", cursor < 2,
     seen == cursor or fault == "page",
     copied' = if (work.get(seen + 1) == "parked") copied.union(Set(seen + 1)) else copied,
@@ -156,6 +150,7 @@ module Handover {
     keepLanes, keepGrant, keepWork, keepFence,
   }
   action activate(n: int): bool = all {
+    ordered' = ordered,
     n == number or fault == "number", stage == "frozen",
     cursor == 2 or fault == "early",
     stage' = "activated", owner' = 2, frozen' = false,
@@ -163,6 +158,7 @@ module Handover {
     keepGrant, keepWork, keepFence,
   }
   action abort(n: int): bool = all {
+    ordered' = ordered,
     n == number or fault == "number", Set("closed", "freezing", "frozen").contains(stage),
     stage' = "aborted", owner' = owner, frozen' = (frozen and fault == "release"),
     copied' = if (fault == "drop") copied else Set(),
@@ -172,7 +168,7 @@ module Handover {
 
   action step = any {
     { nondet e = 1.to(last).oneOf() pull(e) },
-    expire, send, resolve, release, begin,
+    expire, release, begin,
     { nondet e = 1.to(last).oneOf() skip(e) },
     { nondet result = Set("done", "parked").oneOf() acknowledge(result) },
     { nondet n = Set(1, 2).oneOf() any { freeze(n), fence(n), activate(n), abort(n) } },
@@ -185,7 +181,7 @@ module Handover {
   // The new owner starts only when no worker counts on its grant any more.
   val alone = owner == 2 implies held == none or over
   // The new owner gets nothing that it cannot finish.
-  val finished = owner == 2 implies work.get(last) == "done" and open == 0
+  val finished = owner == 2 implies work.get(last) == "done" and streams
   // It has the parked events, whatever got lost between the pages.
   val kept = stage == "activated" implies copied == parkedAtFence
   // The former owner goes on after an abort, and nothing is left of the other one.

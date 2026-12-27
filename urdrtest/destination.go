@@ -18,10 +18,10 @@ import (
 )
 
 // Destination makes handle a CommandService that answers a urdr.CommandClient
-// or a urdr.RemoteCommand as an application's command does, for a test without
-// that application. Pass it to a generated constructor:
+// as an application's command does, for a test without that application. Pass it
+// to a generated constructor:
 //
-//	remote := cartv1.NewCartServiceAddItemRemote(app, urdrtest.Destination(handle))
+//	client := cartv1.NewCartServiceAddItemClient(urdrtest.Destination(handle))
 //
 // handle runs once for each command ID, and its response or rejection is
 // remembered in memory and sent with its Decision. An error whose code is not a

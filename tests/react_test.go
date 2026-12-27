@@ -14,8 +14,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
@@ -395,51 +393,8 @@ func TestReactKeepsTheStepsOfHandlersApart(t *testing.T) {
 	}
 }
 
-// fakeBank is a destination that prepares every request and then answers with
-// the response and the error.
-type fakeBank struct {
-	urdrv1connect.CommandServiceClient
-	response *testv1.DepositResponse
-	err      error
-}
-
-func (c fakeBank) PrepareCommand(context.Context, *v.PrepareCommandRequest) (*v.PrepareCommandResponse, error) {
-	return v.PrepareCommandResponse_builder{Contract: v.CommandContract_builder{Source: "bank", Epoch: "1", Operation: "urdrtest.v1.DepositRequest", TargetRules: "test"}.Build()}.Build(), nil
-}
-
-func (c fakeBank) ExecuteCommand(context.Context, *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
-	if c.err != nil {
-		return nil, c.err
-	}
-	body, err := proto.Marshal(c.response)
-	return v.ExecuteCommandResponse_builder{Response: body}.Build(), err
-}
-
-// A handler cannot lose a send without a known decision, as with a Cell.
-func TestReactFailsForASendWithoutADecision(t *testing.T) {
-	t.Parallel()
-	for name, bank := range map[string]fakeBank{
-		"an error":          {err: connect.NewError(connect.CodeUnavailable, "away")},
-		"no decision in it": {response: &testv1.DepositResponse{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			app := urdr.New(urdrtest.NewCluster())
-			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-			action, remote := urdr.NewAction(app, "payments"), trackedDeposit(app, bank)
-			var got error
-			urdr.On(action, accounts, (*testv1.AccountEvent).GetOpened, "pay", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
-				_, got = remote.Send(ctx, a, "credit", depositReq("target", 1))
-				return nil
-			})
-			res := urdrtest.React(t, action, accounts, accountEvent("1", opened))
-			if got == nil || res.Err == nil {
-				t.Errorf("Send returned %v and the handler %v", got, res.Err)
-			}
-		})
-	}
-}
-
-// A handler can send its items at the same time.
+// TestReactRecordsConcurrentSends has a handler that sends its items at the same
+// time.
 func TestReactRecordsConcurrentSends(t *testing.T) {
 	t.Parallel()
 	action, accounts := actionOn("gifts")

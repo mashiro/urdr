@@ -190,27 +190,6 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var remoteMu sync.Mutex
-	var remoteCmdIDs []string
-	remoteNotify := task.NewTaskServiceCreateTaskRemote(
-		sourceApp,
-		urdrtest.Destination(func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
-			remoteMu.Lock()
-			remoteCmdIDs = append(remoteCmdIDs, req.GetCommandId())
-			remoteMu.Unlock()
-			return task.CreateTaskResponse_builder{TaskId: req.GetTaskId()}.Build(), nil
-		}),
-	)
-
-	mirror := urdr.NewRemoteCommand[*task.CreateTaskRequest, *task.CreateTaskResponse](sourceApp, "mirror", "/tasks.v1.TaskService/CreateTask",
-		urdrtest.Destination(func(ctx context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
-			res, err := tgtCreate.Execute(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return task.CreateTaskResponse_builder{TaskId: res.ID}.Build(), nil
-		}), (*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId)
-
 	var effectKeys []string
 	var effectMu sync.Mutex
 	saga := urdr.NewAction(sourceApp, "mirror-saga")
@@ -226,35 +205,15 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 		effectMu.Unlock()
 
 		// The Cell of the command does not know the event.
-		if _, _, err := tgtCreate.Send(ctx, d, "other-cell", task.CreateTaskRequest_builder{TaskId: d.ID}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "RemoteCommand") {
+		if _, _, err := tgtCreate.Send(ctx, d, "other-cell", task.CreateTaskRequest_builder{TaskId: d.ID}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "ActionContext.Effect") {
 			t.Errorf("a command of another Cell = %v, want FailedPrecondition", err)
 		}
-		decided, err := mirror.Send(ctx, d, "mirror", task.CreateTaskRequest_builder{
-			TaskId: d.ID, Title: "mirror:" + ev.GetTitle(),
-		}.Build())
-		if err != nil {
+		mirror := task.CreateTaskRequest_builder{CommandId: d.Effect("mirror"), TaskId: d.ID, Title: "mirror:" + ev.GetTitle()}.Build()
+		if _, err := tgtCreate.Execute(ctx, mirror); connect.CodeOf(err) == connect.CodeAlreadyExists {
+			// Compensate on sourceCell when targetCell rejects.
+			return srcRename.SendAccepted(ctx, d, "compensate", task.RenameTaskRequest_builder{TaskId: d.ID, Title: "compensated"}.Build())
+		} else if err != nil {
 			return err
-		}
-		if decided.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
-			// Explicit compensation back on sourceCell when targetCell rejects.
-			_, compRej, compErr := srcRename.Send(ctx, d, "compensate", task.RenameTaskRequest_builder{
-				TaskId: d.ID, Title: "compensated",
-			}.Build())
-			if compErr != nil {
-				return compErr
-			}
-			if compRej != nil {
-				return compRej
-			}
-			return nil
-		}
-		// RemoteCommand.Send does not change the caller's request.
-		orig := task.CreateTaskRequest_builder{TaskId: d.ID, Title: ev.GetTitle()}.Build()
-		if err := remoteNotify.SendAccepted(ctx, d, "notify", orig); err != nil {
-			t.Errorf("RemoteCommand.SendAccepted = %v", err)
-		}
-		if orig.GetCommandId() != "" {
-			t.Errorf("RemoteCommand.SendAccepted mutated caller request CommandId=%q", orig.GetCommandId())
 		}
 		return nil
 	})
@@ -294,13 +253,6 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	if err != nil || cver != 2 || comp.Title != "compensated" {
 		t.Fatalf("compensated = %+v ver=%d err=%v", comp, cver, err)
 	}
-
-	// Verify remoteNotify got a deterministic non-empty command ID.
-	remoteMu.Lock()
-	if len(remoteCmdIDs) != 1 || remoteCmdIDs[0] == "" {
-		t.Fatalf("remoteCmdIDs = %v, want 1 non-empty ID", remoteCmdIDs)
-	}
-	remoteMu.Unlock()
 
 	// Verify broker relay published all 3 source events with scoped positions as Message.ID and Event.position.
 	msgs := pub.snapshot()

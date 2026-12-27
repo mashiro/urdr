@@ -45,9 +45,6 @@ const (
 	// RowsOutdatedReason marks a command that was decided on a version of a list
 	// that does not have the current rows of all streams.
 	RowsOutdatedReason = "ROWS_OUTDATED"
-	// EffectSentReason is of a command for an effect that began as a request to
-	// another application. The record of that send has the decision.
-	EffectSentReason = "EFFECT_SENT"
 	// EventUnknownReason is of a command that a release did not decide, because it
 	// does not know a stored event that the decision depends on.
 	EventUnknownReason = "EVENT_UNKNOWN"

@@ -102,10 +102,9 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, r *v.PullDeliveryReque
 		return nil, err
 	}
 	var id string
-	var pending cellstate.PendingEffects
 	if err := tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=coalesce(nullif($4,''),gen_random_uuid()::text),
  issued_at=clock_timestamp(),expires_at=clock_timestamp()+interval '10 seconds',end_seq=checkpoint,shard_turn=true,catch_up=$3
- WHERE name=$1 AND shard=$2 RETURNING grant_id,pending_effects`, name, lane.shard, raw, r.GetRequestId()).Scan(&id, &pending); err != nil {
+ WHERE name=$1 AND shard=$2 RETURNING grant_id`, name, lane.shard, raw, r.GetRequestId()).Scan(&id); err != nil {
 		return nil, err
 	}
 	entries := make([]*v.StateEntry, len(catchUps))
@@ -113,7 +112,7 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, r *v.PullDeliveryReque
 		entries[i] = parks.Entry(c.Stream)
 	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d, err := cellstate.Delivery(grant, lane.epoch, entries, pending)
+	d, err := cellstate.Delivery(grant, lane.epoch, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +192,8 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		var j int16
 		var checkpoint, end uint64
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),pending_effects,needs FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
-			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Effects, &s.Needs)
+		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),needs FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
+			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Needs)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return connect.NewError(connect.CodeAborted, "stale or expired grant")
 		}

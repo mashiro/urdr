@@ -106,13 +106,6 @@ func (d *Destination) finish(now time.Time, generation uint64, failed bool) {
 	}
 }
 
-// otherDestination is the failure of a send to a destination that the handler
-// does not send to now. It belongs to the event, and tells nothing about the
-// Destination of the group.
-type otherDestination struct{ error }
-
-func (e otherDestination) Unwrap() error { return e.error }
-
 var errAtCapacity = errors.New("destination attempt limit reached")
 
 // outage distinguishes an unavailable destination from a failed event.
@@ -130,7 +123,7 @@ func (d *Destination) attempt(ctx context.Context, call func() error) (err error
 		return outage{errAtCapacity}
 	}
 	defer func() {
-		failed, unknown := false, ctx.Err() != nil || errors.As(err, new(otherDestination)) || isEventUnknown(err)
+		failed, unknown := false, ctx.Err() != nil || isEventUnknown(err)
 		if err != nil && !unknown {
 			code := connect.CodeOf(err)
 			failed = code == connect.CodeUnavailable || code == connect.CodeResourceExhausted || code == connect.CodeDeadlineExceeded ||

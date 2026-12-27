@@ -114,8 +114,3 @@ func (a *App) renamed(r *reactor) []*v.RenamedHandler {
 	}
 	return out
 }
-
-// effectName describes the effect of a stored send.
-func (a *App) effectName(s *v.EffectSend) string {
-	return a.processors[s.GetProcessingId()].both(s.GetName())
-}

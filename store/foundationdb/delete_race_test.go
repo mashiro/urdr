@@ -530,47 +530,6 @@ func TestDeletionMeetsAGrantOfItsStream(t *testing.T) {
 	}
 }
 
-// An Action begins to send for an event of the stream while the stream is deleted.
-func TestDeletionMeetsASend(t *testing.T) {
-	action := func(t *testing.T) (c *raceCell, pull func() *v.PullDeliveryResponse) {
-		c = newRaceCell(t)
-		group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
-			v.GroupHandler_builder{ProcessingId: "index", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build(),
-		}}.Build()
-		if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index", Contract: group}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		return c, func() *v.PullDeliveryResponse {
-			d, err := c.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: "index", ContractId: cellstate.ContractID(group), MaxParked: 4}.Build())
-			if err != nil {
-				t.Fatal(err)
-			}
-			return d
-		}
-	}
-	send := func(c *raceCell, g *gateway, d *v.PullDeliveryResponse) error {
-		s := v.EffectSend_builder{Position: c.position, ProcessingId: "index", Name: "charge", Destination: "shop", Procedure: "/shop/Pay", Request: []byte("request")}.Build()
-		s.SetResend(v.Resend_builder{Source: "remote", Epoch: "one", CommandId: strings.TrimPrefix(cellstate.EffectKey(s), cellstate.EffectPrefix),
-			Operation: "pay", TargetRules: "v1", InputDigest: make([]byte, 32)}.Build())
-		_, err := g.RecordEffect(c.t.Context(), v.RecordEffectRequest_builder{Subscriber: "index", GrantId: d.GetGrant().GetGrantId(), SourceEpoch: c.log.Epoch(), Send: s}.Build())
-		return err
-	}
-	c, pull := action(t)
-	d, g, other := pull(), c.other(), c.other()
-	sent := false
-	db := &rival{Transactor: g.db, action: func(int) error {
-		if sent {
-			return nil
-		}
-		sent = true
-		return send(c, other, d)
-	}}
-	g.db = db
-	if _, err := g.DeleteStream(t.Context(), goneRequest()); connect.CodeOf(err) != connect.CodeFailedPrecondition || db.committed != 0 || db.attempts != 2 {
-		t.Fatalf("want a send that is under way, got %v after %d attempts", err, db.attempts)
-	}
-}
-
 // Each transaction of a deletion can commit without its reply, and the process
 // can stop after any of them.
 func TestDeletionGoesOnAfterAnUnknownResult(t *testing.T) {

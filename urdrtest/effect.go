@@ -10,7 +10,7 @@ import (
 	"github.com/mashiro/urdr/internal/emission"
 )
 
-// RecordEffect orders a tracked send with the grant that delivered its event.
+// RecordEffect orders a step with the grant that delivered its event.
 func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -25,7 +25,7 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	if err := emission.CheckState(c.Epoch(), r); err != nil {
 		return nil, err
 	}
-	shard, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), cellstate.ActionPosition(r))
+	shard, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), r.GetStep().GetPosition())
 	if err != nil {
 		return nil, err
 	}
@@ -33,39 +33,14 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		return nil, err
 	}
 	key := cellstate.ActionKey(r)
-	begins := cellstate.Begins(c.state[shard][key], r)
-	if begins != nil {
-		if decided, err := c.decidedFor(begins); err != nil || decided != nil {
-			return v.RecordEffectResponse_builder{Decided: decided}.Build(), err
-		}
-	}
 	out, next, err := cellstate.RecordEffect(c.state[shard][key], r)
 	if err != nil || next == nil {
 		return out, err
-	}
-	if begins != nil {
-		c.begin(begins)
-	}
-	if !r.HasStep() {
-		pending, err := granted.Effects.After(granted.Event, out)
-		if err != nil {
-			return nil, err
-		}
-		c.lanes[c.grants[r.GetGrantId()]].Effects = pending
 	}
 	if c.state[shard] == nil {
 		c.state[shard] = map[string]*v.StateEntry{}
 	}
 	c.state[shard][key] = next
-	if r.HasStep() {
-		return out, nil
-	}
-	marker, entry := cellstate.Outstanding(r.GetSubscriber(), out.GetRecord())
-	if entry == nil {
-		delete(c.state[shard], marker)
-	} else {
-		c.state[shard][marker] = entry
-	}
 	return out, nil
 }
 
@@ -111,7 +86,7 @@ func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted,
 	}
 	j = int32(k.shard)
 	out = cellstate.Granted{
-		Subscriber: name, ContractID: l.contract, Contract: c.state[0][cellstate.ContractKey(name)], Paused: l.paused, Effects: l.Effects,
+		Subscriber: name, ContractID: l.contract, Contract: c.state[0][cellstate.ContractKey(name)], Paused: l.paused,
 		CatchUps: l.active.catchUps,
 	}
 	out.Event, err = c.reader(k.shard, after, end)(pos)

@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -21,7 +20,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
-	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -516,40 +514,6 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 			until[0]()
 		}
 	},
-	"Send": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		return senderEvents(t, until, func(source *fixture, r *urdr.Action) {
-			remote := testv1.NewAccountServiceTransferRemote(source.app, calling(d.transfer, d.commands))
-			reacting.OnEvery(r, source.accounts, "r", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-				d, err := remote.Send(ctx, re.A, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
-				if d.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
-					t.Errorf("rejected with %v", d)
-				}
-				if err != nil {
-					failed(err)
-				}
-				return err
-			})
-		})
-	},
-}
-
-// senderEvents runs an application whose Action sends, and returns what
-// stores an event for it and waits until it is sent.
-func senderEvents(t *testing.T, until []func(), register func(*fixture, *urdr.Action)) func(string, int64) {
-	source := newFixture(t)
-	register(source, urdr.NewAction(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)))
-	source.migrate(t)
-	urdrtest.Run(t, source.app)
-	return func(event string, amount int64) {
-		if _, err := source.deposit.Execute(t.Context(), depositReq(event, amount)); err != nil {
-			t.Fatal(err)
-		}
-		if len(until) > 0 {
-			until[0]()
-			return
-		}
-		urdrtest.Settle(t, source.app)
-	}
 }
 
 // refusingCell refuses its App once refuse is set, as a Cell does with a

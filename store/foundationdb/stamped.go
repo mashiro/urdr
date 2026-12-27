@@ -1166,9 +1166,6 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					}
 					tx.Clear(e.outKey)
 				}
-				var done []*savedOutcome
-				var doneIDs []string
-				var over []entry
 				for i, passed := range g.effectsDone(tx.Snapshot(), effects) {
 					e := waiting[i]
 					switch {
@@ -1177,18 +1174,7 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					case !e.seen:
 						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectGrace(g.outcomeRetention)).Unix(), e.ref, e.commandID), eventDone)
 					default:
-						done, doneIDs, over = append(done, effects[i]), append(doneIDs, e.commandID), append(over, e)
-					}
-				}
-				cleared, err := g.clearSends(tx, done, doneIDs)
-				if err != nil {
-					return nil, err
-				}
-				for i, e := range over {
-					if cleared[i] {
 						tx.Clear(e.outKey)
-					} else {
-						tx.Set(g.outcomeExpiryKey(j, now.Add(cellatomic.EffectRecheck).Unix(), e.ref, e.commandID), nil)
 					}
 				}
 				n := len(rows)

@@ -163,7 +163,7 @@ with the new retention, ask for a new contract and configure it.
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
 longer than callers repeat such commands. This includes a handler that calls
-`Execute` with a command ID of its own. A `Send`, also of a `RemoteCommand`, needs
+`Execute` with a command ID of its own. A `Send` needs
 it only if you
 [clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
 it start at the beginning.
@@ -184,10 +184,6 @@ outcomes go after that. When no release runs the Action any more, the outcomes o
 the events that it has not passed stay. To have them removed, run a release that
 still has the Action, without the handler if it should send nothing, until
 `ops.ReadStatus` shows that the Action has caught up and has no parked streams.
-
-The Cell treats the note that a send to another application has begun for an
-effect in the same way. That note keeps a release that sends a command of the App
-instead from sending twice.
 
 ### A Cell of another application
 
@@ -406,7 +402,6 @@ still open:
 | `PARKED` | `urdr.parked` | Parked streams |
 | `FULL_SHARDS`, `FULL_SINCE` | `urdr.parked.full`, `urdr.parked.full.duration` (s) | Shards with as many parked streams as `WithMaxParked` allows, without those that wait for a later release. The next failure stops the shard. The time stays while one stream after the other is retried |
 | `WAITING`, `WAITING_SINCE` | `urdr.waiting`, `urdr.waiting.duration` (s) | Events that wait for a later release. They have not failed |
-| `UNKNOWN_SENDS`, `UNKNOWN_SINCE` | `urdr.sends.unknown`, `urdr.sends.unknown.duration` (s) | Tracked sends without a recorded decision. `urdr pending-sends` lists them |
 | `OPERATOR_SKIPS` | `urdr.operator.skips` | Events that an operator skipped and an acknowledgement has passed |
 | `audit` | `urdr.audit`, `urdr.audit.age` (s) | The FoundationDB log audit, see below |
 | `frozen` | `urdr.frozen` | A handover has stopped the group. It gets no events until the operation ends |
@@ -422,9 +417,6 @@ How to read them:
   more. It counts every other one as one event that is behind, and leaves it out of
   `OLDEST`. It reads the ones with a time of their next retry first, and then those that
   wait for a later release or an operator, from the one that has waited longest.
-- A tracked send that is on its way also counts as unknown. Alert on the duration and
-  not on the count. `UNKNOWN_SINCE` is when the first send for the event began,
-  so it can be older than the attempt that is open.
 - `OPERATOR_SKIPS` counts an event once, when an acknowledgement has committed
   that passes it. `urdr requests` has the skip from the moment of the request.
   What `WithGiveUpAfter` skipped and an event that was deleted meanwhile do not
@@ -445,8 +437,8 @@ How to read them:
 - A handover is `freezing` while the workers finish what they have, `frozen`
   while parked streams and skips are copied to the groups that split
   off, and `moved` when all of it is copied. One that stays at `cut` waits for
-  the former release to finish. Look at `WAITING`, `PARKED` and `UNKNOWN_SENDS`
-  of its groups. `freezing` lasts one lease at most after a worker crashed.
+  the former release to finish. Look at `WAITING` and `PARKED` of
+  its groups. `freezing` lasts one lease at most after a worker crashed.
   If the last acknowledgements left something open, it goes back to `cut`.
 - A group that splits off starts its `OPERATOR_SKIPS` at zero. A skip that no
   acknowledgement had passed before the split counts once in each group that
@@ -523,7 +515,7 @@ audit.
 ### Operating fixed groups
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 59. On
+checks. Use a fresh FoundationDB domain and source for layout 60. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -557,9 +549,8 @@ select.
 The admin service cannot change a fixed group's handler version. An
 optional Action handler can decline its own work on one delivery. Skipping
 the event for the whole Action through the admin service or a configured
-give-up deadline requires every matching handler to be optional. It also
-[gives up](#tracked-action-sends) the sends of that Action for the event that have
-no decision. The skip and history commit together in the Cell.
+give-up deadline requires every matching handler to be optional.
+The skip and history commit together in the Cell.
 Before resuming after a restore, reconcile independent records of skips
 and external writes. A backup can predate both the skip and its history.
 With `ops.RecordSkips`, keep the shared skip directory outside the
@@ -853,7 +844,6 @@ which ones and closes nothing.
 | `Complete` waits and says | What to do |
 | --- | --- |
 | A worker still has a grant | It is in a handler. Wait, or stop that process. Its lease ends 10 seconds later at most |
-| A View or an Action has sent a request without a known outcome | The old release has to find out, so leave it running and repair the [destination](#tracked-action-sends) |
 | A View or an Action has not handled the events before the change | Work of theirs ends, or its events are converted in another way. Repair or resume the old group |
 | A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
 
@@ -1112,8 +1102,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 55 requires a
-new database. FoundationDB layout 59 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 56 requires a
+new database. FoundationDB layout 60 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1183,7 +1173,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 55 and refuses a database of any other schema
+This version needs schema 56 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1599,107 +1589,26 @@ Each cell has its own database, event log, local admin API/console, and recovery
 boundary. There is no combined cross-cell admin console in this release. Group
 failures, pauses, retries, and step results expose remote work through existing
 operational APIs and telemetry. Inspect the destination as well as the source.
-`urdr pending-sends` lists the sends without a decision.
 
-Remote delivery is at least once. Keep destination command outcomes for the entire
-supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
-The destination cannot see how far the Action of another application is.
-A destination that forgets outcomes decides a request only until the deadline
-that its contract gave when the request was prepared. A retry after that fails
-with `RESEND_UNDECIDED` for one minute and with `RESEND_EXPIRED` after it,
-unless the outcome is still there.
-
-A recorded request names the destination's epoch and target rules. After a
-restore of the destination or a change of its rules, the send keeps failing with
-`OUTCOME_UNKNOWN` or `TARGET_RULES_CHANGED`. Compare both sides, and
-[skip the event](#tracked-action-sends) if the destination cannot answer any more. An
-event that was not sent before the change is prepared for the new state and does not fail.
-Drain or pause the Actions that send to a destination before you restore it or
-change its target rules. With `WithRemoteContract` every attempt names the same
-contract, and the destination refuses all of them after such a change. Before
-you configure the new contract, resolve the events that failed.
+An Action calls another application at least once, with
+[the same ID](API.md#asking-another-application) on every run. The destination has to
+keep the outcomes of these IDs, with its `WithOutcomeRetention`, for longer than an
+Action of the source can be stopped or an event can wait. It cannot see how far that
+Action is. If it was longer, compare its records with the source before you start the
+Action again. The same applies after a restore of the destination.
 
 HTTP authorization and service credentials belong to the configured typed
 client.
 
-### Tracked Action sends
-
-`RemoteCommand.Send` and `SendItem` retain the prepared command, logical
-destination, effect key and attempt in the source Cell. The record is on
-the event's shard. It includes the request body and any item ID. It does
-not store the response body. Restrict access to worker state and backups.
-
-The request body goes from the Cell in the transaction that records the
-destination's decision. A record of a few hundred bytes remains, with the
-decision, the digest of the request and the item ID. With `WithOutcomeRetention`
-it goes once the retention is over and the event is done, like the outcome of a
-command that an Action sent. The event is done when every Action that has or had
-the handler has passed it, and its stream is not parked. Without a retention, the
-default, the record stays for good.
-
-A deletion of the stream needs a decision about its sends first. So
-no request body remains in the Cell after it, unless somebody has
-[cleared a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) with an
-undecided send. The small record goes as described above. Do not put personal data
-in an item ID. Backups keep the bodies that they have.
-
-A record without a decision is never collected.
-
-After a lost reply, restart with the same processing ID and authorization
-scope. The worker asks for the recorded decision before
-sending again. If the destination can no longer establish the outcome,
-pause the Action and reconcile against independent records. A deadline
-or missing result alone does not justify compensation. No Ack passes an event with
-an unresolved attempt, even on a retry of a parked stream. Ignoring this subscriber
-during deletion cannot override an outstanding send.
-
-If the destination can never answer, skip the event. That needs an Action whose handlers
-of the event are all [optional](API.md#views-and-actions). The skip removes the records
-of the undecided sends of that Action, and nothing sends them again. It cannot tell
-whether the destination carried them out, so look there first.
-
-A release that sends something else, or nothing, finishes the recorded send
-[with its own request](API.md#change-or-remove-a-remote-send). It waits if it
-does not have the `RemoteCommand` of that destination. The error of the parked
-stream and a warning then name the destination. Deploy a release that has the
-constructor. Leave one out only when `urdr pending-sends` lists nothing for its
-destination.
-
-Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
-with `--cursor` and the value printed after the page. Each row identifies
-the subscriber, processing ID, effect, event, destination and latest
-attempt. Use its key to look the request up at the destination. The timestamp
-comes from the source server's clock. Start a new scan after a restore.
-A send can finish or a new one can start between pages. To inventory an
-unchanging set, stop workers first. A missing row proves neither delivery
-nor rejection.
-
-The index stores one summary for each open tracked send and removes it
-with the decision. A page reads at most one bounded range per shard visited.
-It does not scan past decisions or fetch request bodies.
-
-The Cell keeps a count of open sends per event in the subscriber's lane.
-The first reservation and the final decision update this index in the same
-transaction as the effect. The encoded index is limited to 48 KiB per lane.
-When it fills, starting another send can return ResourceExhausted. Resolving
-an existing attempt still frees space. Large IDs reduce the number of
-positions that fit. A busy lane serializes these updates with grants and
-acknowledgements. A lane with no pending sends needs no effect lookup on Ack.
-
-#### Sends after a restore
+#### Calls after a restore
 
 An event from before a restore can come again once its Action is resumed. It goes on
 like any other redelivery:
 
-- A send whose record is in the backup keeps its request. The worker asks the
-  destination first, and sends again only if that has no decision.
-- A send whose record the restore removed begins again under the same command ID. A
-  destination that still has the outcome returns it and does nothing twice, but it
-  refuses a request with other contents. Without the outcome it carries out the
-  request again.
+- A handler calls another application again under the same ID. A destination that
+  still has the outcome returns it and does nothing twice, but it refuses a request
+  with other contents. Without the outcome it carries out the request again.
 - A `Step` whose result the restore removed runs again and can choose something else.
-- A release that sends a command of the App under the same effect name instead runs
-  that command, because nothing in the restored Cell shows the former request.
 
 So compare the destinations with the log before you resume the Action, as in
 [the last step](#restoring-an-earlier-state) of a restore.
@@ -1788,8 +1697,7 @@ application choice. It preserves local causes for diagnostics but forwards no
 HTTP metadata and performs no automatic retry. A failed forwarded command can
 have an unknown outcome; send the same prepared request again. A forwarded
 rejection keeps its `Decision` only if it is of the request that was
-forwarded. Durable
-background delivery still requires `RemoteCommand.Send`.
+forwarded.
 
 ## FoundationDB audit and recovery
 
@@ -1923,11 +1831,9 @@ through. To recover:
 A cleared lane has lost its position, and the next start chooses a new one
 for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
-hold its receipts. The Cell may have removed outcomes of `Send`, also of a `RemoteCommand`, for
+hold its receipts. The Cell may have removed outcomes of `Send` for
 events that were done longer ago than the retention. Those commands run again, and
-those requests are sent again. The count of open sends goes with the lane. If
-`urdr pending-sends` lists one of the subscriber on that shard, its event fails with
-`DataLoss` when it comes again. With `FromNow`, the shard goes on after its newest event
+the calls of other systems are made again. With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
 clear the lane. With `FromRelay`, the shard goes on where that relay is
 at the time, with the streams it has parked. The pause and handler version

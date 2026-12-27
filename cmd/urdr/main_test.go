@@ -299,7 +299,7 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 	const when = "2026-01-02T03:04:05Z"
 	addr := serve(t, &fakeAdmin{
 		unresolved: []*urdrv1.Progress{urdrv1.Progress_builder{Name: "list", TotalEvents: 15, Behind: 2, Lag: durationpb.New(time.Second),
-			Oldest: "p1", OldestAt: at, FullShards: 1, FullSince: at, Waiting: 2, WaitingSince: at, UnknownSends: 3, UnknownSince: at, OperatorSkips: 4, Frozen: true}.Build()},
+			Oldest: "p1", OldestAt: at, FullShards: 1, FullSince: at, Waiting: 2, WaitingSince: at, OperatorSkips: 4, Frozen: true}.Build()},
 		audit: urdrv1.AuditStatus_builder{State: urdrv1.AuditStatus_STATE_STALE, SucceededAt: at, ExpiresAt: at}.Build(),
 		operations: []*urdrv1.RunningOperation{urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_EMISSION_CHANGE, Id: "c1",
 			Stage: urdrv1.RunningOperation_STAGE_CUT, Number: 7, BegunAt: at}.Build(),
@@ -320,8 +320,8 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		"group biller 14 1 1s 0 0 paused - -",
 		"group list 15 2 1s 0 0 frozen - -",
 		"",
-		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE UNKNOWN_SENDS UNKNOWN_SINCE OPERATOR_SKIPS",
-		"list p1 " + when + " 1 " + when + " 2 " + when + " 3 " + when + " 4",
+		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE OPERATOR_SKIPS",
+		"list p1 " + when + " 1 " + when + " 2 " + when + " 4",
 		"",
 		"OPERATION ID STAGE NUMBER GROUPS BEGUN_AT",
 		"emission_change c1 cut 7 - " + when,
@@ -780,22 +780,5 @@ func TestStatePrintsTheStateAtAVersion(t *testing.T) {
 	}
 	if want := []string{"GetStreamState account 42 2", "GetStreamState account 42 0"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
-	}
-}
-
-func (f *fakeAdmin) ListPendingSends(ctx context.Context, r *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
-	return urdrv1.ListPendingSendsResponse_builder{Sends: []*urdrv1.PendingSend{
-		urdrv1.PendingSend_builder{Key: "fixed", Subscriber: "payment", ProcessingId: "transfer", Name: "fee", Position: "pos", Destination: "bank", Attempt: 2}.Build(),
-		urdrv1.PendingSend_builder{Key: "renamed", Subscriber: "payment", ProcessingId: "transfer", HandlerName: "move", Name: "fee", EffectName: "cost", Position: "pos", Destination: "bank", Attempt: 1}.Build(),
-	}}.Build(), nil
-}
-
-func TestPendingSendsList(t *testing.T) {
-	t.Parallel()
-	addr := serve(t, &fakeAdmin{})
-	code, out, stderr := urdr(t, "--addr", addr, "pending-sends")
-	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "fixed payment transfer fee pos bank 2") ||
-		!strings.Contains(strings.Join(strings.Fields(out), " "), "renamed payment move (stored as transfer) cost (stored as fee) pos bank 1") {
-		t.Fatalf("exit %d: %s %s", code, out, stderr)
 	}
 }

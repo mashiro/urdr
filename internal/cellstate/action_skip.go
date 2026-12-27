@@ -36,7 +36,7 @@ func skipOperation(source, epoch, name, position string) string {
 func (op *actionSkip) key() string { return "action-skip/" + op.record.Operation }
 
 // SkipAction prepares the ledger entry before the same transaction that
-// ordinary skips use to revoke the grant and check for unresolved effects.
+// ordinary skips use to revoke the grant.
 func SkipAction(ctx context.Context, c Storage, source string, g *v.GroupContract, r *v.SkipFailureRequest, ledger recovery.ActionSkipLedger) error {
 	pos := r.GetPosition()
 	if pos == "" {

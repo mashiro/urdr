@@ -798,9 +798,8 @@ for a field that means something else.
 - `New<Service><RPC>Command` and `New<Service><RPC>CommandWith`
 - `Respond<Service><RPC>` when the response marks its version and token
 - `New<Service><RPC>Client`, a `urdr.CommandClient` that can
-  [send a request again](#sending-a-command-again), and
-  `New<Service><RPC>Remote` for Actions, when the request marks a command ID.
-  Both take the client of the server's `urdr.v1.CommandService`
+  [send a request again](#sending-a-command-again), when the request marks a
+  command ID. It takes the client of the server's `urdr.v1.CommandService`
 - `Serve<Service><RPC>` and `Forward<Service><RPC>` for the same RPCs, which a
   server or a gateway passes to `urdr.ServeCommands`
 - `<Service>Commands` and `Bind<Service>Commands`
@@ -1126,20 +1125,19 @@ urdr.On(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, "charge-order",
   ```
 
 A handler can run again for the same event, after an error or a crash. There
-are five ways to act from one. Each takes a name that is the same on every
+are four ways to act from one. Each takes a name that is the same on every
 run. Make the names constants of up to 512 bytes.
 
 | To | Use | On a repeated run |
 | --- | --- | --- |
-| Call another system | `a.Effect(name)` as its idempotency key | The system sees the same key |
+| Call another system or application | `a.Effect(name)` as its idempotency key | The system sees the same key |
 | Keep a result or a choice | `urdr.Step`, `urdr.StepResult` | The recorded result is returned |
 | Run a command of this App | `cmd.Send`, `cmd.SendAccepted` | The first outcome is returned |
-| Run a command of another App | `remote.Send`, `remote.SendAccepted` | The saved request gets the first decision |
 | Do something later | `cmd.Schedule`, `cmd.Cancel` | The first change stays |
 
 To use one name for several items of an event, pass an item that is the same on
-every run, such as a SKU: `a.ItemEffect`, `urdr.WithStepItem`, `cmd.SendItem`
-and `remote.SendItem`. The item can be any string from the event, also an empty
+every run, such as a SKU: `a.ItemEffect`, `urdr.WithStepItem` and
+`cmd.SendItem`. The item can be any string from the event, also an empty
 one. Do not use a loop index that may change on retry.
 
 - **Steps.** `urdr.StepResult(ctx, a, name, fn)` runs `fn` and records the
@@ -1154,14 +1152,12 @@ one. Do not use a loop index that may change on retry.
   `(result, rejected, err)`. The command ID derives from the event, the
   processing ID and the effect. An effect happens once for an event, also if you
   change the handler while the event is handled again: `Send` then returns the
-  outcome of the first command or request, sets `result.Adopted` and does not run
+  outcome of the first command, sets `result.Adopted` and does not run
   the new one. `result.Decision` names the command that was decided. A handler
   that only needs the effect to be done can ignore this. A second send of one
   effect in one run fails with `FailedPrecondition`. So does a command of an App
-  on another Cell, whose database does not have the event: send it with a
-  [`RemoteCommand`](#independent-databases-and-durable-remote-commands). If both
-  Apps run in one process, pass its constructor the `urdr.NewCommandService(...)`
-  of the other App instead of a client. That needs no network.
+  on another Cell, whose database does not have the event:
+  [call its RPC](#asking-another-application) instead.
   `rejected` holds only a recorded rejection. A conflict over a `Unique` value,
   a failed `Load` or an overload is `err` whatever its code is, and the handler
   runs again. `cmd.SendAccepted` is for a handler that expects no rejection. A
@@ -1170,8 +1166,8 @@ one. Do not use a loop index that may change on retry.
   operator, or an optional handler skips it. A release that corrects the request
   gets the earlier rejection too, because the handler may have acted on it. To
   have the command decided again, send it under a new effect name.
-- **Remote commands.** See
-  [durable remote commands](#independent-databases-and-durable-remote-commands).
+- **Other systems and applications.** See
+  [Asking another application](#asking-another-application).
 - **Timers.** See [Timers and reservations](#timers-and-reservations).
 
 **Failures**
@@ -1229,9 +1225,7 @@ per worker and 10,000 starts per second. Views and Actions opt in.
   broker failures for you. Use a different error for invalid input.
 - During an outage the worker acknowledges only completed work or
   returns its grant unchanged. It leaves a failed batch intact. The
-  pause applies to everyone sharing `d`. `RemoteCommand.Send` looks up a
-  command with an unknown outcome before it sends it again. Custom
-  handlers must reconcile unknown outcomes themselves.
+  pause applies to everyone sharing `d`.
 
 **Answering after the work.** `action.Await(ctx, token)` waits until
 the Action has handled every event of a command's token, or skipped it. A
@@ -1487,8 +1481,7 @@ return change.Complete(ctx)
 registers from `billing` to the new Action `mail`. Both go on where `billing`
 stopped. Each gets the streams that `billing` had parked.
 
-- The group keeps its position, its parked streams and the records of its
-  effects. An effect key contains the processing ID, so it stays the same.
+- The group keeps its position and its parked streams. An effect key contains the processing ID, so it stays the same.
   Handlers that are new in the group get the events that the group has not
   passed yet, and none from before.
 - `Complete` stops new grants, waits until the workers are done or their
@@ -1496,10 +1489,8 @@ stopped. Each gets the streams that `billing` had parked.
   meanwhile, but events are stored as usual unless something else in the change
   closes them. It takes one lease at most after a worker has crashed.
 - A worker of the former release that goes on later cannot acknowledge, record
-  an effect or a step, or change a timer. It cannot be kept from a request that
+  a step, or change a timer. It cannot be kept from a request that
   it has already sent, so the destination still has to deduplicate.
-- An effect without a known outcome (`Send`) stays with the release that
-  sent it. `Complete` waits until that one has found out.
 - A skip that is recorded goes with the group. New skips are refused from the
   moment that `Complete` stops the grants until the new owner is active.
 - Results of steps and timers belong to the processing ID and go with
@@ -1554,7 +1545,7 @@ their handler. The Action keeps its own name.
 - No other handler, and no other effect or step of the handler, can use a stored
   name. Registration panics, and so does a call with the stored name of a renamed
   effect. An effect and a step with the same name are renamed together.
-- Logs, `urdr pending-sends`, `urdr scheduled` and the console show both names. The
+- Logs, `urdr scheduled` and the console show both names. The
   operations of package `ops` take the stored one.
 
 This is only for a change of the name. To have a rejected command decided again,
@@ -1662,7 +1653,7 @@ the console offer the common ones without code.
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every View, Action and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
-  parking, events that wait for a later release, tracked sends without a result, operator
+  parking, events that wait for a later release, operator
   skips, whether a handover froze the group (`Frozen`), the state of the
   audit, the operations in progress and the ledgers that the Cell requires
   (`Ledgers`). `app.Check()` checks database connectivity.
@@ -1896,9 +1887,9 @@ app := urdr.New(cell,
   stream.
 - **The other side of a command client**: `urdrtest.Destination(handle)` wraps
   a function as the RPC of an application that remembers its decisions, for
-  tests of a `CommandClient` or `RemoteCommand` without that application. It
-  returns the command service, which a generated constructor takes:
-  `cartv1.NewCartServiceAddItemRemote(app, urdrtest.Destination(handle))`.
+  tests of a `CommandClient` without that application. It returns the command
+  service, which a generated constructor takes:
+  `cartv1.NewCartServiceAddItemClient(urdrtest.Destination(handle))`.
 - **App tests without an event database or cgo**. Pass
   `urdrtest.NewCluster()` to `urdr.New`. To configure retention
   and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
@@ -2089,19 +2080,6 @@ a single batch observer. Use `urdrtest.React` to exercise either group without a
 database. Set `Envelope.Position` there for a handler that sends, sets a timer or
 calls `Effect` or `ItemEffect`, since the key derives from it.
 
-#### Operating recorded sends
-
-The sender's Cell records every [remote send](#independent-databases-and-durable-remote-commands)
-of an Action.
-
-The operator API `ListPendingSends` lists tracked sends awaiting a decision
-in the source Cell. `limit` defaults to 50 and cannot exceed 100. Pass
-`next_cursor` as `cursor` on the next request. A cursor belongs to one
-epoch. Results are ordered by shard and effect key. Pages can change during
-delivery. The response includes the latest attempt number and its start
-time but no command data. It cannot prove that the destination received or
-rejected the command.
-
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination
 semantics. A different revision refuses to start under the same name.
@@ -2137,15 +2115,13 @@ an existing emission obligation. For a new Action with
 `WithRequiredProcessing`, only the required handlers become obligations.
 
 The other handlers still run. If one fails or the Ack is lost, the optional
-handler can run again. A pending tracked send must still be resolved.
+handler can run again.
 For a failed event, `ops.SkipFailed(ctx, action, position)` and the admin
 service can skip the event only if **all** handlers of its case in that
 Action are optional. A required handler for another case does not prevent
 a skip. Use `WithGiveUpAfter(d)` on the Action to make the same decision
 after repeated failures for at least `d`. The duration is part of the
-registration. Either one also gives up the sends of that Action for the event
-that have no decision. The destination may have carried them out, or do so later.
-
+registration.
 A skip revokes the grant. The next worker sees the mark, passes over the
 event and can repeat earlier work from the grant. A skip cannot retract
 an external write. By default the mark and operation history are local
@@ -2422,131 +2398,43 @@ To change the shape of a model, build it under a new View name with new
 tables and new receipts, then
 [switch reads](OPERATIONS.md#rebuilding-an-application-owned-read-model).
 
-## Independent databases and durable remote commands
+## Asking another application
 
-Events and unique claims commit together. Application handlers run asynchronously.
-
-For commands with a proto `command_id`, code generation provides
-`New<Service><Method>Remote(app, commands, ...urdr.RemoteOption)`. Pass the client of
-the destination's [command service](#sending-a-command-again), which has to
-name the RPC in `urdr.ServeCommands`. Send from the handler of an Action:
+A handler of an Action calls another application, or any other system, with its
+ordinary client. Pass `a.Effect(name)` as the ID of the request:
 
 ```go
-addItem := cartv1.NewCartServiceAddItemRemote(app, urdrv1connect.NewCommandServiceClient(conn))
-
-// In a handler, with its context and its ActionContext:
-decision, err := addItem.Send(ctx, a, "add-item", request)
-if err != nil {
-	return err // the event is retried, also when the outcome is unknown
-}
-if decision.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
-	return handleRejection(ctx, a)
-}
-return nil
+urdr.On(checkout, orders, (*orderv1.OrderEvent).GetPlaced, "reserve-stock",
+	func(ctx context.Context, a urdr.ActionContext, placed *orderv1.Placed) error {
+		req := stockv1.ReserveRequest_builder{
+			Sku: placed.GetSku(), Quantity: placed.GetQuantity(),
+		}.Build()
+		req.SetCommandId(a.Effect("reserve"))
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, err := stock.Reserve(ctx, req)
+		return err
+	})
 ```
 
-`addItem.SendAccepted(ctx, a, "add-item", request)` is for a handler that
-expects no rejection. It returns only an error, and a rejection is a `urdr.Skip`
-error. That error does not have the reason, because the recorded `Decision` has
-none. The worker that gets the answer logs it. `addItem.SendItem` takes an item.
+If the call fails or its answer gets lost, the handler runs again with the same
+ID. Choose a system that does one ID once. An urdr application does so when the
+request marks a `command_id`. It compares the ID with the rest of the request, so
+make the same request on every run. Give the call a deadline, because a system
+that never answers holds up the shard meanwhile.
 
-A send works like this:
+An error of the call does not prove that nothing happened. If the handler has to
+act on a refusal, for example with a refund, have the other system tell it in its
+response, or ask that system for the state.
 
-- The command ID derives from the event, the processing ID and the effect. The
-  request is cloned and never modified in place.
-- The request is [prepared](#sending-a-command-again) for the destination, which
-  costs one more round trip. The sender's Cell records it, up to 1 MiB with its
-  metadata, before the destination is asked to run it. A retry sends the
-  recorded request with its original deadline, whichever process does it.
-- The decision is recorded too. A later run gets it without a call.
-- The first recorded request is the one of the effect, also for the `Send` of
-  another release.
-  See [below](#change-or-remove-a-remote-send). A second send of one effect in
-  one run fails with `FailedPrecondition`.
-- A decision is an acceptance or a final business rejection. Everything else is
-  `err`, whatever its code is. A timeout does not prove a rejection. Return the
-  error, and the same send is tried again. If a handler ignores the error and
-  returns nil, the event still fails.
-- `WithRemoteTimeout` bounds an attempt (default 10 seconds).
-- A destination that forgets outcomes decides a request until the deadline that
-  its contract gave at preparation, even for an old event. After that the
-  send fails with `ReasonResendExpired` and needs an operator.
-- A retry is refused when the destination was restored or changed its target
-  rules since the request was prepared, and needs an operator (`urdr.ReasonOf`).
-  urdr does not prepare it again by itself, because a refusal does not prove
-  that no attempt was decided. See
-  [Operations](OPERATIONS.md#tracked-action-sends).
-- Several sends of different effects may run at once. Wait for all of them before
-  the handler returns. Do not send in the function of a `Step`.
+The other system forgets an ID at some time. For an urdr application that is its
+`WithOutcomeRetention`. If the Action was stopped for longer than that, or its
+event waited for longer, look into the records of the other system before you
+start it again.
 
-`WithRemoteContract(contract)` prepares every send for the contract that
-`CommandClient.Contract` returned once and saves the round trip. Keep the
-contract in the application's configuration, the same for all of its processes.
-The destination then refuses every send after a restore or a change of its
-rules, also of new events, until an operator has resolved the unfinished events
-and configured the new contract.
-
-The remote name must identify one destination and authorization scope, also in
-later releases.
-The destination must be an urdr application or answer `urdr.v1.CommandService`
-and `urdr.v1.Resend` like one, and persist command outcomes. Credentials are
-application configuration and are never copied into the record. Review
-[recovery and retention](OPERATIONS.md#tracked-action-sends) before using this
-with sensitive data.
-
-### Change or remove a remote send
-
-A release can get an event again after an earlier one has begun to send for it.
-The request may have been decided, or it may still arrive. So urdr goes on with
-that request, whatever the new handler does, and sends no other one for the
-effect:
-
-- If the handler sends something else under the effect name, it gets the decision
-  about the first request, and urdr logs a warning. The decision names the
-  operation.
-- If the handler does not send any more, urdr finishes the send once all handlers
-  of the event have succeeded. A rejection has no handler that could act on it.
-  urdr logs it, and the event goes on. If the outcome cannot be found out, the
-  event waits as it does for a send of the handler.
-
-The constructor registers the `RemoteCommand` with the App, so urdr knows every
-destination before the first event. Registering one twice, or after `app.Run`
-started, panics. A change of the request, or of which items are sent, needs
-nothing in the code. If you send to another destination, or not at all, keep the
-constructor of the former one for the sends that are under way:
-
-```go
-mail := mailv1.NewMailServiceSendRemote(app, newMail)
-postv1.NewPostServiceSendRemote(app, post) // No handler sends with it now.
-```
-
-Without it, an event with such a send waits for a release that has it. A warning
-names the destination, and so do the error of the parked stream and
-`urdr pending-sends`. Leave the constructor out once no process sends with it any
-more and `urdr pending-sends` lists no send to that destination.
-
-A failure of the former destination belongs to the event. It does not slow down
-the other events of an Action with `urdr.WithDestination`.
-
-A `Command` of the App has the same effects. If you change a send between a
-`Command` and a `RemoteCommand` under one effect name, in either direction, the
-first one to begin has the effect:
-
-- If the command was decided, the `RemoteCommand` sends nothing and returns the
-  decision about the command.
-- If the request has begun, the command does not run. `Command.Send` finishes the
-  request, and returns its decision with `result.Adopted`. The token is empty,
-  because the events are of another application, and a rejection does not have
-  the reason. Keep the `RemoteCommand` in the App for this, as above.
-
-An effect with another name is another effect. A send that an earlier release has
-begun under the former name is finished too, so the effect can happen twice for
-the events that are under way. urdr logs a warning with both names when it
-finishes a send and the handler has begun new ones. To change only the name in the
-code, [keep the stored name](#renaming-a-handler-or-an-effect).
-
-In `urdrtest.React`, pass a fake command service to the remote constructor.
-Remote calls are not intercepted by `urdrtest.Sent`.
+There is no atomic commit across two databases. The sender's Cell has no record
+of the call. The event waits until the handler has succeeded, and `urdr parked`
+shows its last error.
 
 ### The Cell contract
 
@@ -2720,8 +2608,7 @@ Gateway supplies pages.
 `State` / `StateAt` read the current state or a particular version. Apps
 support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
-`Relay.Await`), Actions (`Command.Send`, `RemoteCommand.Send`,
-`Step`), and `Await`.
+`Relay.Await`), Actions (`Command.Send`, `Step`), and `Await`.
 `ops.ReadStatus`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
 subscriber's progress. A Cell supports administration, steps,
 commands, timers, unique claims and commands on any two streams of that Cell. Use a new
@@ -3010,8 +2897,7 @@ explicit adoption, Connect v2 hides a returned remote verdict as an internal
 error. For a command whose clients
 [prepare requests](#sending-a-command-again), also pass the generated
 `Forward<Service><RPC>` to `urdr.ServeCommands`. Headers/trailers are not forwarded; local errors and causes remain
-unchanged. Forward makes one call and adds no retry or persistence. Use
-`RemoteCommand.Send` for durable effects from Actions. Authentication and
+unchanged. Forward makes one call and adds no retry or persistence. Authentication and
 actor propagation remain the application's responsibility.
 
 Neither helper requires a new proto option or generator convention. Batch

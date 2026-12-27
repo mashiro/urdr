@@ -185,7 +185,7 @@ func (g *gateway) Progress(ctx context.Context, name string) ([]ShardProgress, e
 			}
 			p := &progress[j]
 			p.Committed, p.Acked = n, l.Checkpoint
-			p.Blocked = !l.placed() || l.Active != nil || l.Failed || len(l.Effects) != 0
+			p.Blocked = !l.placed() || l.Active != nil || l.Failed
 			if l.Parked > 0 {
 				parks, held, err := g.standing(tx, j, name, &l, p.pending)
 				if err != nil {

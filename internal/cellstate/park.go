@@ -145,7 +145,6 @@ type CatchUp struct {
 // Settlement is what a Cell knows when it accepts an acknowledgement. The
 // caller holds the lane, so no other grant or skip can interleave.
 type Settlement struct {
-	Effects PendingEffects
 	// Needs is Lane.Needs.
 	Needs      map[string]int
 	Name       string
@@ -196,9 +195,6 @@ func Passed(name string, now time.Time, current *v.StateEntry, read func(string)
 
 // Changes returns the state to write in the transaction that ends the grant.
 func (s Settlement) Changes() ([]*v.StateChange, error) {
-	if err := s.checkEffects(); err != nil {
-		return nil, err
-	}
 	if len(s.CatchUps) > 0 {
 		return s.settleCatchUps()
 	}

@@ -36,9 +36,7 @@ type savedOutcome struct {
 	// decided is set for an effect only, whose key names no stream. It has the
 	// streams of the command, and command is always set.
 	decided []store.StreamRef
-	// source is the event of an effect, and processingID the handler of it. Without
-	// decided, the effect began as a request to another application
-	// (cellatomic.SentEffect), and command is that of the request.
+	// source is the event of an effect, and processingID the handler of it.
 	source       eventPlace
 	processingID string
 	// response has no token. It is a CommitDecisionResponse, or a
@@ -97,30 +95,6 @@ func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, ver
 		tuple.Tuple{streams[0].Type, streams[0].ID, streams[1].Type, streams[1].ID, shard, stamp.Bytes(), r.GetEffect().GetProcessingId()})
 }
 
-// begin records that a send begins (cellstate.Begins). If a command was decided for
-// the effect, it returns that one, and the send must not happen. The send has the
-// end in Unix seconds, or none for 0.
-func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires int64) (*v.CommitAtomicResponse, error) {
-	home := cellatomic.Home(r, store.StreamRef{})
-	key := g.streamKey("outcome", home, r.GetCommandId())
-	if raw := tx.Get(key).MustGet(); raw != nil {
-		out, err := g.effect(tx, raw, nil, "", nil)
-		if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
-			err = cellatomic.SendLost()
-		}
-		return out, err
-	}
-	value, err := g.encodeEffect(r, [2]uint16{}, nil, expires, g.tokenExpiry(), nil)
-	if err != nil {
-		return nil, err
-	}
-	tx.Set(key, append(make([]byte, 12), value...))
-	if expires > 0 {
-		tx.Set(g.outcomeExpiryKey(g.shard(home), expires, home, r.GetCommandId()), nil)
-	}
-	return nil, nil
-}
-
 func parseOutcome(raw []byte) (*savedOutcome, error) {
 	if len(raw) < 12 {
 		return nil, gap()
@@ -145,10 +119,8 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 		return nil, gap()
 	}
 	if len(f) == 15 {
-		if sent := first+second == 0 && !slices.ContainsFunc(f[8:12], func(name tuple.TupleElement) bool { return name != "" }); !sent {
-			if err := o.parseDecided(f[8:12]); err != nil {
-				return nil, err
-			}
+		if err := o.parseDecided(f[8:12]); err != nil {
+			return nil, err
 		}
 		shard, placed := f[12].(int64)
 		stamp, stamped := f[13].([]byte)
@@ -349,9 +321,6 @@ func (g *gateway) effect(tx fdb.ReadTransaction, raw []byte, refs []store.Stream
 	if !o.effect() {
 		return nil, gap()
 	}
-	if o.decided == nil {
-		return nil, cellatomic.EffectSent()
-	}
 	heads := make([]fdb.FutureByteSlice, len(o.decided))
 	for i, ref := range o.decided {
 		heads[i] = tx.Get(g.streamKey("head", ref))
@@ -492,39 +461,6 @@ func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionReque
 		return nil
 	}
 	return cellatomic.ConfirmErased(r, refs, data)
-}
-
-// clearSends removes the records of requests to other applications that the
-// effects with these command IDs were, and reports for each effect whether it has
-// none now. It leaves a record without a decision, and a damaged one, which an
-// operator needs. It asks for all of them together.
-func (g *gateway) clearSends(tx fdb.Transaction, effects []*savedOutcome, commandIDs []string) ([]bool, error) {
-	stored := make([]fdb.FutureByteSlice, len(effects))
-	for i, o := range effects {
-		if len(o.decided) == 0 {
-			stored[i] = tx.Get(g.key(o.source.shard, "state", cellstate.SentRecordKey(commandIDs[i])))
-		}
-	}
-	cleared := make([]bool, len(effects))
-	for i, o := range effects {
-		if stored[i] == nil {
-			cleared[i] = true
-			continue
-		}
-		key := cellstate.SentRecordKey(commandIDs[i])
-		entry, err := g.stateEntry(tx, o.source.shard, key, stored[i].MustGet())
-		if err != nil {
-			continue
-		}
-		if record, err := cellstate.ReadEffect(entry); err != nil || record != nil && !record.HasDecision() {
-			continue
-		}
-		if err := g.writeState(tx, o.source.shard, key, entry, nil); err != nil {
-			return nil, err
-		}
-		cleared[i] = true
-	}
-	return cleared, nil
 }
 
 // effectsDone reports for each effect whether nobody handles its event again. That

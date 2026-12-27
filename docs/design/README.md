@@ -56,9 +56,8 @@ atomicity across shops, a mandatory broker or a resident deployment server.
 - **Command IDs are scoped to the first stream again.** Different carts can use
   the same ID. For business uniqueness across all orders, use `Unique` or a
   dedicated business stream.
-- **Ordinary remote commands gain no uniform write before sending.** The design
-  separates paths where the same destination can safely accept the same request
-  again from paths that must record an unknown delivery.
+- **Calls of other applications gain no write before sending.** Every retry has
+  the same ID, and the destination does one ID once.
 - **Timers are limited to commands in the same Cell.** The design distinguishes
   an old registration after cancellation, redelivery after firing, and reuse of
   an ID after a restore.
@@ -477,15 +476,10 @@ identity and the current owner. Bind the Cell decision to both in the
 transaction that revokes the grant. Keep that binding for confirmation
 after a handover.
 
-While a delivery result is unresolved, the Cell rejects operations that treat
-its processing as successful, skips, automatic give-up, and a completion Ack
-that moves past the target. Other streams proceed through parking as described
-in section 4.1. An operator skip or automatic give-up checks for undecided
-work, revokes any grant that contains the target and commits the mark in the
-same transaction. That transaction is serialized with Step, timer changes and
-reservations of effects. A worker that has already lost its right cannot make
-even a first reservation. Paths that do not write before sending also need the
-check in section 6.1.
+An operator skip or automatic give-up revokes any grant that contains the target
+and commits the mark in the same transaction. That transaction is serialized
+with Step and timer changes. The Cell does not know which calls the handler has
+made, so look at the destination before a skip.
 
 A skip does not roll back communication already sent or timer changes already
 committed. Existing reservations remain even if they have not fired, and can
@@ -580,7 +574,7 @@ making processing required uses the following procedure.
    old writer is either included in C or its transaction conflicts. Unrelated
    types are not stopped.
 2. **Drain or hand over.** Let the current owner acquire work through C. Check
-   work that is not yet acquired, running or parked, along with unresolved effects, Steps and timers. Required work must be
+   work that is not yet acquired, running or parked, along with Steps and timers. Required work must be
    resolved or moved to an owner that continues equivalent processing. If
    completion needs emission that is closed, prepare a compatible owner or
    abort. New obligations start after C as a rule. Removing a requirement needs
@@ -622,8 +616,7 @@ once. The old state is collected after the new owner is confirmed to have
 passed.
 
 Processing that requires mutual ordering is not separated. The move is also
-rejected for an unresolved effect whose original destination or request cannot
-be kept, and for only one side of a timer that several processing IDs share.
+rejected for only one side of a timer that several processing IDs share.
 Communication that a revoked worker has already sent cannot be cancelled.
 
 A change inside the Cell that a worker makes because of a delivered event
@@ -651,139 +644,29 @@ processing that is meant to be the same has the same key. Two independent
 processing IDs keep their effects apart even when the effects have the same
 name.
 
-**When the destination is urdr, the first target is fixed too.** The logical
-source, the target epoch of the first attempt, the target type and ID, the
-operation, the authorized namespace and the full request content are compared.
-Two transfers with different first targets are independent even with the same
-command ID. The sender therefore has to prevent a change of target before the
-destination can compare anything. If the credentials after a move cannot use the
-original contract, nothing is sent automatically.
+**When the destination is urdr**, the outcome under a command ID belongs to the
+first target stream. The handler sends the same request to the same target on
+every run. Two calls with different first targets are independent even with the
+same command ID.
 
-| Applies to | How it is fixed from the first attempt | What the sender stores |
-| --- | --- | --- |
-| The same request can be reproduced, and the destination deduplicates it and returns the original decision | Reproduce the request from the immutable event and the destination settings fixed for the range of processing. Do not use mutable database values, the current time or routing that changes on each call | The ordinary path that succeeds and finishes processing keeps zero Step writes for the request and response at the sender |
-| The computed target must be fixed, or delivery to an external API should be tracked | The adapter persists the first destination, namespace, request, key and deadline | The design commits the first request and attempt in one transaction and the outcome in another. Queries and retries after a failure are extra |
+### 6.2 A call without an answer
 
-The first form is limited to registrations that can guarantee the same request
-on re-execution. Choose the second form when the destination's retention period
-is too short or a change in processing prevents reproducing the same content. In
-a deployment that changes the destination, work already delivered is resolved
-under the old contract or migrated explicitly. Even on the ordinary path, the
-request and response are reused when other processing fails after the response,
-or when the record of a skip does not commit. A stop before they are saved is
-resolved with the same destination. Static checks cannot guarantee that an
-arbitrary Go function is deterministic.
+The sender's Cell writes nothing before or after a call. A call that fails or
+whose answer gets lost leaves the event open, and the handler runs again with the
+same ID. That is safe while the destination does one ID once. A lost answer does
+not establish a rejection. Only a recorded rejection of the destination does, and
+compensation such as a refund waits for it.
 
-urdr implements the second form, `RemoteCommand.Send`. The first form stays a
-possible design, with the conditions below.
+A destination that has forgotten the ID carries out the call again. So it has to
+keep its IDs for longer than an Action can be stopped or an event can wait. After a
+longer stop, compare its records with the log before the Action goes on.
 
-**Conditions for not writing before a send.** The set of effects that might be
-sent and their requests must be reproducible from the fixed processing contract,
-so that every redelivery yields the same ones. The destination must fix both
-acceptance and rejection and allow the outcome to be fetched again. The range
-that was delivered without an acknowledgement may already have been sent, even
-with no record at the sender. For example, a revoked worker that stopped just
-before the send can still make the first send later. The lane keeps the upper
-bound of what was delivered, and the unconfirmed range is never underestimated
-across parking, a partial acknowledgement, a revocation or a Split. Work is
-executed again under the same conditions. Until every decision is known, a skip,
-removal of the owner or a change to a different destination does not
-discard this range. A query that finds no acceptance cannot rule out delayed
-communication by itself. A value rebuilt by `Respond` can differ between
-versions. Branches for later effects or timers use only the facts of the
-decision that the destination fixed. If a dynamic branch is needed, the choice
-is committed conditionally before the branch to a Step keyed by
-`(eventID, processing ID, branch name)`, and on a conflict the winning value is
-followed. The tracked path is used after the branch. Processing that needs to
-abort before a send is also tracked.
-
-**Reconciling across a deletion at the destination.** Automatic sends between
-urdr applications, tracked or not, need a destination contract under which the
-original decision can be reconciled even after either target is deleted. The
-destination leaves a minimal proof used only for reconciliation, in the
-transaction that records the decision. The proof is limited to information for
-checking a match with the target, operation, first epoch and exact request, the
-acceptance or final rejection, and the identifiers needed to reconcile. It
-contains neither target's history nor the response body. Only an authorized
-dedicated query uses it, and it is not used to restore business state or to
-execute again. When the deletion also forbids future acceptance of requests not
-yet accepted, non-acceptance is confirmed only if complete records can show that
-the request was never accepted in the past.
-
-If later decisions need more information than this, or the proof cannot be kept,
-the destination refuses the related deletions until it obtains a durable
-confirmation of resolution from the sender. This method needs a confirmation
-write at the sender, so it cannot be used on the path that omits writes. A
-destination that can maintain neither the proof nor the confirmation is not
-registered as a safe automatic destination. When the destination itself is
-rolled back, old requests are not executed again until the continuity of the
-evidence is restored.
-
-### 6.2 States of an external send
-
-```text
-Not started → InFlight ── confirmed acceptance or business rejection → Accepted / Rejected
-                 └── no response or a stop → Unknown ── reconcile → confirmed outcome
-                                                └── safety conditions hold → new attempt
-```
-
-- A tracked send uses one Cell transaction to check the delivery grant, confirm
-  that the effect key has not started, and save the request and attempt ID. Only
-  the call that won that attempt performs the first communication. If the
-  response to the save is lost, the send is not assumed to be unsent. A retry
-  keeps the original key and changes only the attempt ID. Recording the outcome
-  requires the current attempt ID and authority, and an acceptance that arrives
-  after revocation goes to reconciliation. A remaining `InFlight` is treated as
-  `Unknown`, even if the worker may have stopped before the send. An old
-  response never overwrites a confirmed outcome.
-- An automatic resend happens only when double acceptance can be prevented for
-  the same destination and request, including old attempts. Examples are
-  permanent deduplication, or deduplication until a deadline shared by all
-  attempts combined with **refusal by the destination to accept anything after
-  the deadline**. The sender's clock, a plain TTL or finding nothing in a query
-  is not sufficient.
-- `Rejected` is returned only when the destination has confirmed that no attempt
-  under that key was accepted and none will be. This needs a contract that also
-  binds a rejection to the key, or a complete query of outcomes after the
-  acceptance deadline. While a delayed attempt 1 could still be accepted after
-  attempt 2 was rejected, the state is `Unknown`. An expired deadline, a
-  permission error or a communication error alone does not confirm a business
-  rejection.
-- Once the destination confirms expiry and the clock allowance has elapsed,
-  an identified operator may consult an independent archive of its decisions.
-  The original request identity and input digest must match. The archive
-  must be trusted and a missing entry leaves the outcome unknown.
-- If the only response is "duplicate" and the original outcome is unknown, the
-  state stays `Unknown`. Compensation such as a refund does not start before a
-  business rejection is confirmed. If reconciliation is impossible, automatic
-  sends stop. A manual resend that allows duplicates is a separate business
-  decision that records its outcome and operator.
-- `Step` lets a retry reuse a computed result. A crash before the record, or
-  concurrent execution, can repeat the work. The key is
-  `(eventID, persistent processing ID, Step name, item ID if needed)`. The
-  operation name and result type are fixed, and a type mismatch stops
-  processing. A value that promises reuse is committed first under a unique key,
-  and the loser uses the winner's value. The key does not change across a Split,
-  and the record is collected after the owner that took over the processing ID
-  is confirmed to have passed. An unresolved effect is not collected. Even after
-  it is resolved, the evidence is kept while reprocessing or delayed requests
-  can remain, and reuse of the key after compaction is rejected.
-
-**Authority to resolve an unknown delivery.** Normally the current owner that
-acquired the original event again reconciles the outcome. During a freeze or a
-restore, a separate administrative operation is available only to record the
-outcome of a query. In addition to the conditions in section 5.2, it checks the
-original processing ID and effect key, the request, the tracked attempt ID and
-the unresolved state. It matches them to the decision reconciled at the
-destination and records the result in one transaction. On the path that does not
-write before a send, it reconciles the delivered range not yet passed, the
-request reproduced from the fixed processing contract and the destination's
-final decision. It then records them under the effect key only if nothing is
-registered. An identical existing record is reused, and a contradiction is
-isolated. Section 7.1 applies when a restore lost the record. This authority
-allows no new send, no ordinary acknowledgement and no overwriting of an
-outcome. After resuming, the owner reads the confirmed outcome, processes the
-rest and then acknowledges.
+`Step` lets a retry reuse a computed result. A crash before the record, or
+concurrent execution, can repeat the work. The key is
+`(eventID, persistent processing ID, Step name, item ID if needed)`. The
+result type is fixed, and a type mismatch stops processing. The first write
+wins, and the loser uses the winner's value. The key does not change across a
+Split, and the record is collected once its owner has passed the event.
 
 ### 6.3 One name, one order and one firing for each timer
 
@@ -940,38 +823,11 @@ stop a send permanently, use an explicit decision that can be recovered. If the
 reason for passing is unknown and an operational prohibition cannot be ruled
 out, even the first send is not allowed for that range.
 
-**Recovering sends and choices lost in a rollback.** For example, suppose a
-rollback goes back to before the branch to an accepted effect Y was recorded.
-Even if Y itself is reconciled, recomputation can choose a different effect Z.
-During isolation, ordinary redelivery does not fill this gap.
-
-- For each unit of processing that has returned to an unprocessed state,
-  reconcile the original eventID, processing ID, contract and destination of
-  that time, the committed branches and needed Steps, the request, reservations,
-  attempts and outcomes. Everything except what the fixed contract determines
-  uniquely needs confirmation from the destination or from records that are
-  never rolled back. If the candidates for a dynamic destination or the
-  processing that disappeared cannot be enumerated, the whole target range also
-  stops.
-- The reconciliation in section 6.2 is used for an unresolved record confirmed
-  to have no gap through its last existing attempt. If records are missing,
-  including attempts in the middle or at the end, a dedicated recovery operation
-  checks the new epoch, the recovery operation ID, the external evidence and the
-  original identity. It then restores the lost choice and delivery record under
-  the original key. For a tracked send, the attempt ID is verified too. When
-  nothing was written before the send, the fixed contract of that time and the
-  destination's decision are used, and no attempt ID that never existed is
-  assigned.
-- An identical record is reused, and only missing ones are created
-  conditionally. If there is a lot of data, it is prepared in a private area. It
-  is used after one transaction confirms that there is no contradiction and
-  everything is present. On redelivery, the recovered choices and outcomes take
-  precedence, and the original processing is not recomputed to overwrite them.
-  If the original event no longer exists, nothing runs automatically and the
-  case goes to business reconciliation. For processing with an unknown delivery,
-  insufficient evidence or a contradiction, re-execution and the issuing of
-  alternative effects also stop.
-
+**Choices lost in a rollback.** Suppose a rollback goes back to before the branch
+to an accepted effect Y was recorded. Recomputation can then choose a different
+effect Z. The Cell cannot tell, because nothing in it shows the former choice. So
+the operator compares the destinations with the restored log while the Actions
+are paused, and resumes them only after that.
 
 **The contract between resends and restores.** The epoch is never added to the
 outcome key in section 3.1 to allow a separate new execution. Generated clients
@@ -1004,7 +860,7 @@ a new operation.
 
 In addition to the last position passed, monitoring shows the oldest unresolved
 position and its age, the number of parked streams and how long parking has been
-full, unknown deliveries, the age of the audit and the stage
+full, the age of the audit and the stage
 of deployment operations. Stream IDs and error text are not used as metric
 labels. Operation history is paged by target, time and operation ID. The number
 of operator skips is counted over the range whose passing an acknowledgement has
@@ -1023,7 +879,7 @@ reconciliation.
 | Number of shards S, number of running subscriptions G | Emission control O(S), and progress and the search for work O(G×S). | The number of shards is chosen at creation. Resharding without downtime is out of scope. Also measure empty reads, audits and the release of waits |
 | Parking | By default at most 16×G×S parked heads. Stop positions, unconsumed skip marks and wait information add to this | Keeps no copy of later events. The amount of operation history grows separately |
 | View | Keeping the latest version is proportional to the number of streams. Increments and receipts are proportional to the number of events | Remove the receipts of a name that no longer runs. Measure contention on popular aggregate rows |
-| Actions, timers and administration | Unfinished Steps, delivery records, last changes, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
+| Actions, timers and administration | Unfinished Steps, last changes, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
 
 FoundationDB keeps a structure in which several streams of one shard can commit
 independently. No shared counter that orders everything is added. Before adding
@@ -1045,8 +901,7 @@ authority or processing IDs.
    compatibility checks, Replace and Split. Verify recovery from a total outage
    and an incompatible rollback. A registration that asks for an unimplemented
    guarantee is rejected.
-3. **Add what fewer applications need.** Add skips, tracking of external sends
-   and restore. Try lost
+3. **Add what fewer applications need.** Add skips and restore. Try lost
    responses and restarts with a separate database, and pass the
    [counterexamples from both reviews](EVIDENCE.md#reviews). The corresponding
    operations are not enabled until all of these are in place.
@@ -1056,7 +911,7 @@ authority or processing IDs.
    [measurement conditions](EVIDENCE.md#measurement).
 
 Start with a new domain and no compatibility layer. To move existing data,
-freeze processing and establish the mapping of outcomes, unresolved effects,
+freeze processing and establish the mapping of outcomes,
 reservations and deletion records to new IDs. Never infer a missing mapping
 from the order of retries or discard existing data automatically.
 

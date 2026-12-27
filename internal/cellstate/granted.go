@@ -19,8 +19,6 @@ type Granted struct {
 	// Paused tells whether an operator paused the lane. The holder of a grant
 	// may still acknowledge it.
 	Paused bool
-	// Effects are the sends that the lane waits for.
-	Effects PendingEffects
 	// Failure is the entry of FailureKey.
 	Failure *v.StateEntry
 	// Event is nil once it was deleted.
@@ -73,24 +71,20 @@ func (g Granted) handler(processingID string) (*v.GroupHandler, error) {
 	return nil, connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
 }
 
-// CheckEffect allows a step or tracked send only to the handler that it names, for an
+// CheckEffect allows a step only to the handler that it names, for an
 // event that was not skipped, while the lane runs.
 func (g Granted) CheckEffect(r *v.RecordEffectRequest) error {
 	if g.Paused {
 		return connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}
-	id := r.GetSend().GetProcessingId()
-	if r.HasStep() {
-		id = r.GetStep().GetProcessingId()
-	}
-	h, err := g.handler(id)
+	h, err := g.handler(r.GetStep().GetProcessingId())
 	if err != nil {
 		return err
 	}
 	if h == nil {
-		return connect.NewError(connect.CodeFailedPrecondition, "a step or tracked send requires an Action")
+		return connect.NewError(connect.CodeFailedPrecondition, "a step requires an Action")
 	}
-	return g.skipped(ActionPosition(r))
+	return g.skipped(r.GetStep().GetPosition())
 }
 
 // TimerCause returns the event that a reaction changes the timer for, if its

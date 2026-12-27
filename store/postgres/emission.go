@@ -273,11 +273,6 @@ func (t *emissionTx) Fence(name string) (ended bool, err error) {
 	return err == nil, err
 }
 
-func (t *emissionTx) Unresolved(name string) (open bool, err error) {
-	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND pending_effects<>'{}')`, name).Scan(&open)
-	return open, err
-}
-
 func (t *emissionTx) Fork(from, to, contractID string) error {
 	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,start_seq,contract_id,unstarted,paused,frozen)
  SELECT $2,shard,checkpoint,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)

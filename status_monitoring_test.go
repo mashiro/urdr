@@ -34,7 +34,7 @@ func (c troubledCell) SubscriberProgress(ctx context.Context, names []string) ([
 	ps, err := c.Cell.SubscriberProgress(ctx, names)
 	for i := range ps {
 		ps[i].Outstanding = urdr.Outstanding{Oldest: "secret-position", OldestAt: c.since, FullShards: 2, FullSince: c.since,
-			Waiting: 3, WaitingSince: c.since, UnknownSends: 4, UnknownSince: c.since, OperatorSkips: 5, Frozen: true}
+			Waiting: 3, WaitingSince: c.since, OperatorSkips: 5, Frozen: true}
 	}
 	return ps, err
 }
@@ -102,7 +102,6 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	for name, want := range map[string]float64{
 		"urdr.parked.full{urdr.reactor=mail}":                                           2,
 		"urdr.waiting{urdr.reactor=mail}":                                               3,
-		"urdr.sends.unknown{urdr.reactor=mail}":                                         4,
 		"urdr.operator.skips{urdr.reactor=mail}":                                        5,
 		"urdr.frozen{urdr.reactor=mail}":                                                1,
 		"urdr.ledger{urdr.ledger.kind=timers,urdr.ledger.state=required}":               1,
@@ -116,10 +115,9 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		}
 	}
 	for name, least := range map[string]float64{
-		"urdr.parked.full.duration{urdr.reactor=mail}":   60,
-		"urdr.waiting.duration{urdr.reactor=mail}":       60,
-		"urdr.sends.unknown.duration{urdr.reactor=mail}": 60,
-		"urdr.audit.age{}": 60,
+		"urdr.parked.full.duration{urdr.reactor=mail}": 60,
+		"urdr.waiting.duration{urdr.reactor=mail}":     60,
+		"urdr.audit.age{}":                             60,
 		"urdr.operations.duration{urdr.operation.kind=emission_change,urdr.operation.stage=cut}": 60,
 	} {
 		if got := seen[name]; got < least || got > least+60 {

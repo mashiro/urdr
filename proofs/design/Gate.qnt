@@ -61,7 +61,6 @@ module Gate {
   action initFaultGrant = start("grant")
   action initFaultAck = start("ack")
   action initFaultStep = start("step")
-  action initFaultEffect = start("effect")
   action initFaultTimer = start("timer")
 
   action keepWorker = all { worker' = worker, frozenWorker' = frozenWorker }
@@ -81,8 +80,8 @@ module Gate {
     change == "none", change' = c, fault' = fault, audit' = audit, halted' = halted,
     phase' = phase, cut' = cut, keepLog, keepWorker
   }
-  // Record a grant or a single durable Ack, Step, effect reservation or
-  // timer mutation. A stopped shard refuses the transaction without changing
+  // Record a grant or a single durable Ack, Step or timer
+  // mutation. A stopped shard refuses the transaction without changing
   // worker state, even when the entire lease still matches.
   action acquire = all {
     worker == "idle", change != "restore", change != "eraseA",
@@ -161,7 +160,7 @@ module Gate {
       publish(true, stored) },
     publish(false, "Y"),
     acquire,
-    { nondet op = Set("ack", "step", "effect", "timer").oneOf()
+    { nondet op = Set("ack", "step", "timer").oneOf()
       perform(op) },
     { nondet path = Set("all", "pair", "mixed").oneOf()
       retry(path) },
@@ -178,7 +177,7 @@ module Gate {
   val safety = fixedCut and stickyStop and writeOK and replyOK and noStoppedMutation
 
   run heldAcrossStopTest = init.then(acquire).then(stop)
-    .then(perform("ack")).then(perform("step")).then(perform("effect")).then(perform("timer"))
+    .then(perform("ack")).then(perform("step")).then(perform("timer"))
     .expect(lease == currentLease and worker == "held" and safety)
   run stopAfterAckTest = init.then(acquire).then(perform("ack")).then(stop)
     .expect(worker == "ack" and safety)

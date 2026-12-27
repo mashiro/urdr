@@ -44,14 +44,6 @@ func NewAccountServiceOpenClient(commands urdrv1connect.CommandServiceClient) *u
 	return urdr.NewCommandClient[*OpenRequest, *OpenResponse]("/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId)
 }
 
-// NewAccountServiceOpenRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewAccountServiceOpenClient.
-func NewAccountServiceOpenRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
-	return urdr.NewRemoteCommand[*OpenRequest, *OpenResponse](app, "urdrtest.v1.AccountService.Open", "/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId, opts...)
-}
-
 // ServeAccountServiceOpen lets the clients of the RPC send a request again. Pass it
 // to urdr.ServeCommands. handler is what serves the RPC and has to run
 // command, which needs urdr.WithAuthorization.
@@ -96,14 +88,6 @@ func RespondAccountServiceDeposit[S any](urdrCommand *urdr.Command[S, *DepositRe
 // CommandService, which has to serve this RPC (ServeAccountServiceDeposit).
 func NewAccountServiceDepositClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*DepositRequest, *DepositResponse] {
 	return urdr.NewCommandClient[*DepositRequest, *DepositResponse]("/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)
-}
-
-// NewAccountServiceDepositRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewAccountServiceDepositClient.
-func NewAccountServiceDepositRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
-	return urdr.NewRemoteCommand[*DepositRequest, *DepositResponse](app, "urdrtest.v1.AccountService.Deposit", "/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId, opts...)
 }
 
 // ServeAccountServiceDeposit lets the clients of the RPC send a request again. Pass it
@@ -152,14 +136,6 @@ func NewAccountServiceWithdrawClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*WithdrawRequest, *WithdrawResponse]("/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId)
 }
 
-// NewAccountServiceWithdrawRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewAccountServiceWithdrawClient.
-func NewAccountServiceWithdrawRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
-	return urdr.NewRemoteCommand[*WithdrawRequest, *WithdrawResponse](app, "urdrtest.v1.AccountService.Withdraw", "/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId, opts...)
-}
-
 // ServeAccountServiceWithdraw lets the clients of the RPC send a request again. Pass it
 // to urdr.ServeCommands. handler is what serves the RPC and has to run
 // command, which needs urdr.WithAuthorization.
@@ -205,14 +181,6 @@ func RespondAccountServiceTransfer[A, B any](urdrCommand *urdr.Command[urdr.Both
 // CommandService, which has to serve this RPC (ServeAccountServiceTransfer).
 func NewAccountServiceTransferClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*TransferRequest, *TransferResponse] {
 	return urdr.NewCommandClient[*TransferRequest, *TransferResponse]("/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId)
-}
-
-// NewAccountServiceTransferRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewAccountServiceTransferClient.
-func NewAccountServiceTransferRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
-	return urdr.NewRemoteCommand[*TransferRequest, *TransferResponse](app, "urdrtest.v1.AccountService.Transfer", "/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId, opts...)
 }
 
 // ServeAccountServiceTransfer lets the clients of the RPC send a request again. Pass it

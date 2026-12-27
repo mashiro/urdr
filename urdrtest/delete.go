@@ -46,9 +46,6 @@ func (c *Cluster) drained(r *v.DeleteStreamRequest) ([]*v.StateChange, error) {
 	unread := cellatomic.NewUnread(r)
 	for key, lane := range c.lanes {
 		if key.shard == j && !lane.unstarted {
-			if err := lane.Effects.CanDelete(ref); err != nil {
-				return nil, err
-			}
 			unread[key.subscriber] = lane.ack < last || c.state[int32(j)][cellstate.ParkedKey(key.subscriber, ref)] != nil
 		}
 	}

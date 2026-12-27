@@ -302,11 +302,10 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var id string
 		var epoch uint64
 		var failed bool
-		var pending cellstate.PendingEffects
 		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=coalesce(nullif($5,''),gen_random_uuid()::text),
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,shard_turn=false,catch_up=NULL,
  park_limit=$4,full_since=`+fullSince+`
- WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,pending_effects`, name, j, lane.stop, r.GetMaxParked(), r.GetRequestId()).Scan(&id, &epoch, &failed, &pending)
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed`, name, j, lane.stop, r.GetMaxParked(), r.GetRequestId()).Scan(&id, &epoch, &failed)
 		if err != nil {
 			return err
 		}
@@ -317,7 +316,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 				return err
 			}
 		}
-		d, err = cellstate.Delivery(grant, epoch, slices.Collect(maps.Values(entries)), pending)
+		d, err = cellstate.Delivery(grant, epoch, slices.Collect(maps.Values(entries)))
 		if err != nil {
 			return err
 		}
@@ -368,7 +367,7 @@ func (c *cell) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.R
 }
 
 // These end a grant in one statement when there is no failure to record.
-const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant + ` AND NOT failed AND catch_up IS NULL AND pending_effects='{}'`
+const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant + ` AND NOT failed AND catch_up IS NULL`
 
 func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	if r.HasBlocked() || len(r.GetPark()) > 0 {
@@ -381,7 +380,7 @@ func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error)
 			return nil, c.refuse(ctx, e)
 		}
 		const prefix = `UPDATE urdr_grants SET checkpoint=$4,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant +
-			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND NOT failed AND catch_up IS NULL AND pending_effects='{}' AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
+			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND NOT failed AND catch_up IS NULL AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
 		err = c.updateGrant(ctx, prefix, r.GetSubscriber(), r.GetGrantId(), k.shard, k.seq)
 	} else {
 		err = c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())
@@ -570,7 +569,7 @@ func (c *cell) laneStandings(ctx context.Context, db stateReader, names []string
 		markers[i], failing[i] = cellstate.GenerationKey(name), cellstate.Failing(name)
 	}
 	rows, err := db.Query(ctx, `SELECT n.i,s.shard,s.seq,coalesce(g.checkpoint,0),coalesce(g.paused,`+pausedField+`,$4),coalesce(g.frozen,false),coalesce(g.handler_version,0),
- coalesce(g.parked,0),coalesce(g.needs,'{}'),coalesce(g.park_limit,0),g.full_since,coalesce(g.operator_skips,0),coalesce(g.pending_effects,'{}'),e.recorded_at,e.seq,coalesce(f.failure_version,0),f.failure
+ coalesce(g.parked,0),coalesce(g.needs,'{}'),coalesce(g.park_limit,0),g.full_since,coalesce(g.operator_skips,0),e.recorded_at,e.seq,coalesce(f.failure_version,0),f.failure
  FROM unnest($1::text[],$2::text[],$3::text[]) WITH ORDINALITY n(name,marker,failing,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN LATERAL (SELECT seq,recorded_at FROM urdr_events WHERE shard=s.shard AND seq>coalesce(g.checkpoint,0) ORDER BY seq LIMIT 1) e ON true
@@ -587,7 +586,7 @@ func (c *cell) laneStandings(ctx context.Context, db stateReader, names []string
 		var full *time.Time
 		var failure v.StateEntry_builder
 		if err := rows.Scan(&l.subscriber, &l.shard, &l.head, &l.checkpoint, &l.paused, &l.frozen, &l.version,
-			&l.Parked, &l.Needs, &l.ParkLimit, &full, &l.OperatorSkips, &l.Effects, &l.oldest, &l.first, &failure.Version, &failure.Value); err != nil {
+			&l.Parked, &l.Needs, &l.ParkLimit, &full, &l.OperatorSkips, &l.oldest, &l.first, &failure.Version, &failure.Value); err != nil {
 			return nil, err
 		}
 		if full != nil {

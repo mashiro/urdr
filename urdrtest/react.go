@@ -54,8 +54,6 @@ type Reacted struct {
 //   - Steps (urdr.Step, urdr.StepResult) run their functions. Reacted.Steps
 //     names the ones that ran. Recorded and RecordedResult give a step as
 //     recorded already, as it is when the event is handled again.
-//   - Remote commands (RemoteCommand.Send) go to their destination without a
-//     record in the Cell. Give the test a fake CommandServiceClient.
 //
 // Read the commands and timers with Sent, Scheduled and Canceled. A handler
 // that reaches the App's store another way (Execute, a stream's History or

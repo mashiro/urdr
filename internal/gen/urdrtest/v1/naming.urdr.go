@@ -43,14 +43,6 @@ func NewUserServiceCreateClient(commands urdrv1connect.CommandServiceClient) *ur
 	return urdr.NewCommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
 }
 
-// NewUserServiceCreateRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewUserServiceCreateClient.
-func NewUserServiceCreateRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewRemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse](app, "urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
-}
-
 // ServeUserServiceCreate lets the clients of the RPC send a request again. Pass it
 // to urdr.ServeCommands. handler is what serves the RPC and has to run
 // command, which needs urdr.WithAuthorization.

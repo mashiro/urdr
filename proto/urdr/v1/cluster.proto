@@ -5,7 +5,6 @@ package urdr.v1;
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
-import "urdr/v1/decision.proto";
 import "urdr/v1/emission.proto";
 import "urdr/v1/group.proto";
 
@@ -446,13 +445,9 @@ message PullDeliveryResponse {
   bool superseded = 5;
   // How many streams this grant may park.
   uint32 park_room = 6;
-  // Zero-based indexes in grant.records of the events with a tracked send that
-  // has no recorded decision (EffectRecord). The Cell does not let an Ack pass
-  // them before every one has.
-  repeated uint32 undecided = 7;
   // What events of the subscriber wait for (ParkedEvent.needs) and the request does not
   // name in knows. A worker that knows one of them names it from then on.
-  repeated string needs = 8;
+  repeated string needs = 7;
 }
 
 message StartSubscriberRequest {
@@ -754,27 +749,6 @@ message TimerBooking {
   string rebooked_epoch = 6;
 }
 
-// EffectSend fixes a prepared command before the first communication.
-message EffectSend {
-  string position = 1;
-  string processing_id = 2;
-  string name = 3;
-  optional bytes item = 4;
-  string destination = 5;
-  string procedure = 6;
-  // Empty in the record of a send with a decision. The digest in resend still
-  // tells which request it was.
-  bytes request = 7;
-  Resend resend = 8;
-}
-
-message EffectRecord {
-  EffectSend send = 1;
-  uint64 attempt = 2;
-  // Absence means the destination might already have decided.
-  Decision decision = 3;
-}
-
 // ActionStep identifies one durable choice. An absent value reads the
 // result without reserving it. An empty value records an empty result.
 message ActionStep {
@@ -790,23 +764,12 @@ message RecordEffectRequest {
   string subscriber = 1;
   string grant_id = 2;
   string source_epoch = 3;
-  EffectSend send = 4;
-  // Start after this attempt, or report its decision. Zero starts the first.
-  uint64 after = 5;
-  Decision decision = 6;
-  // Mutually exclusive with a send, attempt and decision.
-  ActionStep step = 7;
+  ActionStep step = 4;
 }
 
 message RecordEffectResponse {
   // A step request returns the stored choice, or no value for a miss.
-  optional bytes step_value = 3;
-  EffectRecord record = 1;
-  // Only the caller that advanced the attempt may send it.
-  bool started = 2;
-  // Set instead of a record if a command of the App was decided for the effect.
-  // Nothing may be sent then. It always has adopted.
-  CommitAtomicResponse decided = 4;
+  optional bytes step_value = 1;
 }
 
 message StateEntry {

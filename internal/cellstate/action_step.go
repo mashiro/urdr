@@ -23,19 +23,8 @@ func ActionStepRoot(id string) string {
 	return ActionStepPrefix + fmt.Sprintf("%x/", sha256.Sum256([]byte(id)))
 }
 
-// ActionPosition is the event in the grant that owns a send or step.
-func ActionPosition(r *v.RecordEffectRequest) string {
-	if r.HasStep() {
-		return r.GetStep().GetPosition()
-	}
-	return r.GetSend().GetPosition()
-}
-
 // ActionKey names the only result a request under this grant can change.
 func ActionKey(r *v.RecordEffectRequest) string {
-	if !r.HasStep() {
-		return EffectKey(r.GetSend())
-	}
 	s := r.GetStep()
 	var variant uint64
 	if s.HasItem() && len(s.GetItem()) == 0 {
@@ -45,19 +34,11 @@ func ActionKey(r *v.RecordEffectRequest) string {
 	return ActionStepRoot(s.GetProcessingId()) + s.GetPosition() + "/" + key
 }
 
-// Begins returns what the Cell records for a send of which it has no record in
-// current yet, or nil. If a command was decided for the effect, the Cell answers
-// with that instead (RecordEffectResponse.decided).
-func Begins(current *v.StateEntry, r *v.RecordEffectRequest) *v.CommitDecisionRequest {
-	if r.HasStep() || r.HasDecision() || r.GetAfter() != 0 || current.GetVersion() != 0 {
-		return nil
-	}
-	return cellatomic.SentEffect(r.GetSend())
-}
-
-func checkStep(r *v.RecordEffectRequest) error {
+// CheckEffect validates a step before the adapter looks up its grant.
+func CheckEffect(r *v.RecordEffectRequest) error {
 	s := r.GetStep()
-	if r.HasSend() || r.GetAfter() != 0 || r.HasDecision() || !cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
+	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" ||
+		!cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
 		(s.GetResultType() != "" && !protoreflect.FullName(s.GetResultType()).IsValid()) || (s.GetResultType() == "" && len(s.GetValue()) != 0) {
 		return connect.NewError(connect.CodeInvalidArgument, "invalid Action step")
 	}
@@ -86,7 +67,9 @@ func StepTypeError(name, recorded, asked string) error {
 // IsStepType reports whether err is of StepTypeError.
 func IsStepType(err error) bool { return cellatomic.HasReason(err, stepTypeReason) }
 
-func recordStep(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, *v.StateEntry, error) {
+// RecordEffect runs after the grant and ownership checks. It returns the stored
+// choice of the step, and the entry to write if this request makes it.
+func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, *v.StateEntry, error) {
 	s := r.GetStep()
 	out := new(v.RecordEffectResponse)
 	if current.GetVersion() != 0 {

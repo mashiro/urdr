@@ -150,20 +150,14 @@ func TestSplitAction(t *testing.T) {
 func TestASplitKeepsSends(t *testing.T) {
 	t.Parallel()
 	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		dst := newFixture(t)
-		dst.migrate(t)
-		calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-		calls.calls.Store(1) // Loses no reply.
 		old, next := open(nil), open(nil)
 		pay := func(r *deployment, on *urdr.Action, rest error) {
-			bank := trackedDeposit(r.app, calls)
 			urdr.On(on, r.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-				d, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
-				if err != nil {
-					return err
+				if a.ID != "source" {
+					return nil
 				}
-				if d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED || d.GetCommandId() != a.Effect("credit") {
-					t.Errorf("decision %v", d)
+				if err := r.deposit.SendAccepted(ctx, a, "credit", depositReq("target", e.GetAmount())); err != nil {
+					return err
 				}
 				r.note("pay " + a.ID)
 				return rest
@@ -175,7 +169,7 @@ func TestASplitKeepsSends(t *testing.T) {
 		old.migrate(t)
 		stop := run(t, old.app)
 		deposit(t, old.fixture, "source", 7)
-		eventually(t, "the event is parked with its decision", func() bool { return whole.Err() != nil && len(old.notes()) > 0 })
+		eventually(t, "the event is parked with its decision", func() bool { return whole.Err() != nil && slices.Contains(old.notes(), "ledger target") })
 
 		payments, ledger := urdr.NewAction(next.app, "payments"), urdr.NewAction(next.app, "accounts")
 		pay(next, payments, nil)
@@ -185,8 +179,8 @@ func TestASplitKeepsSends(t *testing.T) {
 		stop()
 		urdrtest.Settle(t, next.app)
 		next.wantNotes(t, "ledger source", "pay source")
-		if n := accountBalance(t, dst.cell, "target"); n != 7 || calls.calls.Load() != 2 || calls.lookups.Load() != 0 {
-			t.Fatalf("balance %d after %d calls and %d lookups", n, calls.calls.Load()-1, calls.lookups.Load())
+		if n := next.balance(t, "target"); n != 7 {
+			t.Fatalf("the target has %d, want one deposit of 7", n)
 		}
 	})
 }

@@ -31,13 +31,3 @@ func (n names) handler(stored string) string {
 	}
 	return ""
 }
-
-// effect is handler for an effect of it.
-func (n names) effect(handler, stored string) string {
-	for _, e := range n[handler].GetEffects() {
-		if e.GetStoredName() == stored {
-			return e.GetName()
-		}
-	}
-	return ""
-}

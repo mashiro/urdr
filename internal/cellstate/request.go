@@ -314,7 +314,6 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 		return ProtectedGroup()
 	}
 	delta.Revoke = true
-	delta.ActionSkip = f.Position
 	changes[name] = delta
 	return nil
 }

@@ -203,7 +203,7 @@ work could resume and which work must stay stopped.
 | Finding | Acceptance condition |
 | --- | --- |
 | High 1. Incompatible rollback | §5.3. Return to the old version while OrderPaid is not yet fetched, running or parked. Without an owner that can read the unprocessed events, they can be neither emitted nor passed. Check the boundary with slow writers included. |
-| High 5. Deduplication at the destination | §6.1–6.2. Lose the response right after acceptance. Try a Split to another principal, a replaced target and a delayed arrival after the deadline. If the contract differs, there are zero automatic resends. Even when a resend is possible, business acceptance happens once. |
+| High 5. Deduplication at the destination | §6.1–6.2. Lose the response right after acceptance. The handler runs again with the same ID, and business acceptance happens once. |
 | High 6. Rollback | §7.1. Restore to sequence number 10 twice and make 11 a different order each time. The old token is invalid. Also examine the acceptance of old events. Old aggregates and results are not used without matching history. |
 | High 7. Shard order | §4.1. If A1 fails or has an unknown outcome, shard order sends B1 zero times. If stream order can isolate the failure, B1 advances. Record the receiver's observations separately. |
 | Medium 4. Scope of IDs | §3.1. **The pass condition of the second edition is changed.** The same ID on different first targets commits both. On the same first target, a different operation or a different second target is rejected, and matching content returns only the first decision. A business number in use competes separately through Unique. |
@@ -230,22 +230,17 @@ work could resume and which work must stay stopped.
   handler, which is optional, fails, and a required handler comes later. No
   operator skip, automatic give-up or Split bypasses the required handler. If
   only the optional handler returns `urdr.Skip`, the later handlers are called.
-- **Effect reservation and skip.** After the event is fetched again, insert an
-  operator skip before the reservation of the first send. If the skip is first,
-  the reservation, Step and timer changes under the old grant fail. If the
-  reservation is first, a skip while it is unresolved fails.
+- **Step and skip.** Insert an operator skip before a worker records a Step. The
+  Step and timer changes under the old grant fail.
 
 #### Sends, reservations and business decisions
 
 - **A destination that reports only duplicates.** Lose the first response so
-  that only a duplicate error arrives. `Unknown` remains, and there are zero
+  that only a duplicate error arrives. The outcome stays open, and there are zero
   compensations, business rejections and confirmed successes.
 - **Send and rejection.** Delay an old send and let only a later attempt be
   rejected first. Until acceptance of the original send can be ruled out, there
-  are zero confirmed rejections and compensations. For a tracked send, lose the
-  response to the first reservation. On the ordinary path, race a stop after the
-  response against a skip, and confirm that the work cannot complete until the
-  original decision is reconciled.
+  are zero confirmed rejections and compensations.
 - **Branching on a response.** Revise only `Respond` at the destination, and
   redeliver the original event after effect Y was accepted. Even if the same
   decision is presented differently, the mutually exclusive effect Z is not sent
@@ -258,9 +253,8 @@ work could resume and which work must stay stopped.
   completions while the record is unconfirmed.
 - **Delayed first send.** Stop just before the send and lose the rights. Request
   a skip, a change of owner and a deletion, and then let the first send arrive.
-  The work is not treated as complete while it is unresolved, and the new owner
-  or an operation used only for reconciliation can record the acceptance.
-  Overwriting the result with the old rights is rejected.
+  The destination does it once with the send of the new owner, because both have
+  the same ID. A record with the old rights is rejected.
 - **Direct reservations.** Replace [cancellation by name
   alone](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/command.go#L609-L645). Try a cancellation before the registration, a
   lost response to a cancellation followed by a new reservation with the same
@@ -270,8 +264,7 @@ work could resume and which work must stay stopped.
 - **Deletion at the destination.** In a remote send on two targets, lose the
   response right after acceptance, and delete the second target at the
   destination. The original request can neither run nor replay its response, and
-  only reconciliation succeeds. In a scheme that keeps no proof, deletion stops
-  until the sender confirms the resolution.
+  only reconciliation succeeds.
 - **Skip after a reservation.** Another handler fails after the registration
   commits. The existing reservation remains even after an operator skip. Its
   reservation ID and state can be checked, and the order of a separate

@@ -167,9 +167,9 @@ type CellEmission interface {
 	ListProcesses(context.Context, *v.ListProcessesRequest) (*v.ListProcessesResponse, error)
 	// FreezeGroups stops new grants and renewals of the groups that the operation
 	// changes, and then ends their grants. FailedPrecondition while one of them
-	// has work to finish, an effect without a known outcome or a grant that has
-	// not expired: call it again. The operation goes back to CLOSED, and the
-	// groups go on, when their last worker left something to finish.
+	// has work to finish or a grant that has not expired: call it again. The
+	// operation goes back to CLOSED, and the groups go on, when their last worker
+	// left something to finish.
 	FreezeGroups(context.Context, *v.FreezeGroupsRequest) (*v.FreezeGroupsResponse, error)
 	// MoveGroups copies one page of what the frozen groups have parked and skipped
 	// to those that split off.
@@ -195,7 +195,7 @@ type CellState interface {
 	// valid any more, and Aborted when an entry has another version, as for
 	// ApplyState. RecordEffect records the steps of an Action.
 	ApplyDelivery(context.Context, *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error)
-	// RecordEffect orders a tracked send and its outcome against revocation of the grant.
+	// RecordEffect orders the result of a step against revocation of the grant.
 	RecordEffect(context.Context, *v.RecordEffectRequest) (*v.RecordEffectResponse, error)
 	// ChangeTimer changes one timer, its due index and the record of the change together.
 	// ApplyState refuses these entries.

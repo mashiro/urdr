@@ -61,8 +61,6 @@ type Tx interface {
 	// Fence ends the grants of a frozen group. It ends none and returns false
 	// while one of them has not expired.
 	Fence(name string) (bool, error)
-	// Unresolved tells whether an effect of a group has no known outcome.
-	Unresolved(name string) (bool, error)
 	// Fork starts a frozen group without failures or parked streams at the
 	// position of another one. It takes the same events for delivered.
 	Fork(from, to, contractID string) error

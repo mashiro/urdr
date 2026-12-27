@@ -53,8 +53,6 @@
 //   - New<Service><RPC>Client, when the request has a command id: the client
 //     of the RPC that can safely send a request again (urdr.CommandClient). It
 //     takes the client of the server's urdr.v1.CommandService;
-//   - New<Service><RPC>Remote, for the same RPCs: the command as an Action of
-//     another application sends it (urdr.RemoteCommand);
 //   - Serve<Service><RPC>, for the same RPCs: lets a server's CommandService
 //     serve the RPC (urdr.ServeCommands), and Forward<Service><RPC>, the same
 //     for a gateway in front of that server;
@@ -1075,7 +1073,7 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 		genCommand1(g, c, idDoc, streamGetter, opts)
 	}
 	genRespond(g, c)
-	genRemote(g, c)
+	genClient(g, c)
 }
 
 // genCommand1 writes the constructors of a command on one stream.
@@ -1412,9 +1410,9 @@ func targetRules(c command) string {
 	return rules
 }
 
-// genRemote binds the clients of a command to the proto's declared command-id
+// genClient binds the clients of a command to the proto's declared command-id
 // field.
-func genRemote(g *protogen.GeneratedFile, c command) {
+func genClient(g *protogen.GeneratedFile, c command) {
 	if c.commandID == nil {
 		return
 	}
@@ -1443,15 +1441,6 @@ func genRemote(g *protogen.GeneratedFile, c command) {
 	g.P("// CommandService, which has to serve this RPC (Serve", rpc, ").")
 	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ") *", urdrPkg.Ident("CommandClient"), types, " {")
 	line("return ", urdrPkg.Ident("NewCommandClient"), types, "(", procedure, ", commands, ", accessors, ")")
-	g.P("}")
-	g.P()
-	name = "New" + rpc + "Remote"
-	g.P("// ", name, " sends this command from the app's Actions with durable")
-	g.P("// retries. Keep it while sends of an earlier release may be open, also if")
-	g.P("// no handler uses it (urdr.NewRemoteCommand).")
-	g.P("// commands is as for New", rpc, "Client.")
-	line("func ", name, "(app *", urdrPkg.Ident("App"), ", commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
-	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(app, ", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")
 	g.P("}")
 	g.P()
 	name = "Serve" + rpc

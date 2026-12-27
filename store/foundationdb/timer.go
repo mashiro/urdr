@@ -27,7 +27,7 @@ func (g *gateway) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.
 			return g.readState(tx, j, keys)
 		}}
 		if c := r.GetReaction(); c != nil {
-			_, _, granted, err := g.granted(tx, c.GetSubscriber(), c.GetGrantId(), c.GetPosition())
+			_, granted, err := g.granted(tx, c.GetSubscriber(), c.GetGrantId(), c.GetPosition())
 			if err != nil {
 				return nil, err
 			}

@@ -76,7 +76,7 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, epoch uint64, now time.Time
 	l.shardTurn = true
 	l.active = &testGrant{id: id, catchUps: catchUps, issued: now, expires: now.Add(clusterTestLease)}
 	c.grants[l.active.id] = k
-	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, entries, l.Effects)
+	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func (c *Cluster) ackParked(k laneKey, l *testLane, req *v.AckRequest, now time.
 }
 
 func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
-	s.Effects, s.Needs = c.lanes[k].Effects, c.lanes[k].Needs
+	s.Needs = c.lanes[k].Needs
 	s.Name, s.Now = k.subscriber, s.Now.UTC()
 	s.Generation = c.state[0][cellstate.GenerationKey(s.Name)].GetVersion()
 	s.Current = map[string]*v.StateEntry{}

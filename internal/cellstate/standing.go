@@ -17,8 +17,6 @@ type Standing struct {
 	FullSince     time.Time
 	Waiting       int
 	WaitingSince  time.Time
-	UnknownSends  uint64
-	UnknownSince  time.Time
 	OperatorSkips uint64
 	Frozen        bool
 }
@@ -44,10 +42,6 @@ func (s *Standing) Lane(l Lane) {
 	if l.ParkLimit > 0 && l.Counted() >= int(l.ParkLimit) {
 		s.FullShards++
 		s.FullSince = Earlier(s.FullSince, l.FullSince.UTC())
-	}
-	for _, e := range l.Effects {
-		s.UnknownSends += e.Sends
-		s.UnknownSince = Earlier(s.UnknownSince, e.Since.UTC())
 	}
 	s.OperatorSkips += l.OperatorSkips
 }
@@ -93,13 +87,12 @@ func (s Standing) Describe(p *v.Progress) {
 	p.SetOldest(s.Oldest)
 	p.SetFullShards(uint32(s.FullShards))
 	p.SetWaiting(uint32(s.Waiting))
-	p.SetUnknownSends(s.UnknownSends)
 	p.SetOperatorSkips(s.OperatorSkips)
 	p.SetFrozen(s.Frozen)
 	for _, f := range []struct {
 		at  time.Time
 		set func(*timestamppb.Timestamp)
-	}{{s.OldestAt, p.SetOldestAt}, {s.FullSince, p.SetFullSince}, {s.WaitingSince, p.SetWaitingSince}, {s.UnknownSince, p.SetUnknownSince}} {
+	}{{s.OldestAt, p.SetOldestAt}, {s.FullSince, p.SetFullSince}, {s.WaitingSince, p.SetWaitingSince}} {
 		if !f.at.IsZero() {
 			f.set(timestamppb.New(f.at))
 		}

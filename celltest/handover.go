@@ -30,7 +30,6 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"split-large": checkSplitLarge,
 		"split-gone":  checkSplitDeleted,
 		"split-skips": checkSplitSkips,
-		"effects":     checkHandoverEffects,
 		"rollback":    checkRollback,
 		"last-ack":    checkLastAck,
 		"refusals":    checkHandoverRefusals,
@@ -295,7 +294,6 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 	e.place("a", 0, paid)
 	busy := e.pull("orders", one)
 	id, rec := busy.GetGrant().GetGrantId(), busy.GetGrant().GetRecords()[0]
-	effect := effectRequest("orders", id, rec.GetPosition(), e.epoch)
 	timer := func(name string) error {
 		return e.timer("orders", id, rec.GetPosition(), "send", "send", name, time.Hour)
 	}
@@ -312,8 +310,6 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 		e.want("an acknowledgement "+when, e.ack("orders", busy), code(connect.CodeAborted))
 		_, err := e.RenewGrant(t.Context(), v.RenewGrantRequest_builder{Subscriber: "orders", GrantId: id}.Build())
 		e.want("a renewal "+when, err, code(connect.CodeAborted))
-		_, err = e.RecordEffect(t.Context(), effect)
-		e.want("an effect "+when, err, code(connect.CodeAborted))
 		e.want("a timer "+when, timer(when), code(connect.CodeAborted))
 		e.want("a step "+when, step(when), code(connect.CodeAborted))
 		_, err = e.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: "orders", GrantId: id}.Build())
@@ -338,15 +334,7 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 		t.Fatal("the new owner did not get the event again:", d)
 	}
 	late("beside the new owner")
-	effect.SetGrantId(d.GetGrant().GetGrantId())
-	if out, err := e.RecordEffect(t.Context(), effect); err != nil || !out.GetStarted() {
-		t.Fatal(out, err)
-	}
-	effect.SetAfter(1)
-	effect.SetDecision(decided(effect.GetSend()))
-	if _, err := e.RecordEffect(t.Context(), effect); err != nil {
-		t.Fatal(err)
-	}
+	e.must(e.step("orders", d.GetGrant().GetGrantId(), rec.GetPosition(), "send", "new"))
 	e.must(e.ack("orders", d))
 }
 
@@ -618,44 +606,6 @@ func checkSplitSkips(t *testing.T, e *handoverCell) {
 			t.Errorf("%s handles the skipped event: %v", name, d)
 		}
 	}
-}
-
-// checkHandoverEffects leaves an effect without a known outcome to the owner
-// that has sent it.
-func checkHandoverEffects(t *testing.T, e *handoverCell) {
-	one, two := action(1, on("send", "paid")), action(2, on("send", "paid"))
-	e.must(e.start("orders", one))
-	e.place("a", 0, paid)
-	d := e.pull("orders", one)
-	pos := d.GetGrant().GetRecords()[0].GetPosition()
-	r := effectRequest("orders", d.GetGrant().GetGrantId(), pos, e.epoch)
-	record := func() {
-		t.Helper()
-		if _, err := e.RecordEffect(t.Context(), r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	op := e.mustMove("two", declare(orders()), replace("orders", two))
-	if out, err := e.freeze(op); err != nil || out.GetStage() != v.EmissionOperation_STAGE_FREEZING {
-		t.Fatal(out, err)
-	}
-	// The last worker starts it while the group is freezing.
-	record()
-	e.must(e.ack("orders", d, v.ParkedEvent_builder{Position: pos, Error: "no answer"}.Build()))
-	if out, err := e.freeze(op); err != nil || out.GetStage() != v.EmissionOperation_STAGE_CLOSED {
-		t.Fatal(out, err)
-	}
-	_, err := e.freeze(op)
-	e.want("a freeze beside an effect without an outcome", err, emission.IsDraining)
-	d = e.next("orders", one)
-	r.SetGrantId(d.GetGrant().GetGrantId())
-	r.SetAfter(1)
-	r.SetDecision(decided(r.GetSend()))
-	record()
-	e.must(e.ack("orders", d))
-	e.finish(op)
-	e.must(e.start("orders", two))
-	e.wantHandled("orders", two, map[string]string{})
 }
 
 // checkRollback goes back to a release without the handler of required work.

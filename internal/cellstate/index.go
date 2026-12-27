@@ -14,9 +14,8 @@ import (
 // DeliveryChange describes the effect of a state transaction on one
 // subscriber's lane.
 type DeliveryChange struct {
-	Revoke     bool
-	ActionSkip string
-	Failed     *bool
+	Revoke bool
+	Failed *bool
 	// BlockedUntil and BlockedNeeds come with Failed. See Lane.
 	BlockedUntil time.Time
 	BlockedNeeds string
@@ -39,8 +38,7 @@ func (d DeliveryChange) Reindex() bool { return len(d.Drop) > 0 || len(d.Add) > 
 
 // Lane is the part of a subscriber's lane that these changes keep.
 type Lane struct {
-	Effects PendingEffects `json:",omitempty"`
-	Failed  bool           `json:",omitempty"`
+	Failed bool `json:",omitempty"`
 	// BlockedUntil delays the shard, but not its parked streams.
 	BlockedUntil time.Time `json:",omitzero"`
 	// BlockedNeeds names the event for which the shard waits. A worker that knows it

@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "55"
+const schemaVersion = "56"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -150,9 +150,6 @@ var schemaDDL = []string{
 	// Two purges each look for their own, and must not read those of the other.
 	`CREATE INDEX IF NOT EXISTS urdr_commands_expired ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL AND processing_id IS NULL`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_expired_effects ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL AND processing_id IS NOT NULL`,
-	// The key in urdr_cell_state of the record of a request to another
-	// application, which the purge removes with the row.
-	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS send_key TEXT`,
 	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
 	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,

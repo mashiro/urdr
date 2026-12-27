@@ -153,7 +153,7 @@ func undecidedCommand(r *v.Resend) *v.UndecidedCommand {
 	}.Build()
 }
 
-// CommandService serves the requests of a CommandClient and a RemoteCommand:
+// CommandService serves the requests of a CommandClient:
 // it prepares them, looks up their decisions and executes them. It knows only
 // the RPCs that it was made for.
 //

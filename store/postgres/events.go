@@ -73,8 +73,7 @@ type outcome struct {
 	Expires      time.Time
 	DecideBefore time.Time
 	// Source is set for an effect. The purge asks whether the handler has passed
-	// the event. Without Streams, the effect began as a request to another
-	// application (cellatomic.SentEffect), and Command is that of the request.
+	// the event.
 	Source *effectSource
 }
 

@@ -730,20 +730,3 @@ type Progress struct {
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {
 	return reader.Event(r)
 }
-
-// ListPendingSends implements urdrv1connect.AdminServiceHandler.
-func (s *Service) ListPendingSends(ctx context.Context, req *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
-	names, err := s.names(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out, err := cellstate.PendingSends(ctx, s.cell, req)
-	if err != nil {
-		return nil, err
-	}
-	for _, send := range out.GetSends() {
-		send.SetHandlerName(names.handler(send.GetProcessingId()))
-		send.SetEffectName(names.effect(send.GetProcessingId(), send.GetName()))
-	}
-	return out, nil
-}

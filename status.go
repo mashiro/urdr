@@ -59,11 +59,6 @@ type Outstanding struct {
 	// Waiting is how many events wait for a later release.
 	Waiting      int
 	WaitingSince time.Time
-	// UnknownSends is how many tracked sends have no recorded decision. That
-	// includes the ones on their way. UnknownSince is when the first of them
-	// began, or one before it for the same event.
-	UnknownSends uint64
-	UnknownSince time.Time
 	// OperatorSkips is how many events an operator skipped and an
 	// acknowledgement has passed. A skip that has not taken effect and one after
 	// WithGiveUpAfter do not count.
@@ -163,8 +158,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 	fullFor := seconds("urdr.parked.full.duration", "How long the first of these shards has been full.")
 	waiting := count("urdr.waiting", "Events that wait for a process of a later release.")
 	waitingFor := seconds("urdr.waiting.duration", "How long the first of these events has waited.")
-	unknown := count("urdr.sends.unknown", "Tracked sends without a recorded decision, with those on their way.")
-	unknownFor := seconds("urdr.sends.unknown.duration", "How long ago the first of these sends began.")
 	paused := count("urdr.paused", "1 when a group is paused.")
 	overdue := count("urdr.scheduled.overdue", "Ready timers on the latest pages polled by this scheduler.")
 	audit := count("urdr.audit", "1 for the state of the log audit, on a storage that needs one.")
@@ -248,8 +241,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 			o.ObserveFloat64(fullFor, sinceSeconds(p.FullSince), attrs)
 			o.ObserveInt64(waiting, int64(p.Waiting), attrs)
 			o.ObserveFloat64(waitingFor, sinceSeconds(p.WaitingSince), attrs)
-			o.ObserveInt64(unknown, int64(p.UnknownSends), attrs)
-			o.ObserveFloat64(unknownFor, sinceSeconds(p.UnknownSince), attrs)
 			o.ObserveInt64(skips, int64(p.OperatorSkips), attrs)
 			o.ObserveInt64(paused, flag(p.Paused), attrs)
 			o.ObserveInt64(frozen, flag(p.Frozen), attrs)

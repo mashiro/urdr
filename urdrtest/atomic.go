@@ -66,9 +66,6 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 	if !same && !r.HasEffect() {
 		return nil, cellatomic.ReusedID()
 	}
-	if r.HasEffect() && len(prior.refs) == 0 {
-		return nil, cellatomic.EffectSent()
-	}
 	// The command says nothing about a stream that is gone.
 	if c.anyDeleted(prior.refs) {
 		return nil, cellatomic.Erased(lookup, prior.resp.GetEpoch(), prior.resp.GetVersions(), len(prior.resp.GetRejection()) > 0)
@@ -83,21 +80,6 @@ func (c *Cluster) atomicOutcome(r outcomeRequest, refs []store.StreamRef, lookup
 		out.SetAdopted(cellatomic.Adopted(prior.command, prior.refs, out.GetVersions()))
 	}
 	return out, nil
-}
-
-// decidedFor returns the command that was decided for an effect for which a send is
-// to begin (cellstate.Begins), or nil.
-func (c *Cluster) decidedFor(r *v.CommitDecisionRequest) (*v.CommitAtomicResponse, error) {
-	out, err := c.atomicOutcome(r, []store.StreamRef{{}}, nil)
-	if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
-		err = cellatomic.SendLost()
-	}
-	return out, err
-}
-
-// begin records that a send begins, for which decidedFor found nothing.
-func (c *Cluster) begin(r *v.CommitDecisionRequest) {
-	c.outs[keyOf(r, store.StreamRef{})] = savedOutcome{command: r.GetCommand()}
 }
 
 // LookupAtomic recovers a prior decision on an ordered stream pair.

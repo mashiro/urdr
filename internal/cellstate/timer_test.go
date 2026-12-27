@@ -706,7 +706,7 @@ func TestRandomReservations(t *testing.T) {
 }
 
 func TestTimerEntriesNeedTheirOwnCall(t *testing.T) {
-	for _, key := range []string{timerNames + "x", timerFirings + "x", timerBookings + "x", DueQueue("one") + "1/x", EffectPrefix + "x"} {
+	for _, key := range []string{timerNames + "x", timerFirings + "x", timerBookings + "x", DueQueue("one") + "1/x"} {
 		for _, change := range []*v.StateChange{Put(key, 1, Any), Delete(key, Any)} {
 			err := CheckApply(1, v.ApplyStateRequest_builder{Changes: []*v.StateChange{change}}.Build())
 			if connect.CodeOf(err) != connect.CodeFailedPrecondition {

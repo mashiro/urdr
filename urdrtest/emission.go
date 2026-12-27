@@ -220,15 +220,6 @@ func (tx *emissionTx) Fence(name string) (bool, error) {
 	return true, nil
 }
 
-func (tx *emissionTx) Unresolved(name string) (bool, error) {
-	for j := range tx.c.shards {
-		if len(tx.c.lanes[laneKey{name, j}].Effects) > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func (tx *emissionTx) Fork(from, to, contractID string) error {
 	tx.change()
 	marker := cellstate.Marker{Paused: tx.c.paused(from)}

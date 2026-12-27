@@ -44,14 +44,6 @@ func NewOrderServicePlaceOrderClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*PlaceOrderRequest, *PlaceOrderResponse]("/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId)
 }
 
-// NewOrderServicePlaceOrderRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewOrderServicePlaceOrderClient.
-func NewOrderServicePlaceOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse] {
-	return urdr.NewRemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse](app, "shop.v1.OrderService.PlaceOrder", "/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId, opts...)
-}
-
 // ServeOrderServicePlaceOrder lets the clients of the RPC send a request again. Pass it
 // to urdr.ServeCommands. handler is what serves the RPC and has to run
 // command, which needs urdr.WithAuthorization.
@@ -98,14 +90,6 @@ func NewOrderServiceConfirmOrderClient(commands urdrv1connect.CommandServiceClie
 	return urdr.NewCommandClient[*ConfirmOrderRequest, *ConfirmOrderResponse]("/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId)
 }
 
-// NewOrderServiceConfirmOrderRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewOrderServiceConfirmOrderClient.
-func NewOrderServiceConfirmOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse] {
-	return urdr.NewRemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse](app, "shop.v1.OrderService.ConfirmOrder", "/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId, opts...)
-}
-
 // ServeOrderServiceConfirmOrder lets the clients of the RPC send a request again. Pass it
 // to urdr.ServeCommands. handler is what serves the RPC and has to run
 // command, which needs urdr.WithAuthorization.
@@ -150,14 +134,6 @@ func RespondOrderServiceCancelOrder[S any](urdrCommand *urdr.Command[S, *CancelO
 // CommandService, which has to serve this RPC (ServeOrderServiceCancelOrder).
 func NewOrderServiceCancelOrderClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*CancelOrderRequest, *CancelOrderResponse] {
 	return urdr.NewCommandClient[*CancelOrderRequest, *CancelOrderResponse]("/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId)
-}
-
-// NewOrderServiceCancelOrderRemote sends this command from the app's Actions with durable
-// retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (urdr.NewRemoteCommand).
-// commands is as for NewOrderServiceCancelOrderClient.
-func NewOrderServiceCancelOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CancelOrderRequest, *CancelOrderResponse] {
-	return urdr.NewRemoteCommand[*CancelOrderRequest, *CancelOrderResponse](app, "shop.v1.OrderService.CancelOrder", "/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId, opts...)
 }
 
 // ServeOrderServiceCancelOrder lets the clients of the RPC send a request again. Pass it
