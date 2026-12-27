@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "52"
+const schemaVersion = "53"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (

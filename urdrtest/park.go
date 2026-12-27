@@ -2,7 +2,6 @@ package urdrtest
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -14,62 +13,80 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
-	l := c.lanes[laneKey{sub, j}]
-	if l == nil || l.Parked == 0 {
+// parks looks up which of the streams are parked.
+func (c *Cluster) parks(sub string, j int, streams []store.StreamRef) (cellstate.Parks, error) {
+	if l := c.lanes[laneKey{sub, j}]; l == nil || l.Parked == 0 {
 		return cellstate.Parks{}, nil
 	}
-	var entries []*v.StateEntry
-	for k, e := range c.state[int32(j)] {
-		if strings.HasPrefix(k, cellstate.ParkedRoot(sub)) {
-			entries = append(entries, e)
-		}
+	entries := make([]*v.StateEntry, len(streams))
+	for i, ref := range streams {
+		entries[i] = c.state[int32(j)][cellstate.ParkedKey(sub, ref)]
 	}
 	return cellstate.ReadParks(entries)
 }
 
-// pullParked grants the events of a parked stream that is due, or nothing when
-// it is the turn of the shard or no stream is due after all.
-func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, behind, shard bool, id string) (*v.PullDeliveryResponse, error) {
-	ref, ok := parks.Due(epoch, now, behind)
-	if !ok {
-		l.RetryAt, l.LaterAt = parks.NextRetry(epoch, now)
-		return nil, nil
-	}
-	if shard {
-		return nil, nil
-	}
-	catchUp := &cellstate.CatchUp{Stream: ref, From: parks.Next(ref)}
-	var recs []*v.ClusterRecord
-	var budget cellatomic.PageBudget
-	for _, rec := range c.streams[ref][catchUp.From-1:] {
-		if c.sequence(rec) > l.ack {
-			break
-		}
-		if len(recs) == 256 || !budget.Add(rec) {
-			catchUp.More = true
-			break
-		}
-		recs = append(recs, proto.CloneOf(rec))
-		catchUp.Through = rec.GetVersion()
-	}
-	if len(recs) == 0 {
-		return nil, connect.NewError(connect.CodeDataLoss, "parked stream has no unread events")
-	}
-	l.shardTurn = true
-	l.active = &testGrant{id: id, catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
-	c.grants[l.active.id] = k
-	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref), l.Effects)
+// pullParked grants the events of the parked streams that are due, or nothing when none
+// is due after all.
+func (c *Cluster) pullParked(k laneKey, l *testLane, epoch uint64, now time.Time, knows []string, id string) (*v.PullDeliveryResponse, error) {
+	streams, err := cellstate.Retry(l.Known(knows), epoch, now, l.index.First)
 	if err != nil {
 		return nil, err
 	}
-	d.SetParkRoom(1) // Its own.
+	if len(streams) == 0 {
+		l.RetryAt = l.index.RetryAt(epoch, now)
+		return nil, nil
+	}
+	parks, err := c.parks(k.subscriber, k.shard, streams)
+	if err != nil {
+		return nil, err
+	}
+	streams = parks.Page(streams)
+	var recs []*v.ClusterRecord
+	var catchUps []cellstate.CatchUp
+	var entries []*v.StateEntry
+	var budget cellatomic.PageBudget
+	full := false
+	for _, ref := range streams {
+		if full || len(recs) == 256 {
+			break
+		}
+		catchUp := cellstate.CatchUp{Stream: ref, From: parks.Next(ref)}
+		if catchUp.From == 0 {
+			return nil, connect.NewError(connect.CodeDataLoss, "the index names a stream that is not parked")
+		}
+		for _, rec := range c.streams[ref][catchUp.From-1:] {
+			if c.sequence(rec) > l.ack {
+				break
+			}
+			if len(recs) == 256 || !budget.Add(rec) {
+				catchUp.More, full = true, true
+				break
+			}
+			recs = append(recs, proto.CloneOf(rec))
+			catchUp.Through = rec.GetVersion()
+		}
+		if catchUp.Through == 0 {
+			if full {
+				break // Another grant takes it.
+			}
+			return nil, connect.NewError(connect.CodeDataLoss, "parked stream has no unread events")
+		}
+		catchUps, entries = append(catchUps, catchUp), append(entries, parks.Entry(ref))
+	}
+	l.shardTurn = true
+	l.active = &testGrant{id: id, catchUps: catchUps, issued: now, expires: now.Add(clusterTestLease)}
+	c.grants[l.active.id] = k
+	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, entries, l.Effects)
+	if err != nil {
+		return nil, err
+	}
+	d.SetParkRoom(uint32(len(catchUps))) // Their own.
 	return d, nil
 }
 
 func (c *Cluster) ackParked(k laneKey, l *testLane, req *v.AckRequest, now time.Time) (*v.AckResponse, error) {
 	read := c.reader(k.shard, 0, l.ack)
-	if err := c.settle(k, cellstate.Settlement{Request: req, Now: now, CatchUp: l.active.catchUp, Read: read, Pending: read}); err != nil {
+	if err := c.settle(k, cellstate.Settlement{Request: req, Now: now, CatchUps: l.active.catchUps, Read: read, Pending: read}); err != nil {
 		return nil, err
 	}
 	delete(c.grants, l.active.id)
@@ -81,7 +98,10 @@ func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
 	s.Effects = c.lanes[k].Effects
 	s.Name, s.Now = k.subscriber, s.Now.UTC()
 	s.Generation = c.state[0][cellstate.GenerationKey(s.Name)].GetVersion()
-	s.Current = c.state[int32(k.shard)][s.Key()]
+	s.Current = map[string]*v.StateEntry{}
+	for _, key := range s.Keys() {
+		s.Current[key] = c.state[int32(k.shard)][key]
+	}
 	changes, err := s.Changes()
 	if err != nil {
 		return err

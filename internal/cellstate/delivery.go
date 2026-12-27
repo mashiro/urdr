@@ -11,10 +11,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Delivery tells a worker about the failure entry of the shard or of the parked
-// stream it is granted, and about the sends of its events that have no decision
+// Delivery tells a worker about the failure entries of the shard or of the parked
+// streams it is granted, and about the sends of its events that have no decision
 // yet. A skip holds in every generation.
-func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, pending PendingEffects) (*v.PullDeliveryResponse, error) {
+func Delivery(grant *v.PullResponse, generation uint64, failures []*v.StateEntry, pending PendingEffects) (*v.PullDeliveryResponse, error) {
 	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation}
 	if len(pending) > 0 {
 		for i, rec := range grant.GetRecords() {
@@ -23,7 +23,11 @@ func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, p
 			}
 		}
 	}
-	if failure.GetVersion() != 0 {
+	skipped := map[string]bool{}
+	for _, failure := range failures {
+		if failure.GetVersion() == 0 {
+			continue
+		}
 		var f Failure
 		if err := Decode(failure, &f); err != nil {
 			return nil, err
@@ -32,12 +36,15 @@ func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, p
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "a View omission is awaiting confirmation")
 		}
 		if f.active(generation) {
-			d.Failure = f.message(generation)
+			d.Failures = append(d.Failures, f.message(generation))
 		}
-		for i, rec := range grant.GetRecords() {
-			if f.skips(rec.GetPosition()) {
-				d.Skipped = append(d.Skipped, uint32(i))
-			}
+		for _, pos := range f.Skipped {
+			skipped[pos] = true
+		}
+	}
+	for i, rec := range grant.GetRecords() {
+		if skipped[rec.GetPosition()] {
+			d.Skipped = append(d.Skipped, uint32(i))
 		}
 	}
 	return d.Build(), nil
@@ -64,8 +71,9 @@ type Failure struct {
 	// the failures before that, which began at FailedSince.
 	Waits       int       `json:",omitempty"`
 	FailedSince time.Time `json:",omitzero"`
-	// Later tells that it waits for a process of a later release.
-	Later   bool      `json:",omitempty"`
+	// Needs names the event that a worker has to know to handle this one. RetryAt is
+	// zero then, unless every worker tries again after a while.
+	Needs   string    `json:",omitempty"`
 	RetryAt time.Time `json:",omitzero"`
 	// Stopped ends the retries until a new generation.
 	Stopped bool `json:",omitempty"`

@@ -25,7 +25,8 @@ type Progress struct {
 	Behind      uint64
 	Lag         time.Duration
 	// Parked is how many streams wait for a failed event of theirs to be
-	// retried (WithMaxParked). Their events count in Behind and Lag.
+	// retried (WithMaxParked). Their events count in Behind and Lag. When more than 1,000
+	// wait, Behind can count one event for each of the others.
 	Parked int
 	// Err is the error it is retrying, on the event at the position Failing,
 	// since Since and last recorded at UpdatedAt. All are zero when it runs

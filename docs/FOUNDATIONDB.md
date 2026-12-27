@@ -152,7 +152,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 56. A timer, its due index,
+Cell state uses the shard prefix of layout 57. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
@@ -256,20 +256,21 @@ reads the failure key, which also holds the skips, only if the flag is set.
 Each parked stream has one entry under the subscriber's failure key, with
 the first unread version, the failure and the next retry. The lane holds
 their number and the earliest retry, so a shard without one reads no more
-than the lane. Every change to an entry also writes the lane, and the
+than the lane. Any number of streams can be parked, so no delivery reads all entries.
+Those that are due come first in an index, `"parked"`, by the event for which a worker
+is needed, the generation and the time of the retry. A page of new events looks up the
+entries of the streams in it. Every change to an entry also writes the lane, and the
 conflict read of the lane covers both. Only the [deletion of a
-stream](#deleting-streams) removes an entry alone. The lane then counts too
-many, never too few. A worker that pulls a new event or a due retry reads
-the entries and corrects the number, and so does the first pull after a
-resume. If the subscriber has given up on its other parked streams and the
-shard gets no new event, the number stays too high for good. It holds
-nothing back, because progress, waits, copies and the room for more parked
-streams use the entries. The transaction that creates a lane clears the
-entries of a former one, which an operator may have
+stream](#deleting-streams) removes an entry alone. It must not wait for the lane, so it
+adds to a counter of its own, `"unparked"`, with an atomic addition. The lane then counts
+too many, never too few. The next pull or acknowledgement that reads the lane takes the
+counter off it, and progress and the room for more parked streams subtract it. The
+transaction that creates a lane clears the entries, the index and the counters of a
+former one, which an operator may have
 [cleared](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt). A
-retry reads the events of its stream through the stream index, not by
+retry reads the events of its streams through the stream index, not by
 scanning the shard. Progress reads the entries only of shards with parked
-streams.
+streams, and a bounded number of them.
 
 Each gateway watches one wake counter per shard without due timers. Changes
 to the due index advance the counter in the same transaction.
@@ -368,7 +369,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 56, a durable source ID and 1–256 shards to the
+Open atomically binds layout 57, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

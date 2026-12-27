@@ -552,12 +552,12 @@ func checkSplitLarge(t *testing.T, e *handoverCell) {
 		}
 		// A retry of another stream can come first, and fails again.
 		d := e.next("orders", one)
+		var park []*v.ParkedEvent
 		for _, rec := range d.GetGrant().GetRecords() {
 			parked[rec.GetStreamId()] = "1"
+			park = append(park, v.ParkedEvent_builder{Position: rec.GetPosition(), Error: text}.Build())
 		}
-		_, err := e.Ack(t.Context(), v.AckRequest_builder{Subscriber: "orders", GrantId: d.GetGrant().GetGrantId(), Park: []*v.ParkedEvent{
-			v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[0].GetPosition(), Error: text}.Build(),
-		}, MaxBackoffMillis: 3600_000}.Build())
+		_, err := e.Ack(t.Context(), v.AckRequest_builder{Subscriber: "orders", GrantId: d.GetGrant().GetGrantId(), Park: park, MaxBackoffMillis: 3600_000}.Build())
 		e.must(err)
 	}
 	op := e.mustMove("split", declare(orders()), replace("orders", left, v.NewGroup_builder{Subscriber: "mails", Contract: right}.Build()))
@@ -581,7 +581,7 @@ func checkSplitDeleted(t *testing.T, e *handoverCell) {
 		_, err := e.Ack(t.Context(), v.AckRequest_builder{Subscriber: "orders", GrantId: d.GetGrant().GetGrantId(), Park: park, MaxBackoffMillis: 3600_000}.Build())
 		e.must(err)
 		// A backoff can be short, so stop at a retry.
-		if len(d.GetGrant().GetRecords()) == 1 && d.HasFailure() {
+		if len(d.GetGrant().GetRecords()) == 1 && (len(d.GetFailures()) > 0) {
 			break
 		}
 	}

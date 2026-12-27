@@ -84,7 +84,7 @@ const setMeta = `INSERT INTO urdr_meta(key,value) VALUES($1,$2) ON CONFLICT(key)
 // lockSQL makes the writers of a stale process wait. As the first statement it
 // runs before the transaction's snapshot, which then has their last commits.
 // The order is that of the other writers, as for lockOutWriters.
-const lockSQL = "LOCK TABLE urdr_grants, urdr_cell_state, urdr_streams, urdr_shards, urdr_meta IN EXCLUSIVE MODE"
+const lockSQL = "LOCK TABLE urdr_grants, urdr_cell_state, urdr_waits, urdr_streams, urdr_shards, urdr_meta IN EXCLUSIVE MODE"
 
 func (r recoveryStorage) tx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return retryTx(ctx, func() error {

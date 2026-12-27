@@ -61,7 +61,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 				t.Fatal(pullErr)
 			}
 			if id := d.GetGrant().GetGrantId(); id != "" {
-				if d.GetGeneration() != 0 || !d.HasFailure() {
+				if d.GetGeneration() != 0 || len(d.GetFailures()) == 0 {
 					t.Fatal("grant mixed generations")
 				}
 				if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: id}.Build()); err != nil {
@@ -93,7 +93,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			if err := fail(0, 1); connect.CodeOf(err) != connect.CodeAborted {
 				t.Fatal("old failure accepted", err)
 			}
-			if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: sub}.Build()); err != nil || f.HasFailure() || d.HasFailure() {
+			if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: sub}.Build()); err != nil || f.HasFailure() || len(d.GetFailures()) > 0 {
 				t.Fatal("old failure remained active", f, err)
 			}
 			continue
@@ -120,8 +120,8 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		if pullErr != nil || d.GetGrant().GetGrantId() == "" || d.GetGeneration() != 2 {
 			t.Fatal(d, pullErr)
 		}
-		if d.HasFailure() {
-			if afterSkip || len(d.GetSkipped()) != 0 || d.GetFailure().GetPosition() != pos {
+		if len(d.GetFailures()) > 0 {
+			if afterSkip || len(d.GetSkipped()) != 0 || d.GetFailures()[0].GetPosition() != pos {
 				t.Fatal("inconsistent pre-skip grant", d)
 			}
 		} else if len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0 {

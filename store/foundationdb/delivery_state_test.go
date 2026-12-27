@@ -97,7 +97,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 			if sub == "resume" && d.GetGeneration() != 2 {
 				t.Fatal("stale generation", d)
 			}
-			if sub == "skip" && (d.HasFailure() || len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0) {
+			if sub == "skip" && (len(d.GetFailures()) > 0 || len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0) {
 				t.Fatal("stale failure", d)
 			}
 		})

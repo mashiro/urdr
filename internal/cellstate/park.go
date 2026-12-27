@@ -1,7 +1,6 @@
 package cellstate
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -22,17 +21,23 @@ func ParkedKey(name string, ref store.StreamRef) string {
 	return ParkedRoot(name) + Component(ref.Type) + "/" + Component(ref.ID)
 }
 
-// Parks holds one subscriber's parked streams on one shard. The events of a
+// Parks holds parked streams of one subscriber on one shard. The events of a
 // parked stream from Failure.Next through the shard's checkpoint are unread.
+//
+// Any number of streams can wait. So a Cell never reads them all for a delivery: it
+// finds the ones to retry in an index (Slot), and looks up the streams of a page.
 type Parks struct {
 	streams map[store.StreamRef]Failure
 	entries map[store.StreamRef]*v.StateEntry
 }
 
-// ReadParks decodes every entry under ParkedRoot.
+// ReadParks decodes entries under ParkedRoot. One without a version is no stream.
 func ReadParks(entries []*v.StateEntry) (Parks, error) {
 	p := Parks{make(map[store.StreamRef]Failure, len(entries)), make(map[store.StreamRef]*v.StateEntry, len(entries))}
 	for _, e := range entries {
+		if e.GetVersion() == 0 {
+			continue
+		}
 		var f Failure
 		if err := Decode(e, &f); err != nil {
 			return Parks{}, err
@@ -66,6 +71,18 @@ func (p Parks) Next(ref store.StreamRef) uint64 { return p.streams[ref].Next }
 // Entry returns the entry of a parked stream for the delivery.
 func (p Parks) Entry(ref store.StreamRef) *v.StateEntry { return p.entries[ref] }
 
+// Page keeps the first of these streams whose failures fit into one delivery and one
+// transaction, and at least one. The text of a failure can be long.
+func (p Parks) Page(streams []store.StreamRef) []store.StreamRef {
+	size := 0
+	for i, ref := range streams {
+		if size += len(p.entries[ref].GetValue()); size > 1<<20 && i > 0 {
+			return streams[:i]
+		}
+	}
+	return streams
+}
+
 // Each visits the first unread version of every parked stream.
 func (p Parks) Each(visit func(ref store.StreamRef, next uint64) error) error {
 	for ref, f := range p.streams {
@@ -76,77 +93,13 @@ func (p Parks) Each(visit func(ref store.StreamRef, next uint64) error) error {
 	return nil
 }
 
-// due returns when the stream may be retried, or false for never. A pause or
-// another handler version starts a generation, which retries every stream.
-func (f Failure) due(generation uint64) (time.Time, bool) {
-	if f.Reserved() {
-		return time.Time{}, false
+// needs names the event that a worker has to know to handle this one, if it waits
+// for one. After a skip nothing does, and an operator decides about a reserved one.
+func (f Failure) needs() string {
+	if f.skips(f.Position) || f.Reserved() {
+		return ""
 	}
-	if f.Generation != generation {
-		return time.Time{}, true
-	}
-	return f.RetryAt, !f.Stopped
-}
-
-// laterGrace is how long an event that waits for a later release is kept for the
-// workers that are not behind once it is due. Then all get it again, because the
-// reason can have gone: the stream was deleted, or the unknown event does not matter
-// any more. A worker of a later release asks much sooner.
-const laterGrace = 30 * time.Second
-
-// LaterGrace is laterGrace for a worker that is behind, and zero for any other.
-func LaterGrace(behind bool) time.Duration {
-	if behind {
-		return laterGrace
-	}
-	return 0
-}
-
-// waitsForLater reports whether the event waits for a process of a later release.
-// After a skip nothing waits for one.
-func (f Failure) waitsForLater() bool { return f.Later && !f.skips(f.Position) }
-
-// later is waitsForLater in a generation. A new one offers every event to all once.
-func (f Failure) later(generation uint64) bool {
-	return f.waitsForLater() && f.Generation == generation
-}
-
-// Due returns the stream that a worker retries now, the longest due first. The
-// order of the streams decides between equal times, so that every Cell takes the
-// same one.
-func (p Parks) Due(generation uint64, now time.Time, behind bool) (store.StreamRef, bool) {
-	var first store.StreamRef
-	var at time.Time
-	found := false
-	for ref, f := range p.streams {
-		t, ok := f.due(generation)
-		if f.later(generation) {
-			t = t.Add(LaterGrace(behind))
-		}
-		if ok && !now.Before(t) && (!found || cmp.Or(t.Compare(at), cmp.Compare(ref.Type, first.Type), cmp.Compare(ref.ID, first.ID)) < 0) {
-			first, at, found = ref, t, true
-		}
-	}
-	return first, found
-}
-
-// NextRetry returns the time before which no stream is due, or zero when none
-// will be. later is that of the streams which wait for a later release, and at that
-// of the others. A lane keeps them so that an idle worker reads no parked stream.
-func (p Parks) NextRetry(generation uint64, now time.Time) (at, later time.Time) {
-	for _, f := range p.streams {
-		if t, ok := f.due(generation); ok {
-			if t.IsZero() {
-				t = now
-			}
-			if f.later(generation) {
-				later = Earlier(later, t)
-			} else {
-				at = Earlier(at, t)
-			}
-		}
-	}
-	return at, later
+	return f.Needs
 }
 
 // Copy gives another subscriber the unread events of these streams and the skips
@@ -201,20 +154,34 @@ type Settlement struct {
 	// a deleted one. Pending does so for the rest. Both fail for any other
 	// position.
 	Read, Pending func(position string) (*v.ClusterRecord, error)
-	// Current is the entry of the retried stream, or the shard's failure.
-	Current *v.StateEntry
-	// CatchUp is nil for a grant of the shard itself. Moved then tells
-	// whether the checkpoint moves.
-	CatchUp *CatchUp
-	Moved   bool
+	// Current holds the entries of Keys.
+	Current map[string]*v.StateEntry
+	// CatchUps are the streams of the grant, in the order of its events. A grant of the
+	// shard itself has none. Moved then tells whether the checkpoint moves.
+	CatchUps []CatchUp
+	Moved    bool
 }
 
-// Key names the entry to pass as Current.
-func (s Settlement) Key() string {
-	if s.CatchUp != nil {
-		return ParkedKey(s.Name, s.CatchUp.Stream)
+// Keys names the entries to pass in Current: those of the retried streams, or the
+// failure of the shard.
+func (s Settlement) Keys() []string {
+	if len(s.CatchUps) == 0 {
+		return []string{Failing(s.Name)}
 	}
-	return Failing(s.Name)
+	keys := make([]string, len(s.CatchUps))
+	for i, c := range s.CatchUps {
+		keys[i] = ParkedKey(s.Name, c.Stream)
+	}
+	return keys
+}
+
+// FailureKey names the entry that tells of the failure and the skips of an event in a
+// grant.
+func FailureKey(name string, catchUps []CatchUp, event *v.ClusterRecord) string {
+	if len(catchUps) == 0 || event == nil {
+		return Failing(name)
+	}
+	return ParkedKey(name, recordStream(event))
 }
 
 // Passed updates the failure of a shard whose checkpoint moves without a grant,
@@ -222,7 +189,7 @@ func (s Settlement) Key() string {
 // the failure is current. Read returns an event that the checkpoint passes and
 // fails for any other, as for a Settlement.
 func Passed(name string, now time.Time, current *v.StateEntry, read func(string) (*v.ClusterRecord, error)) ([]*v.StateChange, error) {
-	return Settlement{Name: name, Now: now, Current: current, Moved: true, Read: read, Request: &v.AckRequest{}}.Changes()
+	return Settlement{Name: name, Now: now, Current: map[string]*v.StateEntry{Failing(name): current}, Moved: true, Read: read, Request: &v.AckRequest{}}.Changes()
 }
 
 // Changes returns the state to write in the transaction that ends the grant.
@@ -230,25 +197,20 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 	if err := s.checkEffects(); err != nil {
 		return nil, err
 	}
+	if len(s.CatchUps) > 0 {
+		return s.settleCatchUps()
+	}
 	var old Failure
-	if s.Current.GetVersion() != 0 {
-		if err := Decode(s.Current, &old); err != nil {
+	current := s.Current[Failing(s.Name)]
+	if current.GetVersion() != 0 {
+		if err := Decode(current, &old); err != nil {
 			return nil, err
 		}
 	}
 	if old.Reserved() {
-		return nil, connect.NewError(connect.CodeAborted, "the operator reserved this failure")
+		return nil, reserved()
 	}
 	parked, blocked := s.Request.GetPark(), s.Request.GetBlocked()
-	if s.CatchUp != nil {
-		if s.Current.GetVersion() == 0 {
-			return nil, nil // Its stream was deleted meanwhile.
-		}
-		if blocked != nil || len(parked) > 1 {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "a retry parks its own stream only")
-		}
-		return s.settleCatchUp(old, parked)
-	}
 	var changes []*v.StateChange
 	for _, p := range parked {
 		f, err := s.failure(s.Read, old, p)
@@ -263,7 +225,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 			changes = append(changes, Put(ParkedKey(s.Name, f.Stream), f, Any))
 		}
 	}
-	if blocked == nil && (!s.Moved || s.Current.GetVersion() == 0) {
+	if blocked == nil && (!s.Moved || current.GetVersion() == 0) {
 		return changes, nil
 	}
 	var ahead []string
@@ -284,6 +246,10 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		// The operator can have skipped the event during this grant.
 		if f.Position != "" && !old.skips(f.Position) {
 			f.Skipped, f.ByOperator, f.Stopped = ahead, old.byOperator(ahead), false
+			if f.RetryAt.IsZero() {
+				// The deletion of the stream does not end the wait of the shard.
+				f.RetryAt = s.Now.Add(elsewherePause).Truncate(time.Microsecond)
+			}
 			return append(changes, Put(Failing(s.Name), f, Any)), nil
 		}
 	}
@@ -296,13 +262,17 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 	}
 	next.Skipped, next.ByOperator = ahead, old.byOperator(ahead)
 	switch {
-	case s.Current.GetVersion() == 0 || next.Position == old.Position && len(ahead) == len(old.Skipped):
+	case current.GetVersion() == 0 || next.Position == old.Position && len(ahead) == len(old.Skipped):
 	case next.Position == "" && len(ahead) == 0:
 		changes = append(changes, Delete(Failing(s.Name), Any))
 	default:
 		changes = append(changes, Put(Failing(s.Name), next, Any))
 	}
 	return changes, nil
+}
+
+func reserved() error {
+	return connect.NewError(connect.CodeAborted, "the operator reserved this failure")
 }
 
 // byOperator returns the ones that an operator skipped.
@@ -321,29 +291,20 @@ func (f Failure) byOperator(positions []string) []string {
 // stream still holds. Add them to the lane in the transaction that ends the
 // grant.
 func (s Settlement) OperatorSkips() (uint64, error) {
+	if len(s.CatchUps) > 0 {
+		return s.skipsCaughtUp()
+	}
 	var old Failure
-	if s.Current.GetVersion() == 0 {
+	current := s.Current[Failing(s.Name)]
+	if current.GetVersion() == 0 {
 		return 0, nil
 	}
-	if err := Decode(s.Current, &old); err != nil || len(old.ByOperator) == 0 {
+	if err := Decode(current, &old); err != nil || len(old.ByOperator) == 0 {
 		return 0, err
 	}
 	// The streams that are parked after it, by the version they go on with.
 	held := map[store.StreamRef]uint64{}
-	if s.CatchUp != nil {
-		held[s.CatchUp.Stream] = s.CatchUp.Through + 1
-		if pos := s.Request.GetThroughPosition(); pos != "" {
-			rec, err := s.Read(pos)
-			if err != nil || rec == nil {
-				return 0, err
-			}
-			held[s.CatchUp.Stream] = rec.GetVersion() + 1
-		}
-	}
 	for _, p := range s.Request.GetPark() {
-		if s.CatchUp != nil && old.skips(p.GetPosition()) {
-			return 0, nil // The entry stays, and all of its events come again.
-		}
 		rec, err := s.Read(p.GetPosition())
 		if err != nil {
 			return 0, err
@@ -354,12 +315,10 @@ func (s Settlement) OperatorSkips() (uint64, error) {
 	}
 	var n uint64
 	for _, pos := range old.ByOperator {
-		if s.CatchUp == nil {
-			if passed, err := s.passes(pos); err != nil {
-				return 0, err
-			} else if !passed {
-				continue
-			}
+		if passed, err := s.passes(pos); err != nil {
+			return 0, err
+		} else if !passed {
+			continue
 		}
 		rec, err := s.Read(pos)
 		if err != nil {
@@ -387,43 +346,141 @@ func (s Settlement) passes(pos string) (bool, error) {
 	return err == nil, err
 }
 
-func (s Settlement) settleCatchUp(old Failure, parked []*v.ParkedEvent) ([]*v.StateChange, error) {
-	key := ParkedKey(s.Name, s.CatchUp.Stream)
-	if len(parked) == 1 {
-		f, err := s.failure(s.Read, old, parked[0])
-		if err != nil {
-			return nil, err
-		}
-		if f.Stream == (store.StreamRef{}) {
-			return []*v.StateChange{Delete(key, Any)}, nil
-		}
-		if f.Stream != s.CatchUp.Stream || f.Next < s.CatchUp.From || f.Next > s.CatchUp.Through {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
-		}
-		if old.skips(f.Position) {
-			return nil, nil // The operator skipped it during this grant.
-		}
-		return []*v.StateChange{Put(key, f, Any)}, nil
+// caughtUp is what an acknowledgement says about one stream of a grant that retries.
+type caughtUp struct {
+	CatchUp
+	// parked is the event that fails again. The events before it are done.
+	parked *v.ParkedEvent
+	// through is the last event that is done. Zero is none, and the stream stays as it is.
+	through uint64
+}
+
+// caughtUp divides the acknowledgement by the streams of the grant. The events are in
+// the order of the streams, so those before the last completed one are done.
+func (s Settlement) caughtUp() ([]caughtUp, error) {
+	if s.Request.HasBlocked() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "a retry parks its own streams only")
 	}
-	through, more := s.CatchUp.Through, s.CatchUp.More
-	if pos := s.Request.GetThroughPosition(); pos != "" {
+	out := make([]caughtUp, len(s.CatchUps))
+	find := func(pos string) (int, uint64, error) {
 		rec, err := s.Read(pos)
+		if err != nil || rec == nil {
+			return -1, 0, err // Its stream was deleted meanwhile.
+		}
+		i := slices.IndexFunc(s.CatchUps, func(c CatchUp) bool {
+			return c.Stream == recordStream(rec) && c.From <= rec.GetVersion() && rec.GetVersion() <= c.Through
+		})
+		if i < 0 {
+			return 0, 0, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
+		}
+		return i, rec.GetVersion(), nil
+	}
+	last, partly := len(out)-1, uint64(0)
+	if pos := s.Request.GetThroughPosition(); pos != "" {
+		var err error
+		if last, partly, err = find(pos); err != nil {
+			return nil, err
+		}
+		if last < 0 {
+			// The streams before it are done all the same.
+			last = slices.IndexFunc(s.CatchUps, func(c CatchUp) bool { return s.Current[ParkedKey(s.Name, c.Stream)].GetVersion() == 0 })
+		}
+	}
+	for i, c := range s.CatchUps {
+		out[i].CatchUp = c
+		switch {
+		case i < last || i == last && partly == 0:
+			out[i].through = c.Through
+		case i == last:
+			out[i].through = partly
+		}
+	}
+	for _, p := range s.Request.GetPark() {
+		i, version, err := find(p.GetPosition())
 		if err != nil {
 			return nil, err
 		}
-		if rec == nil {
-			return []*v.StateChange{Delete(key, Any)}, nil
+		if i < 0 {
+			continue
 		}
-		if recordStream(rec) != s.CatchUp.Stream || rec.GetVersion() < s.CatchUp.From || rec.GetVersion() > through {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
+		if out[i].parked != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "a stream is parked twice")
 		}
-		more = more || rec.GetVersion() < through
-		through = rec.GetVersion()
+		out[i].parked, out[i].through = p, version-1
 	}
-	if !more {
-		return []*v.StateChange{Delete(key, Any)}, nil
+	return out, nil
+}
+
+// retried reads what was stored of a stream of the grant. It is nil after the deletion of
+// the stream.
+func (s Settlement) retried(c caughtUp) (*Failure, error) {
+	e := s.Current[ParkedKey(s.Name, c.Stream)]
+	if e.GetVersion() == 0 {
+		return nil, nil
 	}
-	return []*v.StateChange{Put(key, Failure{Stream: s.CatchUp.Stream, Next: through + 1, Generation: s.Generation, RetryAt: s.Now}, Any)}, nil
+	old := new(Failure)
+	return old, Decode(e, old)
+}
+
+func (s Settlement) settleCatchUps() ([]*v.StateChange, error) {
+	streams, err := s.caughtUp()
+	if err != nil {
+		return nil, err
+	}
+	var changes []*v.StateChange
+	for _, c := range streams {
+		old, err := s.retried(c)
+		if err != nil {
+			return nil, err
+		}
+		key := ParkedKey(s.Name, c.Stream)
+		switch {
+		case old == nil:
+		case old.Reserved():
+			return nil, reserved()
+		case c.parked != nil:
+			f, err := s.failure(s.Read, *old, c.parked)
+			if err != nil {
+				return nil, err
+			}
+			if !old.skips(f.Position) { // Otherwise the operator skipped it during this grant.
+				changes = append(changes, Put(key, f, Any))
+			}
+		case c.through == 0:
+		case c.through < c.Through || c.More:
+			changes = append(changes, Put(key, Failure{Stream: c.Stream, Next: c.through + 1, Generation: s.Generation, RetryAt: s.Now}, Any))
+		default:
+			changes = append(changes, Delete(key, Any))
+		}
+	}
+	return changes, nil
+}
+
+func (s Settlement) skipsCaughtUp() (uint64, error) {
+	streams, err := s.caughtUp()
+	if err != nil {
+		return 0, err
+	}
+	var n uint64
+	for _, c := range streams {
+		old, err := s.retried(c)
+		if err != nil {
+			return 0, err
+		}
+		if old == nil || old.skips(c.parked.GetPosition()) {
+			continue // In the second case the entry stays, and all of its events come again.
+		}
+		for _, pos := range old.ByOperator {
+			rec, err := s.Read(pos)
+			if err != nil {
+				return 0, err
+			}
+			if rec != nil && rec.GetVersion() <= c.through {
+				n++
+			}
+		}
+	}
+	return n, nil
 }
 
 // failure continues old when the same event fails again. It is empty when the
@@ -441,8 +498,8 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	same := old.Position == f.Position && old.Generation == f.Generation
 	if p.GetWaiting() {
 		// This is no failure. The checks go on at a bounded interval, also when
-		// nobody tells about the View or the other process.
-		f.Waits, f.Later = 1, p.GetLaterRelease()
+		// nobody tells about the View. A worker that knows the event asks for it.
+		f.Waits, f.Needs = 1, p.GetNeeds()
 		if same {
 			// The handler can have failed on what it does now, and does so again when it
 			// goes on.
@@ -454,7 +511,12 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 				f.FailedSince = time.Time{}
 			}
 		}
-		f.RetryAt = s.Now.Add(waitBackoff(f.Waits)).Truncate(time.Microsecond)
+		switch {
+		case f.Needs == "":
+			f.RetryAt = s.Now.Add(waitBackoff(f.Waits)).Truncate(time.Microsecond)
+		case p.GetElsewhere():
+			f.RetryAt = s.Now.Add(elsewherePause).Truncate(time.Microsecond)
+		}
 		return f, nil
 	}
 	f.Failures = 1
@@ -486,9 +548,10 @@ func recordStream(rec *v.ClusterRecord) store.StreamRef {
 	return store.StreamRef{Type: rec.GetStreamType(), ID: rec.GetStreamId()}
 }
 
-// Room is how many more streams a grant of the shard may park.
-func Room(maxParked uint32, parked int) uint32 {
-	return uint32(max(0, int64(maxParked)-int64(parked)))
+// Room is how many more streams a grant of the shard may park after a failure.
+// counted is Lane.Counted.
+func Room(maxParked uint32, counted int) uint32 {
+	return uint32(max(0, int64(maxParked)-int64(counted)))
 }
 
 // ListParked implements the call of a Cell that keeps its failures here. Its

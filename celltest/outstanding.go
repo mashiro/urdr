@@ -65,12 +65,10 @@ func checkOutstanding(t *testing.T, c urdr.Cell) {
 	// Another failure of the retry is not another beginning.
 	p.pause(true)
 	p.pause(false)
-	p.acked(p.granted(2, "a1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}, MaxRetries: new(uint32(0))})
+	p.acked(p.granted(2, "a1 b1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1), p.fails(b, 1)}, MaxRetries: new(uint32(0))})
 	if again := see(p.at[a][0], 1, 0, 0); !again.FullSince.Equal(full.FullSince) {
 		t.Fatalf("full since %v, and before since %v", again.FullSince, full.FullSince)
 	}
-	// Stream b is due since the resume.
-	p.acked(p.granted(2, "b1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(b, 1)}, MaxRetries: new(uint32(0))})
 
 	// A skip counts once, when the acknowledgement of its event commits.
 	skip(p.at[a][0], "operator")

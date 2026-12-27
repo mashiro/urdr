@@ -347,9 +347,11 @@ a process runs that knows the event, and the server closes the connection that i
 answered on. A command without an ID is
 refused for this reason only if no commit of it may have gone through. Otherwise its
 outcome is unknown, and the error says so. A handler of an Action that meets such a
-refusal leaves its event to a worker of a later release. The Cell offers the next
-retry to one first. A worker that is behind gets the event only when nobody has taken
-it for 30 seconds, because the reason can have gone. It counts as no failure and is never given up. A scheduled command is
+refusal leaves its event to a worker of a later release. The failure names the event
+that the worker did not know, and each worker names the ones it knows, so the Cell
+offers the retry to a worker that knows it, and at once. A worker that is behind gets
+the event only after 30 seconds, and only if the unknown event is of another stream,
+because that one can be deleted. It counts as no failure and is never given up. A scheduled command is
 tried again two seconds after each refusal, which is no attempt.
 
 **Changing.** An App that starts adds what cannot contradict a stored event: a
@@ -769,11 +771,12 @@ release wait in the same way before activation.
 - **Parked streams**. A failed event parks its stream on that shard. The Ack
   that moves the checkpoint past the event also records the first unread
   version of the stream, in one transaction. Grants of the shard leave the
-  stream out. A separate grant holds its unread events up to the checkpoint
-  and is due after a backoff. The two kinds of grant take turns and never
+  stream out. A separate grant holds its unread events up to the checkpoint, together
+  with those of other streams that are due, and is due after a backoff. The two kinds of grant take turns and never
   overlap on a shard, so each stream is handled in order. Once the stream has
   no unread event, it rejoins the shard. At most `WithMaxParked` streams are
-  parked per shard. At the bound the checkpoint stops before the next failed
+  parked per shard. Streams that wait for a process of a later release do not
+  count, unless the bound is 0. At the bound the checkpoint stops before the next failed
   event of another stream. A pause and resume, or another handler version,
   makes every parked stream due.
 - **State in an Action**. A handler can take the stream's state as of the

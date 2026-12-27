@@ -3,6 +3,8 @@ package cellatomic
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
@@ -68,24 +70,55 @@ func IsViewRestored(err error) bool { return HasReason(err, viewRestoredReason) 
 // WithReason adds a detail that tells err from others of its code, also
 // across an RPC.
 func WithReason(err *connect.Error, reason string) *connect.Error {
-	if d, e := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: reasonDomain, Reason: reason}); e == nil {
+	return withInfo(err, reason, nil)
+}
+
+func withInfo(err *connect.Error, reason string, more map[string]string) *connect.Error {
+	if d, e := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: reasonDomain, Reason: reason, Metadata: more}); e == nil {
 		return err.WithDetail(d)
 	}
 	return err
 }
 
 // HasReason reports whether err carries the reason of WithReason.
-func HasReason(err error, reason string) bool { return reason != "" && reasonOf(err, reason) != "" }
+func HasReason(err error, reason string) bool {
+	return reason != "" && infoOf(err, reason).GetReason() != ""
+}
 
 // ReasonOf returns the first reason that err carries, or "".
-func ReasonOf(err error) string { return reasonOf(err, "") }
+func ReasonOf(err error) string { return infoOf(err, "").GetReason() }
 
-// reasonOf finds a specific detail, or the first one when want is empty.
+// EventUnknown marks an error that comes from an event which the release does not know.
+// event is its EventName. id is the stream that has it, or empty for a list.
+func EventUnknown(err *connect.Error, event, id string) *connect.Error {
+	return withInfo(err, EventUnknownReason, map[string]string{"event": event, "stream": id})
+}
+
+// UnknownEvent returns what EventUnknown added to err.
+func UnknownEvent(err error) (event, id string) {
+	more := infoOf(err, EventUnknownReason).GetMetadata()
+	return more["event"], more["stream"]
+}
+
+// EventName names an event of a stream type by its number.
+func EventName(typ string, number int32) string { return typ + "/" + strconv.Itoa(int(number)) }
+
+// ParseEventName reads an EventName.
+func ParseEventName(name string) (typ string, number int32, ok bool) {
+	i := strings.LastIndexByte(name, '/')
+	if i < 0 {
+		return "", 0, false
+	}
+	n, err := strconv.ParseInt(name[i+1:], 10, 32)
+	return name[:i], int32(n), err == nil
+}
+
+// infoOf finds a specific detail, or the first one when want is empty.
 // A refusal of a View can also say that it predates a restore.
-func reasonOf(err error, want string) string {
+func infoOf(err error, want string) *errdetails.ErrorInfo {
 	var ce *connect.Error
 	if !errors.As(err, &ce) {
-		return ""
+		return nil
 	}
 	for _, detail := range ce.Details() {
 		if detail.Type != string((*errdetails.ErrorInfo)(nil).ProtoReflect().Descriptor().FullName()) {
@@ -93,10 +126,10 @@ func reasonOf(err error, want string) string {
 		}
 		info := new(errdetails.ErrorInfo)
 		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == reasonDomain && (want == "" || info.GetReason() == want) {
-			return info.GetReason()
+			return info
 		}
 	}
-	return ""
+	return nil
 }
 
 // RestoredReason marks the error of Restored.

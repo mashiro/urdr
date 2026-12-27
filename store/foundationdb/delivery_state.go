@@ -8,18 +8,16 @@ import (
 )
 
 // delivery uses the same conflict-read lane that issued the grant. An
-// operator who changes a failure or epoch must write this lane too. A grant
-// that retries a parked stream passes its entry.
-func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.PullResponse, parked *v.StateEntry) (*v.PullDeliveryResponse, error) {
-	failure := parked
-	if parked == nil && l.Failed {
-		entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
-		if err != nil {
+// operator who changes a failure or epoch must write this lane too.
+func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.PullResponse) (*v.PullDeliveryResponse, error) {
+	var failures []*v.StateEntry
+	if l.Failed {
+		var err error
+		if failures, err = g.readState(tx, j, []string{cellstate.Failing(name)}); err != nil {
 			return nil, err
 		}
-		failure = entries[0]
 	}
-	return cellstate.Delivery(p, l.Epoch, failure, l.Effects)
+	return cellstate.Delivery(p, l.Epoch, failures, l.Effects)
 }
 
 // indexDelivery updates the summary in the same transaction as the state
@@ -49,7 +47,21 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]ce
 		if delta.Revoke {
 			l.Active = nil
 		}
+		if err := g.repair(tx, j, name, &delta); err != nil {
+			return err
+		}
 		l.Lane = delta.Apply(l.Lane, g.clockNow())
+		if delta.Reindex() {
+			for _, s := range delta.Drop {
+				tx.Clear(g.slotKey(j, name, s))
+			}
+			for _, s := range delta.Add {
+				tx.Set(g.slotKey(j, name, s), nil)
+			}
+			if l.RetryAt, err = g.retryAt(tx, j, name, l.Epoch); err != nil {
+				return err
+			}
+		}
 		if l.Parked < 0 {
 			return gap()
 		}

@@ -12,6 +12,10 @@ const (
 	// maxWait bounds the time between two checks of an event that waits for a
 	// View. Nobody reports that the View has gone on.
 	maxWait = 2 * time.Second
+	// elsewherePause is the time before every worker tries an event again that waits for
+	// one which knows an event of another stream. A deletion of that stream ends the wait,
+	// and nobody reports it.
+	elsewherePause = 30 * time.Second
 )
 
 // Backoff is the wait before the next retry after this many failures in a row.

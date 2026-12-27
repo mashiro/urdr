@@ -104,11 +104,19 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 		if c.lanes[k] == nil {
 			c.lanes[k] = c.newLane(name)
 		}
-		if l := c.lanes[k]; delta.Revoke && l.active != nil {
+		l, now := c.lanes[k], time.Now()
+		if len(delta.Damaged) > 0 {
+			delta.Repair(slices.DeleteFunc(slices.Clone(l.index), func(s cellstate.Slot) bool { return !s.Has(delta.Damaged) }))
+		}
+		if delta.Revoke && l.active != nil {
 			delete(c.grants, l.active.id)
 			l.active = nil
 		}
-		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane, time.Now())
+		l.Lane = delta.Apply(l.Lane, now)
+		if delta.Reindex() {
+			l.index = l.index.Change(delta)
+			l.RetryAt = l.index.RetryAt(c.state[0][cellstate.GenerationKey(name)].GetVersion(), now)
+		}
 	}
 	if c.state[j] == nil {
 		c.state[j] = map[string]*v.StateEntry{}

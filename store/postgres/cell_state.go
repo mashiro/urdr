@@ -2,13 +2,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
@@ -159,35 +159,9 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 	// A deletion changes the lanes of several subscribers. Another one on the
 	// same shard must take them in the same order.
 	for _, name := range slices.Sorted(maps.Keys(changes)) {
-		delta := changes[name]
-		if !delta.Known {
-			batch.Queue(seedLane, name, cellstate.GenerationKey(name), s.restored())
+		if err := s.changeLane(ctx, tx, batch, name, j, changes[name]); err != nil {
+			return err
 		}
-		if delta.ActionSkip != "" {
-			var pending cellstate.PendingEffects
-			if err := tx.QueryRow(ctx, "SELECT pending_effects FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE", name, j).Scan(&pending); err != nil {
-				return err
-			}
-			if err := pending.CanSkip(delta.ActionSkip); err != nil {
-				return err
-			}
-		}
-		if delta.Revoke {
-			batch.Queue("UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2", name, j)
-		}
-		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
- blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,blocked_later=CASE WHEN $3 IS NULL THEN blocked_later ELSE $7 END,
- parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END,later_at=CASE WHEN parked+$5>0 THEN least(later_at,$8) END,
- full_since=`+fullSince("park_limit", "parked+$5")+`
- WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt), delta.BlockedLater, instant(delta.LaterAt)).
-			Exec(func(tag pgconn.CommandTag) error {
-				// Only a lane that was lost leaves failures without one. The next
-				// start clears them.
-				if tag.RowsAffected() == 0 {
-					return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
-				}
-				return nil
-			})
 	}
 	for _, k := range keys {
 		e := next[k]
@@ -208,4 +182,68 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 		}
 	}
 	return tx.SendBatch(ctx, batch).Close()
+}
+
+// changeLane locks the lane and queues its change with that of the index.
+func (s *database) changeLane(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, name string, j int32, delta cellstate.DeliveryChange) error {
+	if !delta.Known {
+		if _, err := tx.Exec(ctx, seedLane, name, cellstate.GenerationKey(name), s.restored()); err != nil {
+			return err
+		}
+	}
+	var l cellstate.Lane
+	var blocked, full *time.Time
+	var now time.Time
+	err := tx.QueryRow(ctx, `SELECT pending_effects,failed,blocked_until,blocked_needs,parked,needs,park_limit,full_since,clock_timestamp()
+ FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE`, name, j).Scan(&l.Effects, &l.Failed, &blocked, &l.BlockedNeeds, &l.Parked, &l.Needs, &l.ParkLimit, &full, &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Only a lane that was lost leaves failures without one. The next
+		// start clears them.
+		return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
+	}
+	if err != nil {
+		return err
+	}
+	if blocked != nil {
+		l.BlockedUntil = *blocked
+	}
+	if full != nil {
+		l.FullSince = *full
+	}
+	if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
+		return err
+	}
+	if len(delta.Damaged) > 0 {
+		slots, err := allWaits(ctx, tx, j, name)
+		if err != nil {
+			return err
+		}
+		delta.Repair(slices.DeleteFunc(slots, func(s cellstate.Slot) bool { return !s.Has(delta.Damaged) }))
+	}
+	l = delta.Apply(l, now)
+	for _, c := range []struct {
+		slots []cellstate.Slot
+		query string
+	}{
+		{delta.Drop, `DELETE FROM urdr_waits WHERE shard=$1 AND name=$2 AND grp=$3 AND generation=$4 AND at=$5 AND stream_type=$6 AND stream_id=$7`},
+		{delta.Add, `INSERT INTO urdr_waits(shard,name,grp,generation,at,stream_type,stream_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`},
+	} {
+		for _, w := range c.slots {
+			batch.Queue(c.query, j, name, w.Group, int64(w.Generation), w.At, w.Stream.Type, w.Stream.ID)
+		}
+	}
+	revoke, retry := "", ""
+	if delta.Revoke {
+		revoke = `,grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL`
+	}
+	if delta.Reindex() {
+		retry = `,retry_at=` + firstRetry
+	}
+	needs := l.Needs
+	if needs == nil {
+		needs = map[string]int{}
+	}
+	batch.Queue(`UPDATE urdr_grants g SET failed=$3,blocked_until=$4,blocked_needs=$5,parked=$6,needs=$7,full_since=$8`+revoke+retry+`
+ WHERE name=$1 AND shard=$2`, name, j, l.Failed, instant(l.BlockedUntil), l.BlockedNeeds, l.Parked, needs, instant(l.FullSince))
+	return nil
 }

@@ -50,9 +50,9 @@ type reactor struct {
 	maxBackoff  time.Duration
 	start       StartPosition
 	version     uint64
-	// behindUntil is until when this process is behind other releases
-	// (behindFor), in nanoseconds.
-	behindUntil atomic.Int64
+	// knows are the events for which something in the group has waited and that this
+	// process knows. The Cell gives it what waits for them.
+	knows eventNames
 	// superseded is what the last pull learned about version.
 	superseded    atomic.Bool
 	relay         *Relay
@@ -121,7 +121,8 @@ const UnlimitedRetries = -1
 // WithMaxParked bounds the streams that wait on each shard for a failed event
 // of theirs (default 16). While a stream waits, the shard goes on with its
 // other streams. At the bound, the shard waits at the next failing
-// event of another stream. With 0 every failure makes its shard wait.
+// event of another stream. A stream that waits for a process of a later release does
+// not count. With 0 every event that cannot be handled makes its shard wait.
 func WithMaxParked(n int) GroupOption {
 	if n < 0 || n > math.MaxInt32 {
 		panic(fmt.Sprintf("urdr: WithMaxParked(%d) must be >= 0", n))
@@ -203,6 +204,30 @@ func WithHandlerVersion(n int) GroupOption {
 		panic(fmt.Sprintf("urdr: WithHandlerVersion(%d) must be >= 1", n))
 	}
 	return func(r *reactor) { r.version = uint64(n) }
+}
+
+// eventNames is a set of cellatomic.EventName.
+type eventNames struct {
+	mu    sync.Mutex
+	names []string // Sorted, and replaced as a whole.
+}
+
+func (s *eventNames) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.names
+}
+
+// add returns whether one of the names is new.
+func (s *eventNames) add(names []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := slices.Concat(s.names, names)
+	slices.Sort(next)
+	next = slices.Compact(next)
+	grown := len(next) > len(s.names)
+	s.names = next
+	return grown
 }
 
 const giveUpActor = cellstate.GiveUpActor

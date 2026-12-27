@@ -781,7 +781,10 @@ func TestOnlyTheOwnersHandlersChangeATimer(t *testing.T) {
 		if tc.stored != nil {
 			id = contract.ID
 		}
-		grant := Granted{Subscriber: "orders", ContractID: id, Contract: tc.stored, Event: tc.rec, CatchUp: tc.catch}
+		grant := Granted{Subscriber: "orders", ContractID: id, Contract: tc.stored, Event: tc.rec}
+		if tc.catch != nil {
+			grant.CatchUps = []CatchUp{*tc.catch}
+		}
 		if tc.skipped {
 			skip := Put("x", Failure{Skipped: []string{"p"}}, 0)
 			grant.Failure = v.StateEntry_builder{Value: skip.GetValue(), Version: 1}.Build()

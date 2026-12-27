@@ -106,15 +106,16 @@ func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted,
 		return 0, out, connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}
 	after, end := l.ack, l.active.end
-	if l.active.catchUp != nil {
+	if len(l.active.catchUps) > 0 {
 		after, end = 0, l.ack
 	}
 	j = int32(k.shard)
 	out = cellstate.Granted{
 		Subscriber: name, ContractID: l.contract, Contract: c.state[0][cellstate.ContractKey(name)], Paused: l.paused, Effects: l.Effects,
-		Failure: c.state[j][cellstate.Settlement{Name: name, CatchUp: l.active.catchUp}.Key()], CatchUp: l.active.catchUp,
+		CatchUps: l.active.catchUps,
 	}
 	out.Event, err = c.reader(k.shard, after, end)(pos)
+	out.Failure = c.state[j][cellstate.FailureKey(name, out.CatchUps, out.Event)]
 	return j, out, err
 }
 

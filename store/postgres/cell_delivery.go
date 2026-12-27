@@ -3,6 +3,8 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -56,9 +58,9 @@ INSERT INTO urdr_grants(name,shard,unstarted,frozen,` + markedColumns + `)
  WHERE NOT EXISTS (SELECT FROM urdr_grants g WHERE g.name=$1 AND g.shard=s.shard)
  ORDER BY s.shard ON CONFLICT DO NOTHING RETURNING shard`
 
-// clearLanes deletes the failures, parked streams and inherited streams of a
+// clearDelivery deletes the failures, parked streams and inherited streams of a
 // subscriber on some shards.
-const clearLanes = `DELETE FROM urdr_cell_state s USING unnest($1::int2[]) c(shard), unnest($2::text[]) k(key)
+const clearDelivery = `DELETE FROM urdr_cell_state s USING unnest($1::int2[]) c(shard), unnest($2::text[]) k(key)
  WHERE s.shard=c.shard AND (s.key=k.key OR s.key>k.key||'/' AND s.key<k.key||'0')` // '0' follows the slash.
 
 // createLanes also clears what a lost lane left behind. It describes a position
@@ -74,29 +76,36 @@ func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) erro
 	if err != nil || len(created) == 0 {
 		return err
 	}
-	_, err = tx.Exec(ctx, clearLanes, created, leftBehind(name))
+	return clearLanes(ctx, tx, created, name)
+}
+
+func clearLanes(ctx context.Context, tx pgx.Tx, shards []int16, name string) error {
+	if _, err := tx.Exec(ctx, clearDelivery, shards, []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM urdr_waits WHERE shard=ANY($1::int2[]) AND name=$2`, shards, name)
 	return err
 }
 
-// leftBehind are the keys for clearLanes.
-func leftBehind(name string) []string {
-	return []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}
-}
-
 // pullLane reads the contract and the handler version of a subscriber, and
-// whether it has any lane, and the version of the emission contract.
+// whether it has any lane, the version of the emission contract, and whether anything
+// waits for a worker that knows an event.
 const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
- coalesce(max(contract_id) FILTER (WHERE shard=0),''),(SELECT version FROM urdr_emission WHERE shard=0) FROM urdr_grants WHERE name=$1`
+ coalesce(max(contract_id) FILTER (WHERE shard=0),''),(SELECT version FROM urdr_emission WHERE shard=0),
+ count(*) FILTER (WHERE needs<>'{}' OR blocked_needs<>'')>0 FROM urdr_grants WHERE name=$1`
+
+// unmetNeeds lists the events that lanes wait for and that the worker does not name.
+const unmetNeeds = `SELECT array(SELECT DISTINCT n FROM urdr_grants g CROSS JOIN LATERAL (
+ SELECT jsonb_object_keys(g.needs) UNION ALL SELECT g.blocked_needs) w(n) WHERE g.name=$1 AND n<>'' AND n<>ALL($2::text[]) ORDER BY n)`
 
 // erasingEvent finds an event e of a decided erasure, which no worker or reader of
 // the log gets any more. A partial index keeps this apart from the streams erased before.
 const erasingEvent = `EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=e.shard AND d.stream_type=e.stream_type AND d.stream_id=e.stream_id AND d.state='erasing')`
 
-// These are cellstate.Lane.Ready. $2 is how long a worker leaves what waits for a later
-// release to others (cellstate.LaterGrace).
+// These are cellstate.Lane.Ready. $2 are the events that the worker knows.
 const (
-	dueAt     = `least(g.retry_at,g.later_at+$2::interval)`
-	unblocked = `coalesce(g.blocked_until+CASE WHEN g.blocked_later THEN $2::interval ELSE interval '0' END<=clock_timestamp(),true)`
+	due       = `(g.parked>0 AND (coalesce(g.retry_at<=clock_timestamp(),false) OR g.needs ?| $2::text[]))`
+	unblocked = `(g.blocked_needs=ANY($2::text[]) OR coalesce(g.blocked_until<=clock_timestamp(),g.blocked_needs=''))`
 )
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
@@ -104,19 +113,19 @@ const (
 // lane with a limit reaches no further, and gets nothing if it is beyond it.
 const claimLane = `
 WITH candidate AS (
- SELECT g.shard, g.checkpoint, g.unstarted, least(r.seq,g.checkpoint+256) AS stop, r.seq AS head, g.epoch, g.failed, g.parked,
- coalesce(g.parked>0 AND ` + dueAt + `<=clock_timestamp(),false) AS retry,
+ SELECT g.shard, g.checkpoint, g.unstarted, least(r.seq,g.checkpoint+256) AS stop, r.seq AS head, g.epoch, g.failed, g.parked, g.needs,
+ ` + due + ` AS retry,
  g.checkpoint<r.seq AND ` + unblocked + ` AS fresh, g.shard_turn
  FROM urdr_grants g JOIN urdr_shards s USING(shard) CROSS JOIN LATERAL (SELECT least(s.seq,g.limit_seq) AS seq) r
  WHERE g.name=$1 AND NOT g.paused AND NOT g.frozen AND coalesce(g.checkpoint<=g.limit_seq,true)
- AND (g.checkpoint<r.seq AND ` + unblocked + ` OR g.parked>0 AND ` + dueAt + `<=clock_timestamp())
+ AND (g.checkpoint<r.seq AND ` + unblocked + ` OR ` + due + `)
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
 )
 SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
  e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at), e.epoch,
- c.shard, c.stop, c.unstarted, c.epoch, c.failed, c.parked, c.retry AND NOT (c.fresh AND c.shard_turn), c.checkpoint, c.head, clock_timestamp()
+ c.shard, c.stop, c.unstarted, c.epoch, c.failed, c.parked, c.needs, c.retry AND NOT (c.fresh AND c.shard_turn), c.checkpoint, c.head, clock_timestamp()
 FROM candidate c LEFT JOIN urdr_events e ON NOT (c.retry AND NOT (c.fresh AND c.shard_turn)) AND e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop AND NOT ` + erasingEvent + `
 ORDER BY e.seq`
 
@@ -130,6 +139,7 @@ type grantRow struct {
 	epoch      uint64
 	failed     bool
 	parked     int
+	needs      map[string]int
 	retry      bool
 	checkpoint uint64
 	head       uint64
@@ -140,7 +150,7 @@ func (r *grantRow) Scan(fields ...any) error {
 	if r.RawValues()[0] == nil {
 		clear(fields)
 	}
-	return r.Rows.Scan(append(fields, &r.shard, &r.stop, &r.unstarted, &r.epoch, &r.failed, &r.parked, &r.retry, &r.checkpoint, &r.head, &r.now)...)
+	return r.Rows.Scan(append(fields, &r.shard, &r.stop, &r.unstarted, &r.epoch, &r.failed, &r.parked, &r.needs, &r.retry, &r.checkpoint, &r.head, &r.now)...)
 }
 
 // startLanes starts every shard with the subscriber's first grant, so that
@@ -187,8 +197,8 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var version uint64
 		var contract string
 		var permitted *int64
-		var known bool
-		if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted); err != nil {
+		var known, needs bool
+		if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted, &needs); err != nil {
 			return err
 		}
 		if permitted == nil {
@@ -201,7 +211,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			if err := c.db.createLanes(ctx, tx, name); err != nil {
 				return err
 			}
-			if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted); err != nil {
+			if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted, &needs); err != nil {
 				return err
 			}
 		}
@@ -209,7 +219,22 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			d.SetSuperseded(true)
 			return nil
 		}
-		rows, err := tx.Query(ctx, claimLane, name, cellstate.LaterGrace(r.GetBehind()))
+		knows := r.GetKnows()
+		if knows == nil {
+			knows = []string{} // Not null.
+		}
+		var unmet []string
+		if needs {
+			if err := tx.QueryRow(ctx, unmetNeeds, name, knows).Scan(&unmet); err != nil {
+				return err
+			}
+		}
+		defer func() {
+			if d != nil {
+				d.SetNeeds(unmet)
+			}
+		}()
+		rows, err := tx.Query(ctx, claimLane, name, knows)
 		if err != nil {
 			return err
 		}
@@ -241,20 +266,23 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			return nil
 		}
 		j := lane.shard
-		if lane.parked > 0 {
-			parks, err := readParks(ctx, tx, j, name)
+		if lane.retry {
+			granted, err := c.pullParked(ctx, tx, r, lane)
 			if err != nil {
 				return err
 			}
-			if lane.retry {
-				ref, due := parks.Due(lane.epoch, lane.now, r.GetBehind())
-				if due {
-					d, err = c.pullParked(ctx, tx, r, lane, parks, ref)
-					return err
-				}
-				again = true
-				at, later := parks.NextRetry(lane.epoch, lane.now)
-				_, err := tx.Exec(ctx, `UPDATE urdr_grants SET retry_at=$3,later_at=$4 WHERE name=$1 AND shard=$2`, name, j, instant(at), instant(later))
+			if granted != nil {
+				d = granted
+				return nil
+			}
+			// A resume has made the lane due, or a stream was deleted.
+			again = true
+			_, err = tx.Exec(ctx, `UPDATE urdr_grants g SET retry_at=`+firstRetry+` WHERE name=$1 AND shard=$2`, name, j)
+			return err
+		}
+		if lane.parked > 0 {
+			parks, err := readParks(ctx, tx, j, name, cellstate.PageStreams(records))
+			if err != nil {
 				return err
 			}
 			records = slices.DeleteFunc(records, parks.Holds)
@@ -262,7 +290,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		if len(records) == 0 {
 			again = lane.parked > 0 && lane.stop < lane.head
 			if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,shard_turn=false,catch_up=NULL,
- park_limit=$4,full_since=`+fullSince("$4::int8", "parked")+` WHERE name=$1 AND shard=$2`, name, j, lane.stop, r.GetMaxParked()); err != nil || !lane.failed {
+ park_limit=$4,full_since=`+fullSince+` WHERE name=$1 AND shard=$2`, name, j, lane.stop, r.GetMaxParked()); err != nil || !lane.failed {
 				return err
 			}
 			entries, err := readState(ctx, tx, int32(j), []string{cellstate.Failing(name)})
@@ -282,7 +310,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var pending cellstate.PendingEffects
 		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=coalesce(nullif($5,''),gen_random_uuid()::text),
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,shard_turn=false,catch_up=NULL,
- park_limit=$4,full_since=`+fullSince("$4::int8", "parked")+`
+ park_limit=$4,full_since=`+fullSince+`
  WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,pending_effects`, name, j, lane.stop, r.GetMaxParked(), r.GetRequestId()).Scan(&id, &epoch, &failed, &pending)
 		if err != nil {
 			return err
@@ -294,11 +322,11 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 				return err
 			}
 		}
-		d, err = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], pending)
+		d, err = cellstate.Delivery(grant, epoch, slices.Collect(maps.Values(entries)), pending)
 		if err != nil {
 			return err
 		}
-		d.SetParkRoom(cellstate.Room(r.GetMaxParked(), lane.parked))
+		d.SetParkRoom(cellstate.Room(r.GetMaxParked(), cellstate.Lane{Parked: lane.parked, Needs: lane.needs}.Counted()))
 		return nil
 	})
 	if err != nil {
@@ -502,7 +530,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	out := make([]urdr.Progress, len(names))
 	for _, l := range lanes {
 		p, s := &out[l.subscriber], &standings[l.subscriber]
-		s.Lane(l.Lane, l.Parked)
+		s.Lane(l.Lane)
 		s.Frozen = s.Frozen || l.frozen
 		if err := s.Failure(l.failure); err != nil {
 			return nil, err
@@ -547,7 +575,7 @@ func (c *cell) laneStandings(ctx context.Context, db stateReader, names []string
 		markers[i], failing[i] = cellstate.GenerationKey(name), cellstate.Failing(name)
 	}
 	rows, err := db.Query(ctx, `SELECT n.i,s.shard,s.seq,coalesce(g.checkpoint,0),coalesce(g.paused,`+pausedField+`,$4),coalesce(g.frozen,false),coalesce(g.handler_version,0),
- coalesce(g.parked,0),coalesce(g.park_limit,0),g.full_since,coalesce(g.operator_skips,0),coalesce(g.pending_effects,'{}'),e.recorded_at,e.seq,coalesce(f.failure_version,0),f.failure
+ coalesce(g.parked,0),coalesce(g.needs,'{}'),coalesce(g.park_limit,0),g.full_since,coalesce(g.operator_skips,0),coalesce(g.pending_effects,'{}'),e.recorded_at,e.seq,coalesce(f.failure_version,0),f.failure
  FROM unnest($1::text[],$2::text[],$3::text[]) WITH ORDINALITY n(name,marker,failing,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN LATERAL (SELECT seq,recorded_at FROM urdr_events WHERE shard=s.shard AND seq>coalesce(g.checkpoint,0) ORDER BY seq LIMIT 1) e ON true
@@ -564,7 +592,7 @@ func (c *cell) laneStandings(ctx context.Context, db stateReader, names []string
 		var full *time.Time
 		var failure v.StateEntry_builder
 		if err := rows.Scan(&l.subscriber, &l.shard, &l.head, &l.checkpoint, &l.paused, &l.frozen, &l.version,
-			&l.Parked, &l.ParkLimit, &full, &l.OperatorSkips, &l.Effects, &l.oldest, &l.first, &failure.Version, &failure.Value); err != nil {
+			&l.Parked, &l.Needs, &l.ParkLimit, &full, &l.OperatorSkips, &l.Effects, &l.oldest, &l.first, &failure.Version, &failure.Value); err != nil {
 			return nil, err
 		}
 		if full != nil {
@@ -789,7 +817,11 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 			return err
 		}
 		for _, j := range shards {
-			parks, err := readParks(ctx, tx, j, from)
+			streams, err := parkedStreams(ctx, tx, j, from, math.MaxInt32)
+			if err != nil {
+				return err
+			}
+			parks, err := readParks(ctx, tx, j, from, streams)
 			if err != nil {
 				return err
 			}

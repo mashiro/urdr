@@ -307,9 +307,13 @@ message ParkedEvent {
   // cannot read. The failure is not of the event, so it neither ends its retries
   // (AckRequest.max_retries) nor counts for giving up on it.
   bool unread_step = 71;
-  // With waiting: the event waits for a process of a later release, which knows an
-  // event that this one does not. Others get it before a worker that is behind.
-  bool later_release = 72;
+  // With waiting: the event waits for a process that knows an event which this one does
+  // not. This names it, by stream type and number. Only a worker with that name in
+  // PullDeliveryRequest.knows gets the event again.
+  string needs = 72;
+  // The unknown event is of another stream. That one can be deleted, so every worker
+  // gets the event again after a while.
+  bool elsewhere = 73;
 }
 message AckResponse {}
 message PassedRequest {
@@ -486,19 +490,18 @@ message PullDeliveryRequest {
   // A random ID that the caller uses for this call alone. With it, the caller can
   // release a grant that it never learned of.
   string request_id = 5;
-  // The worker has met an event that its release does not know. It gets what waits
-  // for a later release (ParkedEvent.later_release) only when nobody else has taken
-  // it for 30 seconds.
-  bool behind = 6;
+  // Those of the names in PullDeliveryResponse.needs whose event the worker knows. It
+  // gets what waits for them.
+  repeated string knows = 6;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
 message PullDeliveryResponse {
   PullResponse grant = 1;
   uint64 generation = 2;
-  // The failure this grant retries, on the shard or on a parked stream. Unset
-  // when it was skipped or belongs to an earlier generation.
-  DeliveryFailure failure = 3;
+  // The failures that this grant retries: one of the shard, or one for each parked
+  // stream. Without those that were skipped or belong to an earlier generation.
+  repeated DeliveryFailure failures = 3;
   // Zero-based indexes in grant.records of the events that SkipFailure gave up
   // on. The worker leaves them out and acknowledges them with the others.
   repeated uint32 skipped = 4;
@@ -512,6 +515,9 @@ message PullDeliveryResponse {
   // has no recorded decision (EffectRecord). The Cell does not let an Ack pass
   // them before every one has.
   repeated uint32 undecided = 7;
+  // What events of the subscriber wait for (ParkedEvent.needs) and the request does not
+  // name in knows. A worker that knows one of them names it from then on.
+  repeated string needs = 8;
 }
 
 message StartSubscriberRequest {

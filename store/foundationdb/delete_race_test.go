@@ -319,7 +319,13 @@ func TestDeletionPassesBusyWorkers(t *testing.T) {
 			if _, err := g.DeleteStream(t.Context(), goneRequest()); err != nil {
 				t.Fatalf("after %d attempts: %v", db.attempts, err)
 			}
-			if db.attempts != db.committed {
+			// A worker that retries the stream itself meanwhile writes its failure. The next
+			// time comes after a backoff, so it cannot go on like that.
+			most := db.committed
+			if name == "grants" {
+				most++
+			}
+			if db.attempts > most {
 				t.Errorf("%d attempts for %d transactions", db.attempts, db.committed)
 			}
 			time.Sleep(5 * time.Millisecond) // The retry of a stream that is gone comes due.

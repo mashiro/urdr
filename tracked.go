@@ -348,8 +348,12 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 		if newer && cases != nil && stream.conversion() == "" {
 			return e, false, nil
 		}
-		return e, false, connect.Errorf(connect.CodeFailedPrecondition,
+		failed := connect.Errorf(connect.CodeFailedPrecondition,
 			"this release does not know the event %q in version %d of %s: upgrade the processes that read it first", rec.Case, rec.Version, rec.Stream)
+		if newer { // Otherwise the upcaster has dropped the case.
+			failed = cellatomic.EventUnknown(failed, cellatomic.EventName(stream.typ, stream.caseOf(e, rec.Data)), rec.Stream.ID)
+		}
+		return e, false, failed
 	}
 	p := projection[Tx]{
 		conversion: stream.conversion,
