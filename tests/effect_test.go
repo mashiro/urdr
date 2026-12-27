@@ -612,7 +612,7 @@ func TestASendAfterAnOutageLooksUpFirst(t *testing.T) {
 			dst.migrate(t)
 			calls := &recoveringBank{CommandServiceClient: depositEndpoint(t, dst), accepted: accepted}
 			bank := trackedDeposit(src.app, calls)
-			action := urdr.NewAction(src.app, "payments", urdr.WithDestination(urdr.NewDestination(2, 100)))
+			action := urdr.NewAction(src.app, "payments")
 			urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 				_, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 				return err

@@ -36,10 +36,6 @@ type reactor struct {
 	// waits holds, for each stream type, the handlers that wait for Views.
 	waits       map[string][]handlerWait
 	workers     int
-	destination *Destination
-	// Keep splitting a rejected batch across rate windows, even if the
-	// worker could not try the first event before returning the grant.
-	split       sync.Map // shard -> true
 	giveUpAfter time.Duration
 	maxParked   int
 	maxRetries  int

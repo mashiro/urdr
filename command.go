@@ -696,7 +696,7 @@ func finishSent[S any](ctx context.Context, a ActionContext, id, effect string, 
 	slog.WarnContext(ctx, "urdr: a send goes on with the request to another application that an earlier run began for the effect", "action", g.subscriber, "effect", a.names.both(effect), "command", command, "destination", saved.GetDestination(), "began", saved.GetResend().GetOperation(), "position", a.position)
 	d, err := g.finish(ctx, saved)
 	if err != nil {
-		return res, otherDestination{err}
+		return res, err
 	}
 	res = Result[S]{Type: d.GetStreamType(), ID: d.GetStreamId(), IDs: []string{d.GetStreamId()}, Versions: d.GetVersions(), Decision: d, Adopted: true}
 	if len(res.Versions) > 0 {

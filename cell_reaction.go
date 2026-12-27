@@ -113,12 +113,6 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	if ctx.Err() != nil && err != nil {
 		err = nil // The process stops. What it has handled is done.
 	}
-	if unavailable(err) && n < len(active) {
-		if !errors.Is(err, errAtCapacity) {
-			b.errs = append(b.errs, eventErr{active[n], err})
-		}
-		err = nil
-	}
 	if err != nil {
 		return cellProgress{}, err
 	}
@@ -178,8 +172,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		return 0, nil
 	}
 	start := 0
-	_, split := b.r.split.Load(b.shard)
-	if !split && b.r.batch != nil {
+	if b.r.batch != nil {
 		n, err := b.r.runRemoteBatch(ctx, records)
 		if err == nil {
 			return len(records), nil
@@ -188,15 +181,8 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		if ctx.Err() != nil {
 			return start, err
 		}
-		if unavailable(err) {
-			return start, err
-		}
 		alone := len(records) == 1
 		if !alone {
-			if b.r.destination != nil {
-				b.r.split.Store(b.shard, true)
-				split = true
-			}
 			slog.WarnContext(ctx, "urdr: a batch failed; handling its events one at a time", "reactor", b.r.name, "events", len(records), "err", err)
 		}
 		if alone && start < len(records) {
@@ -243,15 +229,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 				continue
 			}
 		}
-		var c *cause
-		err := b.r.destination.attempt(work, func() error {
-			var err error
-			c, err = b.r.applyCell(work, rec, b.undecided[rec.Position])
-			return err
-		})
-		if unavailable(err) {
-			return i, err
-		}
+		c, err := b.r.applyCell(work, rec, b.undecided[rec.Position])
 		if err != nil {
 			if work.Err() != nil {
 				return i, nil
@@ -268,9 +246,6 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			}
 			b.skips++
 		}
-	}
-	if split {
-		b.r.split.Delete(b.shard)
 	}
 	return len(records), nil
 }

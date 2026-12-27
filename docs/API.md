@@ -1213,23 +1213,12 @@ one. Do not use a loop index that may change on retry.
   all skips per group.
 - A View fails, waits and pauses in the same way. It has no `ops.SkipFailed`.
 
-**Limiting calls to a service.** Create one `d := urdr.NewDestination(8, 200)`
-per service in a process. Pass `urdr.WithDestination(d)` to each group
-using that service, including those in other Apps. This example
-admits up to eight concurrent calls and 200 starts in any one second.
-Both arguments must be positive. A batch counts once. Each individual
-attempt to isolate a rejected input counts again. A handler that performs
-several operations still counts as one call. Client retries are internal
-to that call. A group without the option has no limit.
-
-- Report a service outage with `Unavailable`, `ResourceExhausted` or
-  `DeadlineExceeded`. Network errors and timeouts while the worker
-  context is live also count. Use a different error for invalid input.
-- During an outage the worker acknowledges only completed work or
-  returns its grant unchanged. It leaves a failed batch intact. The
-  pause applies to everyone sharing `d`. `RemoteCommand.Send` looks up a
-  command with an unknown outcome before it sends it again. Custom
-  handlers must reconcile unknown outcomes themselves.
+**Limiting calls to a service.** Use a rate limiter from a library in the handler.
+While the service is down, return an error. The event is tried again after a wait
+that doubles each time (`urdr.WithMaxBackoff`), and once `urdr.WithMaxParked`
+streams of a shard wait, the shard waits too. `RemoteCommand.Send` looks up a
+command with an unknown outcome before it sends it again. Custom handlers must
+reconcile unknown outcomes themselves.
 
 **Answering after the work.** `action.Await(ctx, token)` waits until
 the Action has handled every event of a command's token, or skipped it. A
@@ -1965,7 +1954,7 @@ need them — never in `urdr` or `store`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `View`, `Action`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -2577,9 +2566,6 @@ names the destination, and so do the error of the parked stream and
 `urdr pending-sends`. In a job of the release that leaves the constructor out,
 call `ops.CheckRemotes(ctx, app)` once no process sends with it any more. It
 returns nil when no send without a decision needs it.
-
-A failure of the former destination belongs to the event. It does not slow down
-the other events of an Action with `urdr.WithDestination`.
 
 A `Command` of the App has the same effects. If you change a send between a
 `Command` and a `RemoteCommand` under one effect name, in either direction, the

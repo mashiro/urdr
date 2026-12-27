@@ -821,18 +821,13 @@ release wait in the same way before activation.
   nor canceled can be rebooked after a restore, under a new ID. An ID from an
   earlier epoch never runs again.
 
-- **Destination failures**. A View or Action with `WithDestination`
-  shares its attempt budget with all users of the same `Destination` in
-  that process. Connection failures and overload pause pulls and reduce
-  concurrency. A worker returns untouched work or commits the finished
-  prefix. The Cell rejects a release after expiry or replacement. A
-  release alone cannot advance progress or exhaust a stream's retries.
+- **Services that fail**. A failed event waits with a delay that doubles, and
+  its stream is parked. An outage counts as a failure of the event.
   A `RemoteCommand.Send` with an unknown outcome first looks up the command.
   An unanswered lookup stops the send. A decision supplies the result and only
   a successful lookup without a decision allows a retry under the same ID.
   The stricter lookup-only rules for restores and reconciliation still apply.
-  Individual input failures still use the parking rules. A restart clears
-  the budget. Delivery and deduplication must tolerate a repeated attempt.
+  Delivery and deduplication must tolerate a repeated attempt.
 
 ## 7. Snapshots
 
