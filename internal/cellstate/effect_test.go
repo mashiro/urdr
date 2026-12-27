@@ -66,22 +66,32 @@ func TestEffectVersionIsEvidence(t *testing.T) {
 	}
 }
 
-func TestNoNewAttemptFromABackup(t *testing.T) {
+// An operator has resumed the Action after a restore. The backup can have the
+// record of the event's work or not.
+func TestAnEventFromBeforeARestoreGoesOn(t *testing.T) {
 	pos := store.Position{Source: "shop", Epoch: "old", Key: "1"}.String()
-	r := v.RecordEffectRequest_builder{SourceEpoch: "old", Send: v.EffectSend_builder{Position: pos, ProcessingId: "send", Name: "charge", Request: []byte("request")}.Build()}.Build()
-	_, saved, err := RecordEffect(nil, r)
+	send := v.RecordEffectRequest_builder{SourceEpoch: "old", Send: v.EffectSend_builder{Position: pos, ProcessingId: "send", Name: "charge", Request: []byte("request")}.Build()}.Build()
+	_, saved, err := RecordEffect(nil, send)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.SetSourceEpoch("new")
-	if _, _, err := RecordEffect(nil, r); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Errorf("lost attempt: %v", err)
+	send.SetSourceEpoch("new")
+	if got, _, err := RecordEffect(nil, send); err != nil || !got.GetStarted() || got.GetRecord().GetAttempt() != 1 {
+		t.Errorf("a send whose record was lost: %v, %v", got, err)
 	}
-	if got, _, err := RecordEffect(saved, r); err != nil || got.GetStarted() {
-		t.Errorf("existing attempt: %v %v", got, err)
+	if got, _, err := RecordEffect(saved, send); err != nil || got.GetStarted() {
+		t.Errorf("an attempt from before: %v, %v", got, err)
 	}
-	r.SetAfter(1)
-	if _, _, err := RecordEffect(saved, r); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Errorf("restarted attempt: %v", err)
+	send.SetAfter(1)
+	if got, _, err := RecordEffect(saved, send); err != nil || !got.GetStarted() || got.GetRecord().GetAttempt() != 2 {
+		t.Errorf("the next attempt: %v, %v", got, err)
+	}
+	step := v.RecordEffectRequest_builder{SourceEpoch: "new", Step: v.ActionStep_builder{Position: pos, ProcessingId: "send", Name: "choose"}.Build()}.Build()
+	if got, _, err := RecordEffect(nil, step); err != nil || got.HasStepValue() {
+		t.Errorf("a step without a record: %v, %v", got, err)
+	}
+	step.GetStep().SetValue([]byte("one"))
+	if got, next, err := RecordEffect(nil, step); err != nil || next == nil || string(got.GetStepValue()) != "one" {
+		t.Errorf("the result of the step: %v, %v", got, err)
 	}
 }

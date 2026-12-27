@@ -73,17 +73,10 @@ type Outstanding struct {
 	Frozen bool
 }
 
-// workLedger returns how to ask the ledger that this process uses for a group.
+// skipLedger returns how to ask the ledger that this process uses for a group.
 func (a *App) skipLedger(name string) adminsvc.LedgerIdentity {
 	if r := a.reactor(name); r != nil {
 		return r.skipIdentity
-	}
-	return nil
-}
-
-func (a *App) workLedger(name string) adminsvc.LedgerIdentity {
-	if r := a.reactor(name); r != nil && r.workLedger != nil {
-		return r.workLedger.Identity
 	}
 	return nil
 }

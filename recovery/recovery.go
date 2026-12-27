@@ -49,11 +49,6 @@ type Storage interface {
 	// Timers visits what an isolated storage holds about scheduled commands, for
 	// ReviewTimers.
 	Timers(ctx context.Context, visit func(CellTimer) error) error
-	// CheckWork finds out whether the isolated storage has a place for an entry
-	// of a WorkLedger, and changes nothing. The gap is empty if it has one.
-	CheckWork(context.Context, ActionWork) (WorkGap, error)
-	// RestorePage applies one page prepared by RestoreWork during isolation.
-	RestorePage(context.Context, WorkPage) error
 	// Resume lets Cells open the storage again. It inspects the storage once
 	// more and refuses an approval of another report.
 	Resume(ctx context.Context, a Approval) error
@@ -82,8 +77,6 @@ type Report struct {
 	// TimerLedger is the ledger that has the evidence about them, if the Cell
 	// has one. Resume then needs a review of it.
 	TimerLedger string `json:",omitempty"`
-	// Work lists the ledgers of registered Actions and the progress of recovery.
-	Work map[string]WorkReview `json:",omitempty"`
 	// Problems stop Resume. Repair the storage or restore another backup.
 	Problems []Problem
 	// Questions need an answer from outside the storage.
@@ -167,11 +160,6 @@ func (a Approval) Check(r *Report) error {
 	for _, q := range r.Questions {
 		if strings.TrimSpace(a.Evidence[q]) == "" {
 			return refuse("the approval has no evidence about %s", q)
-		}
-	}
-	for id, work := range r.Work {
-		if work.Operation == "" || work.Done != work.Count {
-			return refuse("restore the Action work in ledger %q first", id)
 		}
 	}
 	switch {

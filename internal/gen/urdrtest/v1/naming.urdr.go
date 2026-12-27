@@ -45,7 +45,7 @@ func NewUserServiceCreateClient(commands urdrv1connect.CommandServiceClient) *ur
 
 // NewUserServiceCreateRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewUserServiceCreateClient.
 func NewUserServiceCreateRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
 	return urdr.NewRemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse](app, "urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)

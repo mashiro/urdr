@@ -114,12 +114,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Action steps](../../step.go) preserve a typed choice under the
   processing ID. An event [waits](../../proofs/protocol/StepTypes.qnt) for a
   release that reads the type ([tests](../../tests/step_release_test.go)). [Recovery tests](../../step_recovery_test.go) cover lost Ack.
-  An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
-  of a paused Action, also [after a restore](../../celltest/reconcile.go).
-  [External evidence](../../recovery/restore_work.go) can restore the choice
-  and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
-  [Recovery across a split](../../proofs/protocol/MovedWork.qnt) checks
-  the contract of each owner against the same processing ID.
+  A skip [gives up](../../internal/cellstate/outstanding.go) the sends without a
+  decision, and an event goes on [after a restore](../../celltest/sending.go).
   A deletion of the source stream is refused while the outcome of a send is
   open ([races](../../store/foundationdb/delete_race_test.go)). At the destination,
   [an authorized lookup](../../tests/resend_test.go) can still confirm a decision
@@ -149,11 +145,6 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   contradicts the Cell. [Cell tests](../../celltest/timer_ledger.go) restore one
   backup again and again and lose writes and replies, and a
   [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs.
-  [RestoreWork](../../recovery/restore_work.go) restores a branch and the
-  destination's [decision](../../tests/work_evidence_test.go) before reopening.
-  [Verdicts](../../recovery/work_review.go) account for events and Actions that
-  the backup does not have. A [model](../../proofs/protocol/WorkGaps.qnt) and
-  [Cell tests](../../celltest/restore_work.go) cover them.
   Registration checks [operator skips and automatic give-ups](../../tests/action_skip_test.go)
   and [View omissions](../../tests/view_recovery_test.go) before delivery.
   The [Cell tests](../../celltest/restore.go) also exercise stale grants,

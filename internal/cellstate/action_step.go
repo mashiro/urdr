@@ -12,7 +12,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/idempotency"
-	"github.com/mashiro/urdr/store"
 )
 
 // ActionStepPrefix identifies steps shared across Action deployments.
@@ -101,10 +100,6 @@ func recordStep(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffec
 		}
 		out.SetStepValue(stored.GetValue())
 		return out, nil, nil
-	}
-	pos, err := store.ParsePosition(s.GetPosition())
-	if err != nil || pos.Epoch != r.GetSourceEpoch() {
-		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "reconcile the missing step from before the restore")
 	}
 	if !s.HasValue() {
 		return out, nil, nil

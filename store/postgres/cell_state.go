@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -210,8 +211,17 @@ func (s *database) changeLane(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, 
 	if full != nil {
 		l.FullSince = *full
 	}
-	if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
-		return err
+	if effects, open := l.Effects.GiveUp(delta.ActionSkip); open {
+		markers, err := scanState(ctx, tx, "", j, cellstate.SendMarkers(delta.ActionSkip), "", math.MaxInt32)
+		if err != nil {
+			return err
+		}
+		gone, err := cellstate.GivenUp(name, markers)
+		if err != nil {
+			return err
+		}
+		batch.Queue("DELETE FROM urdr_cell_state WHERE shard=$1 AND key=ANY($2::text[])", j, gone)
+		batch.Queue("UPDATE urdr_grants SET pending_effects=$3 WHERE name=$1 AND shard=$2", name, j, effects)
 	}
 	if len(delta.Damaged) > 0 {
 		slots, err := allWaits(ctx, tx, j, name)

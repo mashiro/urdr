@@ -36,8 +36,6 @@ const (
 	RequestRebook RequestKind = "rebook"
 	// RequestHandlerVersion moves a group to another handler version.
 	RequestHandlerVersion RequestKind = "handler_version"
-	// RequestReconcileSend records what a destination decided about a send.
-	RequestReconcileSend RequestKind = "reconcile_send"
 	// The operations of several stages have a request for each stage.
 	RequestEmissionChange RequestKind = "emission_change"
 	RequestGroupHandover  RequestKind = "group_handover"
@@ -56,8 +54,7 @@ type Request struct {
 	Position string
 	// Error is what a skipped event failed with.
 	Error string `json:",omitempty"`
-	// Evidence is why a RequestRebook is safe, as the operator said, or the
-	// command ID and the decision of a RequestReconcileSend.
+	// Evidence is why a RequestRebook is safe, as the operator said.
 	Evidence    string `json:",omitempty"`
 	Actor       string
 	RequestedAt time.Time

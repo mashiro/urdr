@@ -307,7 +307,7 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 				Number: 8, Groups: []string{"mail", "stock"}, BegunAt: at}.Build()},
 		ledgers: []*urdrv1.LedgerStatus{
 			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_TIMERS, State: urdrv1.LedgerStatus_STATE_OTHER, Id: "ledger-1"}.Build(),
-			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_WORK, State: urdrv1.LedgerStatus_STATE_READY, Id: "ledger-2", Reactors: []string{"mail", "stock"}}.Build(),
+			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_SKIPS, State: urdrv1.LedgerStatus_STATE_READY, Id: "ledger-2", Reactors: []string{"mail", "stock"}}.Build(),
 		},
 	})
 	code, stdout, stderr := urdr(t, "--addr", addr, "status")
@@ -329,7 +329,7 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		"",
 		"LEDGER STATE ID REACTORS",
 		"timers other ledger-1 -",
-		"work ready ledger-2 mail,stock",
+		"skips ready ledger-2 mail,stock",
 		"",
 		"audit: stale, last success " + when + ", valid until " + when,
 		"scheduled commands overdue: 2",

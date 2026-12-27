@@ -6,9 +6,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
-	"strings"
 	"sync"
 
 	"connectrpc.com/connect/v2"
@@ -18,7 +15,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
-	"github.com/mashiro/urdr/internal/operator"
 )
 
 type deliveryGrantKey struct{}
@@ -154,11 +150,6 @@ func (g *deliveryGrant) record(ctx context.Context, send *v.EffectSend, after ui
 		result.GetStarted() && (d != nil || r.HasDecision() || r.GetAttempt() != after+1) ||
 		d != nil && !proto.Equal(d, r.GetDecision()) || r.HasDecision() && !decision.Matches(r.GetDecision(), send.GetResend()) {
 		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
-	}
-	if g.owner != nil && g.owner.workLedger != nil {
-		if err := g.owner.saveWork(ctx, cellstate.EffectKey(send), nil, r); err != nil {
-			return nil, err
-		}
 	}
 	return result, nil
 }
@@ -517,131 +508,4 @@ func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, a ActionContext,
 		return Skip(fmt.Errorf("urdr: %s effect %s was rejected", c.name, name))
 	}
 	return err
-}
-
-// CheckRemotes implements operator.App.
-func (a appOperator) CheckRemotes(ctx context.Context) error {
-	open := map[string]int{}
-	for cursor := ""; ; {
-		page, err := cellstate.PendingSends(ctx, a.cell, v.ListPendingSendsRequest_builder{Cursor: cursor, Limit: 100}.Build())
-		if err != nil {
-			return undecided(err)
-		}
-		for _, s := range page.GetSends() {
-			if a.remotes[remoteID{s.GetDestination(), s.GetProcedure()}] == nil {
-				open[fmt.Sprintf("%q to %q (%s)", s.GetSubscriber(), s.GetDestination(), s.GetProcedure())]++
-			}
-		}
-		if cursor = page.GetNextCursor(); cursor == "" {
-			break
-		}
-	}
-	if len(open) == 0 {
-		return nil
-	}
-	var waiting []string
-	for _, to := range slices.Sorted(maps.Keys(open)) {
-		waiting = append(waiting, fmt.Sprintf("%d of %s", open[to], to))
-	}
-	return connect.Errorf(connect.CodeFailedPrecondition, "this release has no RemoteCommand for sends without a decision: %s", strings.Join(waiting, ", "))
-}
-
-// ReconcileSend implements operator.Remote.
-func (c remoteOperator[C, R]) ReconcileSend(ctx context.Context, action operator.Group, send *v.PendingSend) (*v.Decision, error) {
-	r := action.(*reactor)
-	if r.name != send.GetSubscriber() || c.name != send.GetDestination() {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "this is a send of %q to %q", send.GetSubscriber(), send.GetDestination())
-	}
-	cell := r.app.cell
-	epoch := cell.Epoch()
-	j, err := cell.ShardOf(send.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	key := cellstate.EffectPrefix + send.GetKey()
-	// A pause and a handover freeze each advance the generation.
-	state, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}, Subscriber: r.name}.Build())
-	if err != nil {
-		return nil, undecided(err)
-	}
-	record, err := effectIn(state, key)
-	if err != nil {
-		return nil, err
-	}
-	saved := record.GetSend()
-	if saved == nil {
-		return nil, connect.NewError(connect.CodeNotFound, "the Cell has no record of this send")
-	}
-	if saved.GetDestination() != c.name || saved.GetProcedure() != c.client.procedure {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "the send has a different destination or procedure")
-	}
-	// A standby release can have the same name but a different work ledger.
-	// Check ownership after reading the generation that fences reconciliation.
-	groups, err := cellstate.Contracts(ctx, cell, []string{r.name})
-	if err != nil {
-		return nil, err
-	}
-	if groups[0] == nil || cellstate.ContractID(groups[0]) != cellstate.ContractID(r.contract) {
-		return nil, cellstate.ProtectedGroup()
-	}
-	if record.HasDecision() {
-		if err := r.saveWork(ctx, key, nil, record); err != nil {
-			return nil, err
-		}
-		return record.GetDecision(), nil
-	}
-	if record.GetAttempt() != send.GetAttempt() {
-		return nil, connect.NewError(connect.CodeAborted, "the effect attempt changed; list the pending sends again")
-	}
-	d, err := c.lookupWork(ctx, saved)
-	if err != nil {
-		return nil, err
-	}
-	out, err := cell.ReconcileEffect(ctx, v.ReconcileEffectRequest_builder{
-		Subscriber: r.name, SourceEpoch: epoch, Generation: state.GetGeneration(),
-		Send: saved, Attempt: record.GetAttempt(), Decision: d, Actor: ActorFrom(ctx),
-	}.Build())
-	if err != nil {
-		return nil, undecided(err)
-	}
-	if got := out.GetRecord(); !cellatomic.SameSend(got.GetSend(), saved) || !proto.Equal(got.GetDecision(), d) {
-		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
-	}
-	if err := r.saveWork(ctx, key, nil, out.GetRecord()); err != nil {
-		return nil, err
-	}
-	return d, nil
-}
-
-func (c *RemoteCommand[C, R]) lookupWork(ctx context.Context, saved *v.EffectSend) (*v.Decision, error) {
-	request, err := c.saved(saved)
-	if err != nil {
-		return nil, err
-	}
-	asked, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	d, err := c.client.Lookup(asked, request)
-	if err != nil {
-		if c.archive == nil || !over(request, err) || !cellatomic.ValidName(ActorFrom(ctx)) {
-			return nil, err
-		}
-		// Expiry only closes the window for new decisions. The evidence
-		// still has to be the destination's decision for this exact input.
-		r := saved.GetResend()
-		archived, lookupErr := c.archive(asked, proto.CloneOf(r))
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		if archived == nil {
-			return nil, err
-		}
-		if !decision.Matches(archived, r) || len(r.GetInputDigest()) == 0 {
-			return nil, connect.NewError(connect.CodeDataLoss, "the archived decision does not match the pending send")
-		}
-		return proto.CloneOf(archived), nil
-	}
-	if d == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "the destination has not decided this command; a delayed request can still arrive")
-	}
-	return d, nil
 }

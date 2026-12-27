@@ -44,7 +44,7 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 			if err != nil {
 				return err
 			}
-			if decided, err = c.begin(ctx, tx, c.db, begins, expires, false); err != nil || decided != nil {
+			if decided, err = c.begin(ctx, tx, c.db, begins, expires); err != nil || decided != nil {
 				return err
 			}
 		}
@@ -91,8 +91,7 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 
 // begin records that a send begins (cellstate.Begins). If a command was decided for
 // the effect, it returns the outcome of that one, and the send must not happen.
-// restored is for one that a restore puts back.
-func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.CommitDecisionRequest, expires time.Time, restored bool) (*outcome, error) {
+func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.CommitDecisionRequest, expires time.Time) (*outcome, error) {
 	event, err := b.eventKey(r.GetEffect().GetPosition())
 	if err != nil {
 		return nil, err
@@ -100,9 +99,9 @@ func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.Commit
 	key := decisionKey(cellatomic.Home(r, store.StreamRef{}), r.GetCommandId(), false)
 	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires), TokenExpires: commandtoken.Expiry(s.recordedNow(), s.tokenLifetime),
 		Source: &effectSource{Event: event, ProcessingID: r.GetEffect().GetProcessingId()}}
-	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, restored, recorded_at)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, $20, now()) ON CONFLICT (key) DO NOTHING`,
-		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()), restored)...)
+	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, recorded_at)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, now()) ON CONFLICT (key) DO NOTHING`,
+		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()))...)
 	if err != nil || tag.RowsAffected() == 1 {
 		return nil, err
 	}
@@ -177,58 +176,4 @@ func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j 
 	}
 	out.Contract, out.Failure = stored[contract], failures[failure]
 	return j, out, nil
-}
-
-// ReconcileEffect records what the destination of a send decided while its
-// subscriber is paused or frozen. The lock on the lane orders that with a resume.
-func (c *cell) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest) (*v.ReconcileEffectResponse, error) {
-	if err := cellstate.CheckReconcile(r); err != nil {
-		return nil, err
-	}
-	if err := emission.CheckState(c.Epoch(), r); err != nil {
-		return nil, err
-	}
-	name, send := r.GetSubscriber(), r.GetSend()
-	j, err := c.ShardOf(send.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	key, marker := cellstate.EffectKey(send), cellstate.SendMarker(send)
-	var result *v.ReconcileEffectResponse
-	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
-		var lane cellstate.StoppedLane
-		err := tx.QueryRow(ctx, `SELECT paused OR frozen,coalesce(grant_id IS NOT NULL AND expires_at>clock_timestamp(),false),epoch,pending_effects
- FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE`, name, j).Scan(&lane.Stopped, &lane.Granted, &lane.Generation, &lane.Effects)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return cellstate.NoLane(name)
-		}
-		if err != nil {
-			return err
-		}
-		entries, err := readState(ctx, tx, int32(j), []string{key, marker})
-		if err != nil {
-			return err
-		}
-		lane.Record, lane.Marker = entries[key], entries[marker]
-		out, change, err := lane.Reconcile(j, r)
-		result = out
-		if err != nil || change == nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `WITH lane AS (
- UPDATE urdr_grants SET pending_effects=$5 WHERE name=$6 AND shard=$1),
- clear AS (DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$7)
- UPDATE urdr_cell_state SET version=$3,value=$4 WHERE shard=$1 AND key=$2`,
-			j, key, change.Record.GetVersion(), change.Record.GetValue(), change.Effects, name, marker); err != nil {
-			return err
-		}
-		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: change.Audit}.Build())
-	})
-	if err != nil {
-		if connect.CodeOf(err) != connect.CodeUnknown {
-			return nil, err
-		}
-		return nil, storageError(err)
-	}
-	return result, nil
 }

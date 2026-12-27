@@ -2,7 +2,6 @@ package foundationdb
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -1075,10 +1074,6 @@ func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, 
 // eventDone is in the index entry of an effect whose event was found done.
 var eventDone = []byte{1}
 
-// sendRestored is in the index entry of a send that a restore put back, until a purge
-// first looks at it. That one decides by its own retention how long it stays.
-var sendRestored = []byte{2}
-
 // PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
 // 256 index entries across log shards starting from a random shard. If
 // limit > 0, at most limit index entries are processed. An outcome goes only
@@ -1089,12 +1084,6 @@ var sendRestored = []byte{2}
 // an event that it has passed, so a snapshot tells, and the workers never conflict
 // with this.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
-	released, failed := g.releaseSends(ctx, limit)
-	n, err := g.purgeExpired(ctx, limit)
-	return max(n, released), cmp.Or(err, failed)
-}
-
-func (g *gateway) purgeExpired(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
 	start := random.IntN(g.shards)
@@ -1137,7 +1126,6 @@ func (g *gateway) purgeExpired(ctx context.Context, limit int) (int, error) {
 					ref       store.StreamRef
 					commandID string
 					seen      bool // An earlier purge found the event done.
-					restored  bool
 				}
 				entries := make([]entry, 0, len(rows))
 				for _, kv := range rows {
@@ -1162,7 +1150,6 @@ func (g *gateway) purgeExpired(ctx context.Context, limit int) (int, error) {
 						ref:       ref,
 						commandID: cmdID,
 						seen:      bytes.Equal(kv.Value, eventDone),
-						restored:  bytes.Equal(kv.Value, sendRestored),
 					})
 				}
 				var effects []*savedOutcome
@@ -1172,9 +1159,6 @@ func (g *gateway) purgeExpired(ctx context.Context, limit int) (int, error) {
 					o, err := parseOutcome(e.fut.MustGet())
 					if err != nil || !o.expired(now) {
 						continue
-					}
-					if e.restored && g.outcomeRetention <= 0 {
-						continue // It stays for good, like those that the Cell records itself.
 					}
 					if o.effect() {
 						effects, waiting = append(effects, o), append(waiting, e)

@@ -19,7 +19,7 @@ func TestALedgerThatHangsIsAskedOnce(t *testing.T) {
 			return "ledger", nil
 		}
 		for range 3 {
-			if got := p.state(t.Context(), "work", "ledger", ask); got != v.LedgerStatus_STATE_UNAVAILABLE {
+			if got := p.state(t.Context(), "skips", "ledger", ask); got != v.LedgerStatus_STATE_UNAVAILABLE {
 				t.Fatal("a ledger that hangs is", got)
 			}
 		}
@@ -28,7 +28,7 @@ func TestALedgerThatHangsIsAskedOnce(t *testing.T) {
 		}
 		close(back)
 		synctest.Wait()
-		if got := p.state(t.Context(), "work", "ledger", ask); got != v.LedgerStatus_STATE_READY {
+		if got := p.state(t.Context(), "skips", "ledger", ask); got != v.LedgerStatus_STATE_READY {
 			t.Fatal("a ledger that is back is", got)
 		}
 	})

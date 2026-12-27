@@ -20,7 +20,6 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 	"github.com/mashiro/urdr/ops"
-	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -50,9 +49,8 @@ type remoteSends struct {
 
 // remoteSetup is what the Action has in every release.
 type remoteSetup struct {
-	group  []urdr.GroupOption
-	on     []urdr.ActionOption
-	ledger recovery.WorkLedger
+	group []urdr.GroupOption
+	on    []urdr.ActionOption
 }
 
 func remoteTo(app *urdr.App, name string, commands urdrv1connect.CommandServiceClient) *depositRemote {
@@ -89,11 +87,6 @@ func (s *remoteSends) releaseOn(t *testing.T, f *fixture, handle remoteHandler, 
 		r.bank = remoteTo(f.app, "bank", bank)
 	}
 	action := urdr.NewAction(r.app, "payments", s.group...)
-	if s.ledger != nil {
-		if err := ops.RecordWork(t.Context(), action, s.ledger); err != nil {
-			t.Fatal(err)
-		}
-	}
 	urdr.On(action, r.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error { return handle(ctx, r, a) }, s.on...)
 	return r, action
 }
@@ -108,6 +101,16 @@ func toBank(target string, amount int64) remoteHandler {
 func toVault(ctx context.Context, r *remoteRelease, a urdr.ActionContext) error {
 	_, err := r.vault.Send(ctx, a, "credit", depositReq("target", 7))
 	return err
+}
+
+// toThree sends to three accounts of the bank.
+func toThree(ctx context.Context, r *remoteRelease, a urdr.ActionContext) error {
+	var problem error
+	for _, account := range []string{"a", "b", "c"} {
+		_, err := r.bank.SendItem(ctx, a, "credit", account, depositReq(account, 7))
+		problem = cmp.Or(problem, err)
+	}
+	return problem
 }
 
 func toNobody(context.Context, *remoteRelease, urdr.ActionContext) error { return nil }
@@ -183,19 +186,9 @@ func TestAReleaseThatChangesARemoteSendFinishesIt(t *testing.T) {
 				ctx := awaitCtx(t)
 				s := beginRemoteSend(t, ctx, arrived, c.former)
 				next, action := s.release(t, c.next, s.direct)
-				if err := ops.CheckRemotes(ctx, next.app); err != nil {
-					t.Errorf("the check of a release that has the destination = %v", err)
-				}
-				without, _ := s.release(t, toNobody, nil)
-				if err := ops.CheckRemotes(ctx, without.app); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), `1 of "payments" to "bank"`) {
-					t.Errorf("the check before the send is done = %v, want one that names the bank", err)
-				}
 				urdrtest.Run(t, next.app)
 				if err := action.Await(ctx, s.event); err != nil {
 					t.Fatal(err, action.Err())
-				}
-				if err := ops.CheckRemotes(ctx, without.app); err != nil {
-					t.Errorf("the check after the send is done = %v", err)
 				}
 				// The first request can still be on its way, from a process that lost its grant.
 				_, _ = s.direct.ExecuteCommand(ctx, s.lost.late)
@@ -486,40 +479,29 @@ func (b *refusingBank) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRe
 }
 
 // TestAnEventWaitsForAllItsFormerSends has several sends of which one cannot be
-// finished yet. Neither a handler that gives up nor WithGiveUpAfter passes the
-// event before, and a work ledger gets every decision.
+// finished yet. A handler that gives up does not pass the event before.
 func TestAnEventWaitsForAllItsFormerSends(t *testing.T) {
 	t.Parallel()
 	giveUp := func(context.Context, *remoteRelease, urdr.ActionContext) error {
 		return urdr.Skip(errors.New("not needed"))
 	}
 	for name, c := range map[string]struct {
-		next  remoteHandler
-		group []urdr.GroupOption
-		on    []urdr.ActionOption
+		next remoteHandler
+		on   []urdr.ActionOption
 	}{
-		"no send":          {toNobody, nil, nil},
-		"handler gives up": {giveUp, nil, []urdr.ActionOption{urdr.WithOptionalProcessing()}},
-		"group gives up":   {toNobody, []urdr.GroupOption{urdr.WithGiveUpAfter(time.Millisecond)}, []urdr.ActionOption{urdr.WithOptionalProcessing()}},
+		"no send":          {toNobody, nil},
+		"handler gives up": {giveUp, []urdr.ActionOption{urdr.WithOptionalProcessing()}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			setup := remoteSetup{group: append(c.group, urdr.WithMaxBackoff(10*time.Millisecond)), on: c.on, ledger: recovery.WorkDirectory(t.TempDir())}
-			s := beginRemoteSend(t, ctx, false, func(ctx context.Context, r *remoteRelease, a urdr.ActionContext) error {
-				var problem error
-				for _, account := range []string{"a", "b", "c"} {
-					_, err := r.bank.SendItem(ctx, a, "credit", account, depositReq(account, 7))
-					problem = cmp.Or(problem, err)
-				}
-				return problem
-			}, setup)
+			setup := remoteSetup{group: []urdr.GroupOption{urdr.WithMaxBackoff(10 * time.Millisecond)}, on: c.on}
+			s := beginRemoteSend(t, ctx, false, toThree, setup)
 			bank := &refusingBank{CommandServiceClient: s.direct, account: "b"}
 			bank.down.Store(true)
 			next, action := s.release(t, c.next, bank)
 			run(t, next.app)
 			eventually(t, "the event waits for the bank", func() bool { return action.Err() != nil })
-			time.Sleep(100 * time.Millisecond) // Time for WithGiveUpAfter to give up, if it could.
 			if open, err := operatorClient(t, next.app).ListPendingSends(ctx, &v.ListPendingSendsRequest{}); err != nil || len(open.GetSends()) == 0 {
 				t.Fatalf("pending sends: %v, %v, want the one that failed", open, err)
 			}
@@ -532,14 +514,40 @@ func TestAnEventWaitsForAllItsFormerSends(t *testing.T) {
 					t.Errorf("account %s has %d, want 7", account, got)
 				}
 			}
-			decided := map[string]bool{}
-			if err := setup.ledger.VisitWork(ctx, func(w recovery.ActionWork) error {
-				if w.Effect.HasDecision() {
-					decided[w.Key] = true
+		})
+	}
+}
+
+// TestAnEventIsSkippedWithItsFormerSend skips an event of which one send cannot be
+// finished. An operator does, or WithGiveUpAfter. The event goes on without it.
+func TestAnEventIsSkippedWithItsFormerSend(t *testing.T) {
+	t.Parallel()
+	for name, group := range map[string][]urdr.GroupOption{
+		"an operator":     {urdr.WithMaxRetries(0)},
+		"WithGiveUpAfter": {urdr.WithGiveUpAfter(time.Millisecond), urdr.WithMaxBackoff(10 * time.Millisecond)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			s := beginRemoteSend(t, ctx, false, toThree, remoteSetup{group: group, on: []urdr.ActionOption{urdr.WithOptionalProcessing()}})
+			bank := &refusingBank{CommandServiceClient: s.direct, account: "b"}
+			bank.down.Store(true)
+			next, action := s.release(t, toNobody, bank)
+			run(t, next.app)
+			if name == "an operator" {
+				eventually(t, "the event waits for the bank", func() bool { return action.Err() != nil })
+				if err := ops.SkipFailed(urdr.WithActor(ctx, "ops"), action, endOf(t, s.event)); err != nil {
+					t.Fatal(err)
 				}
-				return nil
-			}); err != nil || len(decided) != 3 {
-				t.Errorf("the ledger has %d decisions, %v, want 3", len(decided), err)
+			}
+			if err := action.Await(ctx, s.event); err != nil {
+				t.Fatal(err, action.Err())
+			}
+			if open, err := operatorClient(t, next.app).ListPendingSends(ctx, &v.ListPendingSendsRequest{}); err != nil || len(open.GetSends()) != 0 {
+				t.Errorf("pending sends of a skipped event: %v, %v", open, err)
+			}
+			if got := accountBalance(t, s.bank.cell, "b"); got != 0 {
+				t.Errorf("account b has %d, want nothing", got)
 			}
 		})
 	}

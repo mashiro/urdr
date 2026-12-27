@@ -89,15 +89,18 @@ func damagedEffects() error {
 }
 
 func unresolvedEffect() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "reconcile the pending send before passing its event")
+	return connect.NewError(connect.CodeFailedPrecondition, "a send of this event has no decision yet")
 }
 
-// CanSkip checks the same lane that will lose its outstanding grant.
-func (p PendingEffects) CanSkip(pos string) error {
-	if _, ok := p[pos]; ok {
-		return unresolvedEffect()
+// GiveUp returns the index without the sends of a skipped event, and whether it had
+// any. The Cell removes them with it (GivenUp).
+func (p PendingEffects) GiveUp(pos string) (PendingEffects, bool) {
+	if _, ok := p[pos]; !ok {
+		return p, false
 	}
-	return nil
+	next := maps.Clone(p)
+	delete(next, pos)
+	return next, true
 }
 
 // CanDelete protects even a subscriber the operator has chosen to ignore.

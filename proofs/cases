@@ -32,12 +32,6 @@ Applied-refused accepted
 Applied-separate together
 Applied-unpublished truthful
 Applied-wait truthful
-ArchivedDecisions-absent confirmed
-ArchivedDecisions-actor identified
-ArchivedDecisions-early expired
-ArchivedDecisions-input bound
-ArchivedDecisions-normal 12 confirmed identified bound expired
-ArchivedDecisions-owner bound
 AuditAge-age damage
 AuditAge-expiry age
 AuditAge-normal 40 damage age
@@ -90,23 +84,15 @@ Duplicates-normal 1012 once same turns spared informed
 Duplicates-skip informed
 Duplicates-turn turns
 Duplicates-wait spared
-EffectAttempts-ack silent
 EffectAttempts-again unique
-EffectAttempts-backup held
-EffectAttempts-beside alone
-EffectAttempts-correct sealed
-EffectAttempts-forge traced
-EffectAttempts-former fenced
+EffectAttempts-early held
 EffectAttempts-late latest
-EffectAttempts-loose stopped
-EffectAttempts-mix matched
 EffectAttempts-move fixed
-EffectAttempts-normal 666 unique fixed current latest sealed held decided stopped alone fenced matched traced silent
-EffectAttempts-older latest
+EffectAttempts-normal 132 unique fixed current latest sealed held goes decided
 EffectAttempts-owner current
 EffectAttempts-pass decided
+EffectAttempts-refuse goes
 EffectAttempts-replace sealed
-EffectAttempts-resend silent
 EffectAttempts-stale current
 EffectKinds-blind once
 EffectKinds-command command
@@ -295,14 +281,6 @@ MovedCommand-race once
 MovedCommand-same open
 MovedCommand-stored own
 MovedCommand-unfenced once
-MovedWork-copy original
-MovedWork-id stable
-MovedWork-last fenced
-MovedWork-ledger bound
-MovedWork-name follows
-MovedWork-normal 64 bound stable fenced follows original
-MovedWork-pending fenced
-MovedWork-strict follows
 Omissions-early intent
 Omissions-erase winner
 Omissions-late winner
@@ -318,7 +296,7 @@ OptionalSkip-again closed
 OptionalSkip-grant revoked
 OptionalSkip-history recorded
 OptionalSkip-mixed optional
-OptionalSkip-normal 12 optional resolved revoked recorded closed
+OptionalSkip-normal 15 optional resolved revoked recorded closed
 OptionalSkip-pending resolved
 OutcomeKeys-head independent
 OutcomeKeys-missing final
@@ -404,13 +382,6 @@ Restore-normal 120310 unique stable covered truthful fair
 Restore-order stable
 Restore-reuse unique
 Restore-token truthful
-RestoredSends-always goes
-RestoredSends-behind once
-RestoredSends-forgets permanent
-RestoredSends-gone gone
-RestoredSends-never once
-RestoredSends-normal 202 once goes permanent gone
-RestoredSends-owner once
 RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved
 RunningOperations-repeat reserved
@@ -502,26 +473,3 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
-WorkAdoption-invent honest
-WorkAdoption-loose strict
-WorkAdoption-normal 39 settled honest readable strict
-WorkAdoption-open settled
-WorkAdoption-strict readable
-WorkEvidence-attempt recorded
-WorkEvidence-choice before
-WorkEvidence-conflict consistent
-WorkEvidence-early complete
-WorkEvidence-epoch bound
-WorkEvidence-erase deleted
-WorkEvidence-normal 93 before recorded known retained complete consistent bound deleted
-WorkEvidence-older complete
-WorkEvidence-omit retained
-WorkEvidence-unknown known
-WorkGaps-drop kept
-WorkGaps-forget known
-WorkGaps-ignore explained
-WorkGaps-late open
-WorkGaps-normal 34 explained known kept once open
-WorkGaps-resend once
-WorkGaps-trust explained
-WorkGaps-unknown known

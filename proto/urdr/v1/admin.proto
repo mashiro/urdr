@@ -175,10 +175,8 @@ message LedgerStatus {
     KIND_UNSPECIFIED = 0;
     // Scheduled commands (ops.RecordTimers).
     KIND_TIMERS = 1;
-    // Step results and tracked sends (ops.RecordWork).
-    KIND_WORK = 2;
     // Action skips and tracked View omissions.
-    KIND_SKIPS = 3;
+    KIND_SKIPS = 2;
   }
   enum State {
     STATE_UNSPECIFIED = 0;
@@ -199,7 +197,7 @@ message LedgerStatus {
   State state = 2;
   // The identity that the Cell requires.
   string id = 3;
-  // The Actions and View generations that use it, for work and skips.
+  // The Actions and View generations that use it, for skips.
   repeated string reactors = 4;
 }
 
@@ -474,8 +472,7 @@ message Request {
   google.protobuf.Timestamp requested_at = 7;
   // The version SetReactorHandlerVersion selected.
   uint64 handler_version = 8;
-  // Why the operator said that RebookScheduledCommand is safe, or the command
-  // ID of a reconciled send and what its destination decided.
+  // Why the operator said that RebookScheduledCommand is safe.
   string evidence = 9;
   // The operation that the request belongs to: the ID of the omission of a View
   // update, the ID of an Action skip in its ledger or the key of a scheduled
@@ -505,8 +502,6 @@ enum RequestKind {
   REQUEST_KIND_HANDLER_VERSION = 5;
   // Recovery of a View update that committed before an operator omission.
   REQUEST_KIND_VIEW_APPLIED = 6;
-  // ops.ReconcileSend; its name is the Action's.
-  REQUEST_KIND_RECONCILE_SEND = 9;
   // A change of the emission contract (ops.BeginEmissionChange). It has an
   // entry for each stage that it reached, like the next two.
   REQUEST_KIND_EMISSION_CHANGE = 90;

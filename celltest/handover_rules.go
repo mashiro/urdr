@@ -257,35 +257,6 @@ func checkHandoverOmission(t *testing.T, e *handoverCell) {
 	}
 }
 
-// checkReconcileDuringFreeze loses the reply to a send on the last grant.
-// A freeze stops new grants but leaves the outstanding one alive.
-func checkReconcileDuringFreeze(t *testing.T, e *handoverCell) {
-	one, two := action(1, on("send", "paid")), action(2, on("send", "paid"))
-	e.must(e.start("orders", one))
-	e.place("a", 0, paid)
-	grant := e.pull("orders", one).GetGrant()
-	r := effectRequest("orders", grant.GetGrantId(), grant.GetRecords()[0].GetPosition(), e.epoch)
-	s := sending{name: "orders", send: r.GetSend()}
-	before := s.evidence(t, e)
-	op := e.mustMove("two", declare(orders()), replace("orders", two))
-	_, err := e.freeze(op)
-	e.must(err)
-	_, err = e.RecordEffect(t.Context(), r)
-	e.must(err)
-	now := s.evidence(t, e)
-	_, err = e.ReconcileEffect(t.Context(), now)
-	e.want("a live grant during a freeze", err, refused)
-	_, err = e.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: "orders", GrantId: grant.GetGrantId()}.Build())
-	e.must(err)
-	_, err = e.ReconcileEffect(t.Context(), before)
-	e.want("evidence from before the freeze", err, code(connect.CodeAborted))
-	_, err = e.ReconcileEffect(t.Context(), now)
-	e.must(err)
-	e.finishFrom(op)
-	e.must(e.start("orders", two))
-	e.wantHandled("orders", two, map[string]string{"a": "1"})
-}
-
 // checkHandoverRelease lets a worker give its grant back to a frozen group.
 func checkHandoverRelease(t *testing.T, e *handoverCell) {
 	one, two := action(1, on("ship", "paid")), action(2, on("ship", "paid"))

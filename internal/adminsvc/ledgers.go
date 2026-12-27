@@ -16,9 +16,8 @@ type LedgerIdentity func(context.Context) (string, error)
 // LedgerProbe asks the ledgers of one process. One on a filesystem that hangs
 // ignores the context, so at most one question to each is open at a time.
 type LedgerProbe struct {
-	// Work returns the work ledger that this process uses for a group, or nil.
-	Work func(reactor string) LedgerIdentity
-	// Skips returns the ledger of Action skips or View omissions.
+	// Skips returns the ledger of Action skips or View omissions that this process
+	// uses for a group, or nil.
 	Skips func(reactor string) LedgerIdentity
 
 	mu   sync.Mutex
@@ -106,29 +105,25 @@ func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Cell, reactors []str
 	if err != nil {
 		return nil, err
 	}
-	for _, kind := range []v.LedgerStatus_Kind{v.LedgerStatus_KIND_WORK, v.LedgerStatus_KIND_SKIPS} {
-		for i, g := range groups {
-			id, probe := g.GetWorkLedger(), p.Work
-			if kind == v.LedgerStatus_KIND_SKIPS {
-				id, probe = g.GetSkipLedger(), p.Skips
-			}
-			if id == "" {
-				continue
-			}
-			var ask LedgerIdentity
-			if probe != nil {
-				ask = probe(reactors[i])
-			}
-			state := p.state(ctx, kind.String()+"/"+reactors[i], id, ask)
-			same := slices.IndexFunc(out, func(l *v.LedgerStatus) bool {
-				return l.GetKind() == kind && l.GetId() == id && l.GetState() == state
-			})
-			if same < 0 {
-				same = len(out)
-				out = append(out, v.LedgerStatus_builder{Kind: kind, State: state, Id: id}.Build())
-			}
-			out[same].SetReactors(append(out[same].GetReactors(), reactors[i]))
+	const kind = v.LedgerStatus_KIND_SKIPS
+	for i, g := range groups {
+		id := g.GetSkipLedger()
+		if id == "" {
+			continue
 		}
+		var ask LedgerIdentity
+		if p.Skips != nil {
+			ask = p.Skips(reactors[i])
+		}
+		state := p.state(ctx, "skips/"+reactors[i], id, ask)
+		same := slices.IndexFunc(out, func(l *v.LedgerStatus) bool {
+			return l.GetKind() == kind && l.GetId() == id && l.GetState() == state
+		})
+		if same < 0 {
+			same = len(out)
+			out = append(out, v.LedgerStatus_builder{Kind: kind, State: state, Id: id}.Build())
+		}
+		out[same].SetReactors(append(out[same].GetReactors(), reactors[i]))
 	}
 	return out, nil
 }

@@ -21,8 +21,6 @@ message GroupContract {
   string generation = 50;
   // How long an Action retries before skipping an event with only optional handlers.
   int64 give_up_after_nanos = 63;
-  // Identity of the external ledger for Step results and tracked sends.
-  string work_ledger = 65;
   // Identity of the external ledger for skipped events. An Action records its
   // operator and automatic skips there. A tracked View with durable evidence
   // allows operator omissions only with such a ledger.

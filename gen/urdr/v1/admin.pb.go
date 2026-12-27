@@ -43,8 +43,6 @@ const (
 	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
 	// Recovery of a View update that committed before an operator omission.
 	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
-	// ops.ReconcileSend; its name is the Action's.
-	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 9
 	// A change of the emission contract (ops.BeginEmissionChange). It has an
 	// entry for each stage that it reached, like the next two.
 	RequestKind_REQUEST_KIND_EMISSION_CHANGE RequestKind = 90
@@ -67,7 +65,6 @@ var (
 		4:  "REQUEST_KIND_PAUSE",
 		5:  "REQUEST_KIND_HANDLER_VERSION",
 		6:  "REQUEST_KIND_VIEW_APPLIED",
-		9:  "REQUEST_KIND_RECONCILE_SEND",
 		90: "REQUEST_KIND_EMISSION_CHANGE",
 		91: "REQUEST_KIND_GROUP_HANDOVER",
 		92: "REQUEST_KIND_VIEW_SWITCH",
@@ -82,7 +79,6 @@ var (
 		"REQUEST_KIND_PAUSE":           4,
 		"REQUEST_KIND_HANDLER_VERSION": 5,
 		"REQUEST_KIND_VIEW_APPLIED":    6,
-		"REQUEST_KIND_RECONCILE_SEND":  9,
 		"REQUEST_KIND_EMISSION_CHANGE": 90,
 		"REQUEST_KIND_GROUP_HANDOVER":  91,
 		"REQUEST_KIND_VIEW_SWITCH":     92,
@@ -183,10 +179,8 @@ const (
 	LedgerStatus_KIND_UNSPECIFIED LedgerStatus_Kind = 0
 	// Scheduled commands (ops.RecordTimers).
 	LedgerStatus_KIND_TIMERS LedgerStatus_Kind = 1
-	// Step results and tracked sends (ops.RecordWork).
-	LedgerStatus_KIND_WORK LedgerStatus_Kind = 2
 	// Action skips and tracked View omissions.
-	LedgerStatus_KIND_SKIPS LedgerStatus_Kind = 3
+	LedgerStatus_KIND_SKIPS LedgerStatus_Kind = 2
 )
 
 // Enum value maps for LedgerStatus_Kind.
@@ -194,14 +188,12 @@ var (
 	LedgerStatus_Kind_name = map[int32]string{
 		0: "KIND_UNSPECIFIED",
 		1: "KIND_TIMERS",
-		2: "KIND_WORK",
-		3: "KIND_SKIPS",
+		2: "KIND_SKIPS",
 	}
 	LedgerStatus_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED": 0,
 		"KIND_TIMERS":      1,
-		"KIND_WORK":        2,
-		"KIND_SKIPS":       3,
+		"KIND_SKIPS":       2,
 	}
 )
 
@@ -1594,7 +1586,7 @@ type LedgerStatus_builder struct {
 	State LedgerStatus_State
 	// The identity that the Cell requires.
 	Id string
-	// The Actions and View generations that use it, for work and skips.
+	// The Actions and View generations that use it, for skips.
 	Reactors []string
 }
 
@@ -3874,8 +3866,7 @@ type Request_builder struct {
 	RequestedAt *timestamppb.Timestamp
 	// The version SetReactorHandlerVersion selected.
 	HandlerVersion uint64
-	// Why the operator said that RebookScheduledCommand is safe, or the command
-	// ID of a reconciled send and what its destination decided.
+	// Why the operator said that RebookScheduledCommand is safe.
 	Evidence string
 	// The operation that the request belongs to: the ID of the omission of a View
 	// update, the ID of an Action skip in its ledger or the key of a scheduled
@@ -6461,18 +6452,17 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"operations\x18[ \x03(\v2\x19.urdr.v1.RunningOperationR\n" +
 	"operations\x12/\n" +
-	"\aledgers\x18\\ \x03(\v2\x15.urdr.v1.LedgerStatusR\aledgers\"\xeb\x02\n" +
+	"\aledgers\x18\\ \x03(\v2\x15.urdr.v1.LedgerStatusR\aledgers\"\xdc\x02\n" +
 	"\fLedgerStatus\x12.\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1a.urdr.v1.LedgerStatus.KindR\x04kind\x121\n" +
 	"\x05state\x18\x02 \x01(\x0e2\x1b.urdr.v1.LedgerStatus.StateR\x05state\x12\x0e\n" +
 	"\x02id\x18\x03 \x01(\tR\x02id\x12\x1a\n" +
-	"\breactors\x18\x04 \x03(\tR\breactors\"L\n" +
+	"\breactors\x18\x04 \x03(\tR\breactors\"=\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x0f\n" +
-	"\vKIND_TIMERS\x10\x01\x12\r\n" +
-	"\tKIND_WORK\x10\x02\x12\x0e\n" +
+	"\vKIND_TIMERS\x10\x01\x12\x0e\n" +
 	"\n" +
-	"KIND_SKIPS\x10\x03\"~\n" +
+	"KIND_SKIPS\x10\x02\"~\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eSTATE_REQUIRED\x10\x01\x12\x0f\n" +
@@ -6737,7 +6727,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\fhandler_name\x18\n" +
 	" \x01(\tR\vhandlerName\x12\x1f\n" +
 	"\veffect_name\x18\v \x01(\tR\n" +
-	"effectName*\x94\x03\n" +
+	"effectName*\xf3\x02\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -6747,8 +6737,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x13REQUEST_KIND_REBOOK\x10\b\x12\x16\n" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
 	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
-	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12\x1f\n" +
-	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t\x12 \n" +
+	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12 \n" +
 	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
 	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[\x12\x1c\n" +
 	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\*\xd9\x02\n" +
