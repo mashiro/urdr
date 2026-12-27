@@ -512,7 +512,4 @@ The macOS client package has no server. Run the release's Linux
 `fdbserver` in a container with the public address `127.0.0.1:<port>` and
 `-l 0.0.0.0:<port>`, and publish it on the host's loopback at the same
 port. Write the cluster file (`cell:c4500@127.0.0.1:4500`) and run
-`configure new single ssd` with the Mac's `fdbcli`. `TestRecovery`,
-`TestSourceScope` and `TestTypedPacket` in `store/foundationdb` need
-PostgreSQL on the Unix socket `/var/run/postgresql`, which macOS lacks.
-Run them in the container.
+`configure new single ssd` with the Mac's `fdbcli`.
