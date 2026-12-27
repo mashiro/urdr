@@ -223,8 +223,6 @@ message AdoptedOutcome {
 }
 
 message PullResponse {
-  // A shorter renewal budget, in milliseconds. Zero uses the worker default.
-  int64 max_age_millis = 3;
   string grant_id = 1;
   repeated ClusterRecord records = 2;
 }

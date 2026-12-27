@@ -1593,9 +1593,15 @@ func checkIsolateConcurrent(t *testing.T, s Storage) {
 	}
 }
 
-// CheckTokenExpiry lets the query period of a command end. open returns a Cell
-// whose tokens live for lifetime, which must cover the calls right after it.
-func CheckTokenExpiry(t *testing.T, c urdr.Cell, lifetime time.Duration) {
+// CheckTokenExpiry lets the query period of a command end, 24 hours after its
+// commit. open returns a Cell that reads the time with now.
+func CheckTokenExpiry(t *testing.T, open func(now func() time.Time) (urdr.Cell, error)) {
+	var ahead atomic.Int64
+	c, err := open(func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := func(d time.Duration) { ahead.Add(int64(d)) }
 	w := newWriter(t, c)
 	ctx := t.Context()
 	request := w.request(writes{"a", 1})
@@ -1610,16 +1616,13 @@ func CheckTokenExpiry(t *testing.T, c urdr.Cell, lifetime time.Duration) {
 	wantPassed(t, c, "list", first.GetToken(), passed)
 	position := w.records("a")[0].GetPosition()
 
-	deadline := time.Now().Add(lifetime + 10*time.Second)
+	forward(24*time.Hour - time.Minute)
+	wantPassed(t, c, "list", first.GetToken(), passed)
+	forward(time.Minute)
 	for _, token := range []string{first.GetToken(), none} {
-		for {
-			_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "list", Token: token}.Build())
-			if cellatomic.IsTokenExpired(err) && connect.CodeOf(err) == connect.CodeFailedPrecondition {
-				break
-			}
-			if err != nil || time.Now().After(deadline) {
-				t.Fatal("after the query period:", err)
-			}
+		_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "list", Token: token}.Build())
+		if !cellatomic.IsTokenExpired(err) || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatal("after the query period:", err)
 		}
 	}
 	// The outcome outlives the token, and neither a replay nor a new query
@@ -1635,4 +1638,23 @@ func CheckTokenExpiry(t *testing.T, c urdr.Cell, lifetime time.Duration) {
 	if got, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "list", Position: position}.Build()); err != nil || !got.GetPassed() {
 		t.Fatal("the event of the command:", got, err)
 	}
+}
+
+// ShortTokens returns c with a query period that ends once lifetime has passed
+// since a token was first asked about.
+func ShortTokens(c urdr.Cell, lifetime time.Duration) urdr.Cell {
+	return &shortTokens{Cell: c, lifetime: lifetime}
+}
+
+type shortTokens struct {
+	urdr.Cell
+	lifetime time.Duration
+	asked    sync.Map // token -> time.Time
+}
+
+func (c *shortTokens) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	if at, _ := c.asked.LoadOrStore(r.GetToken(), time.Now()); time.Since(at.(time.Time)) >= c.lifetime {
+		return nil, cellatomic.TokenExpired()
+	}
+	return c.Cell.Passed(ctx, r)
 }

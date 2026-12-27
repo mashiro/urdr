@@ -30,8 +30,8 @@ import (
 // command fails with ResourceExhausted and is not decided. Keep a number in the
 // state of a stream instead when so many count (NewCommand2).
 //
-// Call RowsBy when you wire the command. It returns a Load for NewCommandWith and
-// for LoadBoth, or to call in a Load of your own. It loads only for a command:
+// Call RowsBy when you wire the command. It returns a Load for NewCommandWith, or
+// to call in a Load of your own, such as for the rows under two values. It loads only for a command:
 // elsewhere it is an error, because nothing would check the rows.
 func RowsBy[C, R proto.Message, V ListValue](index *Index[R, V], value func(C) V) Load[C, []R] {
 	if index == nil || value == nil {
@@ -80,28 +80,6 @@ func RowsBy[C, R proto.Message, V ListValue](index *Index[R, V], value func(C) V
 			rows[i] = e.row
 		}
 		return rows, nil
-	}
-}
-
-// Loaded is what LoadBoth has loaded.
-type Loaded[A, B any] struct {
-	A A
-	B B
-}
-
-// LoadBoth loads a and then b, such as the rows under two values (RowsBy). For
-// more than two, or for names of your own, call them in a Load that returns your
-// own type.
-func LoadBoth[C proto.Message, A, B any](a Load[C, A], b Load[C, B]) Load[C, Loaded[A, B]] {
-	if a == nil || b == nil {
-		panic("urdr: LoadBoth needs two functions")
-	}
-	return func(ctx context.Context, cmd C) (in Loaded[A, B], err error) {
-		if in.A, err = a(ctx, cmd); err != nil {
-			return in, err
-		}
-		in.B, err = b(ctx, cmd)
-		return in, err
 	}
 }
 

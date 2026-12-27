@@ -1035,7 +1035,7 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 }
 
 // tokenExpiry is the end of the query period of a command that commits now.
-func (g *gateway) tokenExpiry() time.Time { return commandtoken.Expiry(g.clockNow(), g.tokenLifetime) }
+func (g *gateway) tokenExpiry() time.Time { return commandtoken.Expiry(g.clockNow()) }
 
 // outcomeExpiry returns when the outcome of r expires, in Unix seconds, or 0
 // for never. The transaction has read by then that there is no outcome. That

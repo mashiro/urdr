@@ -63,7 +63,7 @@ const (
 	// still finds the decision of an earlier one.
 	ReasonStreamDeleted Reason = cellatomic.StreamDeletedReason
 	// ReasonOverloaded is of a command that found too many others waiting for
-	// its stream in this process (WithMaxQueued). Try it again later.
+	// its stream in this process. At most 128 may wait. Try it again later.
 	ReasonOverloaded Reason = cellatomic.OverloadedReason
 	// ReasonEventUnknown is of a command that this release did not decide, because
 	// it does not know a stored event that the decision depends on. A later release

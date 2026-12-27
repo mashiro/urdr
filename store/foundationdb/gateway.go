@@ -36,7 +36,7 @@ const (
 	outcomePurgeBatch         = 4096
 	outcomePurgeIdleInterval  = time.Hour
 	outcomePurgeBusyInterval  = 500 * time.Millisecond
-	defaultMaxGrantAge        = 5 * time.Minute
+	maxGrantAge               = 5 * time.Minute
 )
 
 type gateway struct {
@@ -51,11 +51,9 @@ type gateway struct {
 	domain, source     string
 	log                logposition.Log
 	tokens             commandtoken.Issuer
-	tokenLifetime      time.Duration
 	shards             int
 	outcomeRetention   time.Duration
 	ephemeralRetention time.Duration
-	maxGrantAge        time.Duration
 	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
 	polls              sync.Map // queueKey -> *queuePoll
@@ -137,8 +135,6 @@ func newGateway(path, domain, source string, shards int, opts ...Option) (*gatew
 		source:             source,
 		shards:             shards,
 		ephemeralRetention: ephemeralOutcomeRetention,
-		maxGrantAge:        defaultMaxGrantAge,
-		tokenLifetime:      commandtoken.DefaultLifetime,
 	}
 	var cfg config
 	for _, opt := range opts {
@@ -146,12 +142,6 @@ func newGateway(path, domain, source string, shards int, opts ...Option) (*gatew
 	}
 	if cfg.outcomeRetention > 0 {
 		g.outcomeRetention = max(cfg.outcomeRetention, minOutcomeRetention)
-	}
-	if cfg.maxGrantAge != nil && *cfg.maxGrantAge >= 0 {
-		g.maxGrantAge = *cfg.maxGrantAge
-	}
-	if cfg.tokenLifetime > 0 {
-		g.tokenLifetime = cfg.tokenLifetime
 	}
 	g.emissionService = emission.NewService(emissionStore{g})
 	return g, nil

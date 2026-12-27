@@ -5,13 +5,13 @@ import (
 	"time"
 )
 
-// The options build in every build, and the last of each kind wins.
+// The options build in every build, and the last one wins.
 func TestOptions(t *testing.T) {
 	var c config
-	for _, opt := range []Option{WithOutcomeRetention(time.Hour), WithOutcomeRetention(0), WithMaxGrantAge(time.Minute)} {
+	for _, opt := range []Option{WithOutcomeRetention(time.Hour), WithOutcomeRetention(0)} {
 		opt(&c)
 	}
-	if c.outcomeRetention != 0 || c.maxGrantAge == nil || *c.maxGrantAge != time.Minute {
+	if c.outcomeRetention != 0 {
 		t.Fatalf("config = %+v", c)
 	}
 }

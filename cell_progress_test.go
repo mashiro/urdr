@@ -89,7 +89,11 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 
 func TestSlowGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		slowGrant(t, urdrtest.NewCluster(), time.Minute)
+		c := &partialAcks{Cell: urdrtest.NewCluster()}
+		slowGrant(t, c, time.Minute)
+		if c.partial.Load() == 0 {
+			t.Fatal("no prefix acknowledged before the renewal limit")
+		}
 	})
 }
 
@@ -116,30 +120,16 @@ func slowGrant(t *testing.T, c urdr.Cell, delay time.Duration) {
 	}
 }
 
-type shortGrant struct {
+type partialAcks struct {
 	urdr.Cell
 	partial atomic.Int32
 }
 
-func (c *shortGrant) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
-	d, err := c.Cell.PullDelivery(ctx, r)
-	if g := d.GetGrant(); g.GetGrantId() != "" {
-		g.SetMaxAgeMillis(200)
-	}
-	return d, err
-}
-func (c *shortGrant) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+func (c *partialAcks) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	if r.GetThroughPosition() != "" {
 		c.partial.Add(1)
 	}
 	return c.Cell.Ack(ctx, r)
-}
-func cellShortGrant(t *testing.T, c urdr.Cell) {
-	g := &shortGrant{Cell: c}
-	slowGrant(t, g, 45*time.Millisecond)
-	if g.partial.Load() == 0 {
-		t.Fatal("no prefix acknowledged before the renewal limit")
-	}
 }
 
 func cellPrefixBounds(t *testing.T, c urdr.Cell) {
@@ -352,21 +342,14 @@ func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	}
 }
 
-type retryGrant struct{ urdr.Cell }
+// The time of a grant ends while the event after a retried one is handled.
+func TestResolvedPrefix(t *testing.T) { synctest.Test(t, testResolvedPrefix) }
 
-func (g retryGrant) PullDelivery(ctx context.Context, req *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
-	d, err := g.Cell.PullDelivery(ctx, req)
-	if grant := d.GetGrant(); grant != nil {
-		// The first failure's backoff exceeds the budget for a second event.
-		grant.SetMaxAgeMillis(10)
-	}
-	return d, err
-}
-
-func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
+func testResolvedPrefix(t *testing.T) {
+	c := urdrtest.NewCluster()
 	var attempts atomic.Int32
 	entered := make(chan struct{}, 1)
-	r, written := preloadGrant(t, retryGrant{c}, 2, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+	r, written := preloadGrant(t, c, 2, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if d.Version == 1 {
 			if attempts.Add(1) == 1 {
 				return connect.NewError(connect.CodeAborted, "temporary")
@@ -380,7 +363,7 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	select {
 	case <-entered:

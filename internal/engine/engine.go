@@ -28,9 +28,6 @@ func New() *Engine {
 	}
 }
 
-// LimitQueues sets how many commands may wait for one stream.
-func (e *Engine) LimitQueues(n int) { e.turns.limit = n }
-
 // Sleep waits for d, reporting false if ctx ends first.
 func Sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)

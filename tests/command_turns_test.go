@@ -41,12 +41,15 @@ func TestCommandsOnOneStreamOfOneProcessAllCount(t *testing.T) {
 	}
 }
 
+// queued is how many commands may wait for one stream.
+const queued = 128
+
 // TestCommandsOnOneStreamDecideInTurn holds one command in its handler. The
 // others wait and decide on what it wrote. A full queue refuses more at once,
 // and that is no decision.
 func TestCommandsOnOneStreamDecideInTurn(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, urdr.WithMaxQueued(1))
+	f := newFixture(t)
 	deciding, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	slow := urdr.NewCommand(f.accounts, (*testv1.ContendedDepositRequest).GetAccountId,
@@ -60,11 +63,11 @@ func TestCommandsOnOneStreamDecideInTurn(t *testing.T) {
 	move := newTransfer(f)
 	f.migrate(t)
 
-	results := make(chan uint64, 2)
+	results := make(chan uint64, queued+1)
 	run := func() {
 		res, err := slow.Execute(t.Context(), contendedReq("a", 1))
 		for urdr.ReasonOf(err) == urdr.ReasonOverloaded {
-			// A command below had the only place to wait.
+			// A command below had the last place to wait.
 			res, err = slow.Execute(t.Context(), contendedReq("a", 1))
 		}
 		if err != nil {
@@ -74,8 +77,10 @@ func TestCommandsOnOneStreamDecideInTurn(t *testing.T) {
 	}
 	go run()
 	<-deciding
-	go run()
-	// One waits. Until it does, others get its place and end with their
+	for range queued {
+		go run()
+	}
+	// Until all of them wait, others get the last place and end with their
 	// deadline.
 	overloaded := func(execute func(context.Context) error) error {
 		for {
@@ -105,10 +110,16 @@ func TestCommandsOnOneStreamDecideInTurn(t *testing.T) {
 		t.Error(err)
 	}
 	close(release)
-	if a, b := <-results, <-results; a != 1 || b != 2 {
-		t.Errorf("versions %d and %d, want 1 and 2", a, b)
+	versions := map[uint64]bool{}
+	for range queued + 1 {
+		versions[<-results] = true
 	}
-	if got := calls.Load(); got != 2 {
+	for want := range uint64(queued + 1) {
+		if !versions[want+1] {
+			t.Errorf("no command got version %d", want+1)
+		}
+	}
+	if got := calls.Load(); got != queued+1 {
 		t.Errorf("decided %d times, want once for each command", got)
 	}
 	// The refused command was not recorded, and runs now.
@@ -369,12 +380,12 @@ func TestADuplicateInAnotherProcessGetsTheDecision(t *testing.T) {
 	}
 }
 
-// TestAPairWaitsInOneQueue has two transfers wait for busy accounts. Neither
+// TestAPairWaitsInOneQueue has transfers wait for busy accounts. None
 // takes a place at the idle account that it also names.
 func TestAPairWaitsInOneQueue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	f := newFixture(t, urdr.WithMaxQueued(1))
+	f := newFixture(t)
 	hold, entered := make(chan struct{}), make(chan struct{})
 	slow := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 		entered <- struct{}{}
@@ -384,7 +395,7 @@ func TestAPairWaitsInOneQueue(t *testing.T) {
 	move := newTransfer(f)
 	f.migrate(t)
 	var wg sync.WaitGroup
-	busy := []string{"a1", "a2", "a3"}
+	busy := []string{"a1", "a2"}
 	for _, id := range busy {
 		wg.Go(func() {
 			if _, err := slow.Execute(ctx, testv1.NoopRequest_builder{AccountId: id}.Build()); err != nil {
@@ -394,18 +405,20 @@ func TestAPairWaitsInOneQueue(t *testing.T) {
 		<-entered
 	}
 	for _, id := range busy {
-		// Once each account has a waiting command, another finds its queue
-		// full. Its deadline ends it while it has the only place.
-		wg.Go(func() {
-			_, err := move.Execute(ctx, transferReq(id, "z", 0))
-			for urdr.ReasonOf(err) == urdr.ReasonOverloaded {
-				_, err = move.Execute(ctx, transferReq(id, "z", 0))
-			}
-			if err != nil {
-				t.Error(err)
-			}
-		})
-		eventually(t, "a transfer waits for "+id, func() bool {
+		// Once the queue of the account is full, another command is refused.
+		// Its deadline ends it if it has the last place.
+		for range queued {
+			wg.Go(func() {
+				_, err := move.Execute(ctx, transferReq(id, "z", 0))
+				for urdr.ReasonOf(err) == urdr.ReasonOverloaded {
+					_, err = move.Execute(ctx, transferReq(id, "z", 0))
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		eventually(t, "the transfers wait for "+id, func() bool {
 			short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 			defer cancel()
 			_, err := f.deposit.Execute(short, depositReq(id, 1))
@@ -430,7 +443,7 @@ func TestAPairWaitsInOneQueue(t *testing.T) {
 func TestAnOverloadLoadsNoInput(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	f := newFixture(t, urdr.WithMaxQueued(1))
+	f := newFixture(t)
 	hold, entered := make(chan struct{}), make(chan struct{})
 	slow := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 		close(entered)
@@ -455,15 +468,17 @@ func TestAnOverloadLoadsNoInput(t *testing.T) {
 		}
 	})
 	<-entered
-	wg.Go(func() {
-		_, err := f.deposit.Execute(ctx, depositReq("a", 1))
-		for urdr.ReasonOf(err) == urdr.ReasonOverloaded {
-			_, err = f.deposit.Execute(ctx, depositReq("a", 1))
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	})
+	for range queued {
+		wg.Go(func() {
+			_, err := f.deposit.Execute(ctx, depositReq("a", 1))
+			for urdr.ReasonOf(err) == urdr.ReasonOverloaded {
+				_, err = f.deposit.Execute(ctx, depositReq("a", 1))
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	eventually(t, "the queue is full", func() bool {
 		short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 		defer cancel()

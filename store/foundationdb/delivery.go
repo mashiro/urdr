@@ -512,11 +512,7 @@ func (g *gateway) issue(tx fdb.Transaction, name string, j int, l *lane, t grant
 	l.Active = &grant{grantToken: t, CatchUps: catchUps, Issued: now, Expires: now.Add(lease)}
 
 	tx.Set(g.key(j, "lane", name), encodeLane(*l))
-	out := v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}
-	if g.maxGrantAge > 0 && g.maxGrantAge < defaultMaxGrantAge {
-		out.MaxAgeMillis = max(1, g.maxGrantAge.Milliseconds())
-	}
-	return out.Build()
+	return v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}.Build()
 }
 
 func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
@@ -622,7 +618,7 @@ func (g *gateway) changeGrant(ctx context.Context, name, id string, release bool
 			if l.Frozen {
 				return nil, connect.NewError(connect.CodeAborted, "the group changes hands")
 			}
-			if g.maxGrantAge > 0 && !l.Active.Issued.IsZero() && !now.Before(l.Active.Issued.Add(g.maxGrantAge)) {
+			if !l.Active.Issued.IsZero() && !now.Before(l.Active.Issued.Add(maxGrantAge)) {
 				return nil, connect.NewError(connect.CodeAborted, "grant max age reached")
 			}
 			l.Active.Expires = now.UTC().Add(lease)

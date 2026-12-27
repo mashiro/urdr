@@ -222,13 +222,11 @@ func TestTrackedViewBranches(t *testing.T) {
 }
 
 func TestTokenExpiry(t *testing.T) {
-	const lifetime = 2 * time.Second
-	s := newFDBStorage(t, 2)
-	c, err := OpenDomain(s.file, s.domain, s.domain, s.shards, WithTokenLifetime(lifetime))
-	if err != nil {
-		t.Fatal(err)
-	}
-	celltest.CheckTokenExpiry(t, c, lifetime)
+	celltest.CheckTokenExpiry(t, func(now func() time.Time) (urdr.Cell, error) {
+		g := newFDBStorage(t, 2).gateway(t)
+		g.setClock(now)
+		return g.client(), nil
+	})
 }
 
 // A backup of a cluster that is ahead has stamps that the other cluster would

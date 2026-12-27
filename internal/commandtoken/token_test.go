@@ -17,7 +17,7 @@ import (
 
 var (
 	now     = time.UnixMicro(1_750_000_000_000_000)
-	expires = commandtoken.Expiry(now, time.Minute)
+	expires = commandtoken.Expiry(now)
 )
 
 func position(source, epoch string, shard int, key string) string {

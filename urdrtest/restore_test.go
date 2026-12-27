@@ -58,6 +58,9 @@ func TestTrackedViewBranches(t *testing.T) {
 }
 
 func TestTokenExpiry(t *testing.T) {
-	const lifetime = 500 * time.Millisecond
-	celltest.CheckTokenExpiry(t, urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{TokenLifetime: lifetime}), lifetime)
+	celltest.CheckTokenExpiry(t, func(now func() time.Time) (urdr.Cell, error) {
+		c := urdrtest.NewCluster()
+		c.SetClock(now)
+		return c, nil
+	})
 }

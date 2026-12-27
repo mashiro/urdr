@@ -1416,7 +1416,7 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
 	clk := newTestClock(base)
-	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, WithMaxGrantAge(25*time.Second))
+	g, err := openGateway("/tmp/4501.cluster", "grant-cap", "grant-cap", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1429,15 +1429,14 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	if err != nil || pulled.GetGrantId() == "" {
 		t.Fatalf("Pull = %v, %v", pulled, err)
 	}
-	// Renew cleanly at t=8s, t=16s, t=22s.
-	for _, off := range []time.Duration{8 * time.Second, 16 * time.Second, 22 * time.Second} {
+	for off := 8 * time.Second; off < maxGrantAge; off += 8 * time.Second {
 		clk.Set(base.Add(off))
 		if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "capped", GrantId: pulled.GetGrantId()}.Build()); err != nil {
 			t.Fatalf("RenewGrant at %v = %v, want nil", off, err)
 		}
 	}
-	// At t=25s (before lease expires at 32s, but at maxGrantAge=25s), RenewGrant must abort.
-	clk.Set(base.Add(25 * time.Second))
+	// The lease has not expired yet.
+	clk.Set(base.Add(maxGrantAge))
 	if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "capped", GrantId: pulled.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("RenewGrant at maxGrantAge = %v, want Aborted", err)
 	}

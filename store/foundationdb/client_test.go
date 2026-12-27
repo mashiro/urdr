@@ -52,41 +52,6 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 	return out, err
 }
 
-func TestMaxGrantAge(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	open := func(age time.Duration) urdr.Cell {
-		c, err := foundationdb.OpenDomain("/tmp/4500.cluster", "public-grant", "public-grant", 1,
-			foundationdb.WithMaxGrantAge(age))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	capped, unlimited := open(time.Nanosecond), open(0)
-	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(capped), "task")
-	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
-	result, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "one", Title: "first"}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := pullGrant(ctx, capped, "reader")
-	if err != nil || p.GetGrantId() == "" || len(p.GetRecords()) != 1 || p.GetRecords()[0].GetPosition() != tokens.End(t, result.Token) {
-		t.Fatalf("Pull = %v, %v", p, err)
-	}
-	if p.GetMaxAgeMillis() != 1 {
-		t.Fatalf("grant age = %d ms, want the minimum advertised 1 ms", p.GetMaxAgeMillis())
-	}
-	req := v.RenewGrantRequest_builder{Subscriber: "reader", GrantId: p.GetGrantId()}.Build()
-	if _, err := capped.RenewGrant(ctx, req); connect.CodeOf(err) != connect.CodeAborted {
-		t.Fatalf("renew past the cap = %v, want Aborted", err)
-	}
-	// The same grant is still current and its lease has not expired.
-	if renewed, err := unlimited.RenewGrant(ctx, req); err != nil || renewed.GetGrantId() != p.GetGrantId() {
-		t.Fatalf("renew without a cap = %v, %v", renewed, err)
-	}
-}
-
 func TestHaltedSubscriberProgress(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()

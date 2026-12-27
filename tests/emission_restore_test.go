@@ -88,7 +88,7 @@ type restore struct {
 // onRestore runs a test on a Cell that is restored while its App runs.
 func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 	t.Helper()
-	_, c, restart := openTestCell(t, 4, 0, 0)
+	_, c, restart := openTestCell(t, 4, 0)
 	ledger := recovery.TimerDirectory(t.TempDir())
 	before := ops.RecordTimers(c, ledger)
 	if err := before.Migrate(t.Context()); err != nil {
