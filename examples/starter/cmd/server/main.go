@@ -3,17 +3,28 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
+	"log"
+
+	"github.com/joho/godotenv"
+
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/postgres"
 
 	"github.com/mashiro/urdr/examples/starter/tasks"
 )
 
 func main() {
+	// The first to set a variable wins: the environment, .env.local, .env.
+	for _, file := range []string{".env.local", ".env"} {
+		if err := godotenv.Load(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Fatalf("%s: %v", file, err)
+		}
+	}
 	urdr.Run(urdr.Config{
 		Open:      postgres.Open,
 		App:       tasks.New,
-		Telemetry: otel.Startup("starter"),
+		Telemetry: telemetry,
 	})
 }

@@ -65,8 +65,8 @@ curl -H 'Content-Type: application/json' \
 ```
 
 `/readyz` answers a load balancer's readiness probe, and the admin console
-is at http://127.0.0.1:9090/. A web front end on another origin is let in
-with `CORS_ORIGINS=http://localhost:5173`.
+is at http://127.0.0.1:9090/. To let in a web
+front end on another origin, [add CORS](https://github.com/mashiro/urdr/blob/main/docs/API.md#calling-from-a-browser).
 
 `ListTasks` answers from a `urdr.List`: the database has a row for each task and
 changes it together with the task's events. When `Row` or `Apply` gives something else

@@ -64,7 +64,7 @@ func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 	want := filepath.Join("..", "..", "examples", "starter")
 	if os.Getenv("URDR_UPDATE_STARTER") != "" {
-		for path := range readTree(t, want, "gen", ".env.local", ".env.*.local") {
+		for path := range readTree(t, want, "gen", ".env.local") {
 			if err := os.Remove(filepath.Join(want, filepath.FromSlash(path))); err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +78,7 @@ func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 	if err := writeStarter(dir, "starter/app", examplesStarter); err != nil {
 		t.Fatal(err)
 	}
-	got, have := readTree(t, dir), readTree(t, want, "gen", ".env.local", ".env.*.local")
+	got, have := readTree(t, dir), readTree(t, want, "gen", ".env.local")
 	for path, data := range got {
 		if have[path] != data {
 			t.Errorf("examples/starter/%s is not what urdr new writes; run mise run gen", path)
@@ -119,7 +119,7 @@ func TestNewWritesAnApplication(t *testing.T) {
 	for _, path := range []string{
 		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md", ".env",
 		"AGENTS.md", "CLAUDE.md",
-		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/tasks_test.go", "cmd/server/main.go",
+		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/tasks_test.go", "cmd/server/main.go", "cmd/server/telemetry.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
 		if _, ok := files[path]; !ok {
@@ -129,8 +129,8 @@ func TestNewWritesAnApplication(t *testing.T) {
 	if !strings.Contains(files[".env"], "\nADDR=127.0.0.1:8080\n") {
 		t.Error("starter must listen on loopback by default")
 	}
-	if ignore := strings.Fields(files[".gitignore"]); slices.Contains(ignore, ".env") || slices.Contains(ignore, "/.env") || !slices.Contains(ignore, ".env.local") || !slices.Contains(ignore, ".env.*.local") {
-		t.Errorf("git must keep .env and ignore the .local files: %q", ignore)
+	if ignore := strings.Fields(files[".gitignore"]); slices.Contains(ignore, ".env") || slices.Contains(ignore, "/.env") || !slices.Contains(ignore, ".env.local") {
+		t.Errorf("git must keep .env and ignore .env.local: %q", ignore)
 	}
 	if _, ok := files["tasks/auth.go"]; ok {
 		t.Error("starter includes an authentication implementation")

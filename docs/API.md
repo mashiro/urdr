@@ -491,7 +491,6 @@ the server answers `Unimplemented`. Then nothing was decided, and the client ask
 again for up to three seconds, to reach another server. In the
 other direction, a server refuses a prepared request that arrives on another
 RPC with `InvalidArgument`, before an interceptor or the handler sees it.
-`httpjson.Handle` does the same.
 
 **Preparing inside a handler.** The handler of the command's own RPC may
 prepare the request that it got, or one that it made from it, and execute that:
@@ -588,8 +587,8 @@ Do not go by the Connect code. A rejection by the handler, a conflict over a
 `Unique` value and an error that `Load` got from another service can all be
 `AlreadyExists`. Only the first is recorded. The other two may turn out
 differently next time. An error of another service that carries a decision of
-its own is no decision of this command either: `App.Handler`, `App.Serve` and
-`httpjson` remove such a detail, and the client compares the record with the
+its own is no decision of this command either: `App.Handler` and `App.Serve`
+remove such a detail, and the client compares the record with the
 request.
 
 **Looking up a decision.** `addItem.Lookup(ctx, req)` returns the recorded
@@ -1667,15 +1666,13 @@ whoever runs the application: a deployment job, an operator tool or a test calls
 its functions on an App with the registrations of the running one. The CLI and
 the console offer the common ones without code.
 
-- **OpenTelemetry**: pass `urdr.WithExtensions(otel.New(otel.WithServiceName("cart")))`
-  to emit traces (with `urdr.position`, `urdr.token`, `urdr.stream`,
-  `urdr.version`), metrics, and OTLP logs. A process without an `App`, such
-  as a gateway that only routes requests, sets up the same SDK with
-  `stop, err := otel.Start(ctx, otel.WithServiceName("gateway"))`.
-  The extension sets the SDK up when the `App` serves. To trace what runs
-  before that, `app.Migrate` above all, set the SDK up first with
-  `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
-  `otel.Startup` does for `urdr.Config.Telemetry`.
+- **OpenTelemetry**: urdr writes traces (with `urdr.position`, `urdr.token`,
+  `urdr.stream`, `urdr.version`) and metrics to the global providers, or to those
+  of `Extender.TracerProvider` and `Extender.MeterProvider`. The application sets
+  up the SDK. [telemetry.go](../examples/starter/cmd/server/telemetry.go) of the
+  starter does it with `autoexport`, adds the RPCs with `otelconnect` and sends
+  `slog` with `otelslog`. As `urdr.Config.Telemetry` it starts before
+  `app.Migrate`, so the migration is traced too.
 - **Command outcomes**: `urdr.outcome` on a command's span and metrics is
   `accepted`, `rejected` (recorded), `replayed`, `denied`, `stale` (another
   `expected_version`), `overloaded`, `undecided` (a `Lookup` without a
@@ -1724,7 +1721,7 @@ func main() {
     urdr.Run(urdr.Config{
         Open:      postgres.Open,
         App:       tasks.New,
-        Telemetry: otel.Startup("starter"),
+        Telemetry: telemetry,
     })
 }
 ```
@@ -1736,42 +1733,18 @@ Settings that differ between environments come from environment variables.
 | `DATABASE_URL` | The storage, passed to `Config.Open`. Required. |
 | `ADDR` | The address to serve on. `127.0.0.1:8080` by default, which only this host reaches. Set `:8080` to serve others, as in a container. |
 | `ADMIN_ADDR` | The admin server's address when `Server.Admin` is non-nil. `127.0.0.1:9090` by default. Keep it private. A malformed one stops startup even without `Server.Admin`. |
-| `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. They add to those of a `urdr.CORS` in `Server.Services`; `*` in one and other origins in the other stop startup. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Where `otel.Startup` sends traces, metrics and logs. To send one signal, set its own variable instead, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_TRACES_EXPORTER`. A signal without a destination is not sent. The SDK reads its usual `OTEL_*` settings. |
 
-`Run` takes the variables that are not set from files in the working
-directory. `urdr new` writes `.env` for local development:
+`Run` reads no other variables and no files. The starter gives `Config.Telemetry`
+a function that reads the `OTEL_*` variables, and loads `.env.local` and `.env`
+with [godotenv](https://github.com/joho/godotenv) before it calls `Run`. A
+variable in the environment wins over both files. Git ignores `.env.local`, which
+is for your own settings and secrets. `urdr new` writes `.env` for local
+development:
 
 ```sh
 DATABASE_URL=postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable&pool_max_conns=20
 ADDR=127.0.0.1:8080
 ```
-
-| File | Use | Git |
-| --- | --- | --- |
-| `.env.local` | Your own settings and secrets | Ignored |
-| `.env` | Settings the team shares, without secrets | Committed |
-
-The first to set a variable wins. `Run` also reads files for one
-environment, which `APP_ENV` names (`development` by default). The order is
-`.env.development.local`, `.env.local`, `.env.development`, `.env`. With
-`APP_ENV=test`, `.env.local` is left out so that tests run the same for
-everyone. Set `APP_ENV` in the environment, not in a file. Missing files are
-skipped.
-
-- A variable set in the environment wins over the files. One set to nothing
-  counts as set and gets its default.
-- [godotenv](https://github.com/joho/godotenv) reads the files, as lines
-  of `KEY=value` or `KEY: value`. Put a value with a `$` in single quotes.
-  Elsewhere `$NAME` stands for a variable set earlier in the same file, and
-  for nothing if there is none: it sees neither the environment nor the other
-  files. Write comments on lines of their own: one after a value, above all
-  an empty value, may become part of it.
-- A malformed file stops startup. The error names it but does not show its
-  text.
-- `Run` sets the variables in the process's environment, so `Config`'s
-  functions can read the application's own settings there. Code in `main`
-  before `Run` does not see them.
 
 `urdr.RunContext(ctx, cfg)` returns errors and installs no signal handlers.
 It reports independent configuration errors together, starts optional
@@ -1783,8 +1756,41 @@ and gives telemetry ten seconds to flush independently of cancellation.
 Cleanup errors join the original error. `urdr.Run` cancels on interrupt
 or SIGTERM and prints errors to stderr before exiting with status 1.
 
-`otel.Startup` instruments migration and RPCs with one SDK. The cart
-example also passes a pgx tracer to its PostgreSQL driver.
+The cart example also passes a pgx tracer to its PostgreSQL driver.
+
+### Calling from a browser
+
+A page from another origin needs CORS. Add it with
+[rs/cors](https://github.com/rs/cors) and the headers that
+[connectrpc.com/cors](https://github.com/connectrpc/cors-go) lists. Give it
+before the middleware that authenticates, because a browser sends its first
+request without credentials.
+
+```go
+browser := cors.New(cors.Options{
+    AllowedOrigins:   []string{"https://app.example.com"},
+    AllowedMethods:   connectcors.AllowedMethods(),
+    AllowedHeaders:   append(connectcors.AllowedHeaders(), "Authorization"),
+    ExposedHeaders:   connectcors.ExposedHeaders(),
+    AllowCredentials: true, // for cookies
+})
+server.Services = append(server.Services,
+    urdr.Middleware(browser.Handler),
+    urdr.Middleware(authenticate))
+```
+
+### Calling with plain JSON
+
+A Connect server also answers a `POST` with a JSON body, so a client needs no
+library:
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"title": "Write the docs"}' \
+  http://localhost:8080/tasks.v1.TaskService/CreateTask
+```
+
+A handler of Echo, Gin, chi or `net/http` can call a command or a query as a Go
+function. To serve the RPCs inside such a framework, mount `app.Handler`.
 
 ### Running background work in its own processes
 
@@ -1863,7 +1869,6 @@ if err != nil {
 }
 defer cell.Close()
 app := urdr.New(cell,
-	urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))),
 	urdr.WithMaxAttempts(5),
 	urdr.WithMaxQueued(128),
 	urdr.WithStateCache(64<<20),
@@ -1878,8 +1883,7 @@ app := urdr.New(cell,
 - `app.Serve(ctx, addr, opts...)`: starts extensions, runs `app.Run`
   (configured via `urdr.RunWith`), and serves Connect/gRPC/gRPC-Web over
   HTTP/1.1 + h2c with `GET /readyz`. Use `app.Handler` / `app.AdminHandler`
-  / `httpjson.Handle` / `httpjson.HandleQuery` to integrate with custom
-  HTTP servers or web frameworks.
+  to integrate with custom HTTP servers or web frameworks.
 - `app.Close()` (an `io.Closer`) stops the App and releases what it
   owns. It ends the contexts of running `Run` and `Serve` calls, waits for
   them to return, stops the status metrics and closes what
@@ -1978,9 +1982,7 @@ need them — never in `urdr` or `store`.
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
 | `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/urdrtest` | Unit and integration testing helpers |
-| `github.com/mashiro/urdr/httpjson` | Plain HTTP+JSON adapter for external web frameworks |
 | `github.com/mashiro/urdr/admin` | Embedded web console, `Standalone`, `Serve`, `BasicAuth`, `AuthFunc` |
-| `github.com/mashiro/urdr/otel` | OpenTelemetry SDK extension |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | Code generator for command/query wiring and event unions |
 | `github.com/mashiro/urdr/cmd/urdr` | Operations CLI, `urdr proto` and `urdr new` |
 | `github.com/mashiro/urdr/proto` | Embedded `.proto` files (`urdr/v1` and `buf/validate`) |
@@ -2841,7 +2843,8 @@ Put the URL in `.env` to keep it for local runs.
 
 For PostgreSQL in local development and FoundationDB in production, put
 the shared configuration in `internal/start/start.go`. In this example
-the module is `example.com/app`. Each main imports one database opener.
+the module is `example.com/app`. Each main imports one database opener. The
+function `telemetry` is the starter's, in the same package.
 
 ```go
 package start
@@ -2849,12 +2852,11 @@ package start
 import (
     "example.com/app/tasks"
     "github.com/mashiro/urdr"
-    "github.com/mashiro/urdr/otel"
 )
 
 func Run(open urdr.OpenCell) {
     urdr.Run(urdr.Config{
-        Open: open, App: tasks.New, Telemetry: otel.Startup("app"),
+        Open: open, App: tasks.New, Telemetry: telemetry,
     })
 }
 ```

@@ -11,7 +11,7 @@ import (
 )
 
 // Extension adds to an App what urdr leaves to other packages, such as
-// telemetry (the otel package). New calls it with an Extender once the App's other
+// telemetry. New calls it with an Extender once the App's other
 // options are applied.
 type Extension func(*Extender)
 

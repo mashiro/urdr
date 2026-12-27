@@ -26,7 +26,7 @@ type Config struct {
 	// App open for Run to close. Required.
 	App func(Cell, ...Option) (*App, Server)
 	// Telemetry, if not nil, starts before the storage opens and is flushed
-	// last, e.g. otel.Startup("cart").
+	// last.
 	Telemetry Telemetry
 }
 
@@ -57,13 +57,8 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 // call New, App.Migrate and App.Serve. It is not App.Run, which runs only an
 // App's Views, Actions and scheduled commands, and serves nothing.
 //
-// It reads these environment variables. Those that are not set it takes from
-// the files .env.local and .env in the working directory, if they exist, the
-// first winning. It also reads those of the environment APP_ENV names,
-// "development" by default: .env.development.local before both, and
-// .env.development between them. With APP_ENV=test it leaves out .env.local.
-// APP_ENV itself must be in the environment: set in a file, it chooses none.
-// A variable set to nothing counts as set, and gets its default.
+// It reads these environment variables. One set to nothing gets its default.
+// It reads no .env files: load them before Run, e.g. with godotenv.
 //
 //   - DATABASE_URL: the storage, passed to Config.Open. Required.
 //   - ADDR: the address to serve on, "127.0.0.1:8080" by default, which only
@@ -71,9 +66,6 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 //   - ADMIN_ADDR: the admin server's address, "127.0.0.1:9090" by default.
 //     Used only when Server.Admin is set, but a malformed one always stops
 //     startup.
-//   - CORS_ORIGINS: the browser origins to allow (CORS), separated by
-//     commas, or "*" alone. None by default. They add to those of a CORS in
-//     Server.Services; "*" in one and other origins in the other stop startup.
 func Run(cfg Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := RunContext(ctx, cfg)
@@ -85,15 +77,11 @@ func Run(cfg Config) {
 }
 
 // RunContext is Run until ctx ends, returning the error. It installs no
-// signal handlers. It sets the variables of the .env files in the process's
-// environment, where Config's functions can read them, then starts
-// telemetry, opens the storage, builds the App, migrates, checks and serves.
+// signal handlers. It starts telemetry, opens the storage, builds the App,
+// migrates, checks and serves.
 // It closes the App and then the Cell before flushing telemetry, joining
 // cleanup errors with any failure.
 func RunContext(ctx context.Context, cfg Config) (err error) {
-	if err := loadDotEnv(); err != nil {
-		return err
-	}
 	env, err := readEnv(cfg)
 	if err != nil {
 		return err
@@ -128,16 +116,12 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 		return errors.New("urdr: Config.App returned a nil App")
 	}
 	defer func() { err = errors.Join(err, app.Close()) }()
-	// The program's own CORS mistakes, and a second AdminServer below, panic
-	// before migrating rather than in Serve.
-	newCORS(newServeConfig(server.Services).origins)
-	serve := append(slices.Clip(server.Services), env.options...)
+	serve := slices.Clip(server.Services)
 	if server.Admin != nil {
 		serve = append(serve, AdminServer(env.adminAddr, server.Admin...))
 	}
-	if mixesEvery(newServeConfig(serve).origins) {
-		return errors.New(`CORS_ORIGINS: "*" cannot be combined with other origins; Server.Services has a CORS too`)
-	}
+	// A second AdminServer panics here, before migrating, rather than in Serve.
+	newServeConfig(serve)
 	if err := app.Migrate(ctx); err != nil {
 		return err
 	}

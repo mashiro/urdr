@@ -10,13 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/otelconnect"
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
-	otelapi "go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/otel"
 )
 
 func writerSetting(name string) (int, error) {
@@ -51,7 +50,7 @@ func (db *loadDatabases) close() {
 func Run(ctx context.Context, open func(context.Context) (urdr.Cell, error)) (err error) {
 	var db loadDatabases
 	defer db.close()
-	shutdown, err := otel.Start(ctx, otel.WithServiceName("urdr-load"))
+	shutdown, err := StartTelemetry(ctx, "urdr-load")
 	if err != nil {
 		return err
 	}
@@ -73,8 +72,12 @@ func Run(ctx context.Context, open func(context.Context) (urdr.Cell, error)) (er
 	if err != nil {
 		return err
 	}
-	opts := []urdr.Option{urdr.WithExtensions(otel.New(otel.WithoutSDKSetup(), otel.WithTracerProvider(otelapi.GetTracerProvider()), otel.WithMeterProvider(otelapi.GetMeterProvider())))}
-	app, service, err := newServer(ctx, cell, db.reports, reportWriters, opts...)
+	rpcs, err := otelconnect.NewServerInterceptor()
+	if err != nil {
+		return err
+	}
+	app, service, err := newServer(ctx, cell, db.reports, reportWriters,
+		urdr.WithExtensions(func(x *urdr.Extender) { x.Interceptors(rpcs) }))
 	if err != nil {
 		return err
 	}

@@ -33,7 +33,6 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
-	sdk "github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tests/load/target"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
@@ -313,7 +312,7 @@ func run(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	if os.Getenv("OTEL_SDK_DISABLED") == "false" {
-		stop, e := sdk.Start(context.Background())
+		stop, e := target.StartTelemetry(context.Background(), "fdbload")
 		if e != nil {
 			return e
 		}
