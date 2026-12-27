@@ -238,7 +238,10 @@ func TestRecovery(t *testing.T) {
 		t.Fatal(e)
 	}
 	passed(v.PassedResponse_STATUS_WAITING)
-	next, e := g.ack(ctx, ack(q), true)
+	if _, e = g.Ack(ctx, ack(q)); e != nil {
+		t.Fatal(e)
+	}
+	next, e := pullGrant(ctx, g, reader)
 	if e != nil || len(next.GetRecords()) != 1 || next.GetRecords()[0].GetVersion() != 257 {
 		t.Fatal(next, e)
 	}

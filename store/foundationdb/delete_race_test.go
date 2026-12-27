@@ -905,26 +905,6 @@ func TestDeletionLeavesTheCountHigh(t *testing.T) {
 	}
 }
 
-// An acknowledgement that takes the next events in its transaction corrects the
-// count like a pull.
-func TestDeletionCountIsCorrectedByAnAcknowledgement(t *testing.T) {
-	c := newRaceCell(t)
-	c.index("gone")
-	c.add("live")
-	d := c.pull("index")
-	if _, err := c.DeleteStream(t.Context(), goneRequest()); err != nil {
-		t.Fatal(err)
-	}
-	c.add("live")
-	next, err := c.gateway.ack(t.Context(), ackRequest("index", d), true)
-	if err != nil || len(next.GetRecords()) != 1 {
-		t.Fatalf("next grant = %v, %v, want one event", next, err)
-	}
-	if l := c.lane("index"); l.Parked != 0 {
-		t.Errorf("the lane counts %d parked streams, want none", l.Parked)
-	}
-}
-
 // A failure with a long error takes several rows.
 func TestDeletionRemovesALongFailure(t *testing.T) {
 	c := newRaceCell(t)

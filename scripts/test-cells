@@ -113,7 +113,7 @@ run_suite() {
             TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
             TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult
             TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
-            TestDeletionCountIsCorrectedByAnAcknowledgement TestDeletionRemovesALongFailure
+            TestDeletionRemovesALongFailure
             TestDeletionBesideAClearedLane TestARestoreStopsADeletion
             TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
             TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing
