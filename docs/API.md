@@ -63,9 +63,7 @@ service CartService {
     option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
-  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = true;
-  }
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse);
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
 }
 
@@ -92,7 +90,7 @@ message GetCartRequest    { string cart_id = 1 [(urdr.v1.stream).existing = true
 message GetCartResponse   { uint64 version = 1 [(urdr.v1.version) = true]; map<string, int32> lines = 2; }
 message GetTotalsRequest  { string cart_id = 1; }
 message GetTotalsResponse { int32 items = 1; }
-message GetSkuTotalsRequest { string after = 1 [(urdr.v1.after) = true]; string sku = 2; }
+message GetSkuTotalsRequest { string after = 1; string sku = 2; }
 message GetSkuTotalsResponse { int64 items = 1; }
 message CartSummary       { string cart_id = 1; int32 lines = 2; int32 items = 3; }
 ```
@@ -104,9 +102,8 @@ fields any name. The generated client and `Respond` fill them in, see
 
 `GetTotals` reads the current cart state, even when workers are down.
 An empty cart returns zero.
-`GetSkuTotals` counts units of a SKU across carts. The generated query
-waits for the command in `after` when provided. Other shards may still
-have work to do.
+`GetSkuTotals` counts units of a SKU across carts. It waits for
+the command in `after` when provided. Other shards may still have work to do.
 
 ## 2. State, decisions, evolution
 
@@ -266,7 +263,7 @@ addItemRPC := urdr.Respond(addItem, func(r urdr.Result[Cart]) *cartv1.AddItemRes
 | `Type`, `ID` | The stream type and ID (first stream for `NewCommand2`) |
 | `IDs` | All stream IDs in command order |
 | `Version`, `Versions` | Stream version(s) after the command |
-| `Token` | Opaque token for everything the command wrote; pass to `Await` or `AwaitQuery` |
+| `Token` | Opaque token for everything the command wrote; pass to `Await` |
 | `State` | Post-command state `S` (`urdr.Both[A, B]` for `NewCommand2`) |
 | `Decision` | The recorded decision. `Respond` puts it in the response's `urdr.v1.Decision` |
 
@@ -738,14 +735,12 @@ service CartService {
     option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
-  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = true;
-  }
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse);
 }
 
 message CreateCartRequest   { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2 [(urdr.v1.command_id) = true]; urdr.v1.Resend resend = 3; }
 message GetCartRequest      { string cart_id = 1 [(urdr.v1.stream).existing = true]; }
-message GetSkuTotalsRequest { string after = 1 [(urdr.v1.after) = true]; string sku = 2; }
+message GetSkuTotalsRequest { string after = 1; string sku = 2; }
 ```
 
 The field's rule says which streams a command takes:
@@ -762,9 +757,9 @@ each with its own rule. The first field in the message is the first stream,
 which owns the command ID, so do not reorder the fields.
 
 A query answers from the stream its request marks with `existing`, the only
-rule it takes: any other stream is `NotFound`. A query that marks no stream
-marks the token to wait for instead, with `after` or `applied`. The two are
-different promises, so a request marks one of them.
+rule it takes: any other stream is `NotFound`. A query without a stream marks
+the rows of a [list](#lists) in its response. For any other query, leave the RPC
+unmarked and write it yourself, as `GetTotals` and `GetSkuTotals`.
 
 Every other field that urdr uses is marked too, whatever its name:
 
@@ -772,7 +767,6 @@ Every other field that urdr uses is marked too, whatever its name:
 | --- | --- | --- |
 | `(urdr.v1.command_id) = true` | `string` in a command's request | Deduplicates retries (`WithCommandID`). The request then needs a `urdr.v1.Resend` and the response a `urdr.v1.Decision` |
 | `(urdr.v1.expected_version) = true` | `uint64` in a command's request | Refuses a stale client (`WithExpectedVersion`) |
-| `(urdr.v1.after) = true` | `string` in the request of a query without a stream | Waits for a command's token (`AwaitQuery`) |
 | `(urdr.v1.rows) = true` | `repeated` message in the response of a query without a stream | The rows of a page of a [list](#lists) |
 | `(urdr.v1.by) = true` | A value in the request of a query with `rows` | The value to find the rows by. The query then takes an index |
 | `(urdr.v1.version) = true` | `uint64` in the response of a command or of a query on a stream | The stream's version (the first stream's, of two) |
@@ -805,8 +799,8 @@ for a field that means something else.
   server or a gateway passes to `urdr.ServeCommands`
 - `<Service>Commands` and `Bind<Service>Commands`
 - `New<Service><RPC>Query` (`urdr.StateQuery` for a query that marks a
-  stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`;
-  a page of a `urdr.List` or `urdr.Index` for one whose response marks `rows`)
+  stream; a page of a `urdr.List` or `urdr.Index` for one whose response marks
+  `rows`)
 - `<Service>Queries` and `Bind<Service>Queries`
 - `Serve<Service>` in `<pkg>connect`, and `Serve<Service>WithResend` when
   `Bind<Service>Commands` is there and a command marks its ID
@@ -1043,9 +1037,8 @@ read the actor with `urdr.ActorFrom(ctx)`.
 
 - **Lists**: `list.Page` and `index.Page`, or a generated query. See
   [Lists](#lists).
-- **Application queries**: pass a View to
-  `urdr.AwaitQuery(view, (*Req).GetAfter, handler)`. The handler
-  reads the destination after the View reaches the supplied token.
+- **Application queries**: call `view.Await(ctx, req.GetAfter())` first. Then
+  read the destination, which has the events of the supplied token.
 - **Keyset pagination (`Paginate`)**: for custom SQL lists,
   `urdr.Paginate(ctx, token, size, fetch, keyFn, urdr.WithPageSize(def, max))`
   returns `urdr.Page[T]` with `Items` and `Next`.
@@ -1248,9 +1241,8 @@ if err := fulfilment.Await(ctx, res.Token); err != nil {
 ```
 
 While the Action keeps failing or is paused, `Await` waits until `ctx` ends. The
-work still happens later. Views, Actions and relays are `urdr.Awaiter`s, so
-`urdr.AwaitQuery(view, (*Req).GetAfter, handler)` answers a query after the
-events were handled.
+work still happens later. A query that calls `view.Await` first answers after
+the events were handled.
 
 ## 7. Other services following the events
 
@@ -1947,7 +1939,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -2349,11 +2341,10 @@ and replay. Never sort it. Handlers for different shards can run
 concurrently.
 
 The View handles worker placement, retries and checkpoints. Return an error to
-retry. `indexer.Await(ctx, result.Token)` and generated queries with an `after`
-field wait for progress. Events that the View filters out count as handled. A
-command from before the View started returns `OutOfRange`. This wait cannot
-verify the contents of the destination. If the handler enqueues work, the wait
-covers enqueueing only.
+retry. `indexer.Await(ctx, result.Token)` waits for progress. Events that the
+View filters out count as handled. A command from before the View started
+returns `OutOfRange`. This wait cannot verify the contents of the destination.
+If the handler enqueues work, the wait covers enqueueing only.
 
 To handle a single event case without writing a `switch`, use `ObserveTo`:
 
@@ -3000,9 +2991,9 @@ until its deadline when the outcome is gone.
 | From before a restore | `InvalidArgument`, `urdr.BeforeRestore(err)` | `COMMAND_TOKEN_RESTORED` | Send the same command ID again to learn whether the database still has the command. |
 | Changed, incomplete or of another database | `InvalidArgument` | none | Fix the caller. |
 
-The domain of these reasons is `urdr`. The errors reach a caller of a generated
-query with an `after` token, so a browser can read them too. A cursor from
-before a restore has the reason `CURSOR_RESTORED`. When the process must reopen
+The domain of these reasons is `urdr`. The errors reach a caller of a
+query that returns the error of `Await`, so a browser can read them too. A cursor
+from before a restore has the reason `CURSOR_RESTORED`. When the process must reopen
 the Cell, commands, queries and `Await` return `Aborted` with `DATABASE_RESTORED`.
 The Cell, event subscription and admin event reads return `FailedPrecondition`
 with that reason. An App that got work of a handler from before a restore
@@ -3020,8 +3011,8 @@ was changed, lost a stream or came from another database or epoch with
 `InvalidArgument`. The signature hides nothing. Anyone who holds a token can
 read its stream types and IDs, and a token gives no access to a stream.
 
-`View.Await`, `Action.Await`, `Relay.Await` and `AwaitQuery` check both streams
-at one read version:
+`View.Await`, `Action.Await` and `Relay.Await` check both streams at one read
+version:
 
 | The subscriber | `Await` |
 | --- | --- |

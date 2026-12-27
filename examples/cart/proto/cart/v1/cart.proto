@@ -31,9 +31,7 @@ service CartService {
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   // Counts units of a SKU across carts, from an index that a View keeps
   // and that may be behind. It can wait for a command.
-  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = true;
-  }
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse);
   // Lists the carts holding items, a page at a time, in cart ID order. This
   // RPC and the next read many carts, so they are unmarked too.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
@@ -153,7 +151,7 @@ message GetTotalsResponse {
 message GetSkuTotalsRequest {
   // A command's token, to wait until the index has its event. Empty reads
   // the index as it is.
-  string after = 1 [(urdr.v1.after) = true];
+  string after = 1;
   string sku = 2 [(buf.validate.field).string.min_len = 1];
 }
 

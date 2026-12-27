@@ -172,36 +172,23 @@ func NewLoadServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewLoadServiceGetSkuTotalsQuery answers GetSkuTotals after the View or Action
-// has reached the command token in its after (urdr.AwaitQuery).
-func NewLoadServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
-	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)
-}
-
 // LoadServiceQueries serves the query RPCs of LoadService marked (urdr.v1.query) with
 // their handlers (from New<Service><RPC>Query). Embed it in the service's
 // implementation, which adds the other RPCs.
 type LoadServiceQueries struct {
-	GetCartHandler      urdr.Handler[*GetCartRequest, *GetCartResponse]
-	GetSkuTotalsHandler urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]
+	GetCartHandler urdr.Handler[*GetCartRequest, *GetCartResponse]
 }
 
 // BindLoadServiceQueries serves the query RPCs of LoadService with the queries.
-func BindLoadServiceQueries(getCartQuery urdr.Handler[*GetCartRequest, *GetCartResponse], getSkuTotalsQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) LoadServiceQueries {
+func BindLoadServiceQueries(getCartQuery urdr.Handler[*GetCartRequest, *GetCartResponse]) LoadServiceQueries {
 	return LoadServiceQueries{
-		GetCartHandler:      getCartQuery,
-		GetSkuTotalsHandler: getSkuTotalsQuery,
+		GetCartHandler: getCartQuery,
 	}
 }
 
 // GetCart serves the GetCart RPC.
 func (q LoadServiceQueries) GetCart(ctx context.Context, req *GetCartRequest) (*GetCartResponse, error) {
 	return q.GetCartHandler(ctx, req)
-}
-
-// GetSkuTotals serves the GetSkuTotals RPC.
-func (q LoadServiceQueries) GetSkuTotals(ctx context.Context, req *GetSkuTotalsRequest) (*GetSkuTotalsResponse, error) {
-	return q.GetSkuTotalsHandler(ctx, req)
 }
 
 // CartEvent wraps the event in a CartEvent.

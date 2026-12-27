@@ -161,8 +161,7 @@ func sendConfirmation(ctx context.Context, a urdr.ActionContext,
 | `Passed(group, token)` | Progress has reached the target positions and none of the specified events remains parked. This includes events outside the filter and permitted skips | Application to the read destination |
 | `Accepted` | The destination accepted the operation | Later business results, such as arrival of the mail |
 
-The way a query waits on `after` is declared when it is registered. State
-queries and queries that wait for passage are separate types. If the existence
+A query that waits for passage calls `Await` before it reads. If the existence
 of a row or the state of an order is also a condition, the query checks that
 business condition in its own read.
 

@@ -75,24 +75,6 @@ func StateQuery[S State[S, E], E, Q, R proto.Message](stream *Stream[S, E], id f
 	}
 }
 
-// AwaitQuery makes a query RPC that waits for a View or Action:
-// it waits until the awaiter has handled the command whose token after
-// returns (empty waits for nothing), then answers with query.
-func AwaitQuery[Q, R proto.Message](p Awaiter, after func(Q) string, query Handler[Q, R]) Handler[Q, R] {
-	return func(ctx context.Context, q Q) (R, error) {
-		if err := p.Await(ctx, after(q)); err != nil {
-			var zero R
-			return zero, queryFailure(err)
-		}
-		r, err := query(ctx, q)
-		if err != nil {
-			var zero R
-			return zero, queryFailure(err)
-		}
-		return r, nil
-	}
-}
-
 // queryFailure is a query's error: a Connect error as it is, any other
 // Internal, as for a command.
 func queryFailure(err error) error {
@@ -334,9 +316,4 @@ func validUTF8(v reflect.Value) bool {
 		}
 	}
 	return true
-}
-
-// Awaiter waits for a group or relay to handle everything that a command wrote.
-type Awaiter interface {
-	Await(context.Context, string) error
 }

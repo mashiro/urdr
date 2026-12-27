@@ -1879,9 +1879,9 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x10GetTotalsRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x05R\x05items\"M\n" +
-	"\x13GetSkuTotalsRequest\x12\x1b\n" +
-	"\x05after\x18\x01 \x01(\tB\x05\x98˴\x01\x01R\x05after\x12\x19\n" +
+	"\x05items\x18\x01 \x01(\x05R\x05items\"F\n" +
+	"\x13GetSkuTotalsRequest\x12\x14\n" +
+	"\x05after\x18\x01 \x01(\tR\x05after\x12\x19\n" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\",\n" +
 	"\x14GetSkuTotalsResponse\x12\x14\n" +
 	"\x05items\x18\x01 \x01(\x03R\x05items\"W\n" +
@@ -1903,7 +1903,7 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"CartsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
-	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xd0\x04\n" +
+	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xc9\x04\n" +
 	"\vCartService\x12L\n" +
 	"\n" +
 	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x05\x80˴\x01\x01\x12C\n" +
@@ -1911,8 +1911,8 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"\x05\x80˴\x01\x01\x12C\n" +
 	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\x05\x88˴\x01\x01\x12B\n" +
-	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12R\n" +
-	"\fGetSkuTotals\x12\x1c.cart.v1.GetSkuTotalsRequest\x1a\x1d.cart.v1.GetSkuTotalsResponse\"\x05\x88˴\x01\x01\x12B\n" +
+	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12K\n" +
+	"\fGetSkuTotals\x12\x1c.cart.v1.GetSkuTotalsRequest\x1a\x1d.cart.v1.GetSkuTotalsResponse\x12B\n" +
 	"\tListCarts\x12\x19.cart.v1.ListCartsRequest\x1a\x1a.cart.v1.ListCartsResponse\x12?\n" +
 	"\bGetCarts\x12\x18.cart.v1.GetCartsRequest\x1a\x19.cart.v1.GetCartsResponseB\x8f\x01\n" +
 	"\vcom.cart.v1B\tCartProtoP\x01Z8github.com/mashiro/urdr/examples/cart/gen/cart/v1;cartv1\xa2\x02\x03CXX\xaa\x02\aCart.V1\xca\x02\aCart\\V1\xe2\x02\x13Cart\\V1\\GPBMetadata\xea\x02\bCart::V1b\x06proto3"

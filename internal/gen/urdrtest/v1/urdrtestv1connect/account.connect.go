@@ -34,8 +34,6 @@ const (
 	AccountServiceTransferProcedure = "/urdrtest.v1.AccountService/Transfer"
 	// AccountServiceGetAccountProcedure is the procedure name of the AccountService's GetAccount RPC.
 	AccountServiceGetAccountProcedure = "/urdrtest.v1.AccountService/GetAccount"
-	// AccountServiceListLedgerProcedure is the procedure name of the AccountService's ListLedger RPC.
-	AccountServiceListLedgerProcedure = "/urdrtest.v1.AccountService/ListLedger"
 	// AccountServiceListAccountsProcedure is the procedure name of the AccountService's ListAccounts
 	// RPC.
 	AccountServiceListAccountsProcedure = "/urdrtest.v1.AccountService/ListAccounts"
@@ -77,13 +75,6 @@ var (
 			Procedure:  AccountServiceGetAccountProcedure,
 		}
 	})
-	accountServiceListLedgerSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdrtest_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListLedger"),
-			Procedure:  AccountServiceListLedgerProcedure,
-		}
-	})
 	accountServiceListAccountsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -102,7 +93,6 @@ type AccountServiceClient interface {
 	// with a new id when to_id is empty.
 	Transfer(context.Context, *v1.TransferRequest) (*v1.TransferResponse, error)
 	GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error)
-	ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error)
 	ListAccounts(context.Context, *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error)
 }
 
@@ -121,7 +111,6 @@ type AccountServiceHandler interface {
 	// with a new id when to_id is empty.
 	Transfer(context.Context, *v1.TransferRequest) (*v1.TransferResponse, error)
 	GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error)
-	ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error)
 	ListAccounts(context.Context, *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error)
 }
 
@@ -135,7 +124,6 @@ func RegisterAccountServiceHandler(server *connect.Server, svc AccountServiceHan
 		connect.Method{Spec: accountServiceWithdrawSpec(), Handler: adapter.withdraw},
 		connect.Method{Spec: accountServiceTransferSpec(), Handler: adapter.transfer},
 		connect.Method{Spec: accountServiceGetAccountSpec(), Handler: adapter.getAccount},
-		connect.Method{Spec: accountServiceListLedgerSpec(), Handler: adapter.listLedger},
 		connect.Method{Spec: accountServiceListAccountsSpec(), Handler: adapter.listAccounts},
 	)
 }
@@ -161,10 +149,6 @@ func (UnimplementedAccountServiceHandler) Transfer(context.Context, *v1.Transfer
 
 func (UnimplementedAccountServiceHandler) GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.GetAccount is not implemented")
-}
-
-func (UnimplementedAccountServiceHandler) ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.ListLedger is not implemented")
 }
 
 func (UnimplementedAccountServiceHandler) ListAccounts(context.Context, *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error) {
@@ -210,14 +194,6 @@ func (c *accountServiceClient) Transfer(ctx context.Context, req *v1.TransferReq
 func (c *accountServiceClient) GetAccount(ctx context.Context, req *v1.GetAccountRequest) (*v1.GetAccountResponse, error) {
 	var res v1.GetAccountResponse
 	if err := c.client.CallUnary(ctx, accountServiceGetAccountSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *accountServiceClient) ListLedger(ctx context.Context, req *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error) {
-	var res v1.ListLedgerResponse
-	if err := c.client.CallUnary(ctx, accountServiceListLedgerSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -287,18 +263,6 @@ func (h accountServiceHandler) getAccount(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.GetAccount(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h accountServiceHandler) listLedger(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ListLedgerRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ListLedger(ctx, &req)
 	if err != nil {
 		return err
 	}

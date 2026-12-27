@@ -78,7 +78,7 @@
 // Serve<Service><RPC> do together.
 //
 // A query RPC is marked too. Its request marks the stream whose state
-// answers it, or the string field holding the command token to wait for:
+// answers it:
 //
 //	rpc GetCart(GetCartRequest) returns (GetCartResponse) {
 //	  option (urdr.v1.query) = true;
@@ -86,16 +86,6 @@
 //	message GetCartRequest {
 //	  string cart_id = 1 [(urdr.v1.stream).existing = true];
 //	}
-//	rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-//	  option (urdr.v1.query) = true;
-//	}
-//	message GetSkuTotalsRequest {
-//	  string sku = 1;
-//	  string after = 2 [(urdr.v1.after) = true];
-//	}
-//
-// A token marked (urdr.v1.after) waits until a View or an Action has passed the
-// command's events.
 //
 // A query that reads a page of a list marks the rows in its response, and the
 // value to find them by, if any, in its request:
@@ -111,9 +101,10 @@
 //	}
 //
 // For each, it writes New<Service><RPC>Query (urdr.StateQuery, setting the
-// response's version field when it has one, urdr.AwaitQuery, or the Page of a
-// urdr.List or urdr.Index), and for the service <Service>Queries, a struct of
-// handlers whose methods serve the query RPCs, with Bind<Service>Queries filling it.
+// response's version field when it has one, or the Page of a urdr.List or
+// urdr.Index), and for the service <Service>Queries, a struct of handlers whose
+// methods serve the query RPCs, with Bind<Service>Queries filling it. The
+// service's implementation answers other queries itself, without a mark.
 //
 // Use it with buf as a local plugin, next to protoc-gen-go:
 //
@@ -253,7 +244,7 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 			return nil, fmt.Errorf("%s: %s is the version of a stream that %s says is new, and a new one has none",
 				m.Desc.FullName(), c.expected.Desc.FullName(), c.streamID.Desc.Name())
 		}
-		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_By); err != nil {
+		if err := onlyFor(m.Input, "a query's request", urdrv1.E_By); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token, urdrv1.E_Rows); err != nil {
@@ -313,7 +304,7 @@ func onlyField(msg *protogen.Message, typ proto.Message) (bool, error) {
 // and perhaps its ids.
 func (c *command) readResponse() error {
 	msg := c.method.Output
-	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_By); err != nil {
+	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_By); err != nil {
 		return err
 	}
 	if err := onlyFor(msg, "a query's response", urdrv1.E_Rows); err != nil {
@@ -375,9 +366,8 @@ func (c *command) readResponse() error {
 type query struct {
 	service *protogen.Service
 	method  *protogen.Method
-	// streamID is the request's field naming the stream, for a query on
-	// its state; after the request's token field, for a query that waits.
-	streamID, after *protogen.Field
+	// streamID is the request's field naming the stream, for a query on its state.
+	streamID *protogen.Field
 	// version is the response's field for the stream's version, if it has
 	// one.
 	version *protogen.Field
@@ -414,14 +404,6 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: (urdr.v1.stream): %w", m.Desc.FullName(), err)
 		}
-		if len(streams) == 0 {
-			q.after, err = markedField(m.Input, urdrv1.E_After, protoreflect.StringKind)
-		} else {
-			err = onlyFor(m.Input, "a query without a stream", urdrv1.E_After)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
-		}
 		if err := onlyFor(m.Input, "a command's request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
@@ -431,16 +413,16 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		if err := onlyFor(m.Output, "a command", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_Token); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_By); err != nil {
+		if err := onlyFor(m.Output, "a request", urdrv1.E_By); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if answered, err := streamsOf(m.Output); err != nil || len(answered) != 0 {
 			return nil, fmt.Errorf("%s: %s marks a stream, which a query does not answer with", m.Desc.FullName(), m.Output.Desc.FullName())
 		}
-		switch {
-		case len(streams) > 1:
-			return nil, fmt.Errorf("%s: a query answers from one stream, and %s marks %d", m.Desc.FullName(), m.Input.Desc.FullName(), len(streams))
-		case len(streams) == 1:
+		switch len(streams) {
+		case 0:
+			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), or its response the rows of a list (urdr.v1.rows)", m.Desc.FullName())
+		case 1:
 			q.streamID = streams[0]
 			if !streamRule(q.streamID).GetExisting() {
 				return nil, fmt.Errorf("%s: %s must set (urdr.v1.stream).existing = true: a query answers NotFound for any other stream",
@@ -449,12 +431,8 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 			if q.version, err = markedField(m.Output, urdrv1.E_Version, protoreflect.Uint64Kind); err != nil {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 			}
-		case q.after == nil:
-			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream) or (urdr.v1.after), or its response the rows of a list (urdr.v1.rows)", m.Desc.FullName())
 		default:
-			if err := onlyFor(m.Output, "a query on a stream", urdrv1.E_Version); err != nil {
-				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
-			}
+			return nil, fmt.Errorf("%s: a query answers from one stream, and %s marks %d", m.Desc.FullName(), m.Input.Desc.FullName(), len(streams))
 		}
 		queries = append(queries, q)
 	}
@@ -540,11 +518,11 @@ func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*p
 
 // fieldMarks are the field options that are plain marks.
 var fieldMarks = []*protoimpl.ExtensionInfo{
-	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Version, urdrv1.E_Token,
+	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_Version, urdrv1.E_Token,
 	urdrv1.E_Rows, urdrv1.E_By,
 }
 
-// markName is a field option as a proto writes it, e.g. (urdr.v1.after).
+// markName is a field option as a proto writes it, e.g. (urdr.v1.token).
 func markName(mark *protoimpl.ExtensionInfo) string {
 	return "(" + string(mark.TypeDescriptor().FullName()) + ")"
 }
@@ -1318,16 +1296,6 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 		g.P("r.", next, "(page.Next)")
 		g.P("return r, nil")
 		g.P("}")
-		g.P("}")
-		g.P()
-		return
-	}
-	if q.after != nil {
-		getter, _ := q.after.MethodName("Get")
-		g.P("// ", name, " answers ", m.GoName, " after the View or Action")
-		g.P("// has reached the command token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
-		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
-		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
 		g.P("}")
 		g.P()
 		return

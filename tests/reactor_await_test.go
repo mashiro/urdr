@@ -27,7 +27,6 @@ func TestAwaitingAReactorWaitsUntilItHandledTheCommandsEvents(t *testing.T) {
 		_, _, err := f.deposit.Send(ctx, r, "deposit", depositReq(r.ID, 100))
 		return err
 	})
-	var _ urdr.Awaiter = bonus
 	f.migrate(t)
 	run(t, f.app)
 
