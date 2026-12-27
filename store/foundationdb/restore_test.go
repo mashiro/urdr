@@ -433,13 +433,6 @@ func TestIsolateWithDamagedControl(t *testing.T) {
 					t.Fatal(err)
 				}
 				resumeList(t, g)
-				version := func(n uint64) {
-					t.Helper()
-					if _, err := g.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: n}.Build()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				version(3)
 				key, rest := g.key(0, "state", c.key), g.key(0, "state", []byte(c.key), 0)
 				s.edit(t, func(tx fdb.Transaction) {
 					tx.Set(key, c.raw)
@@ -478,7 +471,7 @@ func TestIsolateWithDamagedControl(t *testing.T) {
 				startList(t, g)
 				s.pulls(t, "list", 0)
 				state, err := g.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build())
-				if err != nil || !state.GetPaused() || !cleared && state.GetHandlerVersion() != 3 {
+				if err != nil || !state.GetPaused() {
 					t.Fatal(state, err)
 				}
 				if valueOf(t, s, rest) != nil {
@@ -490,9 +483,6 @@ func TestIsolateWithDamagedControl(t *testing.T) {
 					if err != nil || l.Epoch != state.GetGeneration() || l.Epoch <= 7 {
 						t.Fatalf("generation %d on shard %d, %d in the marker, %v", l.Epoch, j, state.GetGeneration(), err)
 					}
-				}
-				if !cleared {
-					version(0)
 				}
 				resumeList(t, g)
 				s.pulls(t, "list", 1)
@@ -1306,8 +1296,6 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 
 func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 
-func TestLostCopies(t *testing.T) { celltest.CheckLostCopies(t, openLoss) }
-
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	s := newFDBStorage(t, 3)
 	clear := func(key func(g *gateway) fdb.Key) {
@@ -1320,7 +1308,6 @@ func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	return s, celltest.Loss{
 		Marker: func() { clear(func(g *gateway) fdb.Key { return g.key(0, "state", cellstate.GenerationKey("list")) }) },
 		Lane:   func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "list") }) },
-		Source: func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "source") }) },
 		Reach: func(generation uint64) {
 			g := s.gateway(t)
 			s.edit(t, func(tx fdb.Transaction) {

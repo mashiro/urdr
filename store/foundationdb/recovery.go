@@ -285,34 +285,33 @@ func (g *gateway) subscribers(ctx context.Context) (names []string, damaged, err
 // or contract.
 func (g *gateway) holdSubscriber(tx fdb.Transaction, name string) error {
 	lanes := subscriberLanes(g.readLanes(tx, name), nil)
-	var reached, version uint64
+	var reached uint64
 	for _, l := range lanes {
-		reached, version = max(reached, l.Epoch), max(version, l.HandlerVersion)
+		reached = max(reached, l.Epoch)
 	}
-	generation, marked, err := g.heldMarker(tx, name, reached)
+	generation, err := g.heldMarker(tx, name, reached)
 	if err != nil {
 		return err
 	}
-	version = max(version, marked)
 	for j := range lanes {
 		if l := &lanes[j]; !l.missing {
 			l.Active = nil
-			g.setControl(l, cellstate.Marker{Paused: true, HandlerVersion: version}, generation+1)
+			g.setControl(l, cellstate.Marker{Paused: true}, generation+1)
 		}
 	}
-	if _, err := g.applyState(tx, restore.Pause(restore.Subscriber{Name: name, HandlerVersion: version})); err != nil {
+	if _, err := g.applyState(tx, restore.Pause(name)); err != nil {
 		return err
 	}
 	g.writeLanes(tx, name, lanes)
 	return nil
 }
 
-// heldMarker returns the generation and the handler version of a marker. It
-// writes another one for a damaged row, and for a lost one when the lanes have
-// reached a later generation. That goes on after the present time, which no count
-// of pauses reaches, and after the lanes in case the clock went back. So a
-// failure from before cannot look current.
-func (g *gateway) heldMarker(tx fdb.Transaction, name string, reached uint64) (generation, version uint64, err error) {
+// heldMarker returns the generation of a marker. It writes another one for a
+// damaged row, and for a lost one when the lanes have reached a later
+// generation. That goes on after the present time, which no count of pauses
+// reaches, and after the lanes in case the clock went back. So a failure from
+// before cannot look current.
+func (g *gateway) heldMarker(tx fdb.Transaction, name string, reached uint64) (uint64, error) {
 	key := cellstate.GenerationKey(name)
 	e, err := g.stateEntry(tx, 0, key, tx.Get(g.key(0, "state", key)).MustGet())
 	if connect.CodeOf(err) == connect.CodeDataLoss || err == nil && e.GetVersion() < reached {
@@ -321,14 +320,7 @@ func (g *gateway) heldMarker(tx fdb.Transaction, name string, reached uint64) (g
 		e = v.StateEntry_builder{Key: key, Version: max(uint64(g.clockNow().UnixMicro()), reached), Value: change.GetValue()}.Build()
 		err = g.writeState(tx, 0, key, nil, e)
 	}
-	if err != nil || e.GetVersion() == 0 {
-		return 0, 0, err
-	}
-	var m cellstate.Marker
-	if cellstate.Decode(e, &m) != nil {
-		m = cellstate.Marker{}
-	}
-	return e.GetVersion(), m.HandlerVersion, nil
+	return e.GetVersion(), err
 }
 
 func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {

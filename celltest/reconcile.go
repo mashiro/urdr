@@ -25,7 +25,7 @@ func startSending(t *testing.T, c urdr.Cell, name, processingID string) *sending
 	group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
 		v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: processingID}.Build(),
 	}}.Build()
-	sub, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+	sub, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: true}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

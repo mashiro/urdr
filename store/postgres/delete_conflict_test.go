@@ -428,7 +428,7 @@ func TestDeletionWaitsForAWorkerWithItsLane(t *testing.T) {
 func TestDeletionChecksSubscribersAgainAfterAConflict(t *testing.T) {
 	t.Parallel()
 	b := newBusyShard(t)
-	if _, err := b.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index", FromNow: new(true)}.Build()); err != nil {
+	if _, err := b.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index", FromNow: true}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	b.steps.read = func(attempt int, conn *pgx.Conn) {

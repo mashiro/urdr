@@ -378,7 +378,7 @@ func TestClearedLaneDoesNotDelayOtherShards(t *testing.T) {
 	}
 }
 
-// pullCounter counts the pulls that a Cell refuses to another handler version.
+// pullCounter counts the pulls that a Cell refuses to another contract.
 type pullCounter struct {
 	*urdrtest.Cluster
 	superseded atomic.Int64

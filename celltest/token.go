@@ -279,26 +279,17 @@ func checkTokenStart(t *testing.T, c urdr.Cell) {
 	w.start("begin", v.StartSubscriberRequest_builder{})
 	w.ack("begin", 2)
 	want("begin", passed, waiting, waiting, waiting)
-	w.start("in-split", v.StartSubscriberRequest_builder{FromSubscriber: new("begin")})
 	w.ack("begin", 2)
 	want("begin", passed, passed, waiting, waiting)
-	w.start("in-pair", v.StartSubscriberRequest_builder{FromSubscriber: new("begin")})
 	w.ack("begin", 2)
 	want("begin", passed, passed, passed, passed)
 
-	want("in-split", outOfRange, outOfRange, waiting, waiting)
-	w.ack("in-split", 4)
-	want("in-split", outOfRange, outOfRange, passed, passed)
-	want("in-pair", outOfRange, outOfRange, outOfRange, waiting)
-	w.ack("in-pair", 2)
-	want("in-pair", outOfRange, outOfRange, outOfRange, passed)
-
-	w.start("tail", v.StartSubscriberRequest_builder{FromNow: new(true)})
+	w.start("tail", v.StartSubscriberRequest_builder{FromNow: true})
 	want("tail", outOfRange, outOfRange, outOfRange, outOfRange)
 	wantPassed(t, c, "tail", none, noWrites)
 	// Starting again does not move the start.
 	after := w.commit(writes{a, 2}, writes{elsewhere, 1})
-	w.start("tail", v.StartSubscriberRequest_builder{FromNow: new(true)})
+	w.start("tail", v.StartSubscriberRequest_builder{FromNow: true})
 	wantPassed(t, c, "tail", after, waiting)
 	// The streams are on two shards, so the grants come one by one.
 	w.ack("tail", 1)
@@ -343,39 +334,6 @@ func checkTokenParked(t *testing.T, c urdr.Cell) {
 	wantPassed(t, c, p.sub, after, waiting)
 	p.acked(p.granted(16, "a4"), v.AckRequest_builder{})
 	wantPassed(t, c, p.sub, after, passed)
-}
-
-// checkTokenInherited starts a subscriber from one with a parked stream. It
-// gets the unread events of that stream from before its start.
-func checkTokenInherited(t *testing.T, c urdr.Cell) {
-	p := newParker(t, c, "token-source", 2)
-	w := newWriter(t, c)
-	a, b := p.streams[0], p.streams[1]
-	split := w.commit(writes{a, 2})
-	pair := w.commit(writes{a, 1}, writes{b, 1})
-	inherited := w.commit(writes{a, 2})
-	d := p.granted(16, "a1 a2 a3 b1 a4 a5")
-	failed := v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[1].GetPosition(), Error: "broken"}.Build()
-	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{failed}, MaxRetries: new(uint32(0))})
-
-	w.start("token-copy", v.StartSubscriberRequest_builder{FromSubscriber: new(p.sub)})
-	after := w.commit(writes{a, 1})
-	copied := &parker{Cell: c, t: t, sub: "token-copy", streams: p.streams}
-	want := func(name string, one, two, three, four v.PassedResponse_Status) {
-		t.Helper()
-		for i, status := range []v.PassedResponse_Status{one, two, three, four} {
-			wantPassed(t, c, name, []string{split, pair, inherited, after}[i], status)
-		}
-	}
-	// The copy gets a from its version 2 and nothing of b.
-	want(copied.sub, outOfRange, outOfRange, waiting, waiting)
-	d = copied.granted(16, "a2 a3 a4 a5")
-	copied.acked(d, v.AckRequest_builder{ThroughPosition: d.GetGrant().GetRecords()[2].GetPosition()})
-	want(copied.sub, outOfRange, outOfRange, waiting, waiting)
-	copied.acked(copied.granted(16, "a5 a6"), v.AckRequest_builder{})
-	// The stream is no longer parked, and what the copy got stays known.
-	want(copied.sub, outOfRange, outOfRange, passed, passed)
-	want(p.sub, waiting, waiting, waiting, waiting)
 }
 
 // checkTokenDeleted deletes a stream of a command. Nothing can then tell

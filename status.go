@@ -39,8 +39,6 @@ type Progress struct {
 	// example because its position is damaged.
 	Stopped bool
 	Paused  bool
-	// HandlerVersion is the version that receives events (WithHandlerVersion).
-	HandlerVersion uint64
 	Outstanding
 }
 

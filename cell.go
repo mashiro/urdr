@@ -77,9 +77,6 @@ type CellSubscribers interface {
 	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
 	StartSubscriber(context.Context, *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error)
 	PauseSubscriber(context.Context, *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error)
-	// SetHandlerVersion moves a subscriber to any handler version, including
-	// an older one after a rollback. StartSubscriber only raises it.
-	SetHandlerVersion(context.Context, *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error)
 	// ReadFailure returns an event the subscriber fails on, for the status.
 	ReadFailure(context.Context, *v.ReadFailureRequest) (*v.ReadFailureResponse, error)
 	// ListParked pages through the parked streams of every shard.

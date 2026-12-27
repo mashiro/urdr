@@ -23,8 +23,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
   are reconciled under the original command ID, including after a restore.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
-  Check all written streams, subscription boundaries and inherited parked
-  work in [Passed](../../internal/cellstate/passed.go).
+  Check all written streams, subscription boundaries and parked work
+  in [Passed](../../internal/cellstate/passed.go).
   [Cell tests](../../celltest/token.go) include tampering and deletion.
 - [x] §3.2. Keep position keys opaque to the [shared code](../../internal/logposition/log.go).
   The [adapter contract tests](../../celltest/celltest.go) check that the

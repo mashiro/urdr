@@ -212,8 +212,7 @@ func cellDeleteSubscribers(t *testing.T, c urdr.Cell) {
 		t.Fatalf("delete before first start = %v, want %v", err, want)
 	}
 	for _, name := range []string{"paused", "from-now"} {
-		now := name == "from-now"
-		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: &now}.Build()); err != nil {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: name == "from-now"}.Build()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -340,7 +339,7 @@ func checkDeleteBusy(t *testing.T, c urdr.Cell) {
 	defer cancel()
 	p := newParker(t, c, "busy", 6)
 	names := []string{"busy", "busy-index"}
-	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: names[1], FromNow: new(true)}.Build()); err != nil {
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: names[1], FromNow: true}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	live, kept, gone := p.streams[0], p.streams[1], p.streams[2:]

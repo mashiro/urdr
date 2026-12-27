@@ -80,7 +80,7 @@ func checkTimers(t *testing.T, c urdr.Cell) {
 		v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: "paid", TimerOwner: "placed"}.Build(),
 		v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: "other"}.Build(),
 	}}.Build()
-	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: true}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func checkTimerSkips(t *testing.T, c urdr.Cell) {
 		return v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: id, TimerOwner: owner, OptionalProcessing: true}.Build()
 	}
 	group := v.GroupContract_builder{Handlers: []*v.GroupHandler{handler("reserve", ""), handler("cancel", "reserve")}}.Build()
-	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: true}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

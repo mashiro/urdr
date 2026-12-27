@@ -855,13 +855,6 @@ func (g *gateway) reached(tx fdb.ReadTransaction, j int, name string, events com
 		first.UserVersion -= uint16(events.Last - events.First)
 		out.BeforeStart = bytes.Compare(first.Bytes(), start.Bytes()) <= 0
 	}
-	if out.BeforeStart {
-		row, err := g.readState(tx, j, []string{cellstate.InheritedKey(name, events.Stream)})
-		if err != nil {
-			return out, err
-		}
-		out.Inherited = row[0]
-	}
 	if acknowledged && l.Parked > 0 {
 		row, err := g.readState(tx, j, []string{cellstate.ParkedKey(name, events.Stream)})
 		if err != nil {

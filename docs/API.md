@@ -2652,9 +2652,9 @@ A worker can receive an empty page while waiting for a deadline, a change
 or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
-A request can name a subscriber and require its generation. A pause, a
-resume or a new handler version advances the generation. A request can also
-name the epoch that its changes come from. After a restore it fails with
+A request can name a subscriber and require its generation. A pause or
+a resume advances the generation. A request can also name the epoch
+that its changes come from. After a restore it fails with
 `FailedPrecondition`. An operator's change is recorded in the same transaction.
 `SkipFailure` marks the failed event as skipped, records the operator's
 request and makes the shard or the parked stream due, in one transaction. The

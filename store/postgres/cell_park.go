@@ -333,17 +333,6 @@ func (c *cell) addHeld(ctx context.Context, tx pgx.Tx, name string, l *laneStand
 	return nil
 }
 
-// unstartedFailed lists the shards on which name starts after a subscriber with
-// parked streams.
-func unstartedFailed(ctx context.Context, tx pgx.Tx, name, from string) ([]int16, error) {
-	rows, err := tx.Query(ctx, `SELECT f.shard FROM urdr_grants f LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=f.shard
- WHERE f.name=$2 AND (f.parked>0 OR f.failed) AND coalesce(g.unstarted,true) ORDER BY f.shard`, name, from)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int16])
-}
-
 // ReadFailure returns an event the subscriber fails on.
 func (c *cell) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
 	if !validName(r.GetSubscriber()) {

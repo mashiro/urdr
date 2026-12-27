@@ -40,7 +40,7 @@ func RunRemovedHandler(t *testing.T, open func(*testing.T) ExpiringCell) {
 		// event without handling it.
 		"comes-back-from-another": func(e *removedHandler) {
 			heir := action(1, on("ship", "paid"))
-			_, err := e.StartSubscriber(e.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "parcels", Contract: heir, FromNow: new(true)}.Build())
+			_, err := e.StartSubscriber(e.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "parcels", Contract: heir, FromNow: true}.Build())
 			e.must(err)
 			e.place("b", 0, paid)
 			e.wantHandled("parcels", heir, map[string]string{"b": "1"})

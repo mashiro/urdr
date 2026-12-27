@@ -336,13 +336,9 @@ func TestDeletionPassesBusyWorkers(t *testing.T) {
 // What another process commits between the check and the mark of a deletion
 // must still count when it leaves a subscriber with unread events.
 func TestDeletionChecksWhatChangesMeanwhile(t *testing.T) {
-	start := func(name, from string) func(*raceCell, *gateway) error {
+	start := func(name string) func(*raceCell, *gateway) error {
 		return func(c *raceCell, g *gateway) error {
-			r := v.StartSubscriberRequest_builder{Subscriber: name}
-			if from != "" {
-				r.FromSubscriber = &from
-			}
-			_, err := g.StartSubscriber(c.t.Context(), r.Build())
+			_, err := g.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: name}.Build())
 			return err
 		}
 	}
@@ -351,16 +347,15 @@ func TestDeletionChecksWhatChangesMeanwhile(t *testing.T) {
 		unread            string
 	}{
 		// The names come before, between and after those of the others.
-		"a new first subscriber":  {meanwhile: start("a", ""), unread: "a"},
-		"a new middle subscriber": {meanwhile: start("new", ""), unread: "new"},
-		"a new last subscriber":   {meanwhile: start("z", ""), unread: "z"},
-		"a copy of parked work":   {meanwhile: start("new", "mail"), unread: "new"},
+		"a new first subscriber":  {meanwhile: start("a"), unread: "a"},
+		"a new middle subscriber": {meanwhile: start("new"), unread: "new"},
+		"a new last subscriber":   {meanwhile: start("z"), unread: "z"},
 		"a first start": {
 			before: func(c *raceCell, g *gateway) error {
 				_, err := g.PauseSubscriber(c.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "new", Paused: true}.Build())
 				return err
 			},
-			meanwhile: start("new", ""), unread: "new",
+			meanwhile: start("new"), unread: "new",
 		},
 		"a new event": {
 			meanwhile: func(c *raceCell, g *gateway) error {
@@ -823,13 +818,6 @@ func TestDeletionLeavesTheCountHigh(t *testing.T) {
 				if err != nil || out.GetPassed() != want {
 					t.Errorf("passed %s = %v, %v, want %v", position, out.GetPassed(), err, want)
 				}
-			}
-			from := "index"
-			if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: &from}.Build()); err != nil {
-				t.Fatal(err)
-			}
-			if l := c.lane("copy"); l.Parked != 1 {
-				t.Errorf("a copy counts %d parked streams, want 1", l.Parked)
 			}
 			tc.correct(c)
 			if d := c.pull("index"); len(d.GetGrant().GetRecords()) != 1 || d.GetParkRoom() != tc.room {

@@ -2,7 +2,6 @@
 package restore
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -40,24 +39,15 @@ func Begin(h logposition.History, isolated bool, epoch string, fresh bool) (begu
 	return false, nil
 }
 
-// Subscriber is a subscriber that a restore pauses. Isolate has to find every
-// name that has a marker or a contract, also one without a lane: the marker can
-// say that the subscriber runs.
-type Subscriber struct {
-	Name           string
-	HandlerVersion uint64
-}
-
 // Pause returns the state change that pauses the subscribers and makes their
-// earlier failures outdated.
-func Pause(subs ...Subscriber) *v.ApplyStateRequest {
-	subs = slices.Clone(subs)
-	slices.SortFunc(subs, func(a, b Subscriber) int { return cmp.Compare(a.Name, b.Name) })
+// earlier failures outdated. Isolate has to find every name that has a marker or
+// a contract, also one without a lane: the marker can say that the subscriber
+// runs.
+func Pause(names ...string) *v.ApplyStateRequest {
+	names = slices.Sorted(slices.Values(names))
 	r := &v.ApplyStateRequest{}
-	names := make([]string, len(subs))
-	for i, s := range subs {
-		names[i] = s.Name
-		marker := cellstate.Mark(s.Name, cellstate.Marker{Paused: true, HandlerVersion: s.HandlerVersion})
+	for _, name := range names {
+		marker := cellstate.Mark(name, cellstate.Marker{Paused: true})
 		r.SetChanges(append(r.GetChanges(), marker.GetChanges()...))
 	}
 	r.SetChanges(append(r.GetChanges(), cellstate.PauseAudits("restore", names...)...))

@@ -13,7 +13,7 @@ module Tokens {
     { stream: "A", version: 2, pos: 16, kind: "Z" },
     { stream: "B", version: 1, pos: 37, kind: "Y" })
   pure val tokens = Set("A", "A2", "B", "pair", "two", "trim", "empty")
-  pure val starts = Set("begin", "tail", "copy", "base", "verified")
+  pure val starts = Set("begin", "tail", "base", "verified")
   pure val oldReceipts = Map(9 -> "receipt", 16 -> "receipt", 37 -> "receipt")
 
   type State = {
@@ -58,12 +58,10 @@ module Tokens {
   }
 
   // Tail at 16 excludes 16. A baseline at 37 has no individual coverage
-  // unless separately certified. FromReactor copies P=37 and the A1
-  // exception, preserving A1..A2 in scope even after the parked work ends.
+  // unless separately certified.
   def covers(e) =
     if (s.scope == "tail") e.pos > 16
     else if (s.scope == "base") e.pos > 37 or s.fault == "base"
-    else if (s.scope == "copy") e.pos > 37 or (e.stream == "A" and e.version >= 1)
     else true
 
   action record(k, result) = all {
@@ -138,7 +136,7 @@ module Tokens {
   // reasons apply, this fixture gives lost evidence precedence over omission.
   val needsA = s.token.in(Set("A", "pair", "two"))
   val needsB = s.token.in(Set("B", "pair"))
-  val outside = (s.scope == "copy" and needsB) or
+  val outside =
     (s.scope == "tail" and s.token != "B") or s.scope == "base"
   def hasStatus(status) = (needsA and s.proof.get(9) == status) or
     (s.token == "two" and s.proof.get(16) == status) or

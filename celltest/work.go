@@ -17,7 +17,7 @@ func checkDelivered(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	p := newParker(t, c, "work", 2)
 	a, b := p.streams[0], p.streams[1]
-	mail, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", FromNow: new(true), Contract: v.GroupContract_builder{
+	mail, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", FromNow: true, Contract: v.GroupContract_builder{
 		Handlers: []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: "mail"}.Build()},
 	}.Build()}.Build())
 	if err != nil {

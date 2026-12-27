@@ -56,7 +56,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("release", func(t *testing.T) { checkRelease(t, open(t)) })
 	t.Run("group-lost-contract", func(t *testing.T) { checkGroupLostContract(t, open(t)) })
 	t.Run("group-generation", func(t *testing.T) { checkGroupGeneration(t, open(t)) })
-	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
 	t.Run("park", func(t *testing.T) { checkPark(t, open(t)) })
 	t.Run("park-deleted", func(t *testing.T) { checkParkDeleted(t, open(t)) })
 	t.Run("park-skipped", func(t *testing.T) { checkParkSkipped(t, open(t)) })
@@ -84,7 +83,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("skips-deleted", func(t *testing.T) { checkSkipsDeleted(t, open(t)) })
 	t.Run("start-by-pull", func(t *testing.T) { checkStartByPull(t, open(t)) })
 	t.Run("start-from-now", func(t *testing.T) { checkStartFromNow(t, open(t)) })
-	t.Run("start-from", func(t *testing.T) { checkStartFrom(t, open(t)) })
 	t.Run("identity", func(t *testing.T) { checkIdentity(t, open(t)) })
 	t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, open(t)) })
 	t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, open(t)) })
@@ -96,7 +94,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("token-forged", func(t *testing.T) { checkTokenForged(t, open(t), open(t)) })
 	t.Run("token-start", func(t *testing.T) { checkTokenStart(t, open(t)) })
 	t.Run("token-parked", func(t *testing.T) { checkTokenParked(t, open(t)) })
-	t.Run("token-inherited", func(t *testing.T) { checkTokenInherited(t, open(t)) })
 	t.Run("erased-decision", func(t *testing.T) { checkErasedDecision(t, open(t)) })
 	t.Run("token-deleted", func(t *testing.T) { checkTokenDeleted(t, open(t)) })
 	t.Run("wide", func(t *testing.T) { CheckWidePages(t, open(t)) })
@@ -341,7 +338,7 @@ func checkSubscribers(t *testing.T, c urdr.Cell, token string) {
 	ctx := t.Context()
 	start := func(name string, now bool) {
 		t.Helper()
-		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: &now}.Build()); err != nil {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: now}.Build()); err != nil {
 			t.Fatal(err)
 		}
 	}

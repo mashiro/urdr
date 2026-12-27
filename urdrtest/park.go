@@ -154,7 +154,7 @@ func (c *Cluster) held(sub string, j int, parks cellstate.Parks, first func(stri
 
 // ReadFailure returns an event the subscriber fails on.
 func (c *Cluster) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+	if err := checkSubscriber(ctx, r.GetSubscriber()); err != nil {
 		return nil, err
 	}
 	return cellstate.ReadFailure(ctx, c, r)
@@ -162,7 +162,7 @@ func (c *Cluster) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.
 
 // ListParked returns one page of parked streams.
 func (c *Cluster) ListParked(ctx context.Context, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+	if err := checkSubscriber(ctx, r.GetSubscriber()); err != nil {
 		return nil, err
 	}
 	return cellstate.ListParked(ctx, c, r)
@@ -170,7 +170,7 @@ func (c *Cluster) ListParked(ctx context.Context, r *v.ListParkedRequest) (*v.Li
 
 // SkipFailure gives up on a failed event.
 func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+	if err := checkSubscriber(ctx, r.GetSubscriber()); err != nil {
 		return nil, err
 	}
 	if pos := r.GetPosition(); pos != "" {

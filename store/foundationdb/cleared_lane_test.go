@@ -17,9 +17,8 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// clearedCell has the events a1, a2 and b1 on shard zero. The group "source"
-// has passed them and parked a2. The group "copy" started from it, failed on
-// a2 as well and then lost its lane there.
+// clearedCell has the events a1, a2 and b1 on shard zero. The subscribers "list"
+// and "other" started after a1 and parked a2. Then "list" lost its lane there.
 type clearedCell struct {
 	*haltCell
 	clock     *testClock
@@ -27,7 +26,7 @@ type clearedCell struct {
 	names     map[string]string // Of events, by position.
 	positions map[string]string // By the name of the event.
 	tokens    map[string]string
-	grant     string // Held by a worker of the copy since before the damage.
+	grant     string // Held by a worker of "list" since before the damage.
 }
 
 func openClearedCell(t *testing.T) *clearedCell {
@@ -41,31 +40,30 @@ func openClearedCell(t *testing.T) *clearedCell {
 			c.streams["b"] = id
 		}
 	}
+	c.begin("list", v.StartSubscriberRequest_builder{FromNow: true})
+	c.begin("other", v.StartSubscriberRequest_builder{FromNow: true})
 	c.write("a2")
 	c.write("b1")
-	c.register("source", nil, 0)
-	if got := c.take("source", "a2"); !slices.Equal(got, []string{"a1", "a2", "b1"}) {
-		t.Fatal(got)
+	c.statuses("before the first grant", map[string]v.PassedResponse_Status{"a1": outOfRange, "a2": waiting, "b1": waiting})
+	for _, name := range []string{"list", "other"} {
+		if got := c.take(name, "a2"); !slices.Equal(got, []string{"a2", "b1"}) {
+			t.Fatal(name, got)
+		}
 	}
-	c.copy("copy")
-	c.copy("copy2")
-	c.statuses("before the damage", map[string]v.PassedResponse_Status{"a1": outOfRange, "a2": waiting, "b1": outOfRange})
-	if got := c.take("copy", "a2"); !slices.Equal(got, []string{"a2"}) {
-		t.Fatal(got)
-	}
+	c.statuses("before the damage", map[string]v.PassedResponse_Status{"a1": outOfRange, "a2": waiting, "b1": passed})
 	c.clock.Add(time.Second)
-	d, err := c.pull(0, "copy", "", 0)
+	d, err := c.pull(0, "list", "")
 	c.granted("a2 again", d, err)
 	c.grant = d.GetGrant().GetGrantId()
 
-	c.set("copy", []byte("corrupt"))
+	c.set("list", []byte("corrupt"))
 	c.audit()
 	for name, token := range c.tokens {
-		_, err := c.Passed(t.Context(), v.PassedRequest_builder{Subscriber: "copy", Token: token}.Build())
+		_, err := c.Passed(t.Context(), v.PassedRequest_builder{Subscriber: "list", Token: token}.Build())
 		c.want(name+" on the halted lane", err, connect.CodeDataLoss)
 	}
 	c.want("the old grant on the halted lane", c.ackOld(), connect.CodeDataLoss)
-	c.set("copy", nil)
+	c.set("list", nil)
 	c.statuses("without a lane", map[string]v.PassedResponse_Status{"a1": waiting, "a2": waiting, "b1": waiting})
 	c.want("the old grant without a lane", c.ackOld(), connect.CodeAborted)
 	return c
@@ -95,15 +93,8 @@ func (c *clearedCell) write(name string) {
 	c.names[c.positions[name]] = name
 }
 
-func (c *clearedCell) copy(name string) {
-	c.t.Helper()
-	if _, err := c.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: name, FromSubscriber: new("source")}.Build()); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
 func (c *clearedCell) ackOld() error {
-	_, err := c.Ack(c.t.Context(), v.AckRequest_builder{Subscriber: "copy", GrantId: c.grant}.Build())
+	_, err := c.Ack(c.t.Context(), v.AckRequest_builder{Subscriber: "list", GrantId: c.grant}.Build())
 	return err
 }
 
@@ -112,7 +103,7 @@ func (c *clearedCell) ackOld() error {
 func (c *clearedCell) take(name, fails string) []string {
 	c.t.Helper()
 	c.clock.Add(time.Second)
-	d, err := c.pull(0, name, "", 0)
+	d, err := c.pull(0, name, "")
 	if err != nil || d.GetSuperseded() {
 		c.t.Fatal(name, d, err)
 	}
@@ -137,7 +128,7 @@ func (c *clearedCell) take(name, fails string) []string {
 func (c *clearedCell) statuses(when string, want map[string]v.PassedResponse_Status) {
 	c.t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(want)) {
-		got, err := c.Passed(c.t.Context(), v.PassedRequest_builder{Subscriber: "copy", Token: c.tokens[name]}.Build())
+		got, err := c.Passed(c.t.Context(), v.PassedRequest_builder{Subscriber: "list", Token: c.tokens[name]}.Build())
 		if err != nil || got.GetStatus() != want[name] {
 			c.t.Errorf("%s: %s = %v, %v, want %v", when, name, got.GetStatus(), err, want[name])
 		}
@@ -166,7 +157,7 @@ func TestClearedLaneForgetsItsFormerRange(t *testing.T) {
 	start := func(fromNow bool) func(c *clearedCell) {
 		return func(c *clearedCell) {
 			c.t.Helper()
-			if _, err := c.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "copy", FromNow: &fromNow}.Build()); err != nil {
+			if _, err := c.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "list", FromNow: fromNow}.Build()); err != nil {
 				c.t.Fatal(err)
 			}
 		}
@@ -178,32 +169,25 @@ func TestClearedLaneForgetsItsFormerRange(t *testing.T) {
 		"from now":           {start(true), nil},
 		"from the beginning": {start(false), []string{"a1", "a2", "b1"}},
 		"from now after a pull": {func(c *clearedCell) {
-			d, err := c.pull(0, "copy", "", 0)
+			d, err := c.pull(0, "list", "")
 			c.want("a pull before the start", err, connect.CodeFailedPrecondition)
 			if d.GetGrant().GetGrantId() != "" {
 				c.t.Errorf("the pull got %v", d)
 			}
 			start(true)(c)
 		}, nil},
-		"from the same source": {func(c *clearedCell) { c.copy("copy") }, []string{"a2"}},
-		"from a source that has caught up": {func(c *clearedCell) {
-			if got := c.take("source", ""); !slices.Equal(got, []string{"a2"}) {
-				c.t.Fatal(got)
-			}
-			c.copy("copy")
-		}, nil},
 	}
 	between := map[string]func(c *clearedCell){
 		"at once": func(*clearedCell) {},
 		"after a pause": func(c *clearedCell) {
 			for _, paused := range []bool{true, false} {
-				if _, err := c.PauseSubscriber(c.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "copy", Paused: paused}.Build()); err != nil {
+				if _, err := c.PauseSubscriber(c.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: paused}.Build()); err != nil {
 					c.t.Fatal(err)
 				}
 			}
 		},
 		"after a skip": func(c *clearedCell) {
-			_, err := c.client().SkipFailure(c.t.Context(), v.SkipFailureRequest_builder{Subscriber: "copy", Position: c.positions["a2"]}.Build())
+			_, err := c.client().SkipFailure(c.t.Context(), v.SkipFailureRequest_builder{Subscriber: "list", Position: c.positions["a2"]}.Build())
 			c.want("a skip without a lane", err, connect.CodeFailedPrecondition)
 		},
 	}
@@ -222,12 +206,12 @@ func TestClearedLaneForgetsItsFormerRange(t *testing.T) {
 
 				// Parking b1 makes the lane read its parked streams.
 				got := map[string]bool{}
-				for _, event := range c.take("copy", "b1") {
+				for _, event := range c.take("list", "b1") {
 					got[event] = event != "b1"
 				}
 				c.write("a3")
 				for range 8 {
-					for _, event := range c.take("copy", "") {
+					for _, event := range c.take("list", "") {
 						got[event] = true
 					}
 				}
@@ -239,18 +223,18 @@ func TestClearedLaneForgetsItsFormerRange(t *testing.T) {
 				}
 				for event, status := range want {
 					if got[event] != (status == passed) {
-						t.Errorf("the copy got %v, want %v", got, want)
+						t.Errorf("the subscriber got %v, want %v", got, want)
 						break
 					}
 				}
 				c.statuses("at the end", want)
-				if l := c.lane("copy"); l.Parked != 0 {
+				if l := c.lane("list"); l.Parked != 0 {
 					t.Errorf("the lane counts %d parked streams", l.Parked)
 				}
-				if n := c.rows("copy"); n != 0 {
+				if n := c.rows("list"); n != 0 {
 					t.Errorf("%d rows of failures are left", n)
 				}
-				if l := c.lane("copy2"); l.Parked != 1 || c.rows("copy2") == 0 {
+				if l := c.lane("other"); l.Parked != 1 || c.rows("other") == 0 {
 					t.Errorf("another subscriber lost its parked stream: %+v", l)
 				}
 			})

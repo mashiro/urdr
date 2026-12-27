@@ -151,10 +151,9 @@ type testLane struct {
 	// the same on every lane.
 	frozen bool
 	// start is the sequence after which the subscriber gets events.
-	start   uint64
-	ack     uint64
-	active  *testGrant
-	version uint64
+	start  uint64
+	ack    uint64
+	active *testGrant
 	cellstate.Lane
 	// index has the parked streams.
 	index cellstate.Index
@@ -499,7 +498,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 	if err := emission.CheckVersion(c.Epoch(), c.emission, req.GetEmission()); err != nil {
 		return nil, err
 	}
-	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
+	if c.contractID(sub) != req.GetContractId() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}
 	gid := cmp.Or(req.GetRequestId(), rand.Text()) // Of the one grant.
@@ -704,7 +703,7 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 
 // Passed reports how far a subscriber is with the events of one command.
 func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
-	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
+	if err := checkSubscriber(ctx, req.GetSubscriber()); err != nil {
 		return nil, err
 	}
 	ranges, err := c.tokens.Verify(req.GetToken(), time.Now())
@@ -731,7 +730,6 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 				BeforeStart:  c.sequence(history[r.First-1]) <= l.start,
 				Acknowledged: c.sequence(history[r.Last-1]) <= l.ack,
 				Parked:       c.state[int32(j)][cellstate.ParkedKey(req.GetSubscriber(), r.Stream)],
-				Inherited:    c.state[int32(j)][cellstate.InheritedKey(req.GetSubscriber(), r.Stream)],
 			}
 		}
 	}
@@ -740,7 +738,7 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 
 // PassedEvent reports whether a subscriber is done with the event at a position.
 func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (*v1.PassedEventResponse, error) {
-	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
+	if err := checkSubscriber(ctx, req.GetSubscriber()); err != nil {
 		return nil, err
 	}
 	j, n, err := c.place(req.GetPosition())
@@ -913,7 +911,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Name:        sub,
 			TotalEvents: total,
 			Behind:      behind, Lag: standing.Lag(), Paused: paused, Parked: parked,
-			HandlerVersion: c.handlerVersion(sub), Outstanding: urdr.Outstanding(standing),
+			Outstanding: urdr.Outstanding(standing),
 		}
 	}
 	return out, nil
@@ -941,20 +939,16 @@ func (c *Cluster) owners(name string) []cellstate.Owner {
 
 func (c *Cluster) started(name string) bool { return cellstate.Started(c.owners(name)) }
 
-// StartSubscriber initializes every shard once and raises the handler version.
+// StartSubscriber initializes every shard once.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
 	sub := r.GetSubscriber()
-	if err := checkSubscriber(ctx, sub, r.GetHandlerVersion()); err != nil {
+	if err := checkSubscriber(ctx, sub); err != nil {
 		return nil, err
 	}
 	if err := c.lock(); err != nil {
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	from := r.GetFromSubscriber()
-	if r.HasFromSubscriber() && (from == "" || from == sub) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid start")
-	}
 	contract, err := cellstate.Registration(r)
 	if err != nil {
 		return nil, err
@@ -966,18 +960,6 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	for _, id := range contract.Processors {
 		if owner := c.processors[id]; owner != "" && owner != sub {
 			return nil, cellstate.AlreadyOwned(id, sub, owner)
-		}
-	}
-	if from != "" && !c.started(sub) {
-		if err := cellstate.CheckSource(r, c.state[0][cellstate.ContractKey(from)], c.owners(from)); err != nil {
-			return nil, err
-		}
-	}
-	// Check every shard first, so that a failure starts none.
-	for j, log := range c.logs {
-		l, source := c.lanes[laneKey{sub, j}], c.lanes[laneKey{from, j}]
-		if from != "" && len(log) > 0 && (l == nil || l.unstarted) && (source == nil || source.unstarted) {
-			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
 	first := !c.started(sub)
@@ -1006,19 +988,6 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.unstarted = false
 			if r.GetFromNow() {
 				l.ack = uint64(len(log))
-			} else if source := c.lanes[laneKey{from, j}]; source != nil {
-				l.ack = source.ack
-				parks, err := c.parks(from, j, source.index.Streams(source.Parked))
-				if err != nil {
-					return nil, err
-				}
-				changes, err := parks.Copy(sub, c.state[int32(j)][cellstate.Failing(from)], time.Now().UTC())
-				if err != nil {
-					return nil, err
-				}
-				if _, err := c.applyState(v1.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
-					return nil, err
-				}
 			}
 			l.start = l.ack
 		}
@@ -1029,19 +998,13 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 		return nil, err
 	}
 	accepted = true
-	if r.GetHandlerVersion() > c.handlerVersion(sub) {
-		if err := c.moveVersion(sub, r.GetHandlerVersion()); err != nil {
-			return nil, err
-		}
-	}
-	out.HandlerVersion = c.handlerVersion(sub)
 	return out.Build(), nil
 }
 
 // PauseSubscriber blocks new grants without revoking an active one.
 func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
 	sub, paused := r.GetSubscriber(), r.GetPaused()
-	if err := checkSubscriber(ctx, sub, 0); err != nil {
+	if err := checkSubscriber(ctx, sub); err != nil {
 		return nil, err
 	}
 	if err := c.lock(); err != nil {
@@ -1051,7 +1014,7 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 	if paused == c.paused(sub) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
-	marker := cellstate.Marker{Paused: paused, HandlerVersion: c.handlerVersion(sub)}
+	marker := cellstate.Marker{Paused: paused}
 	if _, err := c.applyState(cellstate.Mark(sub, marker, cellstate.PauseAudit(sub, r.GetActor(), paused)...)); err != nil {
 		return nil, err
 	}
@@ -1066,36 +1029,14 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 	return &v1.PauseSubscriberResponse{}, nil
 }
 
-// SetHandlerVersion moves a started subscriber to another handler version.
-func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error) {
-	sub, version := r.GetSubscriber(), r.GetHandlerVersion()
-	if err := checkSubscriber(ctx, sub, version); err != nil {
-		return nil, err
-	}
-	if err := c.lock(); err != nil {
-		return nil, err
-	}
-	defer c.mu.Unlock()
-	if err := cellstate.CheckUnfixed(sub, c.state[0][cellstate.ContractKey(sub)], c.owners(sub)); err != nil {
-		return nil, err
-	}
-	if !c.started(sub) || c.handlerVersion(sub) == version {
-		return nil, cellstate.VersionUnchanged()
-	}
-	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)...); err != nil {
-		return nil, err
-	}
-	return &v1.SetHandlerVersionResponse{}, nil
-}
-
-func checkSubscriber(ctx context.Context, sub string, version uint64) error {
+func checkSubscriber(ctx context.Context, sub string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if sub == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
-	return cellstate.ValidateVersion(version)
+	return nil
 }
 
 // startLanes starts every shard with the subscriber's first grant.
@@ -1118,36 +1059,4 @@ func (c *Cluster) newLane(sub string) *testLane {
 func (c *Cluster) paused(sub string) bool {
 	control, err := cellstate.Snapshot(nil, c.state[0][cellstate.GenerationKey(sub)], c.log.Restored())
 	return err != nil || control.GetPaused()
-}
-
-func (c *Cluster) handlerVersion(sub string) uint64 {
-	if l := c.lanes[laneKey{sub, 0}]; l != nil {
-		return l.version
-	}
-	return 0
-}
-
-// moveVersion revokes active grants by changing their identity. The lease
-// stays, so the old handler has time to stop before the next delivery.
-func (c *Cluster) moveVersion(sub string, version uint64, audit ...*v1.StateChange) error {
-	marker := cellstate.Marker{Paused: c.paused(sub), HandlerVersion: version}
-	if _, err := c.applyState(cellstate.Mark(sub, marker, audit...)); err != nil {
-		return err
-	}
-	for j := range c.logs {
-		k := laneKey{sub, j}
-		l := c.lanes[k]
-		if l == nil {
-			l = c.newLane(sub)
-			c.lanes[k] = l
-		}
-		l.version = version
-		l.Lane = l.Restart(time.Now())
-		if l.active != nil {
-			delete(c.grants, l.active.id)
-			l.active.id = rand.Text()
-			c.grants[l.active.id] = k
-		}
-	}
-	return nil
 }

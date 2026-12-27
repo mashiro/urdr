@@ -906,7 +906,7 @@ func TestViewAndSaga(t *testing.T) {
 	}
 }
 
-// pullGrant pulls for a subscriber without a handler version.
+// pullGrant pulls for a subscriber without a contract.
 func pullGrant(ctx context.Context, c interface {
 	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
 }, name string) (*v.PullResponse, error) {
