@@ -99,7 +99,7 @@ func (r run) bundle(path, role, password string) (err error) {
 		}
 	}
 	if r.receives(role) {
-		tools = append(tools, "\"github:mashiro/otelop\" = \"3.1.0\"")
+		tools = append(tools, "\"github:mashiro/otelop\" = \"3.2.0\"")
 	}
 	b, e := json.Marshal(r.layout)
 	if e != nil {

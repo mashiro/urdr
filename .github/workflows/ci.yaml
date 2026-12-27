@@ -39,7 +39,7 @@ jobs:
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
       - &mise
         name: Install development tools
-        uses: jdx/mise-action@v5.6.1
+        uses: jdx/mise-action@v5.6.2
       - name: Wait for the Go cache
         wait: cache
 
