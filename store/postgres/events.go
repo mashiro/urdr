@@ -43,8 +43,6 @@ type appendRequest struct {
 	Rows *v.CommitAtomicRequest
 	// Outdated has the rows that the command does not make.
 	Outdated []emission.Outdated
-	// Reads has the rows that the command was decided on.
-	Reads []*v.RowsRead
 	// Snapshots are stored with the events, each unless a newer version is
 	// already stored for its StateVersion, or not at all.
 	Snapshots    []store.SnapshotWrite
@@ -534,7 +532,7 @@ const appendOutcomeSQL = `, cmd AS (
 // same streams or shards wait for each other in one order.
 func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, error) {
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
-	reads := len(a.Reads) > 0 // Whether it depends on a stream that it does not write.
+	reads := false // Whether it depends on a stream that it does not write.
 	shards := make([]int16, len(a.Writes))
 	checks := make([]int, len(a.Writes))
 	var writes []int
@@ -599,9 +597,6 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 					batch.Queue(sql, shards[i], w.Stream.Type, w.Stream.ID, int64(w.Expected), keyed)
 				}
 			}
-			for _, r := range a.Reads {
-				batch.Queue(checkReadSQL, r.GetList(), r.GetIndex(), r.GetValue(), cellatomic.MaxRowPage+1, r.GetDigest(), keyed)
-			}
 			if reads {
 				batch.Queue(checkDeletions, shards[0], keyed)
 			}
@@ -663,12 +658,6 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 			for n := range checks {
 				more--
 				if err := readAppendCheck(br.QueryRow(), guard != unguarded && n == len(checks)-1); err != nil {
-					return err
-				}
-			}
-			for range a.Reads {
-				more--
-				if err := readReadCheck(br); err != nil {
 					return err
 				}
 			}

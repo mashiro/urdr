@@ -27,8 +27,7 @@ import (
 // Ignorable declares that a release that does not know the event may decide
 // without it, such as a note that no decision depends on. Its own state and rows
 // then lack the event. Without this, that release refuses commands on every stream
-// that has the event, and those that decide on a list of the stream type (RowsBy),
-// with ReasonEventUnknown.
+// that has the event, with ReasonEventUnknown.
 //
 // event is the getter of the event, such as (*orderv1.OrderEvent).GetNoted. The
 // Cell keeps the declaration for good. It also lets a later release drop the event
@@ -50,15 +49,15 @@ func ReadsOnly[S State[S, E], E, V proto.Message](stream *Stream[S, E], event fu
 // errOtherEvents is of a snapshot of a release that knows other events.
 var errOtherEvents = errors.New("the snapshot leaves out other events than this release does")
 
-// eventUnknown refuses a command that depends on an event of another release. id is the
-// stream that has the event, or empty for a list.
-func (a *App) eventUnknown(typ string, number int32, c *v.EmissionCase, id, where string) error {
+// eventUnknown refuses a command that depends on an event of another release, which
+// the stream has.
+func (a *App) eventUnknown(typ string, number int32, c *v.EmissionCase, id string) error {
 	name := fmt.Sprintf("with the number %d", number)
 	if c != nil {
 		name = fmt.Sprintf("%q", c.GetName())
 	}
 	return cellatomic.EventUnknown(connect.Errorf(connect.CodeUnavailable,
-		"this release does not know the event %s of the stream type %q, which %s: a process of the release that stores the event can decide the command", name, typ, where),
+		"this release does not know the event %s of the stream type %q, which %q has: a process of the release that stores the event can decide the command", name, typ, id),
 		cellatomic.EventNeed{Type: typ, Number: number}, id, a.source)
 }
 
@@ -127,7 +126,7 @@ func (s *Stream[S, E]) knows(ctx context.Context, id string, seen caseSet) error
 	if err != nil || !found {
 		return err
 	}
-	return s.app.eventUnknown(s.typ, number, c, id, fmt.Sprintf("%q has", id))
+	return s.app.eventUnknown(s.typ, number, c, id)
 }
 
 // knows refuses the states that a command is to decide on.
@@ -177,44 +176,6 @@ func (s *Stream[S, E]) only(number int32) bool {
 	return slices.Contains(s.rules.readsOnly, number)
 }
 
-// known refuses rows that may miss a stream or be of a state that misses an event.
-// Nothing in the rows tells of that.
-func (l *listRows) known(ctx context.Context) error {
-	cases := l.declared().GetCases()
-	c, found, err := l.app.findInContract(ctx, func(contract *v.EmissionContract) (*v.EmissionCase, bool) {
-		if unseen := emission.Unseen(contract, l.typ, cases); len(unseen) > 0 {
-			return unseen[0], true
-		}
-		return nil, false
-	})
-	if err != nil || !found {
-		return err
-	}
-	return l.app.eventUnknown(l.typ, c.GetNumber(), c, "", fmt.Sprintf("the rows of the list %q lack", l.name))
-}
-
-// known checks the rows that a command was decided on. It is called with every
-// contract that the decision is sent under. The rows of a former release do not
-// change when they come to lack an event. The command then needs other rows.
-func (r *rowReads) known(ctx context.Context) error {
-	for _, read := range r.all {
-		l := r.app.lists[read.GetList()]
-		if err := l.known(ctx); err != nil {
-			return err
-		}
-		view, err := r.app.emissionNow(ctx)
-		if err != nil {
-			return err
-		}
-		for _, as := range view.contract.GetLists() {
-			if as.GetStreamType() == l.typ && as.GetList() == l.name && as.GetVersion() == read.GetVersion() && len(emission.Unseen(view.contract, l.typ, as.GetCases())) > 0 {
-				return cellatomic.WithReason(connect.Errorf(connect.CodeAborted, "the rows of the list %q lack an event since the command was decided", l.name), cellatomic.RowsChangedReason)
-			}
-		}
-	}
-	return nil
-}
-
 // openEvents tells the Cell that the App stores these events from now on. Only the
 // first command of all releases that decides such an event does so.
 func (a *App) openEvents(ctx context.Context, view *emissionView, decisions []*v.CommitDecisionRequest) (*emissionView, error) {
@@ -223,7 +184,7 @@ func (a *App) openEvents(ctx context.Context, view *emissionView, decisions []*v
 		if len(stored) == 0 {
 			return view, nil
 		}
-		_, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared, RunningLists: a.runningLists(), Stored: stored}.Build())
+		_, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared, Stored: stored}.Build())
 		if err != nil {
 			return nil, err
 		}

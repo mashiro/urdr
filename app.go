@@ -97,9 +97,7 @@ func (a *App) requireStream(typ string) {
 type Option func(*App)
 
 // WithMaxAttempts sets how many times a command retries on optimistic
-// version conflict before returning Aborted (default 5, minimum 1). A command
-// that decides on a list (RowsBy) is decided up to four times as often again
-// while other processes change the rows.
+// version conflict before returning Aborted (default 5, minimum 1).
 func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }

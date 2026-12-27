@@ -214,10 +214,6 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
-// lineAttempts is how many times more often than others a command is decided that
-// has the turns of the rows. It only loses against other processes.
-const lineAttempts = 4
-
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
 	ephemeral := run.key == ""
 	defer func() {
@@ -235,8 +231,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		run.key = "generated/" + NewID()
 	}
 	var input any
-	// inLine is set once the command has the turns of the rows that it reads.
-	prepared, turned, inLine := false, false, false
+	prepared, turned := false, false
 	// Another run of this request in the process may decide it while this one
 	// waits for its turn. looked is how many had their turn before the last
 	// lookup of the outcome.
@@ -247,24 +242,13 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		defer copies.Leave()
 	}
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
-	reads := &rowReads{app: c.app}
-	if ctx.Value(rowReadsKey{}) != nil {
-		ctx = context.WithValue(ctx, rowReadsKey{}, nil) // The Load of another command sends this one.
-	}
-	outside := ctx
-	// overtaken is set when another command has changed the rows. The next attempt
-	// follows at once: it has the turns, or it gets in line for them.
-	overtaken := false
-	var loaded time.Time
-	var passed time.Duration // How long the command let others pass.
 	var last error
-	for tries, lost := 0, 0; tries < c.app.engine.MaxAttempts; tries++ {
-		observation.attempts = tries + lost + 1
+	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
+		observation.attempts = tries + 1
 		refresh := propose && tries == 1 && connect.CodeOf(last) == connect.CodeAborted
-		if tries > 0 && !refresh && !overtaken && !remoteRetry(ctx, tries) {
+		if tries > 0 && !refresh && !remoteRetry(ctx, tries) {
 			return zero, ctx.Err()
 		}
-		overtaken = false
 		foldCtx := ctx
 		var prefetched *v1.ReadHistoryResponse
 		var prefix uint64
@@ -297,18 +281,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			if err != nil {
 				return zero, err
 			}
-			if values := reads.values(); turned && !inLine && len(values) > 0 {
-				// Commands get in each other's way. In this process, the ones that
-				// decide on the rows now do it one after another.
-				give, err := c.app.engine.TakeRowTurns(outside, values)
-				if err != nil {
-					return zero, err
-				}
-				defer give()
-				inLine = true
-			}
-			loaded = time.Now()
-			input, err = c.load(reads.begin(ctx), cmd)
+			input, err = c.load(ctx, cmd)
 			if err != nil {
 				return zero, err
 			}
@@ -345,13 +318,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				// The command before this one changed the stream.
 				prefetched = nil
 			}
-		}
-		if prepared && !inLine && c.app.engine.RowsWanted(outside, reads.values()) {
-			// Others are in line for the rows. This command would change them before
-			// the first one has decided, again and again. Get in line, too.
-			prepared = false
-			tries--
-			continue
 		}
 		if prefetched != nil {
 			foldCtx = context.WithValue(foldCtx, historyPrefix{refs[0], prefix}, prefetched)
@@ -429,9 +395,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			req.SetRejection(data)
 		}
 		var pair *v1.CommitAtomicRequest
-		view := c.app.emitted.latest.Load()
-		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) || len(reads.all) > 0 {
-			if pair, err = c.atomicRequest(ctx, req, refs, versions, seen, events, former, next, reads.all); err != nil {
+		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) {
+			if pair, err = c.atomicRequest(req, refs, versions, seen, events, former, next); err != nil {
 				return zero, err
 			}
 		}
@@ -443,29 +408,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			}
 		}
 		out, err := underContract(ctx, c.app, decisions, func() (*v1.CommitAtomicResponse, error) {
-			if !inLine {
-				waited, done := c.app.engine.LetRowsPass(outside, changedValues(former, pair.GetRows(), reads.values()), engine.PassTime-observation.waited-passed)
-				defer done()
-				passed += waited
-			}
-			if latest := c.app.emitted.latest.Load(); latest != view && len(events) > 0 {
-				// The rows depend on the lists that the contract has. The Cell would
-				// take one that is left out as unchanged for one that nobody has made.
-				rows, err := c.rowChanges(ctx, refs, versions, seen, events, former, next)
-				if err != nil {
-					return nil, err
-				}
-				if pair == nil && len(rows) > 0 {
-					pair = v1.CommitAtomicRequest_builder{Decisions: decisions}.Build()
-				}
-				if pair != nil {
-					pair.SetRows(rows)
-				}
-				view = latest
-			}
-			if err := reads.known(ctx); err != nil {
-				return nil, err
-			}
 			if pair != nil {
 				return c.app.cell.CommitAtomic(ctx, pair)
 			}
@@ -488,18 +430,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				}
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
-				if reads.refused(err) {
-					prepared, overtaken = false, true
-					if inLine && lost > 0 {
-						// Once can be a command of this process that was not in line yet.
-						c.app.engine.RowsLost(reads.values(), time.Since(loaded))
-					}
-					if inLine && lost < lineAttempts*c.app.engine.MaxAttempts {
-						// Another command was faster, so that commands do go on.
-						lost++
-						tries--
-					}
-				}
 				continue
 			}
 			return zero, c.cellError(err)

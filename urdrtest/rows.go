@@ -1,7 +1,6 @@
 package urdrtest
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"maps"
@@ -43,28 +42,6 @@ func (c *Cluster) putRow(k rowKey, row madeRow) {
 	}
 }
 
-// checkReads tells whether the rows that a command was decided on are the ones
-// that there are.
-func (c *Cluster) checkReads(reads []*v.RowsRead) error {
-	for _, r := range reads {
-		for k := range c.outdated {
-			if k.list == r.GetList() {
-				return cellatomic.RowsOutdated()
-			}
-		}
-		var rows []*v.ListedRow
-		for k, row := range c.rows {
-			if key := cellatomic.RowKey(row.RowChange, r.GetIndex()); k.list == r.GetList() && key != nil && key.GetValue() == r.GetValue() {
-				rows = append(rows, v.ListedRow_builder{StreamId: k.ref.ID, Data: row.GetData()}.Build())
-			}
-		}
-		if !bytes.Equal(cellatomic.RowsDigest(rows), r.GetDigest()) {
-			return cellatomic.RowsChanged()
-		}
-	}
-	return nil
-}
-
 func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error {
 	for _, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
@@ -87,21 +64,15 @@ func (tx *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) erro
 	return nil
 }
 
-func (tx *emissionTx) Differ(typ string, rows []*v.StreamRow) (found emission.Difference, err error) {
+func (tx *emissionTx) Differ(typ string, rows []*v.StreamRow) (different []string, err error) {
 	for _, r := range rows {
 		ref := store.StreamRef{Type: typ, ID: r.GetStreamId()}
 		k := rowKey{r.GetRow().GetList(), ref}
-		switch now := uint64(len(tx.c.streams[ref])); {
-		case now == 0 || tx.c.deleted[ref]:
-		case now != r.GetVersion():
-			found.Moved = append(found.Moved, ref.ID)
-		case tx.c.outdated[k]:
-			found.Outdated++
-		case !cellatomic.SameRow(tx.c.rows[k].RowChange, r.GetRow()):
-			found.Different = append(found.Different, ref.ID)
+		if !tx.c.deleted[ref] && !tx.c.outdated[k] && uint64(len(tx.c.streams[ref])) == r.GetVersion() && !cellatomic.SameRow(tx.c.rows[k].RowChange, r.GetRow()) {
+			different = append(different, ref.ID)
 		}
 	}
-	return found, nil
+	return different, nil
 }
 
 func (e emissions) DropRows(ctx context.Context, list string) (bool, error) {

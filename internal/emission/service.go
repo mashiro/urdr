@@ -76,21 +76,10 @@ type Tx interface {
 	// rows have the name of the stored list, and the streams are in the order of
 	// their IDs.
 	StoreRows(streamType string, rows []*v.StreamRow, fill bool) error
-	// Differ compares rows with the stored ones, all at one moment.
-	Differ(streamType string, rows []*v.StreamRow) (Difference, error)
+	// Differ returns the streams that have the version and another row, which is
+	// not outdated. It reads everything at one moment.
+	Differ(streamType string, rows []*v.StreamRow) ([]string, error)
 	Lanes
-}
-
-// Difference is what a comparison of rows with the stored ones finds. A deleted
-// stream is in none of them.
-type Difference struct {
-	// Different are the streams that have the version and another row, which is not
-	// outdated.
-	Different []string
-	// Moved are the streams that have another version.
-	Moved []string
-	// Outdated counts the streams that have the version and an outdated row.
-	Outdated uint32
 }
 
 // Store is what a Cell implements for the service.
@@ -254,7 +243,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			next, err := extended(tx, state, active, declared, r.GetRunningLists(), r.GetStored())
+			next, err := extended(tx, state, active, declared, r.GetStored())
 			if err != nil {
 				return err
 			}
@@ -276,7 +265,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			next, err := extended(tx, state, active, declared, r.GetRunningLists(), r.GetStored())
+			next, err := extended(tx, state, active, declared, r.GetStored())
 			if err != nil {
 				return err
 			}
@@ -300,7 +289,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 	}
 }
 
-func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContract, running []string, stored []*v.StoredCases) (*v.EmissionContract, error) {
+func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContract, stored []*v.StoredCases) (*v.EmissionContract, error) {
 	declared, err := owned(tx, active, declared)
 	if err != nil {
 		return nil, err
@@ -315,7 +304,7 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 		next = proto.CloneOf(active)
 	}
 	// Lists have nothing to do with an operation.
-	if err := addLists(next, declared, running, has); err != nil {
+	if err := addLists(next, declared, has); err != nil {
 		return nil, err
 	}
 	// Neither have the events that commands may store already.
