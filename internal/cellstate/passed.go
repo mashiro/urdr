@@ -1,26 +1,9 @@
 package cellstate
 
 import (
-	"connectrpc.com/connect/v2"
-
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/commandtoken"
-	"github.com/mashiro/urdr/store"
 )
-
-// InheritedKey names the entry of a stream that was parked by the subscriber
-// that this one started from. It stays after the stream catches up, because it
-// says which events before the start this subscriber gets.
-func InheritedKey(name string, ref store.StreamRef) string {
-	return InheritedRoot(name) + Component(ref.Type) + "/" + Component(ref.ID)
-}
-
-// InheritedRoot groups the streams that a subscriber took over parked on one
-// shard.
-func InheritedRoot(name string) string { return "inherited/" + Component(name) + "/" }
-
-// Inherited is the first version that the subscriber gets of a stream.
-type Inherited struct{ First uint64 }
 
 // Reached is what a Cell reads, all at one time, about a subscriber and the
 // events that one command wrote to one stream.
@@ -32,8 +15,8 @@ type Reached struct {
 	BeforeStart bool
 	// Acknowledged reports that the checkpoint is not before the last one.
 	Acknowledged bool
-	// Parked and Inherited are the entries of the stream, or nil.
-	Parked, Inherited *v.StateEntry
+	// Parked is the entry of the stream, or nil.
+	Parked *v.StateEntry
 }
 
 // PassedStatus combines what a Cell read for every range of a token. An event
@@ -64,18 +47,7 @@ func (r Reached) status(events commandtoken.Range) (v.PassedResponse_Status, err
 	// The later events of the range have later positions and versions, so the
 	// first one decides for all of them.
 	if r.BeforeStart {
-		var in Inherited
-		if r.Inherited.GetVersion() != 0 {
-			if err := Decode(r.Inherited, &in); err != nil {
-				return 0, err
-			}
-			if in.First == 0 {
-				return 0, connect.NewError(connect.CodeDataLoss, "invalid inherited stream")
-			}
-		}
-		if in.First == 0 || events.First < in.First {
-			return v.PassedResponse_STATUS_OUT_OF_RANGE, nil
-		}
+		return v.PassedResponse_STATUS_OUT_OF_RANGE, nil
 	}
 	if !r.Acknowledged {
 		return v.PassedResponse_STATUS_WAITING, nil

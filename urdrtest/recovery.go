@@ -127,9 +127,8 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 	d.history, d.isolated, d.approval = d.history.Restored(epoch, ends), true, nil
 	clear(d.grants)
 	c := d.bind()
-	var subs []restore.Subscriber
-	for _, name := range d.subscribers() {
-		subs = append(subs, restore.Subscriber{Name: name, HandlerVersion: c.handlerVersion(name)})
+	names := d.subscribers()
+	for _, name := range names {
 		for j := range d.logs {
 			k := laneKey{name, j}
 			if d.lanes[k] == nil {
@@ -140,7 +139,7 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 			l.Lane = l.Restart(time.Now())
 		}
 	}
-	_, err = c.applyState(restore.Pause(subs...))
+	_, err = c.applyState(restore.Pause(names...))
 	return err
 }
 

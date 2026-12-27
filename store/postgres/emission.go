@@ -15,7 +15,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
-	"github.com/mashiro/urdr/internal/restore"
 )
 
 type emissionService = emission.Service
@@ -256,10 +255,10 @@ func (t *emissionTx) SetLanes(name, contractID string, frozen bool) error {
 // mark starts a generation in which everything is as before.
 func (t *emissionTx) mark(name string) error {
 	var m cellstate.Marker
-	if err := t.tx.QueryRow(t.ctx, `SELECT bool_or(paused),max(handler_version) FROM urdr_grants WHERE name=$1`, name).Scan(&m.Paused, &m.HandlerVersion); err != nil {
+	if err := t.tx.QueryRow(t.ctx, `SELECT bool_or(paused) FROM urdr_grants WHERE name=$1`, name).Scan(&m.Paused); err != nil {
 		return err
 	}
-	return t.c.db.mark(t.ctx, t.tx, cellstate.Mark(name, m), restore.Subscriber{Name: name, HandlerVersion: m.HandlerVersion})
+	return t.c.db.mark(t.ctx, t.tx, cellstate.Mark(name, m), name)
 }
 
 func (t *emissionTx) Fence(name string) (ended bool, err error) {

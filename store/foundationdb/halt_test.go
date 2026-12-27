@@ -80,21 +80,21 @@ func (c *haltCell) lane(name string) lane {
 	return l.(lane)
 }
 
-func (c *haltCell) start(name string, group *v.GroupContract, version uint64) (*v.StartSubscriberResponse, error) {
-	return c.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, HandlerVersion: version}.Build())
+func (c *haltCell) start(name string, group *v.GroupContract) (*v.StartSubscriberResponse, error) {
+	return c.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: name, Contract: group}.Build())
 }
 
-func (c *haltCell) register(name string, group *v.GroupContract, version uint64) string {
+func (c *haltCell) register(name string, group *v.GroupContract) string {
 	c.t.Helper()
-	out, err := c.start(name, group, version)
+	out, err := c.start(name, group)
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	return out.GetContractId()
 }
 
-func (c *haltCell) pull(j int, name, contract string, version uint64) (*v.PullDeliveryResponse, error) {
-	return c.pullDelivery(c.t.Context(), v.PullDeliveryRequest_builder{Subscriber: name, ContractId: contract, HandlerVersion: version}.Build(), j)
+func (c *haltCell) pull(j int, name, contract string) (*v.PullDeliveryResponse, error) {
+	return c.pullDelivery(c.t.Context(), v.PullDeliveryRequest_builder{Subscriber: name, ContractId: contract}.Build(), j)
 }
 
 func (c *haltCell) want(what string, err error, code connect.Code) {
@@ -142,8 +142,8 @@ func TestHaltedLaneKeepsItsGroup(t *testing.T) {
 		t.Run(damage, func(t *testing.T) {
 			c := openHaltCell(t)
 			ctx := t.Context()
-			id := c.register("list", viewContract(1), 0)
-			d, err := c.pull(1, "list", id, 0)
+			id := c.register("list", viewContract(1))
+			d, err := c.pull(1, "list", id)
 			c.granted("the healthy shard", d, err)
 			failed := v.ParkedEvent_builder{Position: c.positions[1], Error: "down"}.Build()
 			if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: d.GetGrant().GetGrantId(), Blocked: failed, MaxBackoffMillis: 1}.Build()); err != nil {
@@ -156,21 +156,19 @@ func TestHaltedLaneKeepsItsGroup(t *testing.T) {
 					workers = append(workers, "", "other")
 				}
 				for _, worker := range workers {
-					_, err := c.pull(0, "list", worker, 0)
+					_, err := c.pull(0, "list", worker)
 					c.want(when+": pull by contract "+strconv.Quote(worker), err, connect.CodeDataLoss)
 				}
-				d, err := c.pull(1, "list", "", 0)
+				d, err := c.pull(1, "list", "")
 				c.superseded(when+": an unregistered worker on the other shard", d, err)
 				_, err = c.client().SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "list", Position: c.positions[1]}.Build())
 				c.want(when+": skip on the other shard", err, connect.CodeFailedPrecondition)
-				_, err = c.start("list", viewContract(2), 0)
+				_, err = c.start("list", viewContract(2))
 				c.want(when+": another revision", err, connect.CodeFailedPrecondition)
-				_, err = c.start("list", nil, 0)
+				_, err = c.start("list", nil)
 				c.want(when+": a group", err, connect.CodeFailedPrecondition)
-				_, err = c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: 1}.Build())
-				c.want(when+": a handler version", err, connect.CodeFailedPrecondition)
 				// The other shards go on after a restart.
-				if out, err := c.start("list", viewContract(1), 0); err != nil || out.GetContractId() != id {
+				if out, err := c.start("list", viewContract(1)); err != nil || out.GetContractId() != id {
 					t.Errorf("%s: a restart = %v, %v", when, out, err)
 				}
 			}
@@ -188,73 +186,34 @@ func TestHaltedLaneKeepsItsGroup(t *testing.T) {
 	}
 }
 
-func TestHaltedLaneKeepsItsHandlerVersion(t *testing.T) {
-	for damage, corrupt := range damages {
-		t.Run(damage, func(t *testing.T) {
-			c := openHaltCell(t)
-			c.register("mail", nil, 3)
-			c.set("mail", corrupt(c.lane("mail")))
-			c.audit()
-			if l := c.lane("mail"); damage == "readable" && l.HandlerVersion != 3 {
-				t.Errorf("the halted lane is %+v", l)
-			}
-			// An older release must not take the subscriber back.
-			if out, err := c.start("mail", nil, 2); err != nil || out.GetHandlerVersion() != 3 {
-				t.Errorf("an older release started %v, %v", out, err)
-			}
-			for _, version := range []uint64{0, 2, 3} {
-				_, err := c.pull(0, "mail", "", version)
-				c.want("the halted shard at version "+strconv.FormatUint(version, 10), err, connect.CodeDataLoss)
-			}
-			d, err := c.pull(1, "mail", "", 2)
-			c.superseded("the older release", d, err)
-			d, err = c.pull(1, "mail", "", 3)
-			c.granted("the current release", d, err)
-		})
-	}
-}
-
 // Clearing a halted lane leaves the rest of the subscriber as it was.
 func TestClearedLaneWaitsForItsGroup(t *testing.T) {
 	c := openHaltCell(t)
 	ctx := t.Context()
-	id := c.register("list", viewContract(1), 0)
-	c.register("mail", nil, 3)
-	for _, name := range []string{"list", "mail"} {
-		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build()); err != nil {
+	id := c.register("list", viewContract(1))
+	pause := func(paused bool) {
+		t.Helper()
+		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: paused}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		c.set(name, []byte("corrupt"))
 	}
+	pause(true)
+	c.set("list", []byte("corrupt"))
 	c.audit()
 	c.set("list", nil)
-	c.set("mail", nil)
 	for range 2 {
-		d, err := c.pull(0, "list", "", 0)
+		d, err := c.pull(0, "list", "")
 		c.superseded("a relay under the name of the group", d, err)
-		d, err = c.pull(0, "mail", "", 0)
-		c.superseded("a release without a version", d, err)
 	}
-	c.register("list", viewContract(1), 0)
-	c.register("mail", nil, 3)
-	pull := func(name string) (*v.PullDeliveryResponse, error) {
-		if name == "list" {
-			return c.pull(0, name, id, 0)
-		}
-		return c.pull(0, name, "", 3)
+	c.register("list", viewContract(1))
+	if d, err := c.pull(0, "list", id); err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
+		t.Errorf("pulled %v, %v while paused", d, err)
 	}
-	for _, name := range []string{"list", "mail"} {
-		if d, err := pull(name); err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
-			t.Errorf("%s pulled %v, %v while paused", name, d, err)
-		}
-		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		d, err := pull(name)
-		c.granted(name+" after the recovery", d, err)
-		if d.GetGeneration() != 3 && name == "mail" || d.GetGeneration() != 2 && name == "list" {
-			t.Errorf("%s has generation %d", name, d.GetGeneration())
-		}
+	pause(false)
+	d, err := c.pull(0, "list", id)
+	c.granted("the group after the recovery", d, err)
+	if d.GetGeneration() != 2 {
+		t.Errorf("generation %d, want 2", d.GetGeneration())
 	}
 }
 
@@ -263,14 +222,14 @@ func TestClearedLaneStartsWhereItsRegistrationSays(t *testing.T) {
 	for _, fromNow := range []bool{false, true} {
 		t.Run("fromNow="+strconv.FormatBool(fromNow), func(t *testing.T) {
 			c := openHaltCell(t)
-			id := c.register("list", viewContract(1), 0)
+			id := c.register("list", viewContract(1))
 			c.set("list", nil)
-			if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "list", Contract: viewContract(1), FromNow: &fromNow}.Build()); err != nil {
+			if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "list", Contract: viewContract(1), FromNow: fromNow}.Build()); err != nil {
 				t.Fatal(err)
 			}
-			d, err := c.pull(1, "list", id, 0)
+			d, err := c.pull(1, "list", id)
 			c.granted("the other shard", d, err)
-			d, err = c.pull(0, "list", id, 0)
+			d, err = c.pull(0, "list", id)
 			if !fromNow {
 				c.granted("the cleared shard", d, err)
 			} else if err != nil || d.GetSuperseded() || len(d.GetGrant().GetRecords()) != 0 {
@@ -285,8 +244,7 @@ func TestClearedLaneStartsWhereItsRegistrationSays(t *testing.T) {
 func TestDamagedStartHaltsTheLane(t *testing.T) {
 	c := openHaltCell(t)
 	ctx := t.Context()
-	fromNow := true
-	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", FromNow: &fromNow}.Build()); err != nil {
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", FromNow: true}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	first := c.lane("mail")
@@ -295,7 +253,7 @@ func TestDamagedStartHaltsTheLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := tokens.End(t, out.GetToken())
-	d, err := c.pull(0, "mail", "", 0)
+	d, err := c.pull(0, "mail", "")
 	c.granted("the second event", d, err)
 	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "mail", GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
@@ -337,18 +295,14 @@ func TestDamagedStartHaltsTheLane(t *testing.T) {
 			_, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "mail", Position: c.positions[0]}.Build())
 			c.want("PassedEvent before the audit", err, connect.CodeDataLoss)
 			if l.Position != second { // It has an event to get.
-				_, err = c.pull(0, "mail", "", 0)
+				_, err = c.pull(0, "mail", "")
 				c.want("a pull before the audit", err, connect.CodeDataLoss)
 			}
-			_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new("mail")}.Build())
-			c.want("a copy before the audit", err, connect.CodeDataLoss)
 			c.audit()
 			if l := c.lane("mail"); !l.Halted {
 				t.Errorf("the audit left %+v", l)
 			}
 			c.want("Passed after the audit", passed(), connect.CodeDataLoss)
-			_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new("mail")}.Build())
-			c.want("a copy after the audit", err, connect.CodeDataLoss)
 			if err := c.Check(ctx); err != nil {
 				t.Error("the Cell stopped:", err)
 			}
@@ -375,7 +329,7 @@ func TestPullGoesOnAfterADamagedLane(t *testing.T) {
 				for i := 0; id == "" || g.shard(store.StreamRef{Type: "cart", ID: id}) != 1; i++ {
 					id = strconv.Itoa(i)
 				}
-				contract := c.register("list", viewContract(1), 0)
+				contract := c.register("list", viewContract(1))
 				c.set("list", corrupt(c.lane("list")))
 				c.audit()
 				if !audited {
@@ -385,7 +339,7 @@ func TestPullGoesOnAfterADamagedLane(t *testing.T) {
 				g.turns.Store("list", cursor)
 				pull := func(start int, contract string) (*v.PullDeliveryResponse, error) {
 					cursor.turn.Store(uint64(start + shards - 1))
-					return c.pull(-1, "list", contract, 0)
+					return c.pull(-1, "list", contract)
 				}
 				for start := range shards {
 					for _, ready := range []bool{false, true} {
@@ -408,9 +362,9 @@ func TestPullGoesOnAfterADamagedLane(t *testing.T) {
 					d, err := pull(start, "other")
 					c.superseded("a worker of another contract", d, err)
 				}
-				_, err = c.pull(0, "list", contract, 0)
+				_, err = c.pull(0, "list", contract)
 				c.want("a pull of the damaged shard", err, connect.CodeDataLoss)
-				if d, err := c.pull(1, "list", contract, 0); err != nil || d.GetGrant().GetGrantId() != "" {
+				if d, err := c.pull(1, "list", contract); err != nil || d.GetGrant().GetGrantId() != "" {
 					t.Errorf("a pull of the other shard = %v, %v", d, err)
 				}
 			})
@@ -436,7 +390,7 @@ func TestAuditLeavesARepairedLane(t *testing.T) {
 	for _, when := range []string{"before the halt", "during the halt"} {
 		t.Run(when, func(t *testing.T) {
 			c := openHaltCell(t)
-			id := c.register("list", viewContract(1), 0)
+			id := c.register("list", viewContract(1))
 			healthy := c.lane("list")
 			c.set("list", []byte("corrupt"))
 			raw := c.db
@@ -460,7 +414,7 @@ func TestAuditLeavesARepairedLane(t *testing.T) {
 			if l := c.lane("list"); l.Halted {
 				t.Fatal("the audit halted a repaired lane")
 			}
-			d, err := c.pull(0, "list", id, 0)
+			d, err := c.pull(0, "list", id)
 			c.granted("the repaired lane", d, err)
 		})
 	}

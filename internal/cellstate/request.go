@@ -34,8 +34,6 @@ const (
 	RequestGiveUpFiring RequestKind = "give_up_firing"
 	// RequestRebook ends an operation from before a restore.
 	RequestRebook RequestKind = "rebook"
-	// RequestHandlerVersion moves a group to another handler version.
-	RequestHandlerVersion RequestKind = "handler_version"
 	// RequestReconcileSend records what a destination decided about a send.
 	RequestReconcileSend RequestKind = "reconcile_send"
 	// The operations of several stages have a request for each stage.
@@ -61,8 +59,6 @@ type Request struct {
 	Evidence    string `json:",omitempty"`
 	Actor       string
 	RequestedAt time.Time
-	// HandlerVersion is the version a RequestHandlerVersion selected.
-	HandlerVersion uint64 `json:",omitempty"`
 }
 
 // RequestFilter selects operator requests.
@@ -147,10 +143,7 @@ func ControlName(key string) string {
 // backup, because it can have sent something that the restored Cell does not
 // know. Isolate marks every known subscriber as paused, so after it only a
 // resume leaves a marker that is not.
-type Marker struct {
-	Paused         bool
-	HandlerVersion uint64 `json:",omitempty"`
-}
+type Marker struct{ Paused bool }
 
 // Mark advances the failure generation, with any audit records.
 func Mark(name string, m Marker, audits ...*v.StateChange) *v.ApplyStateRequest {
@@ -211,11 +204,6 @@ func skipRequest(j int, name string, f Failure, actor string) Request {
 	return Request{Kind: RequestSkipFailed, Name: name, Position: f.Position, Error: f.Error, Actor: actor}.stamped(j)
 }
 
-// VersionAudit records who moved a subscriber to a handler version.
-func VersionAudit(name, actor string, version uint64) []*v.StateChange {
-	return audit(0, Request{Kind: RequestHandlerVersion, Name: name, Actor: actor, HandlerVersion: version})
-}
-
 // Snapshot includes a subscriber's control state in a read of its shard.
 // restored tells whether the Cell was ever restored from a backup.
 func Snapshot(entries []*v.StateEntry, marker *v.StateEntry, restored bool) (*v.GetStateResponse, error) {
@@ -226,16 +214,16 @@ func Snapshot(entries []*v.StateEntry, marker *v.StateEntry, restored bool) (*v.
 			return nil, err
 		}
 	}
-	return v.GetStateResponse_builder{Entries: entries, Generation: marker.GetVersion(), Paused: m.Paused, HandlerVersion: m.HandlerVersion}.Build(), nil
+	return v.GetStateResponse_builder{Entries: entries, Generation: marker.GetVersion(), Paused: m.Paused}.Build(), nil
 }
 
 // SubscriberKeys are the entries on shard zero that CheckSubscriber takes, in
 // this order.
 func SubscriberKeys(name string) []string { return []string{GenerationKey(name), ContractKey(name)} }
 
-// CheckSubscriber refuses a decision about a failure that a pause, a resume or
-// a new handler version has overtaken. A fixed group must also authorize it. It reads the
-// lanes only for such a decision, which an operator makes.
+// CheckSubscriber refuses a decision about a failure that a pause or a resume
+// has overtaken. A fixed group must also authorize it. It reads the lanes only
+// for such a decision, which an operator makes.
 func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, restored bool, owners func() ([]Owner, error), current map[string]*v.StateEntry, changes map[string]DeliveryChange) error {
 	if r.HasGeneration() {
 		lanes, err := owners()
@@ -332,35 +320,16 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 	return nil
 }
 
-// ValidateVersion keeps versions within the range every Cell can store.
-func ValidateVersion(version uint64) error {
-	if version > math.MaxInt64 {
-		return connect.NewError(connect.CodeInvalidArgument, "invalid handler version")
-	}
-	return nil
-}
-
-// VersionUnchanged refuses to move a subscriber that has not started, or
-// one already at the version.
-func VersionUnchanged() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "subscriber has not started or is already at this handler version")
-}
-
-const sourceNotStartedReason = "SOURCE_NOT_STARTED"
-
-// SourceNotStarted refuses to copy a position that does not exist.
-func SourceNotStarted(name string) error {
-	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name), sourceNotStartedReason)
-}
+const viewNotStartedReason = "VIEW_NOT_STARTED"
 
 // ViewNotStarted refuses a group that waits for a View without a position.
 func ViewNotStarted(name, view string) error {
-	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "%q waits for the View %q, of which no generation has started", name, view), sourceNotStartedReason)
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "%q waits for the View %q, of which no generation has started", name, view), viewNotStartedReason)
 }
 
-// WaitsForSource reports whether err is that of SourceNotStarted or
-// ViewNotStarted. Another process may start what is missing.
-func WaitsForSource(err error) bool { return cellatomic.HasReason(err, sourceNotStartedReason) }
+// WaitsForView reports whether err is that of ViewNotStarted. Another process
+// may start the View.
+func WaitsForView(err error) bool { return cellatomic.HasReason(err, viewNotStartedReason) }
 
 // prefix is where all requests are that the filter can select.
 func (f RequestFilter) prefix() string {

@@ -16,8 +16,6 @@ import (
 type Loss struct {
 	Marker func()
 	Lane   func(shard int)
-	// Source removes a lane of the subscriber "source".
-	Source func(shard int)
 	// Reach gives every lane a generation. A marker that was made again while the
 	// clock was ahead leaves such lanes behind.
 	Reach func(generation uint64)
@@ -72,14 +70,12 @@ func CheckGenerations(t *testing.T, open func(*testing.T) (Storage, Loss)) {
 	})
 }
 
-const generationVersion = 3
-
 func every(int) bool { return true }
 
 // failing pulls a grant of the subscriber "list" and fails its first event.
 func (w *writer) failing(text string) (*v.PullDeliveryResponse, string) {
 	w.t.Helper()
-	d, err := w.PullDelivery(w.t.Context(), v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion}.Build())
+	d, err := w.PullDelivery(w.t.Context(), v.PullDeliveryRequest_builder{Subscriber: "list"}.Build())
 	if err != nil || d.GetSuperseded() {
 		w.t.Fatalf("a pull before %q: %v, %v", text, d, err)
 	}
@@ -99,7 +95,7 @@ func (w *writer) passAll() {
 	w.t.Helper()
 	ctx := w.t.Context()
 	for {
-		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion}.Build())
+		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build())
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -188,7 +184,7 @@ func checkGeneration(t *testing.T, s Storage, restore, marker bool, lost func(in
 		}
 		ids[j] = id
 	}
-	start := v.StartSubscriberRequest_builder{HandlerVersion: generationVersion}
+	start := v.StartSubscriberRequest_builder{}
 	pause := func(paused bool) error {
 		_, err := w.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: paused}.Build())
 		return err
@@ -261,7 +257,7 @@ func checkGeneration(t *testing.T, s Storage, restore, marker bool, lost func(in
 		w = r.open()
 		w.heads, w.next = heads, next
 		w.start("list", start)
-		if d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion}.Build()); err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
+		if d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
 			t.Fatal("a pull before the resume:", d, err)
 		}
 		wantCode(t, "another pause", pause(true), connect.CodeFailedPrecondition)
@@ -283,7 +279,7 @@ func checkGenerationClock(t *testing.T, s Storage, loss Loss) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := v.StartSubscriberRequest_builder{HandlerVersion: generationVersion}
+	start := v.StartSubscriberRequest_builder{}
 	w.start("list", start)
 	reached := uint64(time.Now().Add(time.Hour).UnixMicro())
 	loss.Reach(reached)
@@ -332,7 +328,7 @@ func checkUnstartedGeneration(t *testing.T, s Storage, loss Loss) {
 	}
 	w.held("list")
 	w.resume("list")
-	w.start("list", v.StartSubscriberRequest_builder{HandlerVersion: generationVersion})
+	w.start("list", v.StartSubscriberRequest_builder{})
 	w.checkFailures(func(j int) bool { return j == at }, true)
 }
 
@@ -352,9 +348,9 @@ func checkFormerRange(t *testing.T, s Storage, when string, loss Loss) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := v.StartSubscriberRequest_builder{HandlerVersion: generationVersion}
+	start := v.StartSubscriberRequest_builder{}
 	w.start("list", start)
-	d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion, MaxParked: 9}.Build())
+	d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", MaxParked: 9}.Build())
 	if err != nil || len(d.GetGrant().GetRecords()) != 2 {
 		t.Fatal(d, err)
 	}
@@ -398,7 +394,7 @@ func checkFormerRange(t *testing.T, s Storage, when string, loss Loss) {
 			t.Errorf("a wait after the start: %v, %v", p, err)
 		}
 	}
-	d, err = w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion, MaxParked: 9}.Build())
+	d, err = w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", MaxParked: 9}.Build())
 	if err != nil || (len(d.GetFailures()) > 0) || len(d.GetSkipped()) != 0 || !slices.Equal(positions(d.GetGrant().GetRecords()), []string{first, second}) {
 		t.Errorf("a pull after the start: %v, %v", d, err)
 	}

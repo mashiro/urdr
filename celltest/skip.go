@@ -122,22 +122,8 @@ func checkSkipsAhead(t *testing.T, c urdr.Cell) {
 	skip(p.at[b][0])
 	skip(p.at[a][0])
 
-	// A relay that takes over keeps both skips.
-	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "heir", FromSubscriber: new(p.sub)}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	heir := *p
-	heir.sub = "heir"
-	d := heir.granted(1, "a1")
-	heir.skipped(d, 0)
-	heir.acked(d, v.AckRequest_builder{})
-	d = heir.granted(1, "a2 b1 b2")
-	heir.skipped(d, 1)
-	heir.acked(d, v.AckRequest_builder{})
-	heir.progress(0, 0)
-
 	// The shard has a turn first, or stream a has.
-	d = p.pull(1)
+	d := p.pull(1)
 	if p.events(d) == "b1 b2" {
 		p.skipped(d, 0)
 		p.acked(d, v.AckRequest_builder{Blocked: p.fails(b, 1)}) // A late failure.

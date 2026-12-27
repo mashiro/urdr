@@ -55,7 +55,7 @@ func (b *busyShard) goesOn() {
 			return err
 		},
 		"new subscriber": func() error {
-			_, err := b.StartSubscriber(soon, v.StartSubscriberRequest_builder{Subscriber: "index", FromNow: new(true)}.Build())
+			_, err := b.StartSubscriber(soon, v.StartSubscriberRequest_builder{Subscriber: "index", FromNow: true}.Build())
 			return err
 		},
 		"step": func() error { return b.step(soon, "other", "good") },
@@ -576,7 +576,7 @@ func tableWriters() map[string]tableWriter {
 		},
 		"a group registers": {
 			other: func(b *busyShard, c urdr.Cell) error {
-				_, err := c.StartSubscriber(b.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "carts", FromNow: new(true), Contract: contract}.Build())
+				_, err := c.StartSubscriber(b.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "carts", FromNow: true, Contract: contract}.Build())
 				return err
 			},
 		},

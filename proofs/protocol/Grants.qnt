@@ -4,14 +4,12 @@ module Grants {
   // The checker replaces this line to inject a fault.
   pure val fault = "normal"
 
-  type Ticket = { done: int, end: int, version: int }
+  type Ticket = { done: int, end: int }
   type State = {
     ack: int,
     last: int,
     leased: bool,
-    revoked: bool,
     paused: bool,
-    version: int,
     tickets: int -> Ticket,
     handled: Set[int],
     // False once a grant or an acknowledgement broke a rule of fenced.
@@ -26,10 +24,8 @@ module Grants {
     ack: 0,
     last: 0,
     leased: false,
-    revoked: false,
     paused: false,
-    version: 1,
-    tickets: ticketIds.mapBy(_ => { done: 0, end: 0, version: 0 }),
+    tickets: ticketIds.mapBy(_ => { done: 0, end: 0 }),
     handled: Set(),
     valid: true
   }
@@ -43,10 +39,9 @@ module Grants {
       s.last < 3,
       not(s.paused) or fault == "pause",
       s' = { ...s,
-        tickets: s.tickets.set(s.last + 1, { done: s.ack, end: end, version: s.version }),
+        tickets: s.tickets.set(s.last + 1, { done: s.ack, end: end }),
         last: s.last + 1,
         leased: true,
-        revoked: false,
         valid: s.valid and not(s.paused) and matches }
     }
   }
@@ -71,7 +66,7 @@ module Grants {
   // does not take the grant away.
   action acknowledge(i) = {
     val ticket = s.tickets.get(i)
-    val current = s.leased and i == s.last and not(s.revoked)
+    val current = s.leased and i == s.last
     nondet through = events.oneOf()
     all {
       i <= s.last,
@@ -79,7 +74,7 @@ module Grants {
       through <= (if (fault == "early") ticket.end else ticket.done),
       through > s.ack or fault == "late",
       s' = { ...s,
-        valid: s.valid and through > s.ack and ticket.version == s.version,
+        valid: s.valid and through > s.ack,
         ack: through,
         leased: false }
     }
@@ -89,7 +84,6 @@ module Grants {
   // holder cannot give back the grant of a worker already retrying it.
   action giveBack(i) = all {
     s.leased,
-    not(s.revoked),
     i <= s.last,
     i == s.last or fault == "other",
     s' = { ...s, leased: false, valid: s.valid and i == s.last,
@@ -98,13 +92,6 @@ module Grants {
 
   action pause = s' = { ...s, paused: not(s.paused) }
 
-  // A newer release takes the subscriber over. It revokes the grant and lets
-  // the lease run out, so that the old handler has time to stop.
-  action release = all {
-    s.version == 1,
-    s' = { ...s, version: 2, revoked: s.leased and fault != "release" }
-  }
-
   action step = {
     nondet matches = Set(true, false).oneOf()
     nondet i = ticketIds.oneOf()
@@ -112,7 +99,6 @@ module Grants {
       grant(matches),
       expire,
       pause,
-      release,
       handle(i),
       acknowledge(i),
       giveBack(i),
@@ -123,7 +109,7 @@ module Grants {
   // No acknowledged event is left unhandled.
   val covered = 1.to(s.ack).subseteq(s.handled)
   // No grant is issued in a pause or to a mismatched worker. An
-  // acknowledgement moves forward and comes from the version in charge.
+  // acknowledgement moves forward.
   val fenced = s.valid
   val safety = fenced and covered
 }

@@ -18,48 +18,6 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// checkGroupSource covers a subscriber that starts from a fixed group. The App
-// can say which contract it expects there.
-func checkGroupSource(t *testing.T, c urdr.Cell) {
-	t.Helper()
-	ctx := t.Context()
-	group := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{
-		v.GroupHandler_builder{StreamType: "task", EventUnion: "tasks.v1.TaskEvent", Cases: []string{"created"}}.Build(),
-	}}.Build()
-	source, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "source", Contract: group}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	copyFrom := func(name string, contract *string) error {
-		_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromSubscriber: new("source"), FromContractId: contract}.Build())
-		return err
-	}
-	for _, other := range []string{"", "other"} {
-		if err := copyFrom("copy", &other); !cellstate.Incompatible(err) || connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Fatalf("copying from another contract than %q = %v, want an incompatible contract", other, err)
-		}
-	}
-	if err := copyFrom("copy", new(source.GetContractId())); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyFrom("unaware", nil); err != nil {
-		t.Fatal(err)
-	}
-	// Once it has a position, the source does not matter.
-	if err := copyFrom("copy", new("other")); err != nil {
-		t.Fatal(err)
-	}
-	// A refusal for good differs from a source that may still start.
-	_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "source", FromSubscriber: new("nobody")}.Build())
-	if !cellstate.Incompatible(err) {
-		t.Fatalf("a relay under the name of a View = %v, want an incompatible contract", err)
-	}
-	stored, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{cellstate.ContractKey("source"), cellstate.ContractKey("copy")}}.Build())
-	if err != nil || stored.GetEntries()[0].GetVersion() != 1 || stored.GetEntries()[1].GetVersion() != 0 {
-		t.Fatal(stored, err)
-	}
-}
-
 // checkGroupRace starts a name as a group and as a relay at once. The stored
 // contract has to tell which one won.
 func checkGroupRace(t *testing.T, c urdr.Cell) {
@@ -177,9 +135,6 @@ func checkGroups(t *testing.T, c urdr.Cell) {
 	refused(single.Migrate(ctx))
 	_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "notify"}.Build())
 	refused(err)
-	_, err = c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "notify", HandlerVersion: 1}.Build())
-	refused(err)
-	checkGroupSource(t, c)
 	checkGroupRace(t, c)
 	out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "group", Title: "first"}.Build())
 	must(err)
@@ -227,12 +182,8 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 			v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}}.Build(),
 		}}.Build()
 	}
-	start := func(name string, contract *v.GroupContract, from string) error {
-		r := v.StartSubscriberRequest_builder{Subscriber: name, Contract: contract}
-		if from != "" {
-			r.FromSubscriber = &from
-		}
-		_, err := c.StartSubscriber(ctx, r.Build())
+	start := func(name string, contract *v.GroupContract) error {
+		_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: contract}.Build())
 		return err
 	}
 	want := func(what string, err error, code connect.Code) {
@@ -245,7 +196,7 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := start("mail", nil, ""); err != nil {
+	if err := start("mail", nil); err != nil {
 		t.Fatal(err)
 	}
 	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
@@ -289,30 +240,21 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 		t.Fatal(err)
 	}
 	skip := v.SkipFailureRequest_builder{Subscriber: "list", Position: position, Actor: "operator"}.Build()
-	version := v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: 1}.Build()
 	for when, change := range map[string]*v.StateChange{
 		"missing":    cellstate.Delete(key, cellstate.Any),
 		"of another": v.StateChange_builder{Key: key, Value: other, IfVersion: cellstate.Any}.Build(),
 	} {
 		replace(change)
-		want(when+": a Relay under the name", start("list", nil, ""), connect.CodeDataLoss)
-		want(when+": a Relay that copies under the name", start("list", nil, "mail"), connect.CodeDataLoss)
-		want(when+": the same contract", start("list", contract(1), ""), connect.CodeDataLoss)
-		want(when+": another contract", start("list", contract(2), ""), connect.CodeDataLoss)
-		want(when+": a copy", start("copy", nil, "list"), connect.CodeDataLoss)
-		protected := connect.CodeFailedPrecondition
-		if when == "missing" {
-			protected = connect.CodeDataLoss
-		}
+		want(when+": a Relay under the name", start("list", nil), connect.CodeDataLoss)
+		want(when+": the same contract", start("list", contract(1)), connect.CodeDataLoss)
+		want(when+": another contract", start("list", contract(2)), connect.CodeDataLoss)
 		// Whether an event can be skipped depends on the contract.
 		_, err := c.SkipFailure(ctx, skip)
 		want(when+": a skip", err, connect.CodeDataLoss)
-		_, err = c.SetHandlerVersion(ctx, version)
-		want(when+": a handler version", err, protected)
 		if d := pull("list", ""); !d.GetSuperseded() {
 			t.Errorf("%s: a worker without the contract got %v", when, d)
 		}
-		if err := start("mail", nil, ""); err != nil {
+		if err := start("mail", nil); err != nil {
 			t.Errorf("%s: another subscriber: %v", when, err)
 		}
 	}
@@ -322,10 +264,7 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 		t.Error(err)
 	}
 	replace(v.StateChange_builder{Key: key, Value: stored.GetEntries()[0].GetValue(), IfVersion: cellstate.Any}.Build())
-	if err := start("list", contract(1), ""); err != nil {
+	if err := start("list", contract(1)); err != nil {
 		t.Error("with the contract restored:", err)
-	}
-	if err := start("copy", nil, "list"); err != nil {
-		t.Error("a copy with the contract restored:", err)
 	}
 }

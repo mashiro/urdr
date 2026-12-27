@@ -70,11 +70,7 @@ func waiter(id string, public bool, cases ...string) *v.GroupContract {
 }
 
 func (e *viewCell) start(name string, g *v.GroupContract, fromNow bool) error {
-	r := v.StartSubscriberRequest_builder{Subscriber: name, Contract: g}
-	if fromNow {
-		r.FromNow = new(true)
-	}
-	out, err := e.StartSubscriber(e.t.Context(), r.Build())
+	out, err := e.StartSubscriber(e.t.Context(), v.StartSubscriberRequest_builder{Subscriber: name, Contract: g, FromNow: fromNow}.Build())
 	if err == nil {
 		e.contracts[name] = out.GetContractId()
 	}
@@ -164,7 +160,7 @@ var refused = code(connect.CodeFailedPrecondition)
 // checkViewDependency covers what an Action may wait for.
 func checkViewDependency(t *testing.T, e *viewCell) {
 	err := e.start("mail", waiter("mail", true, "placed"), false)
-	e.want("a View that has not started", err, cellstate.WaitsForSource)
+	e.want("a View that has not started", err, cellstate.WaitsForView)
 	e.place(placed)
 	e.must(e.start("list@v1", generation("one", "placed"), true))
 	e.must(e.start("list@v2", generation("two", "placed", "paid"), false))

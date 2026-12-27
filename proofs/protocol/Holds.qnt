@@ -1,7 +1,7 @@
 // Subscribers register in a Cell that is restored up to two times and gets new
 // epochs in place. After either each one must wait until an operator resumes it, whatever its name is:
 // it can have sent something that the restored Cell does not know. Two names are
-// enough for one of the backup and one that is new, renamed or a copy.
+// enough for one of the backup and one that is new or renamed.
 //
 // Restore has the log and the processes. Here a restore and Isolate are at one
 // moment each, and nothing writes between them.
@@ -10,7 +10,7 @@ module Holds {
   pure val fault = "normal"
 
   // A lane or a marker is "none", "paused" or "runs". Registration makes the
-  // lane. A pause, a resume and a new handler version write the marker. An
+  // lane. A pause, a resume and a handover write the marker. An
   // operator can clear the lane and leave the marker.
   type Storage = { lane: str -> str, marker: str -> str, restored: bool }
   type State = {
@@ -45,14 +45,6 @@ module Holds {
     s' = { ...s, now: { ...s.now, lane: s.now.lane.set(n, first(n)) } }
   }
 
-  // A copy starts at the position of another subscriber, not with its pause.
-  action copy(n, from) = all {
-    s.phase == "open",
-    s.now.lane.get(n) == "none",
-    s.now.lane.get(from) != "none",
-    s' = { ...s, now: { ...s.now, lane: s.now.lane.set(n, if (fault == "copy") s.now.lane.get(from) else first(n)) } }
-  }
-
   // The operator can also name a subscriber before its first registration.
   action tell(n, word) = {
     val state = if (word == "run") "runs" else "paused"
@@ -64,7 +56,8 @@ module Holds {
     }
   }
 
-  action upgrade(n) = all {
+  // A handover writes the marker again and changes no pause.
+  action handOver(n) = all {
     s.phase == "open",
     s.now.lane.get(n) != "none",
     s' = { ...s, now: { ...s.now, marker: s.now.marker.set(n, s.now.lane.get(n)) } }
@@ -122,13 +115,11 @@ module Holds {
 
   action step = {
     nondet n = names.oneOf()
-    nondet from = names.oneOf()
     nondet word = Set("run", "stop").oneOf()
     any {
       register(n),
-      copy(n, from),
       tell(n, word),
-      upgrade(n),
+      handOver(n),
       clear(n),
       save,
       restore,

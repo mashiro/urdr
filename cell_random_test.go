@@ -150,9 +150,7 @@ func (r *randomCalls) next() randomOp {
 		return r.start()
 	case n < 81:
 		return r.pause()
-	case n < 82:
-		return r.setVersion()
-	case n < 87:
+	case n < 86:
 		return r.deleteStream()
 	default:
 		return r.changeState()
@@ -280,12 +278,9 @@ func (r *randomCalls) page() randomOp {
 }
 
 func (r *randomCalls) pull() randomOp {
-	subscriber, version, room := pick(r.Rand, randomSubscribers...), uint64(0), r.Uint32N(3)
-	if r.oneIn(6) {
-		version = r.Uint64N(3)
-	}
-	return randomOp{fmt.Sprint("pull ", subscriber, " version ", version, " room ", room), func(ctx context.Context, c *comparedCell) string {
-		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: subscriber, HandlerVersion: version, MaxParked: room}.Build())
+	subscriber, room := pick(r.Rand, randomSubscribers...), r.Uint32N(3)
+	return randomOp{fmt.Sprint("pull ", subscriber, " room ", room), func(ctx context.Context, c *comparedCell) string {
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: subscriber, MaxParked: room}.Build())
 		granted := d.GetGrant().GetGrantId() != ""
 		out := fmt.Sprint(resultCode(err), granted, d.GetSuperseded(), c.records(d.GetGrant().GetRecords()))
 		if granted {
@@ -355,20 +350,10 @@ func (r *randomCalls) acknowledge() randomOp {
 }
 
 func (r *randomCalls) start() randomOp {
-	req := v.StartSubscriberRequest_builder{Subscriber: pick(r.Rand, randomSubscribers...)}
-	switch r.IntN(3) {
-	case 0:
-		req.FromNow = proto.Bool(true)
-	case 1:
-		req.FromSubscriber = proto.String(pick(r.Rand, randomSubscribers...))
-	}
-	if r.oneIn(4) {
-		req.HandlerVersion = r.Uint64N(3)
-	}
-	msg := req.Build()
+	msg := v.StartSubscriberRequest_builder{Subscriber: pick(r.Rand, randomSubscribers...), FromNow: r.oneIn(3)}.Build()
 	return randomOp{"start " + msg.String(), func(ctx context.Context, c *comparedCell) string {
-		out, err := c.StartSubscriber(ctx, msg)
-		return fmt.Sprint(resultCode(err), out.GetHandlerVersion())
+		_, err := c.StartSubscriber(ctx, msg)
+		return resultCode(err)
 	}}
 }
 
@@ -376,14 +361,6 @@ func (r *randomCalls) pause() randomOp {
 	req := v.PauseSubscriberRequest_builder{Subscriber: pick(r.Rand, randomSubscribers...), Paused: r.oneIn(2), Actor: "who"}.Build()
 	return randomOp{"pause " + req.String(), func(ctx context.Context, c *comparedCell) string {
 		_, err := c.PauseSubscriber(ctx, req)
-		return resultCode(err)
-	}}
-}
-
-func (r *randomCalls) setVersion() randomOp {
-	req := v.SetHandlerVersionRequest_builder{Subscriber: pick(r.Rand, randomSubscribers...), HandlerVersion: r.Uint64N(3), Actor: "who"}.Build()
-	return randomOp{"set version " + req.String(), func(ctx context.Context, c *comparedCell) string {
-		_, err := c.SetHandlerVersion(ctx, req)
 		return resultCode(err)
 	}}
 }
@@ -492,7 +469,7 @@ func (c *comparedCell) contents(ctx context.Context) string {
 	}
 	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 5}.Build())
 	fmt.Fprintln(&b, "\nlatest", resultCode(err), len(latest.GetRecords()))
-	for _, prefix := range []string{"failing/", "inherited/", "step/"} {
+	for _, prefix := range []string{"failing/", "step/"} {
 		state, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: prefix, Limit: 1000}.Build())
 		fmt.Fprintln(&b, prefix, resultCode(err), len(state.GetEntries()))
 	}

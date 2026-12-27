@@ -48,7 +48,6 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("isolated", func(t *testing.T) { checkIsolated(t, open(t)) })
 	t.Run("chain", func(t *testing.T) { checkRestoreChain(t, open(t)) })
 	t.Run("names", func(t *testing.T) { checkRestoredNames(t, open(t)) })
-	t.Run("copies", func(t *testing.T) { checkRestoredCopies(t, open(t)) })
 	t.Run("damaged marker", func(t *testing.T) { checkDamagedMarker(t, open(t)) })
 	t.Run("schedules", func(t *testing.T) { checkRestoredSchedules(t, open(t)) })
 	t.Run("evidence", func(t *testing.T) { checkRestoredEvidence(t, open(t)) })
@@ -760,10 +759,6 @@ func checkStale(t *testing.T, c *writer, old staleCalls) {
 			_, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list"}.Build())
 			return err
 		},
-		"SetHandlerVersion": func() error {
-			_, err := c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: 7}.Build())
-			return err
-		},
 		"PullDelivery":                    func() error { _, err := pullGrant(ctx, c, "list"); return err },
 		"PullDelivery of an unknown name": func() error { _, err := pullGrant(ctx, c, "unknown"); return err },
 		"ApplyState":                      func() error { return cellstate.Apply(ctx, c, 0, cellstate.Put("stale", 1, cellstate.Any)) },
@@ -1006,11 +1001,10 @@ func checkRestoredNames(t *testing.T, s Storage) {
 	starts := map[string]v.StartSubscriberRequest_builder{
 		"known":    {},
 		"new":      {},
-		"from-now": {FromNow: proto.Bool(true)},
-		"release":  {HandlerVersion: 3},
+		"from-now": {FromNow: true},
 	}
 	pull := func(name string) ([]string, error) {
-		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, HandlerVersion: starts[name].HandlerVersion}.Build())
+		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
 		return positions(d.GetGrant().GetRecords()), err
 	}
 	for name, b := range starts {
@@ -1020,9 +1014,7 @@ func checkRestoredNames(t *testing.T, s Storage) {
 				t.Fatalf("subscriber %q got %q, %v before anybody resumed it", name, got, err)
 			}
 		}
-		if name != "release" {
-			w.held(name)
-		}
+		w.held(name)
 	}
 	view := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "test.v1.Cart", Cases: []string{"added"}}.Build()}}.Build()
 	registered, err := w.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "view", Contract: view}.Build())
@@ -1062,10 +1054,6 @@ func checkRestoredNames(t *testing.T, s Storage) {
 			t.Fatalf("subscriber %q got %q after a restart, want one event", name, got)
 		}
 	}
-	w.resume("release")
-	if got, err := pull("release"); err != nil || len(got) == 0 {
-		t.Fatalf("a new release got %q, %v after its resume", got, err)
-	}
 	w.resume("view")
 	if g := viewGrant(); len(g.GetRecords()) == 0 {
 		t.Fatal("a View got nothing after its resume")
@@ -1074,7 +1062,7 @@ func checkRestoredNames(t *testing.T, s Storage) {
 	// Another restore ends every one of these decisions.
 	report, _ := r.restart()
 	// A Cell can also list a name that a worker only asked for.
-	for _, name := range []string{"from-now", "known", "new", "planned", "release", "unregistered", "view"} {
+	for _, name := range []string{"from-now", "known", "new", "planned", "unregistered", "view"} {
 		if !slices.Contains(report.Subscribers, name) {
 			t.Fatalf("the report does not have subscriber %q: %q", name, report.Subscribers)
 		}
@@ -1082,9 +1070,6 @@ func checkRestoredNames(t *testing.T, s Storage) {
 	w = r.open()
 	for _, name := range []string{"known", "new", "from-now", "planned", "unregistered", "never seen"} {
 		w.held(name)
-	}
-	if got, err := pull("release"); err != nil || len(got) != 0 {
-		t.Fatalf("a release got %q, %v after another restore", got, err)
 	}
 	if g := viewGrant(); g.GetGrantId() != "" {
 		t.Fatal("a View got", g, "after another restore")
@@ -1123,37 +1108,6 @@ func checkDamagedMarker(t *testing.T, s Storage) {
 		w.resume(name)
 		if got := w.drain(name); len(got) != 2 {
 			t.Fatalf("subscriber %q got %q after its resume, want 2 events", name, got)
-		}
-	}
-}
-
-// checkRestoredCopies starts subscribers from others after a restore. The
-// decision to resume one name says nothing about another.
-func checkRestoredCopies(t *testing.T, s Storage) {
-	r := restored{s, t}
-	w := r.open()
-	w.commit(writes{"a", 3})
-	w.start("relay", v.StartSubscriberRequest_builder{})
-	w.ack("relay", 1)
-	r.restart()
-	w = r.open()
-	copied := func(from string) v.StartSubscriberRequest_builder {
-		return v.StartSubscriberRequest_builder{FromSubscriber: &from}
-	}
-	w.start("of a held one", copied("relay"))
-	w.held("of a held one")
-	w.held("relay")
-	w.resume("relay")
-	w.start("of a running one", copied("relay"))
-	w.start("of a held one", copied("relay"))
-	w.held("of a running one")
-	w.held("of a held one")
-	for _, name := range []string{"relay", "of a held one", "of a running one"} {
-		if name != "relay" {
-			w.resume(name)
-		}
-		if got := w.drain(name); len(got) != 2 {
-			t.Fatalf("subscriber %q got %q, want the two events after the copied position", name, got)
 		}
 	}
 }

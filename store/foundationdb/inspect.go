@@ -68,13 +68,11 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 			var parked int
 			var standing cellstate.Standing
 			halted, paused, unplaced := false, false, false
-			var version uint64
 			missing := false
 			for j := range g.shards {
 				raw := lanes[i][j].MustGet()
 				missing = missing || raw == nil
 				l, err := readLane(raw)
-				version = max(version, l.HandlerVersion)
 				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
 					halted = true
 					continue
@@ -132,7 +130,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				TotalEvents: total,
 				Behind:      behind, Lag: standing.Lag(),
 				Stopped: halted, Paused: paused, Parked: parked,
-				HandlerVersion: version, Outstanding: urdr.Outstanding(standing),
+				Outstanding: urdr.Outstanding(standing),
 			}
 			switch {
 			case halted:

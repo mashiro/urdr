@@ -70,7 +70,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	if required {
 		group.GetHandlers()[1].SetCases([]string{"added"})
 	}
-	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: true}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func checkActionStep(t *testing.T, c urdr.Cell) {
 	const name = "price"
 	p := newParker(t, c, "events", 1)
 	group := v.GroupContract_builder{Handlers: []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: "calculate"}.Build()}}.Build()
-	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: true}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -176,10 +176,9 @@ Grants-contract fenced
 Grants-discard covered
 Grants-early covered
 Grants-late fenced
-Grants-normal 30754 fenced covered
+Grants-normal 5818 fenced covered
 Grants-other fenced
 Grants-pause fenced
-Grants-release fenced
 Halts-clear owned
 Halts-lane owned
 Halts-lost owned
@@ -202,7 +201,6 @@ Handover-release returned
 Handover-required finished
 Handover-wait alone
 Holds-clear going
-Holds-copy held
 Holds-default held
 Holds-inplace held
 Holds-late going
@@ -474,15 +472,11 @@ Timers-late canceled
 Timers-normal 18163 once canceled ended holds apart
 Timers-reuse canceled
 Timers-stale apart
-Tokens-forget inRange
-Tokens-last inRange
 Tokens-leftover covered
-Tokens-normal 5264 covered inRange settled complete
+Tokens-normal 40 covered inRange settled complete
 Tokens-parked covered
-Tokens-partly complete
 Tokens-side covered
 Tokens-start covered
-Tokens-uncounted covered
 UnknownEvents-blind informed
 UnknownEvents-converted informed
 UnknownEvents-kept clean

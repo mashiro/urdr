@@ -402,7 +402,7 @@ func (t *emissionTx) SetLanes(name, contractID string, frozen bool) error {
 	for j := range s.lanes {
 		s.lanes[j].ContractID, s.lanes[j].Frozen = contractID, frozen
 	}
-	marker := cellstate.Marker{Paused: s.lanes[0].Paused, HandlerVersion: s.lanes[0].HandlerVersion}
+	marker := cellstate.Marker{Paused: s.lanes[0].Paused}
 	if err := t.g.mark(t.tx, name, s.lanes, marker); err != nil {
 		return err
 	}

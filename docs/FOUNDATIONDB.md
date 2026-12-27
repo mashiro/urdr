@@ -148,7 +148,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 58. A timer, its due index,
+Cell state uses the shard prefix of layout 59. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
@@ -176,17 +176,16 @@ read version before it answers.
 
 `ops.BeginEmissionChange` and the activation also depend on how far required
 processing has got. They read its lanes without conflict tracking, because a
-busy subscriber writes them all the time and the change would never commit.
-An acknowledgement only moves a checkpoint forward, so an answer that the
-events before the change are handled stays true. For every other write of a
-lane there is a key per lane, `"lane-back"`, that never has a value. The change
+busy subscriber writes them all the time and the change would never commit. An
+acknowledgement only moves a checkpoint forward, so an answer that the events
+before the change are handled stays true. For every other write of a lane
+there is a key per lane, `"lane-back"`, that never has a value. The change
 adds a read conflict with it. A write adds a write conflict with it when it
-starts or pauses the subscriber, changes its handler version, parks a stream,
-or halts the lane. The change then runs again and sees the new lane. The
-contract entry of the subscriber, the control records and the operation are
-read with conflict tracking as before, so another contract, an audit halt of
-the Cell, a restored epoch and another process that ends the operation also
-make it run again.
+starts or pauses the subscriber, parks a stream, or halts the lane. The change
+then runs again and sees the new lane. The contract entry of the subscriber,
+the control records and the operation are read with conflict tracking as
+before, so another contract, an audit halt of the Cell, a restored epoch and
+another process that ends the operation also make it run again.
 
 A parked stream holds the change back if its shard has events from before the
 change. An entry says nothing about the cut, so this includes a stream that was
@@ -356,7 +355,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 58, a durable source ID and 1–256 shards to the
+Open atomically binds layout 59, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

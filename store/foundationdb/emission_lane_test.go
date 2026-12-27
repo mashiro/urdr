@@ -49,7 +49,7 @@ func openMailCell(t *testing.T) *mailCell {
 
 func (c *mailCell) start(group *v.GroupContract) error {
 	// A group with another contract starts behind the cut.
-	_, err := c.other.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "mail", Contract: group, FromNow: new(group.GetRevision() > 1)}.Build())
+	_, err := c.other.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "mail", Contract: group, FromNow: group.GetRevision() > 1}.Build())
 	return err
 }
 
@@ -339,9 +339,8 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 // pause and one resume give all of them, and the marker, the same state again.
 func TestPausingAfterARepairAlignsTheLanes(t *testing.T) {
 	type state struct {
-		paused  bool
-		version uint64
-		lanes   uint64 // The generation.
+		paused bool
+		lanes  uint64 // The generation.
 	}
 	for name, change := range map[string]func(c *mailCell){
 		"an older marker":                 func(c *mailCell) { c.pause(true); c.save(); c.pause(false) },
@@ -373,12 +372,12 @@ func TestPausingAfterARepairAlignsTheLanes(t *testing.T) {
 						if err != nil || l.Halted {
 							t.Fatalf("shard %d: %+v, %v", j, l, err)
 						}
-						all = append(all, state{l.Paused, l.HandlerVersion, l.Epoch})
+						all = append(all, state{l.Paused, l.Epoch})
 					}
 				})
 				out, err := c.other.GetState(t.Context(), v.GetStateRequest_builder{Subscriber: "mail"}.Build())
 				c.must(err)
-				return all, state{out.GetPaused(), out.GetHandlerVersion(), out.GetGeneration()}
+				return all, state{out.GetPaused(), out.GetGeneration()}
 			}
 			before, _ := states()
 			if mixed := before[0] != before[1]; mixed != (name == "an older marker") {

@@ -274,8 +274,8 @@ second call to record a new result. After Ack it checks passage and the
 owner's contract before removing the result. At startup an App with active
 Actions also scans Action steps once per shard to retry cleanup after a
 lost Ack. Results for parked events remain. If a restore lost a result for
-an inherited event, stop and reconcile the choice against independent
-evidence. A missing record does not prove the callback never ran.
+an event, stop and reconcile the choice against independent evidence. A missing
+record does not prove the callback never ran.
 
 A retired Action or an interrupted scan can leave records until an owner of the
 processing ID runs again or the stream is deleted. See
@@ -527,7 +527,7 @@ audit.
 ### Operating fixed groups
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 58. On
+checks. Use a fresh FoundationDB domain and source for layout 59. On
 PostgreSQL, start with a new database.
 
 Run `App.Migrate` to check the deployment. Each group registers atomically.
@@ -1256,8 +1256,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 54 requires a
-new database. FoundationDB layout 58 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 55 requires a
+new database. FoundationDB layout 59 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1327,7 +1327,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 54 and refuses a database of any other schema
+This version needs schema 55 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1672,13 +1672,11 @@ lost are no problem by themselves. The next start chooses their position again a
 discards the failures, parked streams and skips that belong to the former one. The
 other lanes stay as they are.
 
-`Isolate` also finishes when it cannot read what a subscriber was told last. It
-replaces a damaged marker with one that says paused, so nothing runs because of
-the damage, and `Inspect` does not report it. It does the same for a lost marker
-when the lanes of the subscriber show that there was one. Failures from before
-then do not count, and those after the resume do. The handler version comes from
-the lanes. If those were cleared as well, the next process that registers the
-subscriber sets its own version, so start the right release first.
+`Isolate` also finishes when it cannot read what a subscriber was told last.
+It replaces a damaged marker with one that says paused, so nothing runs
+because of the damage, and `Inspect` does not report it. It does the same for
+a lost marker when the lanes of the subscriber show that there was one.
+Failures from before then do not count, and those after the resume do.
 
 Outside a restore, a damaged marker still fails the calls that read it. After a
 marker was lost there, the subscriber goes on, but its failures are not listed and
@@ -2140,7 +2138,7 @@ lane loses its position, so repair only what the error names.
 | --- | --- |
 | `the contract of subscriber …`, damaged or missing | Restore the state entry `contract/<subscriber>` of shard zero from a backup. Never clear it |
 | `the contract of subscriber … does not belong to every lane` | Either side can be damaged. Compare the field `ContractID` of all lanes and of the start record. If they all have one value, restore the state entry of the contract from a backup of this subscriber and leave the lanes alone. If a single lane differs from the others and the start record, that lane is damaged. Handle it like a halted one, for its shard only. If you cannot tell, use a new name |
-| `the state entry "generation/<subscriber>"` (FoundationDB) | Restore this entry of shard zero from a backup. It has the pause, the handler version and the generation, so take a backup in which these are the same as in the healthy lanes: `Paused`, `HandlerVersion` and `Epoch`. Then do step 5 |
+| `the state entry "generation/<subscriber>"` (FoundationDB) | Restore this entry of shard zero from a backup. It has the pause and the generation, so take a backup in which these are the same as in the healthy lanes: `Paused` and `Epoch`. Then do step 5 |
 | `the start record of subscriber …` (FoundationDB) | Follow [its procedure](#recovering-a-damaged-subscriber-start-record) |
 | `the contract and the start record …` (FoundationDB) | They name different registrations, and no healthy lane tells which one is right. Restore both from one backup |
 | `the lane of subscriber … on shard …` is damaged (FoundationDB) | Follow [the next section](#recovering-from-an-isolated-subscriber-lane-halt), for the named shards only |
@@ -2160,9 +2158,8 @@ lane loses its position, so repair only what the error names.
    subscriber once. If it is paused already and only some lanes are, pausing it
    succeeds all the same. A lane that starts again takes its state from this
    entry. If the entry was older than the healthy lanes, one shard would stay
-   paused, or keep an older handler version, and **nothing reports that**. One
-   pause and one resume give the entry and all lanes the same state in a new
-   generation.
+   paused, and **nothing reports that**. One pause and one resume give the entry
+   and all lanes the same state in a new generation.
 6. Repeat the call of step 2. It can name a record that it could not compare
    before. When it names none, start the workers.
 
@@ -2212,16 +2209,14 @@ first event. A lane with a missing or changed field returns `DataLoss`
 before the audit finds it, so a wait never succeeds on the strength of a
 wrong start or a missing count of parked streams. This finds accidents and
 not forgeries. It cannot detect a whole lane replaced by an older copy of
-itself, a row rewritten with a matching checksum, or lost `inherited/` and
-`failing/` entries, which have their own keys. Never restore a lane from an
-older copy.
+itself, a row rewritten with a matching checksum, or lost `failing/`
+entries, which have their own keys. Never restore a lane from an older copy.
 
 The halted lane counts as unread, so event deletion waits for it. It keeps
-the contract and handler version as far as the row was readable, and up to
-4 KiB of the damaged row in `Damaged`, base64-encoded. The contract of a
-View or Action also has its own record on shard zero. A damaged lane
-therefore never lets another contract, a skip or a handler version change
-through. To recover:
+the contract as far as the row was readable, and up to 4 KiB of the damaged
+row in `Damaged`, base64-encoded. The contract of a View or Action also has
+its own record on shard zero. A damaged lane therefore never lets another
+contract or a skip through. To recover:
 
 1. Preserve the halted lane record and compare the subscriber's external
    receipts against the cell log.
@@ -2239,8 +2234,7 @@ events that were done longer ago than the retention. Those commands run again, a
 those requests are sent again. Give the open sends of the lane a decision before you
 clear it ([ReconcileSend](#reconcile-a-send-of-a-paused-action)). With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
-clear the lane. The pause and handler version
-stay.
+clear the lane. The pause stays.
 
 The new start also decides what a [command token](API.md#command-tokens)
 means for the shard. Until then `Await` waits. Afterwards it succeeds only
@@ -2270,11 +2264,10 @@ steps.
 
 Never clear the contract record `contract/<subscriber>` in the state of shard
 zero. If it is damaged, missing or not the one that the lanes and the start
-record name, every start of the subscriber and every copy from it fail with
-`DataLoss`. Skips and handler version changes stay refused. `Run` leaves out
-only that group. Processes that already run go on until they restart,
-because a pull does not read the record. It never changes, so restore it from
-any backup, or use a new subscriber name.
+record name, every start of the subscriber fails with `DataLoss`. Skips stay
+refused. `Run` leaves out only that group. Processes that already run go on
+until they restart, because a pull does not read the record. It never changes,
+so restore it from any backup, or use a new subscriber name.
 
 ### Recovering a damaged subscriber start record
 

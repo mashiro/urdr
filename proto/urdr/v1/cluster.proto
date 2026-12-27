@@ -372,9 +372,8 @@ message DeliveryFailure {
   uint32 failures = 6;
   int64 since_micros = 7;
   int64 updated_micros = 8;
-  // When it is tried again. Zero when it waits for an operator. A resume or
-  // another handler version makes it due at once. Nothing is retried
-  // during a pause, whatever this says.
+  // When it is tried again. Zero when it waits for an operator. A resume makes
+  // it due at once. Nothing is retried during a pause, whatever this says.
   int64 retry_micros = 9;
   // The event waits, as ParkedEvent.waiting tells, since since_micros. Failures
   // are the ones before that. ReadFailure
@@ -416,7 +415,7 @@ message SkipFailureRequest {
   string position = 2;
   string actor = 3;
   // The generation of the worker's grant. When set, the call returns Aborted
-  // after a pause and resume or a new handler version.
+  // after a pause and resume.
   optional uint64 generation = 4;
   // The epoch of the worker's grant. When set, the call fails with
   // FailedPrecondition after a restore.
@@ -429,17 +428,15 @@ message SkipFailureResponse {
 
 message PullDeliveryRequest {
   string subscriber = 1;
-  // Only the subscriber's current handler version receives grants.
-  uint64 handler_version = 2;
   // How many streams the subscriber may park on each shard.
-  uint32 max_parked = 3;
-  string contract_id = 4;
+  uint32 max_parked = 2;
+  string contract_id = 3;
   // A random ID that the caller uses for this call alone. With it, the caller can
   // release a grant that it never learned of.
-  string request_id = 5;
+  string request_id = 4;
   // Those of the names in PullDeliveryResponse.needs whose event the worker knows, or of
   // which it has handled one. It gets what waits for them.
-  repeated string knows = 6;
+  repeated string knows = 5;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -452,7 +449,7 @@ message PullDeliveryResponse {
   // Zero-based indexes in grant.records of the events that SkipFailure gave up
   // on. The worker leaves them out and acknowledges them with the others.
   repeated uint32 skipped = 4;
-  // The subscriber is at another handler version or contract, or a group has
+  // The subscriber has another contract, or a group has
   // lost its position on a shard. The grant is empty. A Reactor that has lost
   // one gets FailedPrecondition. Only StartSubscriber places it again.
   bool superseded = 5;
@@ -469,32 +466,16 @@ message PullDeliveryResponse {
 
 message StartSubscriberRequest {
   string subscriber = 1;
-  // Only the first registration chooses the initial checkpoint. Without a
-  // choice it is the beginning of each shard.
-  oneof start {
-    bool from_now = 2;
-    // Copy the acknowledged position of this subscriber on every shard.
-    // FailedPrecondition when a shard has events and it has not started.
-    string from_subscriber = 4;
-  }
-  // A higher version than the current one revokes every outstanding grant.
-  // Their events are delivered again once the leases expire. A lower
-  // version changes nothing.
-  uint64 handler_version = 3;
-  GroupContract contract = 5;
-  // The contract the App registers for from_subscriber, empty for a Reactor.
-  // A copy from a subscriber with another contract fails, because that
-  // position belongs to other handlers. A subscriber that has not started has
-  // neither, so the App can try again. Unset when the App does not know it.
-  optional string from_contract_id = 6;
+  // Start at the end of each shard and not at its beginning. Only the first
+  // registration chooses.
+  bool from_now = 2;
+  GroupContract contract = 3;
   // Latest confirmed omission on each affected shard when a tracked View
   // restores its evidence from the ledger. No lane advances.
-  repeated string restored_omissions = 7;
+  repeated string restored_omissions = 4;
 }
 message StartSubscriberResponse {
-  // The current version after this call.
-  uint64 handler_version = 1;
-  string contract_id = 2;
+  string contract_id = 1;
 }
 
 message PauseSubscriberRequest {
@@ -504,13 +485,6 @@ message PauseSubscriberRequest {
   string actor = 3;
 }
 message PauseSubscriberResponse {}
-
-message SetHandlerVersionRequest {
-  string subscriber = 1;
-  uint64 handler_version = 2;
-  string actor = 3;
-}
-message SetHandlerVersionResponse {}
 
 message ReadAuditRequest {}
 message ReadAuditResponse {
@@ -867,7 +841,6 @@ message GetStateResponse {
   repeated StateEntry entries = 1;
   uint64 generation = 2;
   bool paused = 3;
-  uint64 handler_version = 4;
 }
 
 message ScanStateRequest {

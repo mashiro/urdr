@@ -44,7 +44,7 @@ func newParker(t *testing.T, c urdr.Cell, sub string, streams int) *parker {
 		}
 	}
 	// The subscriber reads its own streams only.
-	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: sub, FromNow: new(true)}.Build()); err != nil {
+	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: sub, FromNow: true}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -343,17 +343,6 @@ func checkPark(t *testing.T, c urdr.Cell) {
 		t.Fatalf("listed %v", got)
 	}
 
-	// Another subscriber can take over its unread events.
-	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new(p.sub)}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	other := *p
-	other.sub = "copy"
-	d = other.granted(1, "a3 a4")
-	other.acked(d, v.AckRequest_builder{ThroughPosition: p.at[a][2]})
-	other.acked(other.granted(1, "a4"), v.AckRequest_builder{})
-	other.progress(0, 0)
-
 	// Resuming a paused subscriber retries the stopped streams. A failure
 	// during the pause does not count.
 	p.pause(true)
@@ -377,14 +366,6 @@ func checkPark(t *testing.T, c urdr.Cell) {
 		t.Fatal("skipped while paused:", err)
 	}
 	p.pause(false)
-	d = p.granted(1, "a3 a4")
-	// So does a new handler version, which also revokes the grant.
-	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(0))})
-	for _, version := range []uint64{1, 0} {
-		if _, err := c.SetHandlerVersion(t.Context(), v.SetHandlerVersionRequest_builder{Subscriber: p.sub, HandlerVersion: version}.Build()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	d = p.granted(1, "a3 a4")
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(0))})
 

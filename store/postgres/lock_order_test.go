@@ -192,15 +192,9 @@ func TestWritersLockInOneOrder(t *testing.T) {
 				return err
 			}
 		}},
-		"an operator sets a handler version": {[]string{grants, state}, func(b *busyShard, n int) func() error {
-			return func() error {
-				_, err := b.SetHandlerVersion(b.t.Context(), v.SetHandlerVersionRequest_builder{Subscriber: "mail", HandlerVersion: uint64(n + 1)}.Build())
-				return err
-			}
-		}},
 		"a subscriber starts": {[]string{grants, state}, func(b *busyShard, n int) func() error {
 			return func() error {
-				return start(b, v.StartSubscriberRequest_builder{Subscriber: fmt.Sprint("new", n), FromNow: new(true)})
+				return start(b, v.StartSubscriberRequest_builder{Subscriber: fmt.Sprint("new", n), FromNow: true})
 			}
 		}},
 		"a group registers": {[]string{grants, state}, func(b *busyShard, n int) func() error {
@@ -208,11 +202,6 @@ func TestWritersLockInOneOrder(t *testing.T) {
 			contract := v.GroupContract_builder{Handlers: []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "test.Event", Cases: []string{"added"}, ProcessingId: name}.Build()}}.Build()
 			return func() error {
 				return start(b, v.StartSubscriberRequest_builder{Subscriber: name, Contract: contract})
-			}
-		}},
-		"a subscriber starts from another one": {[]string{grants, state}, func(b *busyShard, n int) func() error {
-			return func() error {
-				return start(b, v.StartSubscriberRequest_builder{Subscriber: fmt.Sprint("new", n), FromSubscriber: new("mail")})
 			}
 		}},
 		"a handler records a step": {[]string{state}, func(b *busyShard, _ int) func() error {

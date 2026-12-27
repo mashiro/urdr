@@ -515,8 +515,6 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 
 func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 
-func TestLostCopies(t *testing.T) { celltest.CheckLostCopies(t, openLoss) }
-
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	s := newPGStorage(t, postgrestest.Pool(t))
 	exec := func(sql string, args ...any) {
@@ -528,7 +526,6 @@ func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	return s, celltest.Loss{
 		Marker: func() { exec(`DELETE FROM urdr_cell_state WHERE key='generation/list'`) },
 		Lane:   func(j int) { exec(`DELETE FROM urdr_grants WHERE name='list' AND shard=$1`, j) },
-		Source: func(j int) { exec(`DELETE FROM urdr_grants WHERE name='source' AND shard=$1`, j) },
 		Reach: func(generation uint64) {
 			if _, err := s.pool.Exec(t.Context(), `UPDATE urdr_grants SET epoch=$1`, generation); err != nil {
 				t.Fatal(err)

@@ -17,7 +17,7 @@ import (
 )
 
 // Contract identifies a fixed group and the processing IDs it exclusively owns.
-// An empty ID identifies a subscriber using the mutable handler version protocol.
+// An empty ID identifies a subscriber without a contract.
 type Contract struct {
 	ID         string
 	Processors []string
@@ -40,8 +40,6 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	}
 	n := len(g.GetHandlers())
 	switch {
-	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
-		return invalid("a fixed group cannot copy progress or change its handler version")
 	case g.GetWorkLedger() != "" && (g.GetView() || !cellatomic.ValidName(g.GetWorkLedger())):
 		return invalid("invalid Action work ledger")
 	case g.GetSkipLedger() != "" && (g.GetView() && g.GetGeneration() == "" || !cellatomic.ValidName(g.GetSkipLedger())):
@@ -401,25 +399,6 @@ func (c Contract) Register(stored *v.StateEntry, owners []Owner) ([]*v.StateChan
 		return nil, nil
 	}
 	return nil, incompatible("subscriber %q has a different contract: %s", c.name, strings.Join(differences(old, c.group), "; "))
-}
-
-// CheckSource refuses to copy the position of a subscriber that is not the
-// one the App registers under that name. The stored entry is that of its
-// ContractKey, and the owners are its lanes. One that has neither can still
-// become the right one.
-func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry, owners []Owner) error {
-	from := r.GetFromSubscriber()
-	g, err := registered(from, stored, owners)
-	if err != nil {
-		return err
-	}
-	if g == nil && !Started(owners) {
-		return nil
-	}
-	if r.HasFromContractId() && r.GetFromContractId() != ContractID(g) {
-		return incompatible("subscriber %q cannot start from %q, which has a different contract in the Cell", r.GetSubscriber(), from)
-	}
-	return nil
 }
 
 func kind(g *v.GroupContract) string {

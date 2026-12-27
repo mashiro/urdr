@@ -47,12 +47,10 @@ type lane struct {
 	Paused    bool   `json:",omitempty"`
 	// Frozen stops new grants and renewals while the group changes hands. It is
 	// the same on every lane.
-	Frozen  bool   `json:",omitempty"`
-	Halted  bool   `json:",omitempty"`
-	Damaged []byte `json:",omitempty"`
-	// HandlerVersion is the same on every lane of a subscriber.
-	HandlerVersion uint64 `json:",omitempty"`
-	ContractID     string `json:",omitempty"`
+	Frozen     bool   `json:",omitempty"`
+	Halted     bool   `json:",omitempty"`
+	Damaged    []byte `json:",omitempty"`
+	ContractID string `json:",omitempty"`
 	cellstate.Lane
 	// ShardTurn alternates the shard with its parked streams.
 	ShardTurn bool `json:",omitempty"`
@@ -136,17 +134,17 @@ func encodeLane(l lane) []byte {
 }
 
 // halted replaces a damaged lane. It counts as unread, so deletion keeps the
-// events of its shard. The contract and version of the subscriber stay as far
-// as the row is readable. Damaged keeps the row for the operator.
+// events of its shard. The contract of the subscriber stays as far as
+// the row is readable. Damaged keeps the row for the operator.
 func halted(raw []byte) lane {
 	var l lane
 	_ = json.NewDecoder(bytes.NewReader(raw)).Decode(&l) // Whatever is readable.
 	const most = 4 << 10
 	return lane{
 		Generation: max(l.Generation, 1), Epoch: l.Epoch, Paused: l.Paused, Frozen: l.Frozen,
-		HandlerVersion: l.HandlerVersion, ContractID: l.ContractID,
-		Lane:   cellstate.Lane{OperatorSkips: l.OperatorSkips},
-		Halted: true, Damaged: raw[:min(len(raw), most)],
+		ContractID: l.ContractID,
+		Lane:       cellstate.Lane{OperatorSkips: l.OperatorSkips},
+		Halted:     true, Damaged: raw[:min(len(raw), most)],
 	}
 }
 
@@ -215,7 +213,7 @@ func (g *gateway) probeLanes(tx fdb.Transaction, name string, start, count int) 
 // pullDelivery limits discovery to one shard when assigned is not negative.
 // All consumers still compete for the same durable grants.
 func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, assigned int) (*v.PullDeliveryResponse, error) {
-	name, version, maxParked := r.GetSubscriber(), r.GetHandlerVersion(), r.GetMaxParked()
+	name, maxParked := r.GetSubscriber(), r.GetMaxParked()
 	if !valid(name) || assigned < -1 || assigned >= g.shards || r.GetRequestId() != "" && !valid(r.GetRequestId()) {
 		return nil, invalid()
 	}
@@ -255,9 +253,8 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 		var damaged error
 		// Neither must a lane that an operator cleared.
 		unplaced := false
-		// Only a registration starts the lanes of a group and those of a relay
-		// with a version.
-		registered := r.GetContractId() != "" || version != 0
+		// Only a registration starts the lanes of a group.
+		registered := r.GetContractId() != ""
 		// When the first lane was ready last time, avoid sending reads to
 		// every storage range. The audit overlaps the initial probes.
 		probes := g.probeLanes(tx, name, start, cursor.initialProbes(count))
@@ -282,7 +279,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				damaged = gap()
 				continue
 			}
-			// A halted lane may have lost the contract and version.
+			// A halted lane may have lost the contract.
 			if hint.Halted {
 				damaged = errLaneHalted
 				continue
@@ -291,7 +288,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				unplaced = true
 				continue
 			}
-			if hint.placed() && (hint.HandlerVersion != version || hint.ContractID != r.GetContractId()) {
+			if hint.placed() && hint.ContractID != r.GetContractId() {
 				return supersededDelivery(), nil
 			}
 			if !g.validLane(hint, tail) {
@@ -326,7 +323,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				damaged = errLaneHalted
 				continue
 			}
-			if l.placed() && (l.HandlerVersion != version || l.ContractID != r.GetContractId()) {
+			if l.placed() && l.ContractID != r.GetContractId() {
 				return supersededDelivery(), nil
 			}
 			if !l.available(tail, g.clockNow(), r.GetKnows()) {
@@ -348,7 +345,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 					unplaced = true
 					continue
 				}
-				if l = s.lanes[j].lane; s.contract.GetVersion() != 0 || l.HandlerVersion != version {
+				if l = s.lanes[j].lane; s.contract.GetVersion() != 0 {
 					return supersededDelivery(), nil
 				}
 				if l.Paused {
@@ -430,18 +427,14 @@ func supersededDelivery() *v.PullDeliveryResponse {
 }
 
 // unplacedDelivery answers a worker for which only lanes without a position are
-// left. Another release or contract may be in charge of them.
+// left. Another contract may be in charge of them.
 func (g *gateway) unplacedDelivery(tx fdb.ReadTransaction, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
 	name := r.GetSubscriber()
-	control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
+	contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(name)})
 	if err != nil {
 		return nil, err
 	}
-	marker, err := cellstate.Snapshot(nil, control[0], g.log.Restored())
-	if err != nil {
-		return nil, err
-	}
-	if r.GetContractId() != "" || control[1].GetVersion() != 0 || marker.GetHandlerVersion() != r.GetHandlerVersion() {
+	if r.GetContractId() != "" || contract[0].GetVersion() != 0 {
 		return supersededDelivery(), nil
 	}
 	return nil, errUnplaced(name)
@@ -859,20 +852,13 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 }
 
 func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	name, version := r.GetSubscriber(), r.GetHandlerVersion()
+	name := r.GetSubscriber()
 	if !valid(name) {
 		return nil, invalid()
-	}
-	if err := cellstate.ValidateVersion(version); err != nil {
-		return nil, err
 	}
 	contract, err := cellstate.Registration(r)
 	if err != nil {
 		return nil, err
-	}
-	from := r.GetFromSubscriber()
-	if r.HasFromSubscriber() && (!valid(from) || from == name) {
-		return nil, invalid()
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
 		// A halt writes to every shard. One of them tells.
@@ -893,13 +879,6 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 				return nil, err
 			}
 		}
-		copied := make([][]*v.StateChange, len(lanes))
-		if from != "" && slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Unstarted }) {
-			if err := g.copyPositions(tx, r, lanes, copied); err != nil {
-				return nil, err
-			}
-		}
-		out := v.StartSubscriberResponse_builder{ContractId: contract.ID}
 		first := slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Unstarted })
 		for j := range lanes {
 			l := &lanes[j]
@@ -909,38 +888,26 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			l.ContractID = contract.ID
 			l.Unstarted = false
 			l.changed = true
-			if !r.GetFromNow() {
-				l.Start = startAfter(l.Position)
-				continue
-			}
-			// Both the count and the position must belong to the same read
-			// version. Concurrent appends need not conflict with registration.
-			if l.Checkpoint, l.Position, err = g.lastEvent(tx.Snapshot(), j); err != nil {
-				return nil, err
+			if r.GetFromNow() {
+				// Both the count and the position must belong to the same read
+				// version. Concurrent appends need not conflict with registration.
+				if l.Checkpoint, l.Position, err = g.lastEvent(tx.Snapshot(), j); err != nil {
+					return nil, err
+				}
 			}
 			l.Start = startAfter(l.Position)
 		}
-		if version > lanes[0].HandlerVersion {
-			if err := g.moveVersion(tx, name, lanes, version); err != nil {
-				return nil, err
-			}
-		}
 		g.writeLanes(tx, name, lanes)
 		g.recordStart(tx, name, s, contract.ID)
-		copied[0] = append(copied[0], registration...)
-		for j, changes := range copied {
-			if len(changes) == 0 {
-				continue
-			}
-			if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
+		if len(registration) > 0 {
+			if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
 				return nil, err
 			}
 		}
 		if err := emission.Accept(&emissionTx{g: g, tx: tx}, r, first); err != nil {
 			return nil, err
 		}
-		out.HandlerVersion = lanes[0].HandlerVersion
-		return out.Build(), nil
+		return v.StartSubscriberResponse_builder{ContractId: contract.ID}.Build(), nil
 	})
 }
 
@@ -960,113 +927,13 @@ func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberReque
 		if !slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Paused != paused }) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 		}
-		marker := cellstate.Marker{Paused: paused, HandlerVersion: lanes[0].HandlerVersion}
+		marker := cellstate.Marker{Paused: paused}
 		if err := g.mark(tx, name, lanes, marker, cellstate.PauseAudit(name, r.GetActor(), paused)...); err != nil {
 			return nil, err
 		}
 		g.writeLanes(tx, name, lanes)
 		return &v.PauseSubscriberResponse{}, nil
 	})
-}
-
-func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error) {
-	name, version := r.GetSubscriber(), r.GetHandlerVersion()
-	if !valid(name) {
-		return nil, invalid()
-	}
-	if err := cellstate.ValidateVersion(version); err != nil {
-		return nil, err
-	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.SetHandlerVersionResponse, error) {
-		// A halt writes to every shard. One of them tells.
-		running := g.checkRunning(tx, 0)
-		s, err := g.subscriber(tx, name)
-		if e := cmp.Or(running(), err); e != nil {
-			return nil, e
-		}
-		lanes := s.lanes
-		if err := cellstate.CheckUnfixed(name, s.contract, s.owners()); err != nil {
-			return nil, err
-		}
-		if !cellstate.Started(s.owners()) || lanes[0].HandlerVersion == version {
-			return nil, cellstate.VersionUnchanged()
-		}
-		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)...); err != nil {
-			return nil, err
-		}
-		g.writeLanes(tx, name, lanes)
-		return &v.SetHandlerVersionResponse{}, nil
-	})
-}
-
-// copyPositions gives the unstarted lanes the checkpoints of another
-// subscriber. Its workers can go on acknowledging: any of its positions at
-// one read version will do. The events its parked streams wait for go along.
-func (g *gateway) copyPositions(tx fdb.Transaction, r *v.StartSubscriberRequest, lanes []subscriberLane, copied [][]*v.StateChange) error {
-	name, from := r.GetSubscriber(), r.GetFromSubscriber()
-	reads := g.probeLanes(tx, from, 0, len(lanes))
-	contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(from)})
-	if err != nil {
-		return err
-	}
-	owners, err := g.startOwner(tx, from)
-	if err != nil {
-		return err
-	}
-	for _, p := range reads {
-		if raw := p.lane.MustGet(); raw != nil {
-			owners = append(owners, owner(raw))
-		}
-	}
-	if err := cellstate.CheckSource(r, contract[0], owners); err != nil {
-		return err
-	}
-	for j, p := range reads {
-		if !lanes[j].Unstarted {
-			continue
-		}
-		tail, err := g.total(p.counter.MustGet())
-		if err != nil {
-			return err
-		}
-		raw := p.lane.MustGet()
-		source, err := readLane(raw)
-		if err != nil {
-			return err
-		}
-		if source.Halted {
-			return errLaneHalted
-		}
-		if raw == nil || source.Unstarted {
-			if tail > 0 {
-				return cellstate.SourceNotStarted(from)
-			}
-			continue
-		}
-		if g.damaged(j, raw, tail) {
-			return gap() // The audit has not halted it yet.
-		}
-		lanes[j].Checkpoint, lanes[j].Position = source.Checkpoint, source.Position
-		if source.Parked > 0 || source.Failed {
-			// This read conflicts with the deletion of a parked stream.
-			streams, err := g.parkedStreams(tx, j, from, math.MaxInt32)
-			if err != nil {
-				return err
-			}
-			parks, err := g.parks(tx, j, from, streams)
-			if err != nil {
-				return err
-			}
-			entries, err := g.readState(tx, j, []string{cellstate.Failing(from)})
-			if err != nil {
-				return err
-			}
-			if copied[j], err = parks.Copy(name, entries[0], g.clockNow().UTC()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // subscriberLane is one shard's lane in a change to the whole subscriber.
@@ -1105,15 +972,6 @@ func (l lane) owner() cellstate.Owner {
 	return cellstate.Owner{ContractID: l.ContractID, Started: !l.Unstarted, Frozen: l.Frozen, Damaged: l.Halted}
 }
 
-// owner reads a stored lane. A damaged one had started.
-func owner(raw []byte) cellstate.Owner {
-	l, err := readLane(raw)
-	if err != nil {
-		l = halted(raw)
-	}
-	return l.owner()
-}
-
 // startRecord stays when an operator clears the lanes of a subscriber. It is on
 // shard zero, where a pull looks only for a lane that is missing.
 type startRecord struct{ ContractID string }
@@ -1138,10 +996,10 @@ func (g *gateway) recordStart(tx fdb.Transaction, name string, s subscriber, con
 }
 
 // subscriber reads every lane, with the missing ones unstarted, the
-// entry of the contract and the start record. The pause, the handler version
-// and the epoch are the same on every lane. A lane that is damaged or missing
-// takes them from the marker, or from another lane if that is lost, so any lane
-// can speak for the subscriber.
+// entry of the contract and the start record. The pause and the epoch are the
+// same on every lane. A lane that is damaged or missing takes them from the
+// marker, or from another lane if that is lost, so any lane can speak for the
+// subscriber.
 func (g *gateway) subscriber(tx fdb.ReadTransaction, name string) (subscriber, error) {
 	s := g.subscriberWith(tx, tx, name)
 	return s, joinDamage(s.damaged)
@@ -1198,7 +1056,7 @@ func (g *gateway) readLanes(tx fdb.ReadTransaction, name string) []fdb.FutureByt
 
 func subscriberLanes(reads []fdb.FutureByteSlice, marker *v.GetStateResponse) []subscriberLane {
 	lanes := make([]subscriberLane, len(reads))
-	paused, version, epoch := marker.GetPaused(), marker.GetHandlerVersion(), marker.GetGeneration()
+	paused, epoch := marker.GetPaused(), marker.GetGeneration()
 	frozen := false
 	for _, f := range reads {
 		l, err := readLane(f.MustGet())
@@ -1207,7 +1065,7 @@ func subscriberLanes(reads []fdb.FutureByteSlice, marker *v.GetStateResponse) []
 		}
 		frozen = frozen || l.Frozen
 		if l.Epoch > epoch && marker.GetGeneration() == 0 {
-			paused, version, epoch = l.Paused, l.HandlerVersion, l.Epoch
+			paused, epoch = l.Paused, l.Epoch
 		}
 	}
 	for j, f := range reads {
@@ -1221,7 +1079,7 @@ func subscriberLanes(reads []fdb.FutureByteSlice, marker *v.GetStateResponse) []
 			l.Unstarted = true
 		}
 		if l.Unstarted || l.Halted {
-			l.Paused, l.Frozen, l.HandlerVersion, l.Epoch = paused, frozen, version, epoch
+			l.Paused, l.Frozen, l.Epoch = paused, frozen, epoch
 		}
 		lanes[j] = subscriberLane{lane: l, missing: raw == nil}
 	}
@@ -1272,32 +1130,20 @@ func (g *gateway) setBack(tx fdb.Transaction, j int, name string) {
 	}
 }
 
-// forgetDelivery clears the failures, parked streams and inherited streams of a
-// subscriber on one shard. An operator who clears a lane leaves them behind.
+// forgetDelivery clears the failures and parked streams of a subscriber on one
+// shard. An operator who clears a lane leaves them behind.
 // They describe a position that is lost, so a new lane must not count them.
 // Steps stay, because their effects took place.
 func (g *gateway) forgetDelivery(tx fdb.Transaction, j int, name string) {
 	failing := cellstate.Failing(name)
 	tx.Clear(g.key(j, "state", failing))
 	tx.ClearRange(tupleChildren(g.key(j, "state", []byte(failing))))
-	for _, root := range []string{cellstate.ParkedRoot(name), cellstate.InheritedRoot(name)} {
-		// A long value goes on under the same key as a byte string.
-		tx.ClearRange(statePrefix(g.key(j, "state", root)))
-		tx.ClearRange(statePrefix(g.key(j, "state", []byte(root))))
-	}
+	// A long value goes on under the same key as a byte string.
+	root := cellstate.ParkedRoot(name)
+	tx.ClearRange(statePrefix(g.key(j, "state", root)))
+	tx.ClearRange(statePrefix(g.key(j, "state", []byte(root))))
 	tx.ClearRange(tupleChildren(g.key(j, "parked", name)))
 	tx.ClearRange(tupleChildren(g.key(j, "unparked", name)))
-}
-
-// moveVersion revokes active grants by changing their identity. The leases
-// stay, so the old handlers have time to stop before the next delivery.
-func (g *gateway) moveVersion(tx fdb.Transaction, name string, lanes []subscriberLane, version uint64, audit ...*v.StateChange) error {
-	for j := range lanes {
-		if a := lanes[j].Active; a != nil {
-			a.Nonce = rand.Text()
-		}
-	}
-	return g.mark(tx, name, lanes, cellstate.Marker{Paused: lanes[0].Paused, HandlerVersion: version}, audit...)
 }
 
 // mark writes the marker of a subscriber and gives every lane the same state. A
@@ -1308,7 +1154,7 @@ func (g *gateway) mark(tx fdb.Transaction, name string, lanes []subscriberLane, 
 	for _, l := range lanes {
 		reached = max(reached, l.Epoch)
 	}
-	generation, _, err := g.heldMarker(tx, name, reached)
+	generation, err := g.heldMarker(tx, name, reached)
 	if err != nil {
 		return err
 	}
@@ -1320,7 +1166,7 @@ func (g *gateway) mark(tx fdb.Transaction, name string, lanes []subscriberLane, 
 }
 
 func (g *gateway) setControl(l *subscriberLane, m cellstate.Marker, generation uint64) {
-	l.Paused, l.HandlerVersion, l.Epoch, l.changed = m.Paused, m.HandlerVersion, generation, true
+	l.Paused, l.Epoch, l.changed = m.Paused, generation, true
 	l.Lane = l.Restart(g.clockNow().UTC())
 }
 

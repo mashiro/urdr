@@ -646,9 +646,8 @@ release wait in the same way before activation.
   a confirmed skip prevents delivery to those processing IDs at that
   position, including under a new group name. An unresolved intent
   prevents the affected group from starting.
-  Fixed groups reject copied starts. Views reject automatic give-up.
-  Only a tracked View that explicitly allows omissions accepts an operator
-  skip through its own API.
+  Views reject automatic give-up. Only a tracked View that explicitly allows
+  omissions accepts an operator skip through its own API.
   Returning `Skip` from a required handler fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered

@@ -57,7 +57,7 @@ func (c *haltCell) begin(name string, r v.StartSubscriberRequest_builder) {
 func TestRewrittenLaneIsDamaged(t *testing.T) {
 	for name, change := range map[string]func(c *clearedCell, fields map[string]any){
 		"without a start":        func(_ *clearedCell, fields map[string]any) { delete(fields, "Start") },
-		"with an earlier start":  func(c *clearedCell, fields map[string]any) { fields["Start"] = c.positions["a1"] },
+		"with a later start":     func(c *clearedCell, fields map[string]any) { fields["Start"] = c.positions["a2"] },
 		"without a parked count": func(_ *clearedCell, fields map[string]any) { delete(fields, "Parked") },
 		"without a contract":     func(_ *clearedCell, fields map[string]any) { fields["ContractID"] = "other" },
 		"paused":                 func(_ *clearedCell, fields map[string]any) { fields["Paused"] = true },
@@ -65,26 +65,24 @@ func TestRewrittenLaneIsDamaged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := openClearedCell(t)
 			ctx := t.Context()
-			c.set("copy2", rewrite(t, c.raw("copy2"), func(fields map[string]any) { change(c, fields) }))
+			c.set("other", rewrite(t, c.raw("other"), func(fields map[string]any) { change(c, fields) }))
 			check := func(when string) {
 				t.Helper()
 				for event, token := range c.tokens {
-					_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "copy2", Token: token}.Build())
+					_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "other", Token: token}.Build())
 					c.want(when+": Passed of "+event, err, connect.CodeDataLoss)
-					_, err = c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "copy2", Position: c.positions[event]}.Build())
+					_, err = c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "other", Position: c.positions[event]}.Build())
 					c.want(when+": PassedEvent of "+event, err, connect.CodeDataLoss)
 				}
-				_, err := c.pull(0, "copy2", "", 0)
+				_, err := c.pull(0, "other", "")
 				c.want(when+": a pull", err, connect.CodeDataLoss)
-				_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy3", FromSubscriber: new("copy2")}.Build())
-				c.want(when+": a copy", err, connect.CodeDataLoss)
-				if ps, err := c.SubscriberProgress(ctx, []string{"copy2"}); err != nil || !ps[0].Stopped {
+				if ps, err := c.SubscriberProgress(ctx, []string{"other"}); err != nil || !ps[0].Stopped {
 					t.Errorf("%s: progress = %+v, %v", when, ps, err)
 				}
 			}
 			check("before the audit")
 			c.audit()
-			if l := c.lane("copy2"); !l.Halted {
+			if l := c.lane("other"); !l.Halted {
 				t.Errorf("the audit left %+v", l)
 			}
 			check("after the audit")
@@ -92,7 +90,7 @@ func TestRewrittenLaneIsDamaged(t *testing.T) {
 				t.Error("the Cell stopped:", err)
 			}
 			// The other shard goes on.
-			d, err := c.pull(1, "copy2", "", 0)
+			d, err := c.pull(1, "other", "")
 			if err != nil || d.GetSuperseded() {
 				t.Errorf("a pull of the healthy shard = %v, %v", d, err)
 			}
@@ -104,7 +102,6 @@ func TestRewrittenLaneIsDamaged(t *testing.T) {
 func TestAuditAcceptsEveryStart(t *testing.T) {
 	c := openHaltCell(t)
 	ctx := t.Context()
-	yes := true
 	domain := rand.Text()
 	g, err := openGateway("/tmp/4500.cluster", domain, domain, 2)
 	if err != nil {
@@ -114,25 +111,23 @@ func TestAuditAcceptsEveryStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cell.audit()
 			cell.begin("first", v.StartSubscriberRequest_builder{})
-			cell.begin("now", v.StartSubscriberRequest_builder{FromNow: &yes})
-			cell.begin("copy", v.StartSubscriberRequest_builder{FromSubscriber: new("first")})
-			cell.begin("copy of now", v.StartSubscriberRequest_builder{FromSubscriber: new("now")})
+			cell.begin("now", v.StartSubscriberRequest_builder{FromNow: true})
 			cell.begin("paused", v.StartSubscriberRequest_builder{})
 			for _, name := range []string{"paused", "waiting"} {
 				if _, err := cell.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := cell.pull(0, "pulled", "", 0); err != nil {
+			if _, err := cell.pull(0, "pulled", ""); err != nil {
 				t.Fatal(err)
 			}
 			cell.audit()
-			for _, name := range []string{"first", "now", "copy", "copy of now", "paused", "waiting", "pulled"} {
+			for _, name := range []string{"first", "now", "paused", "waiting", "pulled"} {
 				if l := cell.lane(name); l.Halted {
 					t.Errorf("the audit halted %s: %s", name, l.Damaged)
 				}
 			}
-			if ps, err := cell.SubscriberProgress(ctx, []string{"first", "now", "copy", "copy of now", "paused", "waiting", "pulled"}); err != nil {
+			if ps, err := cell.SubscriberProgress(ctx, []string{"first", "now", "paused", "waiting", "pulled"}); err != nil {
 				t.Error(err)
 			} else {
 				for _, p := range ps {
@@ -141,15 +136,11 @@ func TestAuditAcceptsEveryStart(t *testing.T) {
 					}
 				}
 			}
-			for _, reader := range []string{"first", "copy"} {
-				if got, err := cell.pull(0, reader, "", 0); err != nil || (got.GetGrant().GetGrantId() != "") != (name == "written") {
-					t.Errorf("%s pulled %v, %v", reader, got, err)
-				}
+			if got, err := cell.pull(0, "first", ""); err != nil || (got.GetGrant().GetGrantId() != "") != (name == "written") {
+				t.Errorf("first pulled %v, %v", got, err)
 			}
-			for _, name := range []string{"now", "copy of now"} {
-				if got, err := cell.pull(0, name, "", 0); err != nil || got.GetGrant().GetGrantId() != "" {
-					t.Errorf("%s pulled %v, %v", name, got, err)
-				}
+			if got, err := cell.pull(0, "now", ""); err != nil || got.GetGrant().GetGrantId() != "" {
+				t.Errorf("now pulled %v, %v", got, err)
 			}
 		})
 	}
@@ -171,12 +162,9 @@ func (c *haltCell) clearLanes(name string, shards ...int) {
 // An operator clears lanes while a worker still runs. The worker must not start
 // them at the first event of the log, whatever the registration said.
 func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
-	yes := true
 	starts := map[string]v.StartSubscriberRequest_builder{
-		"from now":            {FromNow: &yes},
-		"from a group":        {FromSubscriber: new("source")},
+		"from now":            {FromNow: true},
 		"from the beginning":  {},
-		"at a version":        {FromNow: &yes, HandlerVersion: 2},
 		"without registering": {},
 	}
 	for name, start := range starts {
@@ -187,13 +175,11 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 					ctx := t.Context()
 					clock := newTestClock(time.Now())
 					c.setClock(clock.Now)
-					version := start.HandlerVersion
-					pull := func(j int) (*v.PullDeliveryResponse, error) { return c.pull(j, "mail", "", version) }
+					pull := func(j int) (*v.PullDeliveryResponse, error) { return c.pull(j, "mail", "") }
 					ack := func(d *v.PullDeliveryResponse) error {
 						_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "mail", GrantId: d.GetGrant().GetGrantId()}.Build())
 						return err
 					}
-					c.begin("source", v.StartSubscriberRequest_builder{FromNow: &yes})
 					if name == "without registering" {
 						d, err := pull(0)
 						c.granted("the first grant", d, err)
@@ -230,7 +216,7 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 							if j < 0 && !all {
 								continue // The other shard has events for it.
 							}
-							d, err := c.pull(j, "mail", "", version)
+							d, err := c.pull(j, "mail", "")
 							c.want("a pull of shard "+strconv.Itoa(j), err, connect.CodeFailedPrecondition)
 							if d.GetGrant().GetGrantId() != "" {
 								t.Fatalf("a worker got %v", d)
@@ -261,7 +247,7 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 					c.begin("mail", start)
 					c.want("the old grant after the start", ack(held), connect.CodeAborted)
 					d, err := pull(0)
-					if start.FromNow != nil {
+					if start.FromNow {
 						if err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
 							t.Errorf("a worker got %v, %v from before the start", d, err)
 						}
@@ -270,9 +256,9 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 						}
 						d, err = pull(0)
 					}
-					want := map[string]int{"from now": 1, "at a version": 1, "from a group": 1}[name]
-					if want == 0 {
-						want = 2
+					want := 2
+					if start.FromNow {
+						want = 1
 					}
 					if err != nil || len(d.GetGrant().GetRecords()) != want {
 						t.Errorf("after the start: %v, %v, want %d events", d, err, want)
@@ -286,20 +272,18 @@ func TestClearedReactorWaitsForItsRegistration(t *testing.T) {
 // The next start decides which steps of unacknowledged events stay. A worker
 // that starts deletes those of the events that the subscriber has passed.
 func TestClearedLaneKeepsStepsOfItsNewRange(t *testing.T) {
-	yes := true
 	for name, tt := range map[string]struct {
 		start v.StartSubscriberRequest_builder
 		keeps []string
 	}{
-		"from now":           {v.StartSubscriberRequest_builder{FromNow: &yes}, nil},
+		"from now":           {v.StartSubscriberRequest_builder{FromNow: true}, nil},
 		"from the beginning": {v.StartSubscriberRequest_builder{}, []string{"a1", "a2", "b1"}},
-		"from a group":       {v.StartSubscriberRequest_builder{FromSubscriber: new("source")}, []string{"a2"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := openClearedCell(t)
-			c.begin("copy", tt.start)
+			c.begin("list", tt.start)
 			for event, position := range c.positions {
-				got, err := c.PassedEvent(context.WithoutCancel(t.Context()), v.PassedEventRequest_builder{Subscriber: "copy", Position: position}.Build())
+				got, err := c.PassedEvent(context.WithoutCancel(t.Context()), v.PassedEventRequest_builder{Subscriber: "list", Position: position}.Build())
 				if want := !slices.Contains(tt.keeps, event); err != nil || got.GetPassed() != want {
 					t.Errorf("PassedEvent of %s = %v, %v, want %v", event, got, err, want)
 				}
@@ -313,15 +297,15 @@ func TestClearedLaneKeepsStepsOfItsNewRange(t *testing.T) {
 func TestClearedGroupGoesOnWithItsOtherShard(t *testing.T) {
 	c := openHaltCell(t)
 	ctx := t.Context()
-	id := c.register("list", viewContract(1), 0)
+	id := c.register("list", viewContract(1))
 	c.clearLanes("list", 0)
 	for i := range 4 {
-		d, err := c.pull(-1, "list", id, 0)
+		d, err := c.pull(-1, "list", id)
 		c.granted("the healthy shard", d, err)
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		d, err = c.pull(-1, "list", id, 0)
+		d, err = c.pull(-1, "list", id)
 		c.superseded("with only the cleared shard left", d, err)
 		if _, err := c.CommitDecision(ctx, decision(c.ids[1], "more"+strconv.Itoa(i), uint64(1+i), 1)); err != nil {
 			t.Fatal(err)
@@ -330,8 +314,8 @@ func TestClearedGroupGoesOnWithItsOtherShard(t *testing.T) {
 	if ps, err := c.SubscriberProgress(ctx, []string{"list"}); err != nil || !ps[0].Stopped || connect.CodeOf(ps[0].Err) != connect.CodeFailedPrecondition {
 		t.Errorf("progress = %+v, %v", ps, err)
 	}
-	c.register("list", viewContract(1), 0)
-	d, err := c.pull(0, "list", id, 0)
+	c.register("list", viewContract(1))
+	d, err := c.pull(0, "list", id)
 	c.granted("the cleared shard after the registration", d, err)
 	if ps, err := c.SubscriberProgress(ctx, []string{"list"}); err != nil || ps[0].Stopped {
 		t.Errorf("progress after the registration = %+v, %v", ps, err)
@@ -341,13 +325,13 @@ func TestClearedGroupGoesOnWithItsOtherShard(t *testing.T) {
 // Without any lane, the start record alone tells who had the name.
 func TestStartRecordOutlivesTheLanes(t *testing.T) {
 	c := openHaltCell(t)
-	c.register("list", viewContract(1), 0)
-	c.register("mail", nil, 0)
+	c.register("list", viewContract(1))
+	c.register("mail", nil)
 	c.clearLanes("list", 0, 1)
 	c.clearLanes("mail", 0, 1)
-	_, err := c.start("mail", viewContract(1), 0)
+	_, err := c.start("mail", viewContract(1))
 	c.want("a View under the name of a relay", err, connect.CodeFailedPrecondition)
-	_, err = c.start("list", nil, 0)
+	_, err = c.start("list", nil)
 	c.want("a relay under the name of a View", err, connect.CodeFailedPrecondition)
 
 	contract := cellstate.ContractKey("list")
@@ -363,12 +347,12 @@ func TestStartRecordOutlivesTheLanes(t *testing.T) {
 	}
 	apply(cellstate.Delete(contract, cellstate.Any))
 	for _, group := range []*v.GroupContract{nil, viewContract(1), viewContract(2)} {
-		_, err := c.start("list", group, 0)
+		_, err := c.start("list", group)
 		c.want("a start without the contract", err, connect.CodeDataLoss)
 	}
 	apply(v.StateChange_builder{Key: contract, Value: stored.GetEntries()[0].GetValue(), IfVersion: cellstate.Any}.Build())
-	c.register("list", viewContract(1), 0)
-	c.register("mail", nil, 0)
+	c.register("list", viewContract(1))
+	c.register("mail", nil)
 
 	// The record itself can be lost or damaged.
 	set := func(raw []byte) {
@@ -386,19 +370,19 @@ func TestStartRecordOutlivesTheLanes(t *testing.T) {
 	}
 	set(nil)
 	c.clearLanes("mail", 0)
-	_, err = c.pull(0, "mail", "", 0)
+	_, err = c.pull(0, "mail", "")
 	c.want("a pull while the other lane tells of the start", err, connect.CodeFailedPrecondition)
 	set([]byte("corrupt"))
-	_, err = c.start("mail", nil, 0)
+	_, err = c.start("mail", nil)
 	c.want("a start with a damaged record", err, connect.CodeDataLoss)
 	if err := c.Check(t.Context()); err != nil {
 		t.Error("the Cell stopped:", err)
 	}
 	set(nil)
-	c.register("mail", nil, 0)
-	d, err := c.pull(0, "mail", "", 0)
+	c.register("mail", nil)
+	d, err := c.pull(0, "mail", "")
 	c.granted("after the start", d, err)
 	c.clearLanes("mail", 0, 1)
-	_, err = c.pull(0, "mail", "", 0)
+	_, err = c.pull(0, "mail", "")
 	c.want("a pull once the start is recorded again", err, connect.CodeFailedPrecondition)
 }

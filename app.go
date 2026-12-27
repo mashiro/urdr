@@ -183,10 +183,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 }
 
 func (r *reactor) seed(ctx context.Context) error {
-	req := v.StartSubscriberRequest_builder{Subscriber: r.name, Contract: r.contract}
-	if r.start.now {
-		req.FromNow = &r.start.now
-	}
+	req := v.StartSubscriberRequest_builder{Subscriber: r.name, Contract: r.contract, FromNow: r.start.now}
 	var accepted func(context.Context) error
 	if r.bind != nil {
 		var err error

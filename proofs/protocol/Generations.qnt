@@ -3,7 +3,7 @@
 // the marker. An operator can clear lanes, and a damaged backup can lose the
 // marker, several times and while the clock goes back.
 //
-// Holds has the pause. Here a pause, a resume, a new handler version and Isolate
+// Holds has the pause. Here a pause, a resume, a handover and Isolate
 // are one step, because each writes the marker and every lane at one moment.
 module Generations {
   // The checker replaces this line to inject a fault.

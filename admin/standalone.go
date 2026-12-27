@@ -42,8 +42,7 @@ type config struct {
 	readOnly bool
 }
 
-// WithActor sets who the pauses, resumes, skips, handler versions and
-// unschedulings are recorded as requested by: a label the operator
+// WithActor sets who the pauses, resumes, skips and unschedulings are recorded as requested by: a label the operator
 // chooses, not a proof of who they are.
 func WithActor(name string) Option {
 	return func(c *config) { c.actor = name }
@@ -88,8 +87,7 @@ func WithOnlyHosts(names ...string) Option {
 }
 
 // WithReadOnly makes Standalone refuse what changes the application
-// (pausing, resuming, skipping, setting a handler version and
-// unscheduling) with PermissionDenied, to every user.
+// (pausing, resuming, skipping and unscheduling) with PermissionDenied, to every user.
 func WithReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
 }
@@ -98,8 +96,7 @@ func WithReadOnly() Option {
 // Connect for the application registered in the Cell. It reports the
 // status, reads the events of every stream type recorded (as stored, since
 // upcasting is the application's code) and the scheduled commands, pauses
-// and resumes groups, sets their handler versions, skips failures and
-// cancels scheduled commands. It serves the web console at "/"
+// and resumes groups, skips failures and cancels scheduled commands. It serves the web console at "/"
 // (ConsoleHandler). The Cell must be migrated by the application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a
 // BaseContext that ends when it shuts down, or Close it after a while.

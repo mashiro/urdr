@@ -102,29 +102,6 @@ func (f Failure) needs() string {
 	return f.Needs
 }
 
-// Copy gives another subscriber the unread events of these streams and the skips
-// of the shard, whose own failure entry can be nil. The time is by the clock
-// that decides when a stream is due. It also records where each stream begins
-// for that subscriber.
-func (p Parks) Copy(name string, shard *v.StateEntry, now time.Time) ([]*v.StateChange, error) {
-	var changes []*v.StateChange
-	for ref, f := range p.streams {
-		changes = append(changes,
-			Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now, Skipped: f.Skipped}, Any),
-			Put(InheritedKey(name, ref), Inherited{First: f.Next}, Any))
-	}
-	if shard.GetVersion() != 0 {
-		var f Failure
-		if err := Decode(shard, &f); err != nil {
-			return nil, err
-		}
-		if len(f.Skipped) > 0 {
-			changes = append(changes, Put(Failing(name), Failure{Skipped: f.Skipped}, Any))
-		}
-	}
-	return changes, nil
-}
-
 // Earlier returns the earlier of two times, where zero means never.
 func Earlier(a, b time.Time) time.Time {
 	if a.IsZero() || !b.IsZero() && b.Before(a) {

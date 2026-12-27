@@ -235,7 +235,7 @@ func (tx *emissionTx) Known(name string) (bool, error) {
 
 func (tx *emissionTx) SetLanes(name, contractID string, frozen bool) error {
 	tx.change()
-	marker := cellstate.Marker{Paused: tx.c.paused(name), HandlerVersion: tx.c.handlerVersion(name)}
+	marker := cellstate.Marker{Paused: tx.c.paused(name)}
 	if _, err := tx.c.applyState(cellstate.Mark(name, marker)); err != nil {
 		return err
 	}
