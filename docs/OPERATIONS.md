@@ -579,8 +579,9 @@ does not know the contract, upgrade the server.
 The admin service cannot change a fixed group's handler version. An
 optional Action handler can decline its own work on one delivery. Skipping
 the event for the whole Action through the admin service or a configured
-give-up deadline requires every matching handler to be optional. Resolve
-outstanding sends first. The skip and history commit together in the Cell.
+give-up deadline requires every matching handler to be optional. It also
+[gives up](#tracked-action-sends) the sends of that Action for the event that have
+no decision. The skip and history commit together in the Cell.
 Before resuming after a restore, reconcile independent records of skips
 and external writes. A backup can predate both the skip and its history.
 With `ops.RecordSkips`, keep the shared skip directory outside the
@@ -1872,8 +1873,8 @@ unless the outcome is still there.
 A recorded request names the destination's epoch and target rules. After a
 restore of the destination or a change of its rules, the send keeps failing with
 `OUTCOME_UNKNOWN` or `TARGET_RULES_CHANGED`. Compare both sides, and
-[reconcile the send](#reconcile-a-send-of-a-paused-action). An event that was
-not sent before the change is prepared for the new state and does not fail.
+[skip the event](#tracked-action-sends) if the destination cannot answer any more. An
+event that was not sent before the change is prepared for the new state and does not fail.
 Drain or pause the Actions that send to a destination before you restore it or
 change its target rules. With `WithRemoteContract` every attempt names the same
 contract, and the destination refuses all of them after such a change. Before
@@ -1901,27 +1902,29 @@ A deletion of the stream needs a decision about its sends first. So
 no request body remains in the Cell after it, unless somebody has
 [cleared a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) with an
 undecided send. The small record goes as described above. Do not put personal data
-in an item ID. Backups and a
-[work ledger](#restore-action-work-from-a-ledger) keep the bodies that they have.
+in an item ID. Backups keep the bodies that they have.
 
-A record without a decision is never collected. One that
-[RestoreWork](#restore-action-work-from-a-ledger) has put back has
-[rules of its own](#records-that-a-restore-puts-back).
+A record without a decision is never collected.
 
 After a lost reply, restart with the same processing ID and authorization
 scope. The worker asks for the recorded decision before
 sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
-or missing result alone does not justify compensation. Do not skip or erase
-an event while an attempt is unresolved. No Ack passes it, even on a retry of a
-parked stream. Ignoring this subscriber during deletion cannot override an
-outstanding send.
+or missing result alone does not justify compensation. No Ack passes an event with
+an unresolved attempt, even on a retry of a parked stream. Ignoring this subscriber
+during deletion cannot override an outstanding send.
+
+If the destination can never answer, skip the event. That needs an Action whose handlers
+of the event are all [optional](API.md#views-and-actions). The skip removes the records
+of the undecided sends of that Action, and nothing sends them again. It cannot tell
+whether the destination carried them out, so look there first.
 
 A release that sends something else, or nothing, finishes the recorded send
 [with its own request](API.md#change-or-remove-a-remote-send). It waits if it
 does not have the `RemoteCommand` of that destination. The error of the parked
 stream and a warning then name the destination. Deploy a release that has the
-constructor. Run `ops.CheckRemotes` before you leave one out. With a Cell behind
+constructor. Leave one out only when `urdr pending-sends` lists nothing for its
+destination. With a Cell behind
 HTTP, upgrade its servers before the applications. An older server does not tell
 a worker about the open sends that no handler makes now, and refuses to pass
 their events.
@@ -1929,57 +1932,11 @@ their events.
 Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
 with `--cursor` and the value printed after the page. Each row identifies
 the subscriber, processing ID, effect, event, destination and latest
-attempt. Use its key to reconcile with the destination. The timestamp
+attempt. Use its key to look the request up at the destination. The timestamp
 comes from the source server's clock. Start a new scan after a restore.
 A send can finish or a new one can start between pages. To inventory an
 unchanging set, stop workers first. A missing row proves neither delivery
 nor rejection.
-
-#### Reconcile a send of a paused Action
-
-Normally the worker that gets the event again asks the destination and
-records the answer. While the Action has to stay stopped, for example
-after a restore, an operator can record it instead. Build a tool from the application's own registrations that opens
-the source Cell and calls `ops.ReconcileSend` with each row of
-`ListPendingSends`. Use the `RemoteCommand` and credentials that the Action
-sends with, and name the operator with `urdr.WithActor`.
-
-1. Pause the Action. After a restore it is already paused. If a grant
-   issued before an ownership change has made a send during the freeze,
-   the freeze itself supplies the stop. Fetch fresh evidence after each
-   change of generation.
-2. Wait until its workers returned their grants. A worker that still handles
-   an event keeps its grant, and one that crashed loses it after about ten
-   seconds. Until then the call fails with FailedPrecondition.
-3. Call `ops.ReconcileSend` for each pending send. It asks the destination for the
-   recorded decision, and the Cell stores it if the pause, the send and its
-   last attempt are still the same. Repeat the call if the answer is lost.
-4. Resume the Action or complete the handover. Its handler runs again,
-   gets the recorded decisions
-   and finishes the rest of the event. Only then is the event acknowledged.
-
-| Error | Meaning |
-| --- | --- |
-| FailedPrecondition | The Action is running or a worker has a grant. The destination has not decided. The row belongs to another Action, destination or request. The Cell has another decision. The message says which. |
-| Aborted | The Action was paused again or the attempt changed. List the sends again. |
-| NotFound | The Cell has no record of the send, for example because a restore removed it. |
-
-Reconciling never sends the command, passes the event or replaces a decision.
-A destination without a decision leaves the send open, since a delayed
-request can still arrive. When a refusal contradicts what the destination
-says, leave the Action paused and find out why. `urdr requests` lists each
-recorded reconciliation and its operator. With `--json` it includes the
-command ID and the decision as evidence.
-
-If the live destination replies with `RESEND_EXPIRED` and the deadline
-including clock skew has passed, an operator identified by `WithActor` can
-use `WithDecisionArchive` on the RemoteCommand. This also works during
-isolation with `ops.ConfirmWork`. Use an independent, trusted copy of the
-destination's committed decisions. Restrict access to it and authenticate
-operators in the application. urdr checks the request identity and relies on
-the archive for the truth of the outcome. A mismatched decision fails with
-DataLoss. If the copy is missing, keep the send open. Never infer a rejection
-from expiry or create a replacement command to resolve the entry.
 
 The index stores one summary for each open tracked send and removes it
 with the decision. A page reads at most one bounded range per shard visited.
@@ -1993,148 +1950,23 @@ an existing attempt still frees space. Large IDs reduce the number of
 positions that fit. A busy lane serializes these updates with grants and
 acknowledgements. A lane with no pending sends needs no effect lookup on Ack.
 
-After a source restore, the owner can still read a retained decision or
-confirm an existing attempt by querying the destination. A missing entry
-may have been lost with the backup. The Cell refuses new attempts for
-events from before the restore. Keep those deliveries on hold until the
-external work has been accounted for. `ops.ReconcileSend` resolves only an entry
-that the Cell still has, and only by its last attempt there. Attempts after
-the backup are not in that entry. Compare it with independent records first.
+#### Sends after a restore
 
-The Cell cannot refuse a release that sends a command of the App under the same
-effect name instead. Without a ledger, nothing in the restored Cell shows that a
-request had been sent. Do not start such a release until these deliveries are
-reconciled. Restoring the work from a complete ledger puts the note of the send
-back, and the command then does not run.
+An event from before a restore can come again once its Action is resumed. It goes on
+like any other redelivery:
 
-### Restore Action work from a ledger
+- A send whose record is in the backup keeps its request. The worker asks the
+  destination first, and sends again only if that has no decision.
+- A send whose record the restore removed begins again under the same command ID. A
+  destination that still has the outcome returns it and does nothing twice, but it
+  refuses a request with other contents. Without the outcome it carries out the
+  request again.
+- A `Step` whose result the restore removed runs again and can choose something else.
+- A release that sends a command of the App under the same effect name instead runs
+  that command, because nothing in the restored Cell shows the former request.
 
-#### Begin to record the work of a running Action
-
-A new Action has its ledger from the start. An Action that already runs without
-one gets it in a release that calls `ops.RecordWork` and hands the Action over with
-`ops.WithReplace`. The change waits while a tracked send has no outcome, because
-the ledger never saw its attempts. Let the former release finish the event, or
-reconcile the send.
-
-The change does not copy earlier work. If an event comes again, the ledger gets
-the Step or decision that the Cell holds. A decision then has the number of its
-attempt, without the attempts that nobody recorded.
-
-Take a new backup after the change is complete, and keep it as the oldest one
-that you can restore together with the ledger. A backup is usable with a ledger
-if the contract of an Action in it names the ledger. `Report.Work` lists those
-ledgers after `Isolate` and `Inspect`. The same holds for the first Action that
-uses a new ledger.
-
-An older backup does not know that the ledger exists. RestoreWork refuses such a
-ledger with FailedPrecondition and imports nothing, since nothing in the Cell
-shows that it belongs there. **Resume does not ask for it either.** Compare
-`Report.Work` with your own list of ledgers before you approve a restore. If one
-is missing, restore a backup from after the change. Without one, keep the Cell
-closed and reconcile the work since the backup with its destinations.
-
-An older backup can still list the ledger because another Action used it
-already. Then the entries of the changed Action are `unregistered`, see below.
-If a send was open in that backup, RestoreWork refuses its entry as a conflict.
-Restore a backup from after the change.
-
-#### Import the ledger
-
-Fence all writers to the ledger before inspecting the isolated Cell. Check
-that the evidence covers the whole rollback interval, including Actions
-registered after the backup. A backup cannot tell you that a registration
-or an entire chain of attempts is missing. If the inventory is incomplete,
-keep the affected processing closed and reconcile with the business owner.
-
-For each ledger in `Report.Work`, use the original shared directory. If an
-attempt has no result, use the original remote command and authorization
-scope to call `ops.ConfirmWork(ctx, remote, ledger, source, key)`. The key is the full
-`ActionWork.Key` from `VisitWork`. The call checks every attempt in order
-and looks up the request. It never executes it. An unknown answer, a gap
-before an open attempt or conflicting evidence blocks recovery.
-
-Then list what the ledger has and the backup has no place for:
-
-```go
-open, err := recovery.ReviewWork(ctx, storage, ledger)
-```
-
-| Gap | Meaning | What to do |
-| --- | --- | --- |
-| `event-lost` | The restore removed the event. No Action gets it again. | Find out what the destination did, and correct the business state if the event has to exist. A client that repeats the lost command makes a new event and a new send. |
-| `unregistered` | No Action in the backup records this processing ID in the ledger. A release that registers it later gets the event again. | Check that the processing ID belongs to the release that you will deploy. If the send is open, call `ops.ConfirmWork` first. |
-
-Record the result for each finding:
-
-```go
-err := recovery.ReconcileWork(ctx, ledger, finding, operator, evidence)
-```
-
-The verdict is a permanent entry of the ledger. It counts only while the
-storage has that gap and the ledger has that same choice, attempt or decision.
-After a further restore the verdict still holds, and nobody has to repeat it. Another
-backup that has the event ignores it. A decision that arrives after the verdict
-needs a new one. `ReconcileWork` then fails with `Aborted`, so review again.
-
-A verdict never hides evidence. RestoreWork installs the decision or Step of an
-unregistered Action, and its first delivery finds it instead of sending. An
-open send can be closed by a verdict only if its event is lost. Check with the
-destination before you do that: a delayed request can still arrive.
-
-Call `recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` while
-isolated. Keep the same operation ID for retries. The first pass checks
-the history, the gaps and the outcomes, and records a digest per key in
-memory. It changes nothing if one of them is unexplained. The second checks
-those digests and installs one key per transaction. No worker can use a
-partial import. Inspect again and approve the new digest only when all
-ledgers are complete. `Reconciled` in the report counts the entries that rest
-on a verdict. Keep the ledger fenced until Resume finishes.
-
-A replacement or split may put the processing ID in a different group in the
-backup. For a settled decision or Step, recovery checks the original contract
-in the ledger and the owner in the backup. Both must bind the same
-processing ID and stream type to that ledger. The next owner can be the first
-to copy the decision, if the ledger was unavailable
-before the handover. The send still belongs to the owner and contract of its
-first recorded attempt. An attempt still pending in the backup must match them.
-
-#### Records that a restore puts back
-
-RestoreWork goes through the whole ledger, so it also puts back records of sends
-that the Cell had removed before the backup. With `WithOutcomeRetention`, the Cell
-removes them again once their events are done, and the retention or an hour after
-that, whichever is longer. Without a retention they stay for good, like the records
-of all other sends. The rest of this section is about a Cell with one. The recovery
-does not know the retention, so the first process that looks at a record after the
-restore decides by its own.
-
-Some of the records have to wait, because the Action that sent is not in the backup, or did
-not have the handler there. It gets the event again when it is registered. So a
-record waits unless the backup has the Action that sent, and that one has passed the
-event, or has or had the handler.
-
-The wait ends when an Action gets the handler that neither had it in the backup nor
-had given it up there. The record then goes like any other, once that Action has
-passed the event. An Action from the backup that runs again does not end the wait,
-because it can pass the event without the handler.
-
-Two limits remain:
-
-- If no such Action comes, the records stay, for example when the Action from the
-  backup keeps the handler for good. That is a few hundred bytes for each send that a
-  later Action made between the backup and the failure. A record from before the
-  backup can stay in the same way only if the Action that sent had no lanes there any
-  more, or had handed the handler over in a split before it was done with the event.
-  Records that stay delay nothing else.
-- If another new Action takes the handler first and the retention is over after it has
-  passed the event, an Action that starts from the beginning later sends again. That
-  is the same in a Cell that was never restored.
-
-Keep requests, Step results, decisions and verdicts private. Include the ledger
-in your retention and deletion plan. A deleted event cannot become runnable by
-importing a Step. If the backup contradicts the original contract, RestoreWork
-fails. Restore another backup or keep the storage isolated.
+So compare the destinations with the log before you resume the Action, as in
+[the last step](#restoring-an-earlier-state) of a restore.
 
 ### A stalled destination
 
@@ -2365,8 +2197,9 @@ for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
 hold its receipts. The Cell may have removed outcomes of `Send`, also of a `RemoteCommand`, for
 events that were done longer ago than the retention. Those commands run again, and
-those requests are sent again. Give the open sends of the lane a decision before you
-clear it ([ReconcileSend](#reconcile-a-send-of-a-paused-action)). With `FromNow`, the shard goes on after its newest event
+those requests are sent again. The count of open sends goes with the lane. If
+`urdr pending-sends` lists one of the subscriber on that shard, its event fails with
+`DataLoss` when it comes again. With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
 clear the lane. With `FromRelay`, the shard goes on where that relay is
 at the time, with the streams it has parked. The pause and handler version

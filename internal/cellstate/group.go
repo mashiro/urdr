@@ -42,8 +42,6 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	switch {
 	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
 		return invalid("a fixed group cannot copy progress or change its handler version")
-	case g.GetWorkLedger() != "" && (g.GetView() || !cellatomic.ValidName(g.GetWorkLedger())):
-		return invalid("invalid Action work ledger")
 	case g.GetSkipLedger() != "" && (g.GetView() && g.GetGeneration() == "" || !cellatomic.ValidName(g.GetSkipLedger())):
 		return invalid("only an Action or a tracked View has a skip ledger, with a valid identity")
 	case g.GetGiveUpAfterNanos() < 0 || g.GetGiveUpAfterNanos() > 0 && g.GetView():
@@ -220,10 +218,6 @@ func ContractID(g *v.GroupContract) string {
 	if g.GetSkipLedger() != "" {
 		num(maxHandlers + 6)
 		text(g.GetSkipLedger())
-	}
-	if g.GetWorkLedger() != "" {
-		num(maxHandlers + 7)
-		text(g.GetWorkLedger())
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -458,7 +452,6 @@ func differences(old, now *v.GroupContract) []string {
 	diff("order", order(old), order(now))
 	diff("batch", old.GetBatch(), now.GetBatch())
 	diff("give up after (ns)", old.GetGiveUpAfterNanos(), now.GetGiveUpAfterNanos())
-	diff("Action work ledger", old.GetWorkLedger(), now.GetWorkLedger())
 	diff("skip ledger", old.GetSkipLedger(), now.GetSkipLedger())
 	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))

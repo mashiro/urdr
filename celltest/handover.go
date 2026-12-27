@@ -42,7 +42,6 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"conversion":  checkHandoverConversion,
 		"timers":      checkSharedTimers,
 		"durability":  checkHandoverDurability,
-		"reconcile":   checkReconcileDuringFreeze,
 		"optional":    checkHandoverOptional,
 		"omission":    checkHandoverOmission,
 		"release":     checkHandoverRelease,

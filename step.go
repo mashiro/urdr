@@ -111,12 +111,6 @@ func actionStep(ctx context.Context, a ActionContext, name, typ string, compute 
 		}
 		if out.HasStepValue() {
 			span.SetAttributes(attribute.String("urdr.outcome", outcome))
-			if g.owner != nil && g.owner.workLedger != nil {
-				step.SetValue(out.GetStepValue())
-				if err := g.owner.saveWork(ctx, key, step, nil); err != nil {
-					return nil, err
-				}
-			}
 			g.steps.Store(key, a.position)
 			return out.GetStepValue(), nil
 		}

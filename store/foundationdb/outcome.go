@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -119,26 +118,6 @@ func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires 
 	if expires > 0 {
 		tx.Set(g.outcomeExpiryKey(g.shard(home), expires, home, r.GetCommandId()), nil)
 	}
-	return nil, nil
-}
-
-// restoreSend puts a send back. With waits, its end counts only after another owner
-// than the holders has come (cellstate.WorkRepair).
-func (g *gateway) restoreSend(tx fdb.Transaction, r *v.CommitDecisionRequest, waits bool, holders []string) (*v.CommitAtomicResponse, error) {
-	end := unixCeil(g.clockNow())
-	if decided, err := g.begin(tx, r, end); err != nil || decided != nil {
-		return decided, err
-	}
-	home, id := cellatomic.Home(r, store.StreamRef{}), r.GetEffect().GetProcessingId()
-	j := g.shard(home)
-	index := g.outcomeExpiryKey(j, end, home, r.GetCommandId())
-	if !waits {
-		tx.Set(index, sendRestored)
-		return nil, nil
-	}
-	tx.Clear(index)
-	tx.Set(g.waitKey(id, g.log.Epoch()), encode(append([]string{}, holders...)))
-	tx.Set(g.waitingKey(j, id, g.log.Epoch(), home.Type, home.ID, r.GetCommandId()), nil)
 	return nil, nil
 }
 
@@ -666,115 +645,6 @@ func (g *gateway) passed(tx fdb.ReadTransaction, visits []visit) []bool {
 		}
 	}
 	return out
-}
-
-// waitKey has the holders in the backup for the sends of one processing ID that one
-// restore put back (cellstate.WorkRepair). Those that wait are below waitingKey.
-func (g *gateway) waitKey(id, epoch string) fdb.Key { return g.key(0, "wait", id, epoch) }
-
-func (g *gateway) waitingKey(j int, id, epoch string, rest ...tuple.TupleElement) fdb.Key {
-	return g.key(j, "outcome_wait", append([]tuple.TupleElement{id, epoch}, rest...)...)
-}
-
-type waitGroup struct{ id, epoch string }
-
-// releasable returns the groups of sends whose processing ID has an owner with lanes
-// that the backup did not have. It counts also when its handler is gone again, because
-// the purge then still waits for it (effectsDone). This reads no send. Those of a
-// damaged group wait on.
-func (g *gateway) releasable(tx fdb.ReadTransaction) (out []waitGroup, err error) {
-	rows := tx.GetRange(tupleChildren(g.key(0, "wait")), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
-	type group struct {
-		waitGroup
-		before []string
-		now    func() ([]string, error)
-	}
-	var groups []group
-	for _, kv := range rows {
-		var one group
-		key, err := tuple.Unpack(kv.Key)
-		if err != nil || len(key) != 5 || json.Unmarshal(kv.Value, &one.before) != nil {
-			continue
-		}
-		id, named := key[3].(string)
-		epoch, known := key[4].(string)
-		if named && known {
-			one.waitGroup, one.now = waitGroup{id, epoch}, g.holders(tx, id)
-			groups = append(groups, one)
-		}
-	}
-	for _, one := range groups {
-		names, err := one.now()
-		if err == nil && slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(one.before, name) && g.inCell(tx, name) }) {
-			out = append(out, one.waitGroup)
-		}
-	}
-	return out, nil
-}
-
-// inCell tells whether a subscriber has a lane, or had one that an operator cleared.
-func (g *gateway) inCell(tx fdb.ReadTransaction, name string) bool {
-	if tx.Get(g.key(0, "started", name)).MustGet() != nil {
-		return true
-	}
-	return slices.ContainsFunc(g.readLanes(tx, name), func(lane fdb.FutureByteSlice) bool { return lane.MustGet() != nil })
-}
-
-// releaseSends gives the releasable sends an end, and they are then like any other
-// effect, and returns how many it found. A positive limit bounds them. Those that
-// still wait delay nothing, however many there are.
-func (g *gateway) releaseSends(ctx context.Context, limit int) (n int, err error) {
-	groups, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]waitGroup, error) {
-		out, err := g.releasable(tx)
-		return &out, err
-	})
-	if err != nil {
-		return 0, err
-	}
-	for _, w := range *groups {
-		for j := 0; j < g.shards; {
-			batch := 256
-			if limit > 0 {
-				batch = min(batch, limit-n)
-			}
-			if batch == 0 {
-				return n, nil // The next purge goes on.
-			}
-			moved, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
-				running := g.checkRunning(tx, j)
-				prefix := g.waitingKey(j, w.id, w.epoch)
-				rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Limit: batch, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
-				if err := running(); err != nil {
-					return nil, err
-				}
-				now := unixCeil(g.clockNow())
-				for _, kv := range rows {
-					tx.Clear(kv.Key)
-					rest, err := tuple.Unpack(kv.Key[len(prefix):])
-					if err != nil {
-						return nil, gap()
-					}
-					tx.Set(g.key(j, "outcome_exp", append(tuple.Tuple{now}, rest...)...), sendRestored)
-				}
-				moved := len(rows)
-				return &moved, nil
-			})
-			if err != nil {
-				return n, err
-			}
-			if n += *moved; *moved < batch {
-				j++
-			}
-		}
-		if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-			running := g.checkRunning(tx, 0)
-			tx.Clear(g.waitKey(w.id, w.epoch))
-			return &struct{}{}, running()
-		}); err != nil {
-			return n, err
-		}
-	}
-	return n, nil
 }
 
 // unread reports whether the entry of a parked stream holds the event back.

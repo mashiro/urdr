@@ -39,7 +39,6 @@ type App interface {
 	PrepareLists(ctx context.Context) error
 	CheckLists(ctx context.Context) error
 	RetireLists(ctx context.Context) error
-	CheckRemotes(ctx context.Context) error
 }
 
 // EmissionRequest is what an emission change does besides following the release.
@@ -67,13 +66,6 @@ type Group interface {
 	SkipFailed(ctx context.Context, position string) error
 	SetHandlerVersion(ctx context.Context, n int) error
 	RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error
-	RecordWork(ctx context.Context, ledger recovery.WorkLedger) error
-}
-
-// Remote has the operations of a RemoteCommand.
-type Remote interface {
-	ReconcileSend(ctx context.Context, action Group, send *v.PendingSend) (*v.Decision, error)
-	ConfirmWork(ctx context.Context, ledger recovery.WorkLedger, source, key string) (*v.Decision, error)
 }
 
 // View has the operations of a tracked View.

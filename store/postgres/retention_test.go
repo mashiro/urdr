@@ -174,61 +174,48 @@ func rowsRead(t *testing.T, pool *pgxpool.Pool) (rows int) {
 	return rows
 }
 
-// The purge reads a bounded number of rows, however many sends wait, whether their
-// owner is there or not. It does not depend on what PostgreSQL knows about the tables,
-// which a restore can leave outdated.
+// The purge reads a bounded number of rows, however many outcomes the Cell keeps. It
+// does not depend on what PostgreSQL knows about the tables, which a restore can leave
+// outdated.
 func TestThePurgeReadsFewRows(t *testing.T) {
 	t.Parallel()
 	const many = 20000
-	for _, waiting := range []string{"stuck", "free"} {
-		for _, statistics := range []string{"no", "outdated", "current"} {
-			t.Run(waiting+" with "+statistics+" statistics", func(t *testing.T) {
-				t.Parallel()
-				ctx := t.Context()
-				pool := postgrestest.Pool(t, 1) // The connection has the counters of its reads.
-				c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := c.Migrate(ctx); err != nil {
-					t.Fatal(err)
-				}
-				for _, name := range []string{"known", "new"} {
-					if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				exec := execOn(t, pool)
-				for _, table := range []string{"urdr_commands", "urdr_waiting_sends", "urdr_cell_state"} {
-					exec(`ALTER TABLE ` + table + ` SET (autovacuum_enabled = false)`)
-				}
-				if statistics == "outdated" {
-					exec(`ANALYZE`)
-				}
-				exec(`INSERT INTO urdr_processors VALUES ('stuck', 'known'), ('free', 'new')`)
-				exec(`INSERT INTO urdr_waiting_groups VALUES ('stuck', 'e', '{known}'), ('free', 'e', '{known}')`)
-				exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key, restored) SELECT 'c.' || n, 'e', 0, 1, $1, 's' || n, true FROM generate_series(1, $2) n`, waiting, many)
-				exec(`INSERT INTO urdr_commands (key, expires_at) SELECT 'c.other' || n, now() - interval '2 hours' FROM generate_series(1, $1) n`, many)
-				exec(`INSERT INTO urdr_waiting_sends SELECT $1, 'e', 'c.' || n FROM generate_series(1, $2) n`, waiting, many)
-				// These are done, so the purge looks for their records too.
-				exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key, event_done, expires_at)
+	for _, statistics := range []string{"no", "outdated", "current"} {
+		t.Run(statistics+" statistics", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := postgrestest.Pool(t, 1) // The connection has the counters of its reads.
+			c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			exec := execOn(t, pool)
+			for _, table := range []string{"urdr_commands", "urdr_cell_state"} {
+				exec(`ALTER TABLE ` + table + ` SET (autovacuum_enabled = false)`)
+			}
+			if statistics == "outdated" {
+				exec(`ANALYZE`)
+			}
+			exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key) SELECT 'c.' || n, 'e', 0, 1, 'kept', 's' || n FROM generate_series(1, $1) n`, many)
+			exec(`INSERT INTO urdr_commands (key, expires_at) SELECT 'c.other' || n, now() - interval '2 hours' FROM generate_series(1, $1) n`, many)
+			// These are done, so the purge looks for their records too.
+			exec(`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, send_key, event_done, expires_at)
  SELECT 'c.done' || n, 'e', 0, 1, 'nobody', 'done' || n, true, now() - interval '1 hour' FROM generate_series(1, 100) n`)
-				exec(`INSERT INTO urdr_cell_state SELECT 0, id || n, 1, '' FROM unnest(ARRAY['s', 'done']) id, generate_series(1, $1) n`, many)
-				if statistics == "current" {
-					exec(`ANALYZE`)
-				}
-				before := rowsRead(t, pool)
-				want := map[string]int{"stuck": 100, "free": 512}[waiting]
-				if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != want {
-					t.Fatalf("the purge looked at %d outcomes, %v, want %d", n, err, want)
-				}
-				if rows := rowsRead(t, pool) - before; rows == 0 || rows > many/4 {
-					t.Errorf("the purge read %d rows beside %d that wait", rows, many)
-				} else {
-					t.Logf("read %d rows", rows)
-				}
-			})
-		}
+			exec(`INSERT INTO urdr_cell_state SELECT 0, id || n, 1, '' FROM unnest(ARRAY['s', 'done']) id, generate_series(1, $1) n`, many)
+			if statistics == "current" {
+				exec(`ANALYZE`)
+			}
+			before := rowsRead(t, pool)
+			if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != 100 {
+				t.Fatalf("the purge looked at %d outcomes, %v, want 100", n, err)
+			}
+			if rows := rowsRead(t, pool) - before; rows == 0 || rows > many/4 {
+				t.Errorf("the purge read %d rows beside %d that stay", rows, many)
+			}
+		})
 	}
 }
 
@@ -533,80 +520,5 @@ func TestTheOutcomesOfCommandsDoNotHoldUpThoseOfEffects(t *testing.T) {
 	}
 	if commands != 5000-4096 || !looked {
 		t.Errorf("one cleanup left %d outcomes of commands and looked at the effect = %v, want %d and true", commands, looked, 5000-4096)
-	}
-}
-
-// Sends that wait for an owner which never comes, more than one cleanup looks at,
-// hold up neither the ones whose owner is there nor the other outcomes.
-func TestWaitingSendsHoldUpNothing(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := postgrestest.Pool(t)
-	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1), postgres.WithOutcomeRetention(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"known", "new"} {
-		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, q := range []string{
-		`INSERT INTO urdr_processors VALUES ('stuck', 'known'), ('free', 'new'), ('early', 'registered without lanes')`,
-		`INSERT INTO urdr_waiting_groups VALUES ('stuck', 'e', '{known}'), ('free', 'e', '{known}'), ('early', 'e', '{}'), ('nobody', 'e', '{}')`,
-		`INSERT INTO urdr_commands (key, epoch, event_shard, event_seq, processing_id, restored)
- SELECT 'c.' || id || n, 'e', 0, 1, id, true FROM unnest(ARRAY['stuck', 'early', 'nobody']) id, generate_series(1, 600) n UNION ALL SELECT 'c.free', 'e', 0, 1, 'free', true`,
-		`INSERT INTO urdr_waiting_sends SELECT processing_id, epoch, key FROM urdr_commands`,
-		`INSERT INTO urdr_commands (key, expires_at, event_shard, event_seq, processing_id) VALUES ('c.other', now() - interval '1 hour', 0, 1, 'gone')`,
-	} {
-		if _, err := pool.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != 1 {
-		t.Fatalf("the purge looked at %d outcomes, %v, want only the other one", n, err)
-	}
-	var waits, groups int
-	var free, other bool
-	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM urdr_waiting_sends), bool_or(expires_at IS NOT NULL) FILTER (WHERE key='c.free'), bool_or(event_done) FILTER (WHERE key='c.other'),
- (SELECT count(*) FROM urdr_waiting_groups) FROM urdr_commands`).Scan(&waits, &free, &other, &groups); err != nil {
-		t.Fatal(err)
-	}
-	if waits != 1800 || !free || !other || groups != 3 {
-		t.Errorf("%d sends of %d groups wait, the free one ends = %v, the other one was looked at = %v", waits, groups, free, other)
-	}
-}
-
-// The outcome of an effect that was recorded with a retention goes also when the
-// process that looks at it has none. One that a restore put back then stays.
-func TestAProcessWithoutARetentionKeepsWhatWasRestored(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := postgrestest.Pool(t)
-	c, err := postgres.NewCell(ctx, pool, postgres.WithShards(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO urdr_commands (key, expires_at, event_shard, event_seq, processing_id, restored)
- VALUES ('c.recorded', now(), 0, 1, 'gone', false), ('c.restored', now(), 0, 1, 'gone', true)`); err != nil {
-		t.Fatal(err)
-	}
-	for _, looked := range []int{2, 1, 0} {
-		if _, err := pool.Exec(ctx, `UPDATE urdr_commands SET expires_at = now() - interval '61 seconds' WHERE expires_at IS NOT NULL`); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := postgres.PurgeEffects(ctx, c); err != nil || n != looked {
-			t.Fatalf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
-		}
-	}
-	var left []string
-	if err := pool.QueryRow(ctx, `SELECT array_agg(key) FROM urdr_commands WHERE expires_at IS NULL OR expires_at > now() - interval '1 day'`).Scan(&left); err != nil || !slices.Equal(left, []string{"c.restored"}) {
-		t.Errorf("left %v, %v, want the restored one", left, err)
 	}
 }

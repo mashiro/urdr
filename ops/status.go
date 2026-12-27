@@ -31,7 +31,6 @@ type LedgerKind string
 
 const (
 	LedgerTimers LedgerKind = "timers" // RecordTimers
-	LedgerWork   LedgerKind = "work"   // RecordWork
 	LedgerSkips  LedgerKind = "skips"  // RecordSkips or AllowOmissions
 )
 

@@ -153,26 +153,6 @@ var schemaDDL = []string{
 	// The key in urdr_cell_state of the record of a request to another
 	// application, which the purge removes with the row.
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS send_key TEXT`,
-	// A send that a restore put back for a subscriber which is registered later has
-	// no end until the processing ID has an owner that is not among the holders of
-	// the backup (releaseSends). They are the same for each send of one restore.
-	// The table with the many rows has one index, so a search in its order can use no
-	// other one.
-	`CREATE TABLE IF NOT EXISTS urdr_waiting_groups (
-		processing_id TEXT COLLATE "C" NOT NULL,
-		epoch         TEXT COLLATE "C" NOT NULL,
-		holders       TEXT[] NOT NULL,
-		PRIMARY KEY (processing_id, epoch)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_waiting_sends (
-		processing_id TEXT COLLATE "C" NOT NULL,
-		epoch         TEXT COLLATE "C" NOT NULL,
-		key           TEXT COLLATE "C" NOT NULL,
-		PRIMARY KEY (processing_id, epoch, key)
-	)`,
-	// A send that a restore put back. The first purge that looks at it decides by its
-	// own retention how long it stays.
-	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS restored BOOLEAN NOT NULL DEFAULT false`,
 	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
 	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,

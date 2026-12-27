@@ -46,7 +46,7 @@ func NewLoadServiceCreateCartClient(commands urdrv1connect.CommandServiceClient)
 
 // NewLoadServiceCreateCartRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewLoadServiceCreateCartClient.
 func NewLoadServiceCreateCartRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
 	return urdr.NewRemoteCommand[*CreateCartRequest, *CreateCartResponse](app, "urdrtest.load.v1.LoadService.CreateCart", "/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
@@ -100,7 +100,7 @@ func NewLoadServiceAddItemClient(commands urdrv1connect.CommandServiceClient) *u
 
 // NewLoadServiceAddItemRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewLoadServiceAddItemClient.
 func NewLoadServiceAddItemRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
 	return urdr.NewRemoteCommand[*AddItemRequest, *AddItemResponse](app, "urdrtest.load.v1.LoadService.AddItem", "/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)

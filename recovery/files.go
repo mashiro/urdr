@@ -107,7 +107,7 @@ func checkLedger(root *os.Root, want string) error {
 		return err
 	}
 	if !found || id == "" || id != want {
-		return connect.NewError(connect.CodeFailedPrecondition, "Action work ledger changed")
+		return connect.NewError(connect.CodeFailedPrecondition, "the ledger changed")
 	}
 	return nil
 }

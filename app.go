@@ -147,7 +147,6 @@ func New(cell Cell, opts ...Option) *App {
 	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
 
-	a.ledgers.Work = a.workLedger
 	a.ledgers.Skips = a.skipLedger
 	a.observeStatus(a.telemetry.meter)
 	return a

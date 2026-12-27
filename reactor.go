@@ -61,7 +61,6 @@ type reactor struct {
 	contractID    atomic.Value
 	actionLedger  recovery.ActionSkipLedger
 	skipIdentity  func(context.Context) (string, error)
-	workLedger    recovery.WorkLedger
 	restoredSkips atomic.Pointer[skipIndex]
 	batch         func(context.Context, []store.Record) (int, error)
 	// bind returns the contract to register, once the application's database

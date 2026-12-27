@@ -1,7 +1,6 @@
 package urdrtest
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -177,7 +176,7 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 	}
 	r.Subscribers = d.subscribers()
 	for _, name := range r.Subscribers {
-		if err := cellstate.InspectWork(r, name, d.state[0][cellstate.ContractKey(name)], d.getWork); err != nil && !cellstate.Incompatible(err) {
+		if err := cellstate.CheckOwners(name, d.state[0][cellstate.ContractKey(name)], d.bind().owners(name)); err != nil && !cellstate.Incompatible(err) {
 			p, e := restore.Damage("progress", err)
 			if e != nil {
 				return nil, e
@@ -272,83 +271,5 @@ func (d memoryRecovery) Resume(ctx context.Context, a recovery.Approval) error {
 		}
 	}
 	d.approval, d.isolated = approval, false
-	return nil
-}
-
-func (d memoryRecovery) getWork(j int, key string) (*v.StateEntry, error) {
-	return d.state[int32(j)][key], nil
-}
-
-func (d memoryRecovery) isolatedWork() cellstate.IsolatedWork {
-	c := d.bind()
-	return cellstate.IsolatedWork{Log: c.log, State: d.getWork, Owner: (&emissionTx{c: c}).Owner, Event: func(pos string) (int, string, error) {
-		j, n, err := c.place(pos)
-		if err != nil {
-			return 0, "", err
-		}
-		if n == 0 || n > uint64(len(d.logs[j])) {
-			return 0, "", store.ErrUnknownPosition
-		}
-		rec := d.logs[j][n-1]
-		if !rec.HasEvent() {
-			return j, "", nil
-		}
-		return j, rec.GetStreamType(), nil
-	}}
-}
-
-func (d memoryRecovery) CheckWork(ctx context.Context, w recovery.ActionWork) (recovery.WorkGap, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !d.isolated {
-		return "", restore.NotIsolated()
-	}
-	return d.isolatedWork().CheckWork(w)
-}
-
-func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !d.isolated {
-		return restore.NotIsolated()
-	}
-	change, err := d.isolatedWork().RepairWork(page)
-	if err != nil || change == nil {
-		return err
-	}
-	if change.Sent != nil {
-		c := d.bind()
-		if decided, err := c.decidedFor(change.Sent); err != nil || decided != nil {
-			return cmp.Or(err, cellstate.WorkConflict())
-		}
-		c.begin(change.Sent)
-	}
-	j := int32(change.Shard)
-	if change.Resolve {
-		w := page.Entry()
-		l := d.lanes[laneKey{w.Subscriber, change.Shard}]
-		if l == nil {
-			return cellstate.NoLane(w.Subscriber)
-		}
-		pending, err := change.ResolvePending(l.Effects, w.Position())
-		if err != nil {
-			return err
-		}
-		l.Effects = pending
-		delete(d.state[j], cellstate.SendMarker(w.Effect.GetSend()))
-	}
-	if entry := change.Record; entry != nil {
-		if d.state[j] == nil {
-			d.state[j] = map[string]*v.StateEntry{}
-		}
-		d.state[j][entry.GetKey()] = entry
-	}
-	d.state[0][change.Progress.GetKey()] = change.Progress
 	return nil
 }

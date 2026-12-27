@@ -11,7 +11,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/idempotency"
-	"github.com/mashiro/urdr/store"
 )
 
 // EffectPrefix separates records that only a grant holder may change.
@@ -121,16 +120,8 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 		}
 		return nil, nil, connect.NewError(connect.CodeAborted, "the effect attempt changed")
 	}
-	if !r.HasDecision() {
-		if len(r.GetSend().GetRequest()) == 0 {
-			return nil, nil, invalidSend()
-		}
-		// A restored backup may have lost the first request, later attempts,
-		// or even the confirmation. Only a lookup may resolve surviving work.
-		pos, err := store.ParsePosition(r.GetSend().GetPosition())
-		if err != nil || pos.Epoch != r.GetSourceEpoch() {
-			return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "reconcile this event from before the restore before sending")
-		}
+	if !r.HasDecision() && len(r.GetSend().GetRequest()) == 0 {
+		return nil, nil, invalidSend()
 	}
 	if current.GetVersion() >= math.MaxInt64 || !r.HasDecision() && current.GetVersion() == math.MaxInt64-1 {
 		return nil, nil, connect.NewError(connect.CodeResourceExhausted, "effect attempts exhausted")

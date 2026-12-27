@@ -20,6 +20,25 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 	return cellstate.Delivery(p, l.Epoch, failures, l.Effects)
 }
 
+// giveUp removes the sends of a skipped event.
+func (g *gateway) giveUp(tx fdb.Transaction, j int, name, position string) error {
+	r := v.ScanStateRequest_builder{Shard: int32(j), Prefix: cellstate.SendMarkers(position)}.Build()
+	rng, err := g.stateRange(r)
+	if err != nil {
+		return err
+	}
+	page, err := g.scanPage(tx, r, rng)
+	if err != nil {
+		return err
+	}
+	gone, err := cellstate.GivenUp(name, page.GetEntries())
+	for _, k := range gone {
+		tx.Clear(g.key(j, "state", k))
+		tx.ClearRange(tupleChildren(g.key(j, "state", []byte(k))))
+	}
+	return err
+}
+
 // indexDelivery updates the summary in the same transaction as the state
 // change.
 func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]cellstate.DeliveryChange) error {
@@ -41,8 +60,11 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]ce
 			l.Generation = 1
 			l.Unstarted = true
 		}
-		if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
-			return err
+		if effects, open := l.Effects.GiveUp(delta.ActionSkip); open {
+			if err := g.giveUp(tx, j, name, delta.ActionSkip); err != nil {
+				return err
+			}
+			l.Effects = effects
 		}
 		if delta.Revoke {
 			l.Active = nil

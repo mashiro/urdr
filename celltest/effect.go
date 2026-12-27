@@ -55,10 +55,6 @@ func withoutRequest(s *v.EffectSend) *v.EffectSend {
 	return s
 }
 
-func checkEffects(t *testing.T, c urdr.Cell) {
-	checkActionSkip(t, c, false)
-}
-
 func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	ctx := t.Context()
 	const name = "payments"
@@ -166,8 +162,10 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	}
 	r.SetGrantId(id)
 	skip := v.SkipFailureRequest_builder{Subscriber: name, Position: r.GetSend().GetPosition(), Actor: "operator"}.Build()
-	if _, err := c.SkipFailure(ctx, skip); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("skip with a pending send: %v", err)
+	if required {
+		if _, err := c.SkipFailure(ctx, skip); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("skipped required processing with a pending send: %v", err)
+		}
 	}
 	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build())
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -238,6 +236,60 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: after.GetGrant().GetGrantId()}.Build())
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// checkSkippedSend skips an event whose send has no decision. The send goes with
+// it, and nothing holds the event back. That of another Action stays.
+func checkSkippedSend(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	p := newParker(t, c, "events", 1)
+	at := p.streams[0]
+	payments, points := startSending(t, c, "payments", "pay"), startSending(t, c, "points", "earn")
+	p.add(at, 1)
+	position := p.at[at][0]
+	for _, s := range []*sending{payments, points} {
+		s.begin(t, c, position)
+	}
+	again := effectRequestOf(payments.name, payments.grant, position, c.Epoch(), payments.processingID)
+	again.GetSend().SetName("again")
+	again.GetSend().GetResend().SetCommandId(strings.TrimPrefix(cellstate.EffectKey(again.GetSend()), cellstate.EffectPrefix))
+	if out, err := c.RecordEffect(ctx, again); err != nil || !out.GetStarted() {
+		t.Fatalf("a second send: %v, %v", out, err)
+	}
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: payments.name, GrantId: payments.grant,
+		Park: []*v.ParkedEvent{p.fails(at, 1)}, MaxRetries: new(uint32(0))}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if o := outstanding(t, c, payments.name); o.UnknownSends != 2 {
+		t.Fatalf("before the skip: %+v", o)
+	}
+	if _, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: payments.name, Position: position, Actor: "operator"}.Build()); err != nil {
+		t.Fatalf("skip with a pending send: %v", err)
+	}
+	if o := outstanding(t, c, payments.name); o.UnknownSends != 0 {
+		t.Errorf("after the skip: %+v", o)
+	}
+	if open := openSends(t, c); len(open) != 1 || open[points.name] != 1 {
+		t.Errorf("open sends after the skip: %v, want the one of the other Action", open)
+	}
+	for _, send := range []*v.EffectSend{payments.send, again.GetSend()} {
+		if left := recordOf(t, c, send); left != nil {
+			t.Errorf("the Cell keeps a request that nobody sends again: %v", left)
+		}
+	}
+	if recordOf(t, c, points.send) == nil {
+		t.Error("the skip took the request of the other Action")
+	}
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: payments.name, ContractId: payments.contract, MaxParked: 16}.Build())
+	if err != nil || !slices.Equal(d.GetSkipped(), []uint32{0}) || len(d.GetUndecided()) != 0 {
+		t.Fatalf("the skipped event: %v, %v", d, err)
+	}
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: payments.name, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: payments.name, Position: position}.Build()); err != nil || !got.GetPassed() {
+		t.Errorf("the event after the skip: %v, %v", got, err)
 	}
 }
 

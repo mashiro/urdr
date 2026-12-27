@@ -1485,7 +1485,7 @@ func genRemote(g *protogen.GeneratedFile, c command) {
 	name = "New" + rpc + "Remote"
 	g.P("// ", name, " sends this command from the app's Actions with durable")
 	g.P("// retries. Keep it while sends of an earlier release may be open, also if")
-	g.P("// no handler uses it (ops.CheckRemotes).")
+	g.P("// no handler uses it (urdr.NewRemoteCommand).")
 	g.P("// commands is as for New", rpc, "Client.")
 	line("func ", name, "(app *", urdrPkg.Ident("App"), ", commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
 	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(app, ", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")

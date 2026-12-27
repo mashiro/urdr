@@ -1967,7 +1967,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records that a restore needs: `RecordTimers`, `RecordSkips` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -2125,51 +2125,6 @@ delivery. The response includes the latest attempt number and its start
 time but no command data. It cannot prove that the destination received or
 rejected the command.
 
-To preserve choices and tracked sends across a rollback, call
-`ops.RecordWork(ctx, action, recovery.WorkDirectory(path))` before starting
-and check the returned error. Use an absolute path on durable shared
-storage outside the backup set. The directory holds private requests,
-Step results, group contracts and decisions. All replacement owners must use the same
-ledger. The Action waits for durable evidence before returning a Step
-result, making an attempt or reporting a confirmed outcome. An unavailable
-ledger stops processing at that point. A Step function that writes to
-another system still needs its own idempotency key.
-
-An Action that already runs gets a ledger with `ops.WithReplace`, after its tracked
-sends have an outcome. Take a new backup then. An older one does not name the
-ledger, and `RestoreWork` refuses it. See
-[the conditions](OPERATIONS.md#begin-to-record-the-work-of-a-running-action).
-
-During isolation, `ops.ConfirmWork(ctx, bank, ledger, source, key)` can retrieve
-a lost reply from the original destination. `recovery.ReviewWork` lists the
-entries whose event or Action the backup does not have, and
-`recovery.ReconcileWork` records in the ledger how an operator accounted for
-each. Use `recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` to
-restore the original choices and decisions. See [the recovery procedure](OPERATIONS.md#restore-action-work-from-a-ledger).
-
-While the Action is paused or frozen for a handover, an operator can
-record the destination's decision for a row.
-
-```go
-decision, err := ops.ReconcileSend(urdr.WithActor(ctx, "ops"), bank, action, send)
-```
-
-`action` is the registered Action on an App with the source Cell, and `bank`
-the `RemoteCommand` it sends with. The App need not run. The call looks the
-stored request up at the destination and records its decision. It never sends
-the command, acknowledges the event or replaces a decision. It fails while a
-worker holds a grant, and when the destination has no decision. The handler
-gets the decision from `Send` once the Action is resumed. See
-[the procedure](OPERATIONS.md#reconcile-a-send-of-a-paused-action).
-
-If the destination forgets old decisions, pass
-`urdr.WithDecisionArchive(lookup)` to the constructor of the `RemoteCommand`. The callback
-has type `func(context.Context, *urdrv1.Resend) (*urdrv1.Decision, error)`.
-Return the destination's original committed decision or nil if unavailable.
-Only `ops.ReconcileSend` and `ops.ConfirmWork` use the archive. Authenticate the
-operator and pass their name with `WithActor`. Ordinary delivery never
-calls the archive.
-
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination
 semantics. A different revision refuses to start under the same name.
@@ -2211,7 +2166,8 @@ service can skip the event only if **all** handlers of its case in that
 Action are optional. A required handler for another case does not prevent
 a skip. Use `WithGiveUpAfter(d)` on the Action to make the same decision
 after repeated failures for at least `d`. The duration is part of the
-registration. A pending send blocks either operation.
+registration. Either one also gives up the sends of that Action for the event
+that have no decision. The destination may have carried them out, or do so later.
 
 A skip revokes the grant. The next worker sees the mark, passes over the
 event and can repeat earlier work from the grant. A skip cannot retract
@@ -2591,9 +2547,8 @@ postv1.NewPostServiceSendRemote(app, post) // No handler sends with it now.
 
 Without it, an event with such a send waits for a release that has it. A warning
 names the destination, and so do the error of the parked stream and
-`urdr pending-sends`. In a job of the release that leaves the constructor out,
-call `ops.CheckRemotes(ctx, app)` once no process sends with it any more. It
-returns nil when no send without a decision needs it.
+`urdr pending-sends`. Leave the constructor out once no process sends with it any
+more and `urdr pending-sends` lists no send to that destination.
 
 A failure of the former destination belongs to the event. It does not slow down
 the other events of an Action with `urdr.WithDestination`.

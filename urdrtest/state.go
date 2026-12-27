@@ -94,7 +94,7 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 	}
 	if name := r.GetSubscriber(); changes[name].ActionSkip != "" {
 		if l := c.lanes[laneKey{name, int(j)}]; l != nil {
-			if err := l.Effects.CanSkip(changes[name].ActionSkip); err != nil {
+			if err := c.giveUp(l, name, j, changes[name].ActionSkip); err != nil {
 				return nil, err
 			}
 		}
@@ -129,6 +129,29 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 		}
 	}
 	return &v.ApplyStateResponse{}, nil
+}
+
+// giveUp removes the sends of a skipped event.
+func (c *Cluster) giveUp(l *testLane, name string, j int32, position string) error {
+	effects, open := l.Effects.GiveUp(position)
+	if !open {
+		return nil
+	}
+	var markers []*v.StateEntry
+	for k, e := range c.state[j] {
+		if strings.HasPrefix(k, cellstate.SendMarkers(position)) {
+			markers = append(markers, e)
+		}
+	}
+	gone, err := cellstate.GivenUp(name, markers)
+	if err != nil {
+		return err
+	}
+	for _, k := range gone {
+		delete(c.state[j], k)
+	}
+	l.Effects = effects
+	return nil
 }
 
 // deletedStep reports whether a key names a step of an event that the log does

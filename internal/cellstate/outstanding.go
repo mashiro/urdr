@@ -18,6 +18,14 @@ import (
 // command payload. The record itself is under EffectPrefix.
 const OutstandingPrefix = "outstanding/"
 
+// SendMarker is the key under which the Cell indexes the unresolved send.
+func SendMarker(s *v.EffectSend) string {
+	return SendMarkers(s.GetPosition()) + s.GetResend().GetCommandId()
+}
+
+// SendMarkers is the prefix of the markers for the sends of one event.
+func SendMarkers(position string) string { return OutstandingPrefix + Component(position) + "/" }
+
 type outstanding struct {
 	Subscriber, ProcessingID, Name, Position, Destination, Procedure string
 	Attempt                                                          uint64
@@ -43,9 +51,9 @@ func SendPosition(e *v.StateEntry) (string, error) {
 	return row.Position, err
 }
 
-// ForgetSend removes an unresolved send whose event is gone, by its marker. It is the
-// one case in which the note that no command is decided for the effect
-// (cellatomic.SentEffect) outlives the record. Nobody handles the event again, so
+// ForgetSend removes an unresolved send whose event is gone or skipped, by its marker.
+// Only then does the note that no command is decided for the effect
+// (cellatomic.SentEffect) outlive the record. Nobody handles the event again, so
 // nobody finds the one without the other.
 func ForgetSend(e *v.StateEntry) ([]*v.StateChange, error) {
 	id, ok := markedSend(strings.TrimPrefix(e.GetKey(), OutstandingPrefix))
@@ -55,10 +63,34 @@ func ForgetSend(e *v.StateEntry) ([]*v.StateChange, error) {
 	return []*v.StateChange{Delete(e.GetKey(), Any), Delete(EffectPrefix+id, Any)}, nil
 }
 
+// GivenUp returns the keys to remove with the skip of an event, out of the markers of
+// its sends: what the Cell has of those of the subscriber. Nobody sends them again or
+// asks about them, and a record would keep its request for good.
+func GivenUp(name string, markers []*v.StateEntry) ([]string, error) {
+	var keys []string
+	for _, e := range markers {
+		var row outstanding
+		if err := Decode(e, &row); err != nil {
+			return nil, err
+		}
+		if row.Subscriber != name {
+			continue
+		}
+		gone, err := ForgetSend(e)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range gone {
+			keys = append(keys, c.GetKey())
+		}
+	}
+	return keys, nil
+}
+
 // UndecidedSends returns the EffectKeys of the subscriber's sends for one event
 // that have no decision.
 func UndecidedSends(ctx context.Context, c Storage, j int, name, position string) ([]string, error) {
-	prefix := sendMarkers(position)
+	prefix := SendMarkers(position)
 	var keys []string
 	for after := ""; ; {
 		entries, err := Scan(ctx, c, j, prefix, after, scanSize)

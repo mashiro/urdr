@@ -632,10 +632,10 @@ release wait in the same way before activation.
   redelivery and leaves every other handler responsible for its own work.
   Any failure retries the event, including earlier successful handlers.
   An Action can skip a failed event by operator request or a registered
-  give-up deadline only if every matching handler is optional and no send
-  at that position awaits a decision. One transaction records the skip
-  and revokes the grant. A later grant cannot reserve another send at
-  that position. With `ops.RecordSkips`, the Action records intent outside
+  give-up deadline only if every matching handler is optional. One
+  transaction records the skip, revokes the grant and removes the records
+  of the Action's sends at that position that have no decision. A later
+  grant cannot reserve another send there. With `ops.RecordSkips`, the Action records intent outside
   the backup first and confirms it after the Cell commits. The contract
   fixes the identity of that ledger. The Cell checks that the skip still
   belongs to the registered contract and ledger when it revokes the grant.
@@ -703,36 +703,10 @@ release wait in the same way before activation.
   the handlers left out after these have succeeded. The Cell
   refuses an Ack that would pass a pending send. The worker can still
   park the stream, and other streams can advance. Even an ignored
-  subscriber's undecided send blocks deletion of its source stream. A source
-  restore blocks new attempts for events from an earlier epoch. While the
-  subscriber is paused or frozen and no worker holds a grant on its lane,
-  `ops.ReconcileSend` records
-  the destination's decision for the last attempt. One transaction checks the
-  epoch, the stop generation, the send, the attempt and that no other decision
-  exists. It starts no attempt and does not move the subscriber. After
-  the destination confirms expiry, an identified operator may recover its
-  original decision from a trusted archive. The source checks the source ID,
-  epoch, command ID, operation, input digest and outcome. Missing evidence
-  leaves the send unresolved. There is no
-  atomic commit across the two Cells.
-
-  With `ops.RecordWork`, the external ledger must confirm each choice
-  before use, each attempt before transmission and each outcome before
-  returning it. During isolation, a recovery operation binds the epoch and
-  ledger to a digest of the evidence. Resume requires a complete import for
-  each ledger in the surviving contracts. Operators must establish that
-  the ledger covers the rollback interval and that writers have stopped.
-  An Action can begin to use a ledger only while none of its tracked sends is
-  open. The ledger never gets an attempt from before that. A decision that is
-  read again stands without them. RestoreWork refuses a ledger that no contract
-  in the backup names, so operators need a backup from after the change.
-  A send keeps the owner and contract of its first recorded attempt, also if
-  the owner after a handover copies its decision. An entry whose event the restore
-  removed, or whose Action the backup does not have, stops the import until an
-  operator records a verdict in the ledger. The storage confirms that gap in
-  the transaction that uses the verdict. While the backup has the event, an open
-  send also needs its decision, and the import installs the decision or Step
-  for whichever release registers the processing ID.
+  subscriber's undecided send blocks deletion of its source stream. After a
+  source restore, an event that is delivered again goes on like any other
+  redelivery, with what the restored Cell has of its Steps and sends. There is
+  no atomic commit across the two Cells.
 
 - **Delivery**. Views, Actions and relays run across shards. Each subscriber
   advances by acknowledging a grant or its completed prefix. The Cell reads the
@@ -866,7 +840,6 @@ release wait in the same way before activation.
   A `RemoteCommand.Send` with an unknown outcome first looks up the command.
   An unanswered lookup stops the send. A decision supplies the result and only
   a successful lookup without a decision allows a retry under the same ID.
-  The stricter lookup-only rules for restores and reconciliation still apply.
   Individual input failures still use the parking rules. A restart clears
   the budget. Delivery and deduplication must tolerate a repeated attempt.
 

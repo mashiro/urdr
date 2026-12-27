@@ -46,7 +46,7 @@ func NewOrderServicePlaceOrderClient(commands urdrv1connect.CommandServiceClient
 
 // NewOrderServicePlaceOrderRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewOrderServicePlaceOrderClient.
 func NewOrderServicePlaceOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse] {
 	return urdr.NewRemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse](app, "shop.v1.OrderService.PlaceOrder", "/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId, opts...)
@@ -100,7 +100,7 @@ func NewOrderServiceConfirmOrderClient(commands urdrv1connect.CommandServiceClie
 
 // NewOrderServiceConfirmOrderRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewOrderServiceConfirmOrderClient.
 func NewOrderServiceConfirmOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse] {
 	return urdr.NewRemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse](app, "shop.v1.OrderService.ConfirmOrder", "/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId, opts...)
@@ -154,7 +154,7 @@ func NewOrderServiceCancelOrderClient(commands urdrv1connect.CommandServiceClien
 
 // NewOrderServiceCancelOrderRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewOrderServiceCancelOrderClient.
 func NewOrderServiceCancelOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CancelOrderRequest, *CancelOrderResponse] {
 	return urdr.NewRemoteCommand[*CancelOrderRequest, *CancelOrderResponse](app, "shop.v1.OrderService.CancelOrder", "/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId, opts...)

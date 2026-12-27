@@ -456,9 +456,6 @@ func (g *gateway) inspectSubscriber(ctx context.Context, name string, report *re
 		s, err := g.subscriber(tx, name)
 		if err == nil {
 			err = cellstate.CheckOwners(name, s.contract, s.owners())
-			if err == nil {
-				err = cellstate.InspectWork(report, name, s.contract, g.workState(tx))
-			}
 		}
 		if cellstate.Incompatible(err) {
 			err = nil // Only a newer program can read the contract.

@@ -46,7 +46,7 @@ func NewTaskServiceCreateTaskClient(commands urdrv1connect.CommandServiceClient)
 
 // NewTaskServiceCreateTaskRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewTaskServiceCreateTaskClient.
 func NewTaskServiceCreateTaskRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateTaskRequest, *CreateTaskResponse] {
 	return urdr.NewRemoteCommand[*CreateTaskRequest, *CreateTaskResponse](app, "tasks.v1.TaskService.CreateTask", "/tasks.v1.TaskService/CreateTask", commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId, opts...)
@@ -100,7 +100,7 @@ func NewTaskServiceRenameTaskClient(commands urdrv1connect.CommandServiceClient)
 
 // NewTaskServiceRenameTaskRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewTaskServiceRenameTaskClient.
 func NewTaskServiceRenameTaskRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RenameTaskRequest, *RenameTaskResponse] {
 	return urdr.NewRemoteCommand[*RenameTaskRequest, *RenameTaskResponse](app, "tasks.v1.TaskService.RenameTask", "/tasks.v1.TaskService/RenameTask", commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId, opts...)
@@ -154,7 +154,7 @@ func NewTaskServiceCompleteTaskClient(commands urdrv1connect.CommandServiceClien
 
 // NewTaskServiceCompleteTaskRemote sends this command from the app's Actions with durable
 // retries. Keep it while sends of an earlier release may be open, also if
-// no handler uses it (ops.CheckRemotes).
+// no handler uses it (urdr.NewRemoteCommand).
 // commands is as for NewTaskServiceCompleteTaskClient.
 func NewTaskServiceCompleteTaskRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse] {
 	return urdr.NewRemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse](app, "tasks.v1.TaskService.CompleteTask", "/tasks.v1.TaskService/CompleteTask", commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId, opts...)
