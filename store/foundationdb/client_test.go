@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/gauges"
@@ -31,7 +29,6 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/publish"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -90,15 +87,15 @@ func TestMaxGrantAge(t *testing.T) {
 	}
 }
 
-func TestHaltedSubscriberProgress(t *testing.T) {
+func TestDamagedSubscriberProgress(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	const file, domain = "/tmp/4500.cluster", "halted-progress"
+	const file, domain = "/tmp/4500.cluster", "damaged-progress"
 	c, err := foundationdb.OpenDomain(file, domain, domain, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Corrupt just one shard. Audit replaces the damaged lane with a halt.
+	// Corrupt just one shard.
 	db, err := fdb.OpenDatabase(file)
 	if err != nil {
 		t.Fatal(err)
@@ -109,9 +106,6 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := foundationdb.Audit(ctx, c); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := pullGrant(ctx, c, "broken"); connect.CodeOf(err) != connect.CodeDataLoss {
 		t.Fatalf("Pull = %v, want DataLoss", err)
 	}
@@ -120,7 +114,7 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 		t.Fatalf("SubscriberProgress = %+v, %v", ps, err)
 	}
 	if p := ps[0]; p.Name != "broken" || !p.Stopped || connect.CodeOf(p.Err) != connect.CodeDataLoss {
-		t.Fatalf("halted subscriber = %+v, want Stopped and DataLoss", p)
+		t.Fatalf("damaged subscriber = %+v, want Stopped and DataLoss", p)
 	}
 	if p := ps[1]; p.Name != "healthy" || p.Stopped || p.Err != nil {
 		t.Fatalf("unaffected subscriber = %+v", p)
@@ -136,7 +130,7 @@ func (stoppedCell) ExtendEmission(context.Context, *v.ExtendEmissionRequest) (*v
 
 // A damaged lane of required processing leaves its owner in doubt. That keeps
 // the contract from relying on it, and nothing else from running.
-func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
+func TestDamagedLaneOfRequiredProcessing(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, over := range []string{"direct", "http"} {
@@ -174,7 +168,6 @@ func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
 					return nil, nil
 				})
 				must(err)
-				must(foundationdb.Audit(ctx, c))
 			}
 			// open starts a process that requires the receipts and the mails that
 			// it names. The returned functions store an event of each stream type.
@@ -250,7 +243,7 @@ func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
 
 // One damaged lane must neither stop the App nor the other shards, also after a
 // restart and over HTTP.
-func TestAppRunsBesideAHaltedLane(t *testing.T) {
+func TestAppRunsBesideADamagedLane(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, over := range []string{"direct", "http"} {
@@ -310,12 +303,9 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := foundationdb.Audit(ctx, c); err != nil {
-				t.Fatal(err)
-			}
 			app, list, other, _ := open()
 			if err := app.Migrate(ctx); err != nil {
-				t.Fatal("a halted lane keeps the App from starting:", err)
+				t.Fatal("a damaged lane keeps the App from starting:", err)
 			}
 			stop := run(ctx, app)
 			defer stop()
@@ -328,39 +318,23 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 				t.Error("the healthy shard:", err)
 			}
 			if err := list.Await(ctx, written[0]); connect.CodeOf(err) != connect.CodeDataLoss {
-				t.Errorf("the halted shard = %v, want DataLoss", err)
+				t.Errorf("the damaged shard = %v, want DataLoss", err)
 			}
 			// The metric tells the same as the status, also where nothing fails in
 			// this process.
-			stopped := func(when string, want map[string]int64) {
-				t.Helper()
-				st, err := ops.ReadStatus(ctx, app)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, p := range st.Groups {
-					if p.Stopped != (want[p.Name] == 1) {
-						t.Errorf("%s: status = %+v", when, p)
-					}
-				}
-				if got := gauges.ByReactor(t, reader, "urdr.stopped"); !maps.Equal(got, want) {
-					t.Errorf("%s: urdr.stopped = %v, want %v", when, got, want)
-				}
-			}
-			stopped("halted", map[string]int64{"list": 1, "other": 0})
-			stop()
-
-			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) { tx.Clear(lane); return nil, nil }); err != nil {
+			want := map[string]int64{"list": 1, "other": 0}
+			st, err := ops.ReadStatus(ctx, app)
+			if err != nil {
 				t.Fatal(err)
 			}
-			app, list, _, _ = open()
-			defer run(ctx, app)()
-			for _, token := range written {
-				if err := list.Await(ctx, token); err != nil {
-					t.Error("after the recovery:", err)
+			for _, p := range st.Groups {
+				if p.Stopped != (want[p.Name] == 1) {
+					t.Errorf("status = %+v", p)
 				}
 			}
-			stopped("recovered", map[string]int64{"list": 0, "other": 0})
+			if got := gauges.ByReactor(t, reader, "urdr.stopped"); !maps.Equal(got, want) {
+				t.Errorf("urdr.stopped = %v, want %v", got, want)
+			}
 		})
 	}
 }
@@ -371,345 +345,6 @@ func run(ctx context.Context, app *urdr.App, opts ...urdr.RunOption) (stop func(
 	done := make(chan struct{})
 	go func() { defer close(done); app.Run(ctx, opts...) }()
 	return sync.OnceFunc(func() { cancel(); <-done })
-}
-
-// A running View loses one lane. Its worker goes on with the other shard, and
-// only the next registration brings the cleared one back.
-func TestRunningViewGoesOnBesideAClearedLane(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	const file = "/tmp/4500.cluster"
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-			defer cancel()
-			domain := rand.Text()
-			c, err := foundationdb.OpenDomain(file, domain, domain, 2)
-			if err != nil {
-				t.Fatal(err)
-			}
-			db, err := fdb.OpenDatabase(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cell := urdr.Cell(c)
-			if over == "http" {
-				srv := httptest.NewServer(cluster.Handler(c))
-				defer srv.Close()
-				if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			reader := sdkmetric.NewManualReader()
-			var mu sync.Mutex
-			got := map[string]int{}
-			app := urdr.New(cell, urdr.WithExtensions(func(x *urdr.Extender) {
-				x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
-			}))
-			s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-			list := urdr.NewView(app, "list", urdr.WithWorkers(1))
-			urdr.Observe(list, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
-				mu.Lock()
-				defer mu.Unlock()
-				got[d.Position]++
-				return nil
-			})
-			create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
-			// write appends to the shard j, and to no other one.
-			write := func(j int) string {
-				t.Helper()
-				for {
-					id := urdr.NewID()
-					if store.Shard(store.StreamRef{Type: "task", ID: id}, 2) != j {
-						continue
-					}
-					out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())
-					if err != nil {
-						t.Fatal(err)
-					}
-					return out.Token
-				}
-			}
-			stopped := func(when string, want bool) {
-				t.Helper()
-				st, err := ops.ReadStatus(ctx, app)
-				if err != nil || st.Groups[0].Stopped != want || (gauges.ByReactor(t, reader, "urdr.stopped")["list"] == 1) != want {
-					t.Errorf("%s: status = %+v, %v, want stopped %t", when, st, err, want)
-				}
-			}
-			if err := app.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			defer run(ctx, app)()
-			var passed []string
-			for j := range 2 {
-				token := write(j)
-				if err := list.Await(ctx, token); err != nil {
-					t.Fatal(err)
-				}
-				passed = append(passed, token)
-			}
-			stopped("before", false)
-			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
-				tx.Clear(tuple.Tuple{[]byte(domain), 0, "lane", "list"})
-				return nil, nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			waiting := write(0)
-			for range 5 {
-				token := write(1)
-				if err := list.Await(ctx, token); err != nil {
-					t.Fatal("the healthy shard:", err)
-				}
-				passed = append(passed, token)
-				stopped("with a cleared lane", true)
-			}
-			mu.Lock()
-			for _, token := range passed {
-				if n := got[tokens.End(t, token)]; n != 1 {
-					t.Errorf("%s came %d times, want once", token, n)
-				}
-			}
-			if n := got[tokens.End(t, waiting)]; n != 0 || len(got) != len(passed) {
-				t.Errorf("the cleared shard was delivered %d times, %d events in total", n, len(got))
-			}
-			mu.Unlock()
-
-			if err := app.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := list.Await(ctx, waiting); err != nil {
-				t.Fatal("after the registration:", err)
-			}
-			stopped("after the registration", false)
-		})
-	}
-}
-
-// A View parks a stream and then loses its lane. After the documented recovery,
-// one more failure must not pass for a success, whether it comes at once or
-// with a later event.
-func TestClearedLaneRetriesFailures(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	const file = "/tmp/4500.cluster"
-	for _, over := range []string{"direct", "http"} {
-		for _, later := range []bool{false, true} {
-			t.Run(over+" later="+strconv.FormatBool(later), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-				defer cancel()
-				domain := rand.Text()
-				c, err := foundationdb.OpenDomain(file, domain, domain, 1)
-				if err != nil {
-					t.Fatal(err)
-				}
-				db, err := fdb.OpenDatabase(file)
-				if err != nil {
-					t.Fatal(err)
-				}
-				cell := urdr.Cell(c)
-				if over == "http" {
-					srv := httptest.NewServer(cluster.Handler(c))
-					defer srv.Close()
-					if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				var failures, failed atomic.Int64 // Still to come, and seen.
-				applied := map[string]*atomic.Int64{"created": {}, "completed": {}}
-				retried := make(chan struct{}, 1)
-				open := func() (*urdr.App, *urdr.View, *urdr.Stream[tasks.Task, *task.TaskEvent]) {
-					app := urdr.New(cell)
-					s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-					list := urdr.NewView(app, "list", urdr.WithMaxBackoff(10*time.Millisecond))
-					urdr.Observe(list, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
-						if failures.Add(-1) >= 0 {
-							if failed.Add(1) == 2 {
-								retried <- struct{}{}
-							}
-							return errors.New("destination down")
-						}
-						kind := "created"
-						if d.Event.GetCompleted() != nil {
-							kind = "completed"
-						}
-						applied[kind].Add(1)
-						return nil
-					})
-					return app, list, s
-				}
-				lane := func(raw []byte) {
-					t.Helper()
-					if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
-						key := tuple.Tuple{[]byte(domain), 0, "lane", "list"}
-						if raw == nil {
-							tx.Clear(key)
-						} else {
-							tx.Set(key, raw)
-						}
-						return nil, nil
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-
-				first, _, s := open()
-				if err := first.Migrate(ctx); err != nil {
-					t.Fatal(err)
-				}
-				create, complete := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create), task.NewTaskServiceCompleteTaskCommand(s, tasks.Task.Complete)
-				created, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "1", Title: "one"}.Build())
-				if err != nil {
-					t.Fatal(err)
-				}
-				failures.Store(1 << 40)
-				stop := run(ctx, first)
-				select {
-				case <-retried: // The second failure follows an Ack that parked the stream.
-				case <-ctx.Done():
-				}
-				stop()
-				lane([]byte("corrupt"))
-				if err := foundationdb.Audit(ctx, c); err != nil {
-					t.Fatal(err)
-				}
-				lane(nil)
-
-				second, list, _ := open()
-				failures.Store(1)
-				if later {
-					failures.Store(0)
-				}
-				if err := second.Migrate(ctx); err != nil {
-					t.Fatal(err)
-				}
-				urdrtest.Run(t, second)
-				await := func(kind, token string) {
-					t.Helper()
-					if err := list.Await(ctx, token); err != nil {
-						t.Fatal(kind, err)
-					}
-					if n := applied[kind].Load(); n != 1 {
-						t.Errorf("Await returned after %d applications of the %s event", n, kind)
-					}
-				}
-				await("created", created.Token)
-				if later {
-					failures.Store(1)
-				}
-				completed, err := complete.Execute(ctx, task.CompleteTaskRequest_builder{TaskId: "1"}.Build())
-				if err != nil {
-					t.Fatal(err)
-				}
-				await("completed", completed.Token)
-				urdrtest.Settle(t, second)
-				if n := failures.Load(); n >= 0 {
-					t.Error("the handler did not fail after the recovery")
-				}
-				st, err := ops.ReadStatus(ctx, second)
-				if err != nil || st.Groups[0].Parked != 0 || st.Groups[0].Behind != 0 || st.Groups[0].Stopped {
-					t.Errorf("status = %+v, %v", st, err)
-				}
-			})
-		}
-	}
-}
-
-// An operator clears the lanes of a group without stopping its worker, against
-// the runbook. Events from before the group must still not reach it.
-func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	const file = "/tmp/4500.cluster"
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-			defer cancel()
-			domain := rand.Text()
-			c, err := foundationdb.OpenDomain(file, domain, domain, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			db, err := fdb.OpenDatabase(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cell := urdr.Cell(c)
-			if over == "http" {
-				srv := httptest.NewServer(cluster.Handler(c))
-				defer srv.Close()
-				if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			reader := sdkmetric.NewManualReader()
-			got := make(chan string, 16)
-			release := func(opts ...urdr.Option) (*urdr.App, *urdr.View, func() string) {
-				app := urdr.New(cell, opts...)
-				s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
-				mail := urdr.NewView(app, "mail", urdr.WithStart(urdr.FromNow()))
-				urdr.Observe(mail, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
-					got <- d.Position
-					return nil
-				})
-				create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
-				return app, mail, func() string {
-					t.Helper()
-					out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
-					if err != nil {
-						t.Fatal(err)
-					}
-					return out.Token
-				}
-			}
-			app, mail, write := release(urdr.WithExtensions(func(x *urdr.Extender) {
-				x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
-			}))
-			write() // Before the group starts.
-			if err := app.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			defer run(ctx, app)()
-			first := write()
-			if err := mail.Await(ctx, first); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
-				tx.Clear(tuple.Tuple{[]byte(domain), 0, "lane", "mail"})
-				return nil, nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			write()
-			st, err := ops.ReadStatus(ctx, app)
-			if err != nil || !st.Groups[0].Stopped || gauges.ByReactor(t, reader, "urdr.stopped")["mail"] != 1 {
-				t.Errorf("status without a lane = %+v, %v", st, err)
-			}
-			// Ask as the worker does, so that it had its chance.
-			contracts, err := cellstate.Contracts(ctx, cell, []string{"mail"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for range 3 {
-				d, err := cell.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail", ContractId: cellstate.ContractID(contracts[0])}.Build())
-				if err != nil || !d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
-					t.Fatalf("a pull = %v, %v", d, err)
-				}
-			}
-			next, _, _ := release()
-			if err := next.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			last := write()
-			if err := mail.Await(ctx, last); err != nil {
-				t.Fatal(err)
-			}
-			if a, b := <-got, <-got; len(got) != 0 || a != tokens.End(t, first) || b != tokens.End(t, last) {
-				t.Errorf("the group got %s, %s and %d more", a, b, len(got))
-			}
-			if st, err := ops.ReadStatus(ctx, app); err != nil || st.Groups[0].Stopped {
-				t.Errorf("status after the start = %+v, %v", st, err)
-			}
-		})
-	}
 }
 
 func TestTasks(t *testing.T) {
@@ -787,9 +422,6 @@ func TestTasks(t *testing.T) {
 	st, err := ops.ReadStatus(ctx, coldApp)
 	if err != nil || len(st.Groups) != 2 || st.Groups[0].Behind != 0 || st.Groups[1].Behind != 0 {
 		t.Fatalf("Status = %+v, %v", st, err)
-	}
-	if err := foundationdb.Audit(ctx, probe.Cell); err != nil {
-		t.Fatalf("foundationdb.Audit = %v", err)
 	}
 	if len(positions) != 3 || <-positions != tokens.End(t, first.Token) || <-positions == "" || <-positions != tokens.End(t, result.Token) {
 		t.Fatal("delivery positions")

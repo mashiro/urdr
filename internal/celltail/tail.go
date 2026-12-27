@@ -1,4 +1,4 @@
-// Package celltail follows operator and audited event streams.
+// Package celltail follows event streams.
 package celltail
 
 import (
@@ -30,8 +30,8 @@ func New(c Reader, operator bool, shards []uint32) *Tail {
 	return &Tail{cell: c, operator: operator, shards: shards}
 }
 
-// Tail follows a set of shard cuts. Operator watches can inspect an
-// unaudited log. EventService always captures and reads through replay.
+// Tail follows a set of shard cuts. Operator watches start with the latest
+// events. EventService always captures and reads through replay.
 type Tail struct {
 	cell      Reader
 	log       logposition.Log

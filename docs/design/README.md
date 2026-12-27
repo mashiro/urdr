@@ -391,21 +391,11 @@ conversion version or the mapping also use the boundary in section 5.3 and
 never remove obligations for events already emitted. This requires generated
 code that follows the contract and trusted Apps.
 
-**Stops by an audit.** On FoundationDB, when damage to the whole Cell is
-detected, the audit's stop mark and the stop bits of all shards are updated in
-the same transaction. Only configurations where all shards fit within the limit
-are allowed. A write that used an old hint also conflicts and sees the stop
-when it retries. The same stop condition applies to acquiring and changing
-grants, Ack and Step. Extending the audit deadline does not touch these
-bits, and neither a contract change nor a new deployment clears them. Damage to
-a single lane stays confined to that lane.
-
 **Limits on old read versions.** Use a FoundationDB hint only for the first
 attempt of a write that includes a conflict check. If an attempt writes nothing
 and passes no conflict check, for example because every request replays a
 stored decision, do not return its result directly. On every path, including
-splits and failures, make a new read without the hint. Check again the stop
-state, the epoch, deletion of both targets, the match between request and
+splits and failures, make a new read without the hint. Check again the epoch, deletion of both targets, the match between request and
 decision, and the expiry of the outcome. In a mixed packet, reconcile the
 replayed part again unless the conflict check of the same transaction protects
 it.
@@ -414,7 +404,7 @@ This design adds **one read per shard involved** to the ordinary command commit
 transaction. The expectation that it adds no round trips to ordinary RPCs or
 transactions is unverified. An empty contract is protected by a version too, so
 that an old writer cannot slip through when the first required contract is
-added later. Do not substitute the existing audit for this. Measure the
+added later. Measure the
 additional reads, contention on control records and retries during deployment
 independently.
 
@@ -1030,10 +1020,8 @@ never run at the same time.
    rejection of old authority is confirmed.
 2. **Check consistency.** Inspect the log, outcomes,
    subscriptions, unfinished deployments and authority. On FoundationDB,
-   confirm that the binding outside the domain and the source match, isolate the
-   old audit deadline and `audit_cut`, and audit the entire history again. The
-   current `Audit` skips lanes that are already `Halted`. Reconcile isolated
-   lanes individually and do not resume them until they are repaired or rebuilt.
+   confirm that the binding outside the domain and the source match, and read the
+   entire history again. Use another backup if a record is damaged.
 3. **Rebuild reads.** Reuse only a generation whose history, processing range,
    progress, parked streams and deletion state match and that has been
    reconciled with the View skip ledger described below. For the others, carry
@@ -1174,14 +1162,13 @@ a new operation.
 | --- | --- | --- |
 | One order fails repeatedly | Park the stream. Stop the shard if the ordering contract requires it | Failed position, next attempt, parking slots, permitted resolving operations |
 | A whole destination does not respond | Limit concurrency and the attempt rate. Set aside operations with unknown outcomes | Results of probe requests, number of unique acceptances after recovery |
-| One lane is damaged | Stop that lane. Do not guess its progress | Reconciliation of history with external receipts, or a rebuild in a new generation |
-| The FoundationDB audit is not fresh enough | Pause the affected delivery | A successful new audit. Show staleness and damage separately |
-| The log or its reference indexes are damaged | Stop writes and delivery of the Cell | A consistent restore and a full audit. Merely clearing the stop mark is not allowed |
+| One lane is damaged | Stop that lane. Do not guess its progress | A consistent restore, or a new name |
+| The log or its reference indexes are damaged | Fail the calls that read them | A consistent restore |
 | The administrative process stops in the middle of a switch | Fetch the stage on both sides again for each operation ID | How far publication or a change of owner has committed |
 
 In addition to the last position passed, monitoring shows the oldest unresolved
 position and its age, the number of parked streams and how long parking has been
-full, dependency waits, unknown deliveries, the age of the audit and the stage
+full, dependency waits, unknown deliveries and the stage
 of deployment operations. Stream IDs and error text are not used as metric
 labels. Operation history is paged by target, time and operation ID. The number
 of operator skips is counted over the range whose passing an acknowledgement has
@@ -1206,7 +1193,7 @@ FoundationDB keeps a structure in which several streams of one shard can commit
 independently. No shared counter that orders everything is added. Before adding
 Apps, separate where time is spent waiting. The candidates are contention on
 heads, reads of control records, the placement of logs, outcomes and the reverse
-index of Unique, audits, aggregate rows in the external database and the
+index of Unique, aggregate rows in the external database and the
 destination of sends. Adding capacity does not change the meaning of processing
 authority or processing IDs.
 

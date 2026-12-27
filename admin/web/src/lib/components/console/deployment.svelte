@@ -1,5 +1,5 @@
-<!-- What the Cell itself is at: the operations in progress, the audit of its log
-and the ledgers that it requires. It shows only what there is. -->
+<!-- What the Cell itself is at: the operations in progress and the ledgers
+that it requires. It shows only what there is. -->
 <script lang="ts">
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
@@ -8,18 +8,12 @@ and the ledgers that it requires. It shows only what there is. -->
 	import { live } from '#lib/live.svelte.js';
 	import { kindName, stageAbout, stageName } from '#lib/operations.js';
 	import { cn } from '#lib/utils.js';
-	import { AuditStatus_State, LedgerStatus_State, type GetStatusResponse } from '#gen/urdr/v1/admin_pb.js';
+	import { LedgerStatus_State, type GetStatusResponse } from '#gen/urdr/v1/admin_pb.js';
 	import Section from './section.svelte';
 	import Term from './term.svelte';
 
 	let { status }: { status: GetStatusResponse } = $props();
 
-	const audits: Partial<Record<AuditStatus_State, [name: string, tone: string]>> = {
-		[AuditStatus_State.PENDING]: ['Pending', ''],
-		[AuditStatus_State.FRESH]: ['Fresh', 'border-success/40 bg-success/10'],
-		[AuditStatus_State.STALE]: ['Stale', 'border-warning/50 bg-warning/10'],
-		[AuditStatus_State.DAMAGED]: ['Damaged', 'border-destructive/40 bg-destructive/10']
-	};
 	const ledgers: Record<LedgerStatus_State, [name: string, tone: string]> = {
 		[LedgerStatus_State.UNSPECIFIED]: ['Unknown', ''],
 		[LedgerStatus_State.REQUIRED]: ['Required, not checked here', ''],
@@ -27,7 +21,6 @@ and the ledgers that it requires. It shows only what there is. -->
 		[LedgerStatus_State.UNAVAILABLE]: ['Unavailable', 'border-warning/50 bg-warning/10'],
 		[LedgerStatus_State.OTHER]: ['Another ledger', 'border-destructive/40 bg-destructive/10']
 	};
-	const audit = $derived(status.audit && audits[status.audit.state]);
 </script>
 
 {#snippet state([name, tone]: [string, string])}
@@ -69,18 +62,6 @@ and the ledgers that it requires. It shows only what there is. -->
 			</Table.Root>
 		</div>
 	</Section>
-{/if}
-
-{#if status.audit && audit}
-	<section class="flex flex-wrap items-center gap-2 text-sm">
-		<Term term="audit">Log audit</Term>
-		{@render state(audit)}
-		{#if status.audit.succeededAt}
-			<span class="text-muted-foreground">
-				last success {ago(status.audit.succeededAt, live.now)}, valid until {clock(status.audit.expiresAt)}
-			</span>
-		{/if}
-	</section>
 {/if}
 
 {#if status.ledgers.length}

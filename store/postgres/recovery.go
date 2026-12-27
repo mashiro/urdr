@@ -189,16 +189,23 @@ func subscribers(ctx context.Context, tx pgx.Tx) ([]restore.Subscriber, error) {
 // inspectContracts finds a contract that is damaged, lost or not the one of the
 // lanes. A processing ID is also a sign of a contract, because the first
 // registration writes them together.
-func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber, report *recovery.Report) ([]recovery.Problem, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT name,contract_id,NOT unstarted FROM urdr_grants
- UNION ALL SELECT subscriber,processing_id,false FROM urdr_processors`)
+func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber, shards int) ([]recovery.Problem, error) {
+	rows, err := tx.Query(ctx, `SELECT name,contract_id,NOT unstarted,count(*) FROM urdr_grants GROUP BY 1,2,3
+ UNION ALL SELECT subscriber,processing_id,false,0 FROM urdr_processors`)
 	if err != nil {
 		return nil, err
 	}
-	owners := map[string][]cellstate.Owner{}
+	owners, placed := map[string][]cellstate.Owner{}, map[string]int{}
 	var name string
 	var o cellstate.Owner
-	if _, err := pgx.ForEachRow(rows, []any{&name, &o.ContractID, &o.Started}, func() error { owners[name] = append(owners[name], o); return nil }); err != nil {
+	var lanes int
+	if _, err := pgx.ForEachRow(rows, []any{&name, &o.ContractID, &o.Started, &lanes}, func() error {
+		owners[name] = append(owners[name], o)
+		if o.Started {
+			placed[name] += lanes
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	keys := make([]string, 0, len(owners)+len(subs))
@@ -217,6 +224,9 @@ func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber,
 	for _, key := range slices.Compact(keys) {
 		name := cellstate.ControlName(key)
 		err := cellstate.CheckOwners(name, stored[key], owners[name])
+		if err == nil {
+			err = cellstate.CheckLanes(name, stored[key], owners[name], placed[name], shards)
+		}
 		if err == nil || cellstate.Incompatible(err) {
 			continue // Only a newer program can read the contract.
 		}
@@ -361,7 +371,7 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 	for _, s := range subs {
 		report.Subscribers = append(report.Subscribers, s.Name)
 	}
-	damaged, err := inspectContracts(ctx, tx, subs, report)
+	damaged, err := inspectContracts(ctx, tx, subs, r.db.shards)
 	if err != nil {
 		return nil, err
 	}

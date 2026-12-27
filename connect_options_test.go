@@ -98,7 +98,7 @@ func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
 }
 
 func (c *remoteSetupProbe) SubscriberProgress(_ context.Context, names []string) ([]urdr.Progress, error) {
-	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Err: connect.NewError(connect.CodeDataLoss, "halted"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
+	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Err: connect.NewError(connect.CodeDataLoss, "damaged"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
 }
 
 func TestHTTPCellSetupAndProgress(t *testing.T) {
@@ -150,12 +150,12 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 	}
 }
 
-func TestAppReportsHaltedSubscriber(t *testing.T) {
+func TestAppReportsDamagedSubscriber(t *testing.T) {
 	app := urdr.New(&remoteSetupProbe{Cell: urdrtest.NewCluster()})
-	urdr.NewAction(app, "halted")
+	urdr.NewAction(app, "damaged")
 	got, err := ops.ReadStatus(t.Context(), app)
 	if err != nil || len(got.Groups) != 1 || !got.Groups[0].Stopped || got.Groups[0].Err == nil {
-		t.Fatalf("lost subscriber halt: %+v, %v", got, err)
+		t.Fatalf("lost the damage: %+v, %v", got, err)
 	}
 }
 

@@ -9,7 +9,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/cellstate"
 )
@@ -110,7 +109,7 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	for i, p := range ps {
 		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion, Standing: cellstate.Standing(p.Outstanding)}
 		if p.Stopped {
-			out[i].Halt(p.Err)
+			out[i].Stop(p.Err)
 		}
 	}
 	return out, nil
@@ -166,8 +165,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 	unknown := count("urdr.sends.unknown", "Tracked sends without a recorded decision, with those on their way.")
 	unknownFor := seconds("urdr.sends.unknown.duration", "How long ago the first of these sends began.")
 	paused := count("urdr.paused", "1 when a group is paused.")
-	audit := count("urdr.audit", "1 for the state of the log audit, on a storage that needs one.")
-	auditAge := seconds("urdr.audit.age", "How long ago the log audit last succeeded.")
 	operations := count("urdr.operations", "Operations on the deployment that have not ended.")
 	operationsFor := seconds("urdr.operations.duration", "How long ago the oldest of these operations began.")
 	frozen := count("urdr.frozen", "1 when a handover keeps a group from new events.")
@@ -177,19 +174,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 	all = append(all, skips)
 
 	observeCell := func(ctx context.Context, o metric.Observer) error {
-		res, err := a.cell.ReadAudit(ctx, &v.ReadAuditRequest{})
-		if err != nil {
-			return err
-		}
-		now := res.GetAudit()
-		if now.GetState() != v.AuditStatus_STATE_NOT_REQUIRED {
-			for _, state := range []v.AuditStatus_State{v.AuditStatus_STATE_PENDING, v.AuditStatus_STATE_FRESH, v.AuditStatus_STATE_STALE, v.AuditStatus_STATE_DAMAGED} {
-				o.ObserveInt64(audit, flag(state == now.GetState()), metric.WithAttributes(attribute.String("urdr.audit.state", adminsvc.EnumName(state, "STATE_"))))
-			}
-			if now.HasSucceededAt() {
-				o.ObserveFloat64(auditAge, sinceSeconds(now.GetSucceededAt().AsTime()))
-			}
-		}
 		running, err := adminsvc.Operations(ctx, a.cell)
 		if err != nil {
 			return err

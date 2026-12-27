@@ -258,17 +258,6 @@ func Contracts(ctx context.Context, c Storage, names []string) ([]*v.GroupContra
 	return out, nil
 }
 
-// HandedOver tells whether the entry of ContractKey holds another contract than
-// the one of a worker that the Cell does not know any more. An operation has
-// installed it then, and otherwise an operator has cleared the lane.
-func HandedOver(name, contractID string, stored *v.StateEntry) (bool, error) {
-	g, err := readContract(name, stored)
-	if Incompatible(err) {
-		return true, nil // A newer release has it.
-	}
-	return g != nil && ContractID(g) != contractID, err
-}
-
 // Owner is what one lane of a subscriber says about its registration, or the
 // record of its first start.
 type Owner struct {
@@ -319,11 +308,11 @@ func checkOwners(name string, g *v.GroupContract, owners []Owner) error {
 	case !lane && agrees:
 		return StartDamaged(name)
 	case g == nil && !agrees:
-		return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is missing: restore it or use a new name", name)
+		return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is missing: restore a backup or use a new name", name)
 	case !lane:
-		return connect.Errorf(connect.CodeDataLoss, "the contract and the start record of subscriber %q do not belong together: restore them or use a new name", name)
+		return connect.Errorf(connect.CodeDataLoss, "the contract and the start record of subscriber %q do not belong together: restore a backup or use a new name", name)
 	}
-	return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q does not belong to every lane: either can be damaged, so compare the lanes with each other before you restore one, or use a new name", name)
+	return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q does not belong to every lane: restore a backup or use a new name", name)
 }
 
 // CheckOwners reports a contract that is damaged, lost or not the one of the
@@ -333,10 +322,25 @@ func CheckOwners(name string, stored *v.StateEntry, owners []Owner) error {
 	return err
 }
 
+// CheckLanes reports a subscriber that has started and has a position on only
+// some shards. All of its lanes start together, so one is lost, and nobody can
+// tell where it was.
+func CheckLanes(name string, stored *v.StateEntry, owners []Owner, placed, shards int) error {
+	if placed == shards || stored.GetVersion() == 0 && !Started(owners) {
+		return nil
+	}
+	return LaneLost(name)
+}
+
+// LaneLost reports a shard on which a subscriber has lost its position.
+func LaneLost(name string) error {
+	return connect.Errorf(connect.CodeDataLoss, "subscriber %q has lost its position on a shard: restore a backup or use a new name", name)
+}
+
 // StartDamaged reports a record of the first start that does not fit healthy
 // lanes, or that nobody can read.
 func StartDamaged(name string) error {
-	return connect.Errorf(connect.CodeDataLoss, "the start record of subscriber %q is damaged: restore it, or clear it if every lane of the subscriber is healthy", name)
+	return connect.Errorf(connect.CodeDataLoss, "the start record of subscriber %q is damaged: restore a backup or use a new name", name)
 }
 
 // ContractDamaged reports a contract that nobody can read.

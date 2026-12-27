@@ -2,10 +2,8 @@
 // to stream 0. The second appended event 3 to stream 0 and event 4 to stream
 // 1. One subscriber reads the log from its beginning. A copy starts from it,
 // or from the end of the log between two commands. A token names the first and
-// the last event of a command on each stream. An operator can clear the lane of
-// the copy, which then starts again. The copy also has a lane on another shard,
-// which that operator clears too or leaves. Within a stream, positions and versions
-// have one order, so the model uses event numbers for both.
+// the last event of a command on each stream. Within a stream, positions and
+// versions have one order, so the model uses event numbers for both.
 module Tokens {
   pure val fault = "normal"
 
@@ -33,8 +31,6 @@ module Tokens {
   var inherited: int -> int
   // The events that the copy has to handle.
   var gets: Set[int]
-  // Whether the copy kept its lane on the other shard when this one was lost.
-  var partly: bool
 
   action init = all {
     ack' = subs.mapBy(b => 0),
@@ -45,7 +41,6 @@ module Tokens {
     start' = 0,
     inherited' = none,
     gets' = Set(),
-    partly' = false,
   }
 
   def running(b: str): bool = b == "source" or started
@@ -85,7 +80,6 @@ module Tokens {
       start' = start,
       inherited' = inherited,
       gets' = gets,
-      partly' = partly,
     }
   }
 
@@ -107,46 +101,21 @@ module Tokens {
       started' = started,
       start' = start,
       gets' = gets,
-      partly' = partly,
     }
   }
 
-  // The count goes with the lane. The parked and inherited streams stay behind.
-  // What the copy did before says nothing about its next range.
-  action clear(others: bool): bool = all {
-    started,
-    partly' = others,
-    started' = false,
-    ack' = ack.set("copy", 0),
-    count' = count.set("copy", 0),
-    handled' = handled.set("copy", Set()),
-    parked' = parked,
-    start' = start,
-    inherited' = inherited,
-    gets' = gets,
-  }
-
-  // One transaction reads the source's lane and creates the copy's. It clears
-  // what a former lane left behind. The events up to its position that the source
-  // has not handled are owed to the copy.
-  action begin(at: int, parks: int -> int, owed: Set[int]): bool = {
-    val from = if (fault == "partly" and partly) none else parks
-    def kept(stale: bool, old: int -> int): int -> int =
-      streams.mapBy(s => if (stale and from.get(s) == 0) old.get(s) else from.get(s))
-    val added = streams.filter(s =>
-      from.get(s) != 0 and not(fault == "uncounted" and parked.get("copy").get(s) != 0))
-    all {
-      not(started),
-      started' = true,
-      start' = if (fault == "start") 0 else at,
-      ack' = ack.set("copy", at),
-      parked' = parked.set("copy", kept(fault == "uncounted", parked.get("copy"))),
-      count' = count.set("copy", added.size()),
-      inherited' = kept(fault == "leftover", inherited),
-      gets' = events.filter(e => e > at).union(owed),
-      partly' = partly,
-      handled' = handled,
-    }
+  // One transaction reads the source's lane and creates the copy's. The events up
+  // to its position that the source has not handled are owed to the copy.
+  action begin(at: int, parks: int -> int, owed: Set[int]): bool = all {
+    not(started),
+    started' = true,
+    start' = if (fault == "start") 0 else at,
+    ack' = ack.set("copy", at),
+    parked' = parked.set("copy", parks),
+    count' = count.set("copy", streams.filter(s => parks.get(s) != 0).size()),
+    inherited' = parks,
+    gets' = events.filter(e => e > at).union(owed),
+    handled' = handled,
   }
 
   action step = any {
@@ -155,11 +124,9 @@ module Tokens {
     begin(ack.get("source"), parked.get("source"),
       1.to(ack.get("source")).exclude(handled.get("source"))),
     { nondet at = Set(0, 2, 4).oneOf() begin(at, none, Set()) },
-    { nondet others = Set(true, false).oneOf() clear(others) },
     all {
       ack' = ack, parked' = parked, count' = count, handled' = handled,
       started' = started, start' = start, inherited' = inherited, gets' = gets,
-      partly' = partly,
     },
   }
 

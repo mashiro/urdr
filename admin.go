@@ -113,7 +113,7 @@ func (a *adminApp) reactor(name string) (*reactor, error) {
 	return nil, connect.Errorf(connect.CodeNotFound, "no group is named %q", name)
 }
 
-// OpenWatch uses operator reads, including while an audit blocks delivery.
+// OpenWatch uses operator reads.
 func (a *adminApp) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
 	t := celltail.New(a.app.cell, true, nil)
 	records, err := t.Open(ctx, r.GetCursor(), r.GetLatest())

@@ -104,14 +104,8 @@ func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l la
 	if err := g.checkRunning(tx, j)(); err != nil {
 		return 0, l, out, err
 	}
-	if err := g.audited(tx); err != nil {
-		return 0, l, out, err
-	}
 	if l, err = readLane(current.MustGet()); err != nil {
 		return 0, l, out, err
-	}
-	if l.Halted {
-		return 0, l, out, errLaneHalted
 	}
 	if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || id != string(encode(l.Active.grantToken)) || !g.clockNow().Add(skew).Before(l.Active.Expires) {
 		return 0, l, out, connect.NewError(connect.CodeAborted, "stale or expired grant")

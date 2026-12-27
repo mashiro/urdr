@@ -40,11 +40,6 @@ func (c troubledCell) SubscriberProgress(ctx context.Context, names []string) ([
 	return ps, err
 }
 
-func (c troubledCell) ReadAudit(context.Context, *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
-	at := timestamppb.New(c.since)
-	return v.ReadAuditResponse_builder{Audit: v.AuditStatus_builder{State: v.AuditStatus_STATE_STALE, SucceededAt: at, ExpiresAt: at}.Build()}.Build(), nil
-}
-
 func (c troubledCell) ReadOperations(context.Context, *v.ReadOperationsRequest) (*v.ReadOperationsResponse, error) {
 	at := func(ago time.Duration) *timestamppb.Timestamp { return timestamppb.New(c.since.Add(-ago)) }
 	omission := func(id string, ago time.Duration) *v.ViewOmission {
@@ -81,9 +76,6 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (ops.Audit{State: ops.AuditStale, SucceededAt: since, ExpiresAt: since}); st.Audit != want {
-		t.Errorf("audit = %+v, want %+v", st.Audit, want)
-	}
 	operations := []ops.Operation{
 		{Kind: ops.OperationViewOmission, ID: "secret-1", Stage: ops.StageReserved, View: "list", BegunAt: since.Add(-time.Hour)},
 		{Kind: ops.OperationViewSwitch, ID: "secret-switch", Stage: ops.StagePrepared, Number: 7, View: "list", BegunAt: since},
@@ -99,7 +91,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.GetAudit().GetState() != v.AuditStatus_STATE_STALE || len(res.GetOperations()) != 3 || res.GetOperations()[1].GetNumber() != 7 ||
+	if len(res.GetOperations()) != 3 || res.GetOperations()[1].GetNumber() != 7 ||
 		len(res.GetReactors()) != 1 || res.GetReactors()[0].GetOperatorSkips() != 5 || res.GetReactors()[0].GetOldest() != "secret-position" {
 		t.Errorf("the admin server has %v", res)
 	}
@@ -121,9 +113,6 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		"urdr.operator.skips{urdr.reactor=mail}":                                           5,
 		"urdr.frozen{urdr.reactor=mail}":                                                   1,
 		"urdr.ledger{urdr.ledger.kind=skips,urdr.ledger.state=ready}":                      1,
-		"urdr.audit{urdr.audit.state=fresh}":                                               0,
-		"urdr.audit{urdr.audit.state=stale}":                                               1,
-		"urdr.audit{urdr.audit.state=damaged}":                                             0,
 		"urdr.operations{urdr.operation.kind=view_omission,urdr.operation.stage=reserved}": 2,
 		"urdr.operations{urdr.operation.kind=view_switch,urdr.operation.stage=prepared}":   1,
 	} {
@@ -132,10 +121,9 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		}
 	}
 	for name, least := range map[string]float64{
-		"urdr.parked.full.duration{urdr.reactor=mail}":   60,
-		"urdr.waiting.duration{urdr.reactor=mail}":       60,
-		"urdr.sends.unknown.duration{urdr.reactor=mail}": 60,
-		"urdr.audit.age{}": 60,
+		"urdr.parked.full.duration{urdr.reactor=mail}":                                              60,
+		"urdr.waiting.duration{urdr.reactor=mail}":                                                  60,
+		"urdr.sends.unknown.duration{urdr.reactor=mail}":                                            60,
 		"urdr.operations.duration{urdr.operation.kind=view_omission,urdr.operation.stage=reserved}": 3660,
 	} {
 		if got := seen[name]; got < least || got > least+60 {

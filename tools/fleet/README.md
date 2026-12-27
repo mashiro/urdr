@@ -77,7 +77,7 @@ results separate from ordinary delivery measurements.
 Pass `-time-ids` to generate a UUIDv7 with `urdr.NewID()` when sending each
 command. With `-placement`, the driver reports the storage teams holding
 the last 512 sampled carts, the latest log row, counter and subscriber lane
-of each active shard, and the shared audit key after delivery catches up.
+of each active shard, and the epoch key after delivery catches up.
 
 `bin/fleet launch --scenario fdb` measures AddItem through the
 [FoundationDB client](../../docs/FOUNDATIONDB.md) in the stages of

@@ -66,8 +66,6 @@ used to evaluate the performance of that built-in version.
   the clock has not gone backward, and only on a first attempt that checks
   conflicts. [Retries](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/stamped_group.go#L46-L85) do not
   keep using the old value. New emission conditions are part of the same check.
-  A snapshot read of the audit does not guarantee a conflict with a stop on
-  emission.
 - [Commands on two targets and Unique](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/docs/FOUNDATIONDB.md#L105-L150) stay
   out of the packet of independent requests. Releasing all claims at once
   advances the generation to invalidate them logically, and the reverse entries
@@ -75,19 +73,14 @@ used to evaluate the performance of that built-in version.
   the new owner. Measure the cleanup queue on shard 0 and the wake-up counter
   when bulk releases and deletions are concentrated.
 - Keep the [test that checks the number of transactions per
-  grant](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/grant_transactions_test.go#L36). With a fresh
-  audit and cleanup excluded, the first nonempty grant takes one transaction in
+  grant](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/grant_transactions_test.go#L36). With
+  cleanup excluded, the first nonempty grant takes one transaction in
   each of the healthy, failure and skip cases. No extra lookup is made unless
   the failure flag of the lane is set. The cost of conditional changes to
   processing rights is counted separately where they are needed.
-- The [baseline's audit](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/docs/FOUNDATIONDB.md#L253-L273) attempts a
-  background renewal at 45 seconds, and delivery pauses once the 90-second
-  validity window has passed. Even with a [full
-  audit](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/stamped.go#L501-L589), lanes that are already
-  isolated and old watermarks need separate handling. The proposal connects the
-  [recovery procedure](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/docs/OPERATIONS.md#L628-L680) to its epochs and to the
-  recovery of external databases. These durations are the baseline's values and
-  do not become new SLOs.
+- The [recovery procedure](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/docs/OPERATIONS.md#L628-L680)
+  is connected to the epochs of the proposal and to the recovery of external
+  databases.
 
 ### 1.3 Workers and failure handling
 
@@ -287,7 +280,7 @@ work could resume and which work must stay stopped.
   only reconciliation succeeds. In a scheme that keeps no proof, deletion stops
   until the sender confirms the resolution.
 
-#### Conversion, commits and audits
+#### Conversion and commits
 
 - **Conversion and deployment.** Use the [example where the stored type and the
   handled type differ](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/reactor_looks_test.go#L115-L135) to race an old
@@ -300,14 +293,6 @@ work could resume and which work must stay stopped.
   rules. In an example that multiplies the stored value 5 by 100, the state, all
   claims, subscriptions and replay give 500 and never 50,000. Also check this
   with a snapshot that does not match the conversion version.
-- **Audits and old reads.** Give a [packet that uses a
-  hint](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/stamped_group.go#L46-L69) the version just before
-  a [stop for corruption](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/stamped.go#L623-L630). After the
-  stop commits, reject new commits from the packet and from single decisions
-  after a split, and also reject fetching a grant, effect reservations
-  and acknowledgements. An ordinary renewal of the audit deadline
-  does not stop writes. External requests that arrive late under rights from
-  before the stop are reconciled separately.
 - **Packets made only of replays.** Use the version just before a deletion as
   the hint, and after the deletion build a packet that only replays past
   business rejections. Even without a write, it does not return a deleted
@@ -320,10 +305,9 @@ work could resume and which work must stay stopped.
 
 #### Restore
 
-- **Restore and administrative state.** Inject an excessive audit position or
-  deadline and an already isolated lane at the restored location, and do not
-  resume on the return value of a full audit alone. Delayed resends from the old
-  epoch make zero new commits.
+- **Restore and administrative state.** Inject a damaged lane at the restored
+  location, and do not resume with it. Delayed resends from the old epoch make
+  zero new commits.
 - **Loss of the old published View.** Restore from a point where a publication
   dependency has not been fetched. Even without the database of the old View, if
   it can be rebuilt alone from the same contract, history and reconciliation
@@ -413,7 +397,7 @@ mixed.
 | Question | Held fixed | Varied |
 | --- | --- | --- |
 | Actual cost of the control records | The same placement, load, shards, workers and serial delivery | Take the difference between the baseline and the proposal, and then separate the effects of the additional conflict reads and of contract changes within the proposal. A comparison build with the checks disabled is not a candidate for adoption. |
-| Parallelism within one grant | The proposal's commands, placement, audits, input and handlers | Serial and parallel handling of different streams. Include 64/256 shards × 64/256 workers, 0/10 ms and no load. |
+| Parallelism within one grant | The proposal's commands, placement, input and handlers | Serial and parallel handling of different streams. Include 64/256 shards × 64/256 workers, 0/10 ms and no load. |
 | Points of contention | Number of machines, total input and event size | Even load, many carts concentrated on the same shard, and all load on one cart. In a separate test, concentrate load on the aggregate row of a popular SKU. |
 | Contention on Unique | A dedicated generated Connect path, the claim rules, the number of requests and different owning streams | Only the claimed value, either spread out or concentrated on one. |
 | Recovery | The same stop duration and submission sequence | No failure, one failure, counts just below and above the parking limit, and a stop of the whole destination. Enable and disable the attempt limit, and measure renewed concentration right after recovery. |
@@ -435,7 +419,7 @@ successes, unknown outcomes, duplicate calls, the number of unique committed
 operations and the time from recovery to confirmation of the last
 acknowledgement. Also keep the limit of the load generator, App CPU, client
 congestion, database reads, writes, conflicts and waits, packet width, retries
-of old hints, audits, placement skew and waits on external databases. Save the
+of old hints, placement skew and waits on external databases. Save the
 original `otelop.duckdb` and the information that identifies the configuration
 and the executables, and aggregate in read-only mode.
 

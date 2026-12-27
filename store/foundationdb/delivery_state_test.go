@@ -51,9 +51,6 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	pos := tokens.End(t, out.GetToken())
 	raw := g.db
 	for _, sub := range []string{"pause", "resume", "skip"} {
@@ -120,9 +117,6 @@ func TestDeletionWinsBeforeParkedCopyCommit(t *testing.T) {
 	g, other := gs[0], gs[1]
 	out, err := g.CommitDecision(ctx, decision("one", "k", 0, 1))
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err = g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	d, err := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "old", MaxParked: 1}.Build(), -1)
@@ -214,9 +208,6 @@ func TestAnUnknownCommitLeavesNoGrant(t *testing.T) {
 				}
 			}
 			add(1)
-			if err := g.Audit(ctx); err != nil {
-				t.Fatal(err)
-			}
 			if _, err := g.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "sub"}.Build()); err != nil {
 				t.Fatal(err)
 			}
@@ -256,9 +247,6 @@ func TestAPullThatLostAShardDoesNotConflictWithItsWinner(t *testing.T) {
 	open := func() *gateway {
 		g, err := openGateway("/tmp/4500.cluster", domain, domain, 2)
 		if err != nil {
-			t.Fatal(err)
-		}
-		if err := g.Audit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		cursor := new(laneCursor)

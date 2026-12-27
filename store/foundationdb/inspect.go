@@ -18,7 +18,6 @@ import (
 
 // Inspector exposes diagnostics on a local FoundationDB cell.
 type Inspector interface {
-	Auditor
 	// Progress reads the entire subscriber at one read version.
 	Progress(context.Context, string) ([]ShardProgress, error)
 	// DecisionEvents reads the log events of single-event commands. A nil
@@ -67,7 +66,8 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 			var acked uint64
 			var parked int
 			var standing cellstate.Standing
-			halted, paused, unplaced := false, false, false
+			var damaged error
+			paused, unplaced := false, false
 			var version uint64
 			missing := false
 			for j := range g.shards {
@@ -75,8 +75,8 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				missing = missing || raw == nil
 				l, err := readLane(raw)
 				version = max(version, l.HandlerVersion)
-				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
-					halted = true
+				if err != nil || !g.validLane(l, counts[j]) {
+					damaged = laneDamaged(name, j)
 					continue
 				}
 				paused = paused || l.Paused
@@ -131,15 +131,11 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				Name:        name,
 				TotalEvents: total,
 				Behind:      behind, Lag: standing.Lag(),
-				Stopped: halted, Paused: paused, Parked: parked,
+				Stopped: damaged != nil, Err: damaged, Paused: paused, Parked: parked,
 				HandlerVersion: version, Outstanding: urdr.Outstanding(standing),
 			}
-			switch {
-			case halted:
-				ps[i].Err = errLaneHalted
-			case unplaced && tx.Get(g.key(0, "started", name)).MustGet() != nil:
-				// An operator cleared a lane, and no registration followed.
-				ps[i].Stopped, ps[i].Err = true, errUnplaced(name)
+			if damaged == nil && unplaced && tx.Get(g.key(0, "started", name)).MustGet() != nil {
+				ps[i].Stopped, ps[i].Err = true, cellstate.LaneLost(name)
 			}
 		}
 		return &ps, nil
@@ -180,7 +176,7 @@ func (g *gateway) Progress(ctx context.Context, name string) ([]ShardProgress, e
 				return nil, err
 			}
 			l, err := readLane(lanes[j].MustGet())
-			if err != nil || !g.soundLane(j, l, n) || l.Halted {
+			if err != nil || !g.soundLane(j, l, n) {
 				return nil, gap()
 			}
 			p := &progress[j]
@@ -300,7 +296,7 @@ func (g *gateway) Placement(ctx context.Context, subscriber string, samples []Pl
 			owners[kind][strings.Join(addresses, ",")]++
 			return nil
 		}
-		if err := record("audit", g.auditKey()); err != nil {
+		if err := record("epoch", g.domainEpochKey()); err != nil {
 			return nil, err
 		}
 		for _, cut := range cuts.GetCuts() {

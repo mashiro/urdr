@@ -10,8 +10,8 @@ module Holds {
   pure val fault = "normal"
 
   // A lane or a marker is "none", "paused" or "runs". Registration makes the
-  // lane. A pause, a resume and a new handler version write the marker. An
-  // operator can clear the lane and leave the marker.
+  // lane. A pause, a resume and a new handler version write the marker. Damage
+  // can take the lane and leave the marker.
   type Storage = { lane: str -> str, marker: str -> str, restored: bool }
   type State = {
     now: Storage,
@@ -36,7 +36,7 @@ module Holds {
     if (fault == "strict" or s.now.restored and fault != "default") "paused" else "runs"
   def first(n: str): str = {
     val marker = s.now.marker.get(n)
-    if (marker == "none" or fault == "clear") unmarked else marker
+    if (marker == "none" or fault == "unread") unmarked else marker
   }
 
   action register(n) = all {
@@ -70,7 +70,7 @@ module Holds {
     s' = { ...s, now: { ...s.now, marker: s.now.marker.set(n, s.now.lane.get(n)) } }
   }
 
-  action clear(n) = all {
+  action lose(n) = all {
     s.phase == "open",
     s' = { ...s, now: { ...s.now, lane: s.now.lane.set(n, "none") } }
   }
@@ -129,7 +129,7 @@ module Holds {
       copy(n, from),
       tell(n, word),
       upgrade(n),
-      clear(n),
+      lose(n),
       save,
       restore,
       isolate,
@@ -145,7 +145,7 @@ module Holds {
   // No subscriber gets an event that its operator has not allowed.
   val held = s.phase == "open" implies names.forall(n =>
     s.now.lane.get(n) == "runs" implies must(n) == "runs")
-  // One that is allowed goes on, also after its lane was cleared. A Cell that was
+  // One that is allowed goes on, also after its lane was lost. A Cell that was
   // never restored allows every new name.
   val going = s.phase == "open" implies names.forall(n =>
     s.now.lane.get(n) == "paused" implies must(n) == "paused")

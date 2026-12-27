@@ -12,8 +12,10 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/recovery"
 )
 
 // meanwhile runs something once between the reads of a transaction and its
@@ -105,13 +107,12 @@ func (c *emissionCell) delete(id string) {
 	c.must(err)
 }
 
-// TestHaltConflictsWithEveryChange halts the Cell after a transaction has read
-// that it runs. Nothing that such a transaction writes may stay.
-func TestHaltConflictsWithEveryChange(t *testing.T) {
+// TestARestoreConflictsWithEveryChange isolates the Cell after a transaction has
+// read that it runs. Nothing that such a transaction writes may stay.
+func TestARestoreConflictsWithEveryChange(t *testing.T) {
 	const sub = "sub"
 	type step func(c *emissionCell, ctx context.Context) error
 	grant := ""
-	audit := func(c *emissionCell, ctx context.Context) error { return c.Audit(ctx) }
 	pull := func(c *emissionCell, ctx context.Context) error {
 		out, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: sub}.Build())
 		if err == nil && out.GetGrant().GetGrantId() == "" {
@@ -120,7 +121,6 @@ func TestHaltConflictsWithEveryChange(t *testing.T) {
 		grant = out.GetGrant().GetGrantId()
 		return err
 	}
-	pulled := func(c *emissionCell, ctx context.Context) error { return errors.Join(audit(c, ctx), pull(c, ctx)) }
 	change := []*v.StateChange{v.StateChange_builder{Key: "step/a", Value: []byte("a")}.Build()}
 	claim := func(command string, version uint64, u *v.UniqueChange) *v.CommitAtomicRequest {
 		return v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision("claims", command, version, 1)}, Uniques: []*v.UniqueChange{u}}.Build()
@@ -141,12 +141,12 @@ func TestHaltConflictsWithEveryChange(t *testing.T) {
 			_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision("x", "k", 0, 1), decision("y", "k", 0, 0)}}.Build())
 			return err
 		}},
-		{"grant", audit, pull},
-		{"renew", pulled, func(c *emissionCell, ctx context.Context) error {
+		{"grant", nil, pull},
+		{"renew", pull, func(c *emissionCell, ctx context.Context) error {
 			_, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: sub, GrantId: grant}.Build())
 			return err
 		}},
-		{"ack", pulled, func(c *emissionCell, ctx context.Context) error {
+		{"ack", pull, func(c *emissionCell, ctx context.Context) error {
 			_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: grant}.Build())
 			return err
 		}},
@@ -189,17 +189,27 @@ func TestHaltConflictsWithEveryChange(t *testing.T) {
 			}
 			before := c.state()
 			c.mid.run = func() {
-				c.must(c.other.halt())
+				c.isolate()
 				before = c.state()
 			}
-			if err := tc.run(c, t.Context()); !errors.Is(err, errAuditHalted) {
-				t.Errorf("%s = %v, want the halt", tc.name, err)
+			if err := tc.run(c, t.Context()); !cellatomic.IsRestored(err) {
+				t.Errorf("%s = %v, want the restore", tc.name, err)
 			}
 			if after := c.state(); after != before {
-				t.Errorf("%s changed the Cell after its halt", tc.name)
+				t.Errorf("%s changed the Cell after its restore", tc.name)
 			}
 		})
 	}
+}
+
+// isolate begins a restore, as an operator does.
+func (c *emissionCell) isolate() {
+	c.t.Helper()
+	ctx := c.t.Context()
+	storage, err := OpenDomainRecovery(ctx, baseCluster, c.domain, c.source, c.shards, recovery.EpochDirectory(c.t.TempDir()))
+	c.must(err)
+	defer func() { c.must(storage.Close()) }()
+	c.must(storage.Isolate(ctx, recovery.NewEpoch()))
 }
 
 // state is everything that the domain stores.
@@ -224,7 +234,7 @@ func (c *emissionCell) state() string {
 }
 
 // TestHintedPacketSeesTheCell gives the first attempt a read version from
-// before a halt, a deletion or a contract. Replays write nothing, so that no
+// before a deletion or a contract. Replays write nothing, so that no
 // conflict tells them.
 func TestHintedPacketSeesTheCell(t *testing.T) {
 	ctx := t.Context()
@@ -236,23 +246,6 @@ func TestHintedPacketSeesTheCell(t *testing.T) {
 		}
 		return a, b
 	}
-	t.Run("halt", func(t *testing.T) {
-		for _, mixed := range []bool{false, true} {
-			c := openEmissionCell(t)
-			a, b := saved(c)
-			if mixed {
-				b = decision("new", "k", 0, 1)
-			}
-			at := c.version()
-			c.must(c.other.halt())
-			_, errs := c.packet(at, a, b)
-			for i, err := range errs {
-				if !errors.Is(err, errAuditHalted) {
-					t.Errorf("mixed %v: member %d = %v, want the halt", mixed, i, err)
-				}
-			}
-		}
-	})
 	t.Run("delete", func(t *testing.T) {
 		for _, mixed := range []bool{false, true} {
 			c := openEmissionCell(t)
@@ -287,32 +280,6 @@ func TestHintedPacketSeesTheCell(t *testing.T) {
 			t.Errorf("a write of a closed stream type = %v", errs[1])
 		}
 	})
-}
-
-// TestAuditRenewalConflictsWithNothing renews the audit in the middle of a
-// commit and of an acknowledgement.
-func TestAuditRenewalConflictsWithNothing(t *testing.T) {
-	ctx := t.Context()
-	c := openEmissionCell(t)
-	c.must(c.Audit(ctx))
-	for i, run := range []func() error{
-		func() error { _, err := c.CommitDecision(ctx, decision("a", "k", 0, 1)); return err },
-		func() error {
-			_, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "sub"}.Build())
-			return err
-		},
-	} {
-		c.mid.attempts = 0
-		c.mid.run = func() {
-			c.other.setClock(func() time.Time { return time.Now().Add(time.Duration(i+1) * time.Second) })
-			_, err := c.other.publishAudit(ctx)
-			c.must(err)
-		}
-		c.must(run())
-		if c.mid.attempts != 1 {
-			t.Errorf("transaction %d took %d attempts", i, c.mid.attempts)
-		}
-	}
 }
 
 // TestLargeContract stores a contract that needs several values.

@@ -472,8 +472,7 @@ func notReadable(streamType string) error {
 // Status summarizes the groups and the Cell.
 type Status struct {
 	Reactors []Progress
-	// Audit and Operations are those of the Cell.
-	Audit      *urdrv1.AuditStatus
+	// Operations are those of the Cell.
 	Operations []*urdrv1.RunningOperation
 	Ledgers    []*urdrv1.LedgerStatus
 }

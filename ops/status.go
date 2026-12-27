@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/operator"
 )
@@ -15,7 +14,6 @@ import (
 type Status struct {
 	// Groups are the Views, Actions and relays of the App.
 	Groups []urdr.Progress
-	Audit  Audit
 	// Operations are the ones on the deployment that began and have not ended,
 	// the oldest first. One whose process stopped stays here until someone
 	// completes or aborts it.
@@ -57,34 +55,6 @@ type Ledger struct {
 	ID string
 	// Groups are the Actions and View generations that use it.
 	Groups []string
-}
-
-// AuditState tells whether the log audit of a Cell lets it deliver events.
-type AuditState string
-
-const (
-	// AuditNotRequired is the state of a storage that needs no audit.
-	AuditNotRequired AuditState = "not_required"
-	// AuditPending means that none has succeeded since the Cell was created or
-	// restored.
-	AuditPending AuditState = "pending"
-	AuditFresh   AuditState = "fresh"
-	// AuditStale means that the last success has expired. Delivery waits for
-	// another one.
-	AuditStale AuditState = "stale"
-	// AuditDamaged means that an audit found damage. The Cell stops until it is
-	// restored.
-	AuditDamaged AuditState = "damaged"
-)
-
-// Audit is the log audit of a Cell. One damaged shard of a group shows in
-// Progress.Stopped instead.
-type Audit struct {
-	State AuditState
-	// SucceededAt is when the last success was published, and ExpiresAt until
-	// when it lets the Cell deliver, by the clock of the process that ran it.
-	// Both are zero when there is none and for AuditDamaged.
-	SucceededAt, ExpiresAt time.Time
 }
 
 // OperationKind is the kind of an operation on the deployment.
@@ -144,7 +114,7 @@ func ReadStatus(ctx context.Context, app *urdr.App) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{Groups: progresses(st.Reactors), Audit: auditOf(st.Audit)}
+	out := Status{Groups: progresses(st.Reactors)}
 	for _, op := range st.Operations {
 		out.Operations = append(out.Operations, Operation{
 			Kind: OperationKind(adminsvc.EnumName(op.GetKind(), "KIND_")), ID: op.GetId(), Stage: OperationStage(adminsvc.EnumName(op.GetStage(), "STAGE_")),
@@ -178,17 +148,6 @@ func progresses(ps []adminsvc.Progress) []urdr.Progress {
 			out[i].UpdatedAt = f.UpdatedAt
 			out[i].Stopped = f.Stopped
 		}
-	}
-	return out
-}
-
-func auditOf(m *v.AuditStatus) Audit {
-	out := Audit{State: AuditState(adminsvc.EnumName(m.GetState(), "STATE_"))}
-	if m.HasSucceededAt() {
-		out.SucceededAt = m.GetSucceededAt().AsTime()
-	}
-	if m.HasExpiresAt() {
-		out.ExpiresAt = m.GetExpiresAt().AsTime()
 	}
 	return out
 }

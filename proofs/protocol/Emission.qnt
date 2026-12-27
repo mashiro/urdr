@@ -1,23 +1,22 @@
 // Two writers follow rules 1 and 2 for one stream type on two shards. Each
-// shard has a control record with the version of the emission contract and the
-// audit stop. An operation closes the type, finds the end of the shards,
+// shard has a control record with the version of the emission contract. An
+// operation closes the type, finds the end of the shards,
 // rebuilds claims, waits for the required processing and makes the other rules
 // active, or aborts. A client also asks again for a recorded outcome.
 module Emission {
   pure val fault = "normal"
 
-  type Control = { version: int, halted: bool }
   type Definition = { rules: int, closed: bool }
 
   pure val shards = Set(1, 2)
   pure val writers = Set(1, 2)
   pure val versions = 1.to(5)
-  pure val idle = { shard: 0, seen: { version: 0, halted: false } }
+  pure val idle = { shard: 0, seen: 0 }
 
-  var control: int -> Control
+  var control: int -> int
   // A version never changes, so a writer may keep its definition.
   var definitions: int -> Definition
-  var view: int -> { shard: int, seen: Control }
+  var view: int -> { shard: int, seen: int }
   // The rules that made each event.
   var log: int -> List[int]
   var handled: int -> int
@@ -29,14 +28,13 @@ module Emission {
   var hint: bool
   var erased: bool
   // History for the invariants. No step reads them to decide anything.
-  var stopped: { log: int -> List[int], handled: int -> int }
   var valid: bool
   var own: bool
 
   pure val none = shards.mapBy(_ => -1)
 
   action init = all {
-    control' = shards.mapBy(_ => { version: 1, halted: false }),
+    control' = shards.mapBy(_ => 1),
     definitions' = versions.mapBy(_ => { rules: 1, closed: false }),
     view' = writers.mapBy(_ => idle),
     log' = shards.mapBy(_ => []),
@@ -47,18 +45,16 @@ module Emission {
     number' = 0,
     hint' = false,
     erased' = false,
-    stopped' = { log: shards.mapBy(_ => []), handled: shards.mapBy(_ => 0) },
     valid' = true,
     own' = true,
   }
 
   // Shard 1 always gets the newest version.
-  val version = control.get(1).version
-  val halted = control.get(1).halted
+  val version = control.get(1)
   val active = definitions.get(version)
 
   action keepControl = all {
-    control' = control, definitions' = definitions, stage' = stage, number' = number, stopped' = stopped, own' = own,
+    control' = control, definitions' = definitions, stage' = stage, number' = number, own' = own,
   }
   action keepWork = all { log' = log, handled' = handled, view' = view }
   action keepOperation = all { cut' = cut, rebuilt' = rebuilt }
@@ -75,12 +71,12 @@ module Emission {
   action write(w: int): bool = {
     val at = view.get(w)
     val j = at.shard
-    val rules = definitions.get(at.seen.version)
+    val rules = definitions.get(at.seen)
     all {
       at != idle,
       view' = view.set(w, idle),
       log' = if (at.seen == control.get(j) or fault == "snapshot")
-          if (not(at.seen.halted) and not(rules.closed) and (rules.rules == w or fault == "rules") and log.get(j).length() == 0)
+          if (not(rules.closed) and (rules.rules == w or fault == "rules") and log.get(j).length() == 0)
             log.set(j, log.get(j).append(w))
           else log
         else log,
@@ -90,7 +86,6 @@ module Emission {
   }
 
   action handle(j: int): bool = all {
-    not(control.get(j).halted) or fault == "ack",
     handled.get(j) < log.get(j).length(),
     handled' = handled.set(j, handled.get(j) + 1),
     log' = log, view' = view,
@@ -99,11 +94,9 @@ module Emission {
 
   // install makes a new version the one of every shard in one transaction.
   action install(d: Definition): bool = all {
-    not(halted),
     definitions' = definitions.set(version + 1, d),
     control' = control.keys().mapBy(j =>
-      if (fault == "partial" and j == 2) control.get(j) else { version: version + 1, halted: false }),
-    stopped' = stopped,
+      if (fault == "partial" and j == 2) control.get(j) else version + 1),
   }
 
   action begin = all {
@@ -121,13 +114,12 @@ module Emission {
   val ends = shards.mapBy(j => log.get(j).length())
 
   action capture = all {
-    not(halted),
     stage == "closing" or (fault == "cut" and stage == "open"),
     cut == none,
     cut' = ends,
     stage' = if (stage == "closing") "closed" else stage,
     rebuilt' = rebuilt,
-    control' = control, definitions' = definitions, number' = number, stopped' = stopped, own' = own,
+    control' = control, definitions' = definitions, number' = number, own' = own,
     keepWork, keepReplay,
   }
 
@@ -137,12 +129,11 @@ module Emission {
     stage == "closing",
     cut != none,
     stage' = "closed",
-    control' = control, definitions' = definitions, number' = number, stopped' = stopped, own' = own,
+    control' = control, definitions' = definitions, number' = number, own' = own,
     keepOperation, keepWork, keepReplay,
   }
 
   action rebuild = all {
-    not(halted),
     stage == "closed" or (fault == "rebuild" and stage == "open"),
     rebuilt == none,
     rebuilt' = ends,
@@ -173,29 +164,21 @@ module Emission {
     keepOperation, keepWork, keepReplay,
   }
 
-  action halt = all {
-    not(halted),
-    control' = control.keys().mapBy(j => { ...control.get(j), halted: j == 1 or fault != "halt" }),
-    definitions' = definitions, stage' = stage, number' = number, own' = own,
-    stopped' = { log: log, handled: handled },
-    keepOperation, keepWork, keepReplay,
-  }
-
   action erase = all {
-    not(halted), not(erased),
+    not(erased),
     erased' = true, hint' = hint, valid' = valid,
     keepControl, keepOperation, keepWork,
   }
 
   action readAhead = all {
-    not(halted), not(erased), not(hint),
+    not(erased), not(hint),
     hint' = true, erased' = erased, valid' = valid,
     keepControl, keepOperation, keepWork,
   }
 
   // An answer that wrote nothing is read again without the hint.
   action replay = {
-    val current = not(halted) and not(erased)
+    val current = not(erased)
     val answered = current or (fault == "hint" and hint)
     all {
       valid' = (valid and (answered implies current)),
@@ -209,7 +192,7 @@ module Emission {
     { nondet w = writers.oneOf() write(w) },
     { nondet j = shards.oneOf() handle(j) },
     { nondet n = Set(1, 2).oneOf() any { activate(n), abort(n) } },
-    begin, capture, captured, rebuild, halt, erase, readAhead, replay,
+    begin, capture, captured, rebuild, erase, readAhead, replay,
     all { keepControl, keepOperation, keepWork, keepReplay },
   }
 
@@ -221,9 +204,7 @@ module Emission {
   // The new rules start with the work and the claims of all former events.
   val complete = stage == "activated" implies shards.forall(j =>
     handled.get(j) >= cut.get(j) and rebuilt.get(j) == cut.get(j))
-  // Nothing changes on any shard after the audit stop.
-  val still = halted implies (log == stopped.log and handled == stopped.handled)
   val answers = valid
   val named = own
-  val safety = separated and complete and still and answers and named
+  val safety = separated and complete and answers and named
 }

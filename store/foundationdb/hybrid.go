@@ -142,7 +142,7 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 
 func (g *gateway) checkPosition(tx fdb.ReadTransaction, rec *v.ClusterRecord, s tuple.Versionstamp) error {
 	ref := streamRef(rec)
-	head, err := g.auditHead(tx, ref, tx.Get(g.streamKey("head", ref)).MustGet())
+	head, err := g.frozenHead(tx, ref, tx.Get(g.streamKey("head", ref)).MustGet())
 	if err != nil {
 		return err
 	}

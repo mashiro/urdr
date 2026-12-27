@@ -23,8 +23,6 @@ export const glossary = {
 	streamType: 'A kind of stream, holding its events in one protobuf oneof union, each case an event.',
 	command:
 		'A command decides on a stream’s state and appends the events it decides, or is refused. Commands are the only way events are written.',
-	audit:
-		'FoundationDB lets the Cell deliver events only for a while after a check of the whole log. A stale audit starts again with the next pull. A damaged log stops the Cell until it is restored.',
 	ledger:
 		'Evidence that a restore needs, kept outside of every backup. The Cell refuses or fails the work that needs one while it is not there.',
 	oldest: 'The oldest event that the reactor has not passed, or that waits in a parked stream.',

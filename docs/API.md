@@ -1658,8 +1658,7 @@ the console offer the common ones without code.
   every View, Action and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
   parking, events that wait for a View, tracked sends without a result, operator
-  skips, whether a handover froze the group (`Frozen`), the state of the
-  audit, the operations in progress and the ledgers that the Cell requires
+  skips, whether a handover froze the group (`Frozen`), the operations in progress and the ledgers that the Cell requires
   (`Ledgers`). `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
@@ -2651,9 +2650,9 @@ other version returns an empty grant with `superseded` set.
 activity, pause and resume, and the streams named by `AdminStreams`.
 `ListStreams` follows storage order. Pass `next_id` as `after_id` for the
 next page. `WatchEvents` starts at the captured ends of all shards and can
-send the latest events first. `ServeEvents` uses audited replay to deliver
+send the latest events first. `ServeEvents` uses replay to deliver
 events to external consumers. Restrict the storage endpoint to trusted
-clients. Operator reads can access the log during a delivery audit halt.
+clients.
 
 An App runs one `PullDelivery` loop per View, Action or relay by default.
 This subscriber RPC returns the grant, its control generation, any recorded
@@ -2767,7 +2766,7 @@ Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
 `foundationdb.OpenDomain(clusterFile, domain, source, shards)`.
 The returned Cell also implements [`foundationdb.Inspector`](FOUNDATIONDB.md#local-diagnostics)
-for local audits, subscriber counts and storage placement.
+for subscriber counts and storage placement.
 
 ### Choosing a database by import
 
@@ -3121,7 +3120,7 @@ example one whose tables were lost. Leave such a generation out of the release
 that [rebuilds the View](OPERATIONS.md#operating-tracked-views).
 
 The query notices a change of the public generation, also while it waits. The
-trouble of the other generation, such as a halted lane, does not reach it. Only an
+trouble of the other generation, such as a damaged lane, does not reach it. Only an
 opted-in public generation can [omit a failed update](OPERATIONS.md#operator-skips-for-tracked-views).
 
 #### Switching the public generation

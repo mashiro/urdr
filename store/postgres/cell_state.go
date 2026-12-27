@@ -198,9 +198,7 @@ func (s *database) changeLane(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, 
 	err := tx.QueryRow(ctx, `SELECT pending_effects,failed,blocked_until,blocked_needs,parked,needs,park_limit,full_since,clock_timestamp()
  FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE`, name, j).Scan(&l.Effects, &l.Failed, &blocked, &l.BlockedNeeds, &l.Parked, &l.Needs, &l.ParkLimit, &full, &now)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Only a lane that was lost leaves failures without one. The next
-		// start clears them.
-		return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
+		return cellstate.LaneLost(name) // Failures without a lane mean that it is lost.
 	}
 	if err != nil {
 		return err

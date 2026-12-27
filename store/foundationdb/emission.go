@@ -20,31 +20,29 @@ import (
 type emissionService = emission.Service
 
 // control is the small record of a shard that every transaction which writes to
-// the shard reads, with a conflict range. A change of the emission contract, an
-// audit halt and a restore write it on every shard at once, and so exclude each
-// transaction that has not seen them.
+// the shard reads, with a conflict range. A change of the emission contract and a
+// restore write it on every shard at once, and so exclude each transaction that
+// has not seen them.
 type control struct {
 	epoch   string
 	version uint64
-	halted  bool
 }
 
 func (g *gateway) controlKey(j int) fdb.Key { return g.key(j, "emission") }
 
-func (c control) pack() []byte { return tuple.Tuple{c.epoch, c.version, c.halted}.Pack() }
+func (c control) pack() []byte { return tuple.Tuple{c.epoch, c.version}.Pack() }
 
 func readControl(raw []byte) (control, error) {
 	fields, err := tuple.Unpack(raw)
-	if err != nil || len(fields) != 3 {
+	if err != nil || len(fields) != 2 {
 		return control{}, gap()
 	}
 	var c control
-	var ok [3]bool
+	var ok [2]bool
 	var version int64
 	c.epoch, ok[0] = fields[0].(string)
 	version, ok[1] = fields[1].(int64)
-	c.halted, ok[2] = fields[2].(bool)
-	if ok != [3]bool{true, true, true} || c.epoch == "" || version < emission.FirstVersion {
+	if ok != [2]bool{true, true} || c.epoch == "" || version < emission.FirstVersion {
 		return control{}, gap()
 	}
 	c.version = uint64(version)
@@ -59,9 +57,6 @@ func (g *gateway) running(raw []byte) (control, error) {
 	}
 	if c.epoch != g.log.Epoch() {
 		return c, cellatomic.Restored()
-	}
-	if c.halted {
-		return c, errAuditHalted
 	}
 	return c, nil
 }
@@ -106,7 +101,6 @@ type emissionStore struct{ g *gateway }
 
 func (e emissionStore) Identity() (source, epoch string) { return e.g.source, e.g.log.Epoch() }
 
-// Read also serves a halted domain, unlike a write.
 func (e emissionStore) Read(ctx context.Context, fn func(emission.Get) error) error {
 	_, err := read(ctx, e.g, func(tx fdb.ReadTransaction) (*struct{}, error) {
 		return new(struct{}), fn(e.g.emissionRecord(tx))
@@ -182,8 +176,6 @@ func (t *emissionTx) SetVersion(version uint64) error {
 	return t.g.eachControl(t.tx, func(c control, err error) (control, error) {
 		switch {
 		case err != nil:
-		case c.halted:
-			err = errAuditHalted
 		case c.version != version-1:
 			err = gap()
 		}
@@ -192,8 +184,7 @@ func (t *emissionTx) SetVersion(version uint64) error {
 	})
 }
 
-// eachControl changes the control records of all shards. Its reads keep a halt
-// and a new version from overwriting each other.
+// eachControl changes the control records of all shards.
 func (g *gateway) eachControl(tx fdb.Transaction, change func(control, error) (control, error)) error {
 	reads := make([]fdb.FutureByteSlice, g.shards)
 	for j := range reads {
@@ -210,7 +201,7 @@ func (g *gateway) eachControl(tx fdb.Transaction, change func(control, error) (c
 }
 
 // restartControls moves the control records of a restored domain to its new
-// epoch, which the audit has not halted. A damaged record stays, for Inspect.
+// epoch. A damaged record stays, for Inspect.
 func (g *gateway) restartControls(tx fdb.Transaction, epoch string) {
 	reads := make([]fdb.FutureByteSlice, g.shards)
 	for j := range reads {
@@ -233,7 +224,7 @@ func (g *gateway) inspectEmission(ctx context.Context) error {
 		versions := make([]uint64, g.shards)
 		for j, f := range reads {
 			c, err := readControl(f.MustGet())
-			if err != nil || c.epoch != g.log.Epoch() || c.halted {
+			if err != nil || c.epoch != g.log.Epoch() {
 				return nil, damage("the emission control record of shard %d is damaged", j)
 			}
 			versions[j] = c.version
@@ -290,10 +281,10 @@ func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
 	}
 	s := t.g.subscriberWith(t.tx, t.tx.Snapshot(), name)
 	placed := true
-	var halted []error
+	var lanes []error
 	for j, l := range s.lanes {
-		if l.Halted {
-			halted = append(halted, laneDamaged(name, j))
+		if l.damaged {
+			lanes = append(lanes, laneDamaged(name, j))
 		}
 		placed = placed && l.placed()
 	}
@@ -302,13 +293,12 @@ func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
 	if !s.contractDamaged {
 		g, err = cellstate.Group(name, s.contract, s.owners(), placed)
 	}
-	// Name all that is damaged. An operator who repairs one record has to know
-	// whether the others are healthy.
+	// Name all that is damaged.
 	damaged := s.damaged
 	if connect.CodeOf(err) == connect.CodeDataLoss {
 		damaged = append(damaged, err)
 	}
-	if e := joinDamage(append(damaged, halted...)); e != nil {
+	if e := joinDamage(append(damaged, lanes...)); e != nil {
 		return nil, e
 	}
 	return g, err
@@ -387,7 +377,7 @@ func (t *emissionTx) Known(name string) (bool, error) {
 func (t *emissionTx) groupLanes(name string) (subscriber, error) {
 	s, err := t.g.subscriber(t.tx, name)
 	for j, l := range s.lanes {
-		if err == nil && (l.Halted || !l.placed()) {
+		if err == nil && (l.damaged || !l.placed()) {
 			err = laneDamaged(name, j)
 		}
 	}
@@ -544,7 +534,7 @@ func (t *emissionTx) Starts(name string) ([]string, error) {
 			return nil, err
 		}
 		l, err := readLane(read.MustGet())
-		if err != nil || l.Halted {
+		if err != nil {
 			return nil, laneDamaged(name, j)
 		}
 		if l.Start != fromFirst {

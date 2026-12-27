@@ -59,7 +59,7 @@ type gateway struct {
 	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
 	sweep              sweepPoll
-	// inspecting reports a damaged log or lane instead of halting it.
+	// inspecting tells that this is the inspection of a restored domain.
 	inspecting bool
 }
 
@@ -189,7 +189,7 @@ func (g *gateway) bind(ctx context.Context) (identity, logposition.History, erro
 			tx.Set(layout, config)
 			tx.Set(owner, []byte(domain))
 			tx.Set(identityKey(domain), id.pack())
-			tx.Set(g.auditKey(), auditState{epoch: id.epoch}.pack())
+			tx.Set(g.domainEpochKey(), []byte(id.epoch))
 			for j := range shards {
 				tx.Set(g.controlKey(j), control{epoch: id.epoch, version: emission.FirstVersion}.pack())
 			}
@@ -569,16 +569,15 @@ func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.T
 func valid(s string) bool { return cellatomic.ValidName(s) }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{58, source, shards}
+	config := tuple.Tuple{59, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 
-// Check verifies that storage still has the expected layout and source and
-// that the log audit has not halted the cell.
+// Check verifies that storage still has the expected layout, source and epoch.
 func (g *gateway) Check(ctx context.Context) error {
 	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
 		layoutKey, ownerKey, config := binding(g.domain, g.source, g.shards)
-		layout, owner, audit := tx.Get(layoutKey), tx.Get(ownerKey), tx.Get(g.auditKey())
+		layout, owner, epoch := tx.Get(layoutKey), tx.Get(ownerKey), tx.Get(g.domainEpochKey())
 		identity := tx.Get(identityKey(g.domain))
 		controls := make([]fdb.FutureByteSlice, g.shards)
 		for j := range controls {
@@ -590,11 +589,7 @@ func (g *gateway) Check(ctx context.Context) error {
 		if _, err := decodeIdentity(identity.MustGet()); err != nil {
 			return nil, err
 		}
-		a, err := g.auditIn(audit.MustGet())
-		if err == nil && a.until == auditHalted {
-			err = errAuditHalted
-		}
-		if err != nil {
+		if err := g.inEpoch(epoch.MustGet()); err != nil {
 			return nil, err
 		}
 		for _, f := range controls {

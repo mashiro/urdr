@@ -6,8 +6,7 @@ and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
 [API.md](API.md) how an application uses it; this document follows those
 guarantees through failures on a Cell.
 
-For FoundationDB-specific audit and recovery procedures, follow the
-[ownership, audit and recovery guide](FOUNDATIONDB.md).
+For FoundationDB, see also [its guide](FOUNDATIONDB.md).
 Reopen with the same domain, source and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
@@ -29,7 +28,6 @@ command. An outcome of `Send` stays until its Action is done with the event,
 also when that takes longer. Each outcome keeps the time that applied when it was recorded, so a
 shorter retention does not forget earlier ones sooner. See
 [Changing the outcome retention](#changing-the-outcome-retention).
-A failed audit blocks delivery even when command writes continue.
 
 For [speculative calls](API.md#speculative-execution), retry a lost reply
 with the same ID and payload. The decision can run again before the saved
@@ -164,10 +162,7 @@ with the new retention, ask for a new contract and configure it.
 A command that is sent without preparing it has only the retention of the server
 that decided it. Before you make the retention shorter, check that it is still
 longer than callers repeat such commands. This includes a handler that calls
-`Execute` with a command ID of its own. A `Send`, also of a `RemoteCommand`, needs
-it only if you
-[clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
-it start at the beginning.
+`Execute` with a command ID of its own.
 
 ### Outcomes of Actions that wait
 
@@ -361,7 +356,6 @@ still open:
 | `WAITING`, `WAITING_SINCE` | `urdr.waiting`, `urdr.waiting.duration` (s) | Events that wait for a View. They have not failed |
 | `UNKNOWN_SENDS`, `UNKNOWN_SINCE` | `urdr.sends.unknown`, `urdr.sends.unknown.duration` (s) | Tracked sends without a recorded decision. `urdr pending-sends` lists them |
 | `OPERATOR_SKIPS` | `urdr.operator.skips` | Events that an operator skipped and an acknowledgement has passed |
-| `audit` | `urdr.audit`, `urdr.audit.age` (s) | The FoundationDB log audit, see below |
 | `frozen` | `urdr.frozen` | A handover has stopped the group. It gets no events until the operation ends |
 | Operations | `urdr.operations`, `urdr.operations.duration` (s) | Changes of the emission contract, handovers, switches of a View and omissions that began and have not ended |
 | Ledgers | `urdr.ledger` | The ledgers outside of the backups that the Cell requires, and whether this process reaches them, see below |
@@ -387,12 +381,6 @@ How to read them:
 - The limit for a full shard is the one of the worker that got the last events
   of the shard. After a change of `WithMaxParked`, an idle shard keeps the old
   one until it has new events.
-- `audit: stale` means that delivery waits for another audit, and the next pull
-  starts one. An App without a running worker becomes stale after 90 seconds,
-  which is no failure. `audit: damaged` means that the Cell has stopped. Only a
-  [restore](#restoring-a-foundationdb-domain) ends it. One damaged lane shows as
-  a stopped group instead, and the audit stays fresh. PostgreSQL and the memory
-  Cell need no audit and show none.
 - An operation stays listed when the process that ran it stops. Look at its
   stage, then complete or abort it with the same ID. A `reserved` omission can
   have taken effect in the application's database already. Run it again with its
@@ -473,16 +461,11 @@ unacknowledged batch can be redelivered once its lease expires and delivery resu
 longer than the lease after the stop. Deduplicate by event position. Starting the subscriber
 again leaves its checkpoint and pause flag intact.
 
-During a FoundationDB audit halt, operators can inspect events, stream
-heads and activity. External event delivery still requires a successful
-audit. Restrict the storage service to trusted callers with permission
-to inspect the entire log.
-
 ### Operating fixed groups
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 58. On
+checks. Use a fresh FoundationDB domain and source for layout 59. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -505,7 +488,7 @@ process asks the Cell again every second, and starts the group once an
 operation gives it to this release. `Run` also leaves out a relay that uses
 the name of a View or Action, a registration the Cell finds invalid or
 damaged, and a relay that has not started and copies its position from one
-that was left out. Restart the process after repairing one of these.
+that was left out. Restart the process after one of these is corrected.
 Failures that can pass, such as an unreachable
 Cell or a source that has not started, are retried and hold back the workers
 of that `Run`. While it waits for a source, it still gives its other
@@ -707,7 +690,7 @@ By default, fix the handler without changing the contract or build a new
 generation. Only a generation registered with `ops.AllowOmissions` can use the
 [operator procedure](#operator-skips-for-tracked-views).
 
-The trouble of a generation that is not public, such as a halted lane,
+The trouble of a generation that is not public, such as a damaged lane,
 does not reach the queries of the public one.
 Do not change the `urdr_view…` tables by hand while workers or queries run.
 
@@ -1044,8 +1027,8 @@ other, so finish or abort one before you begin the other.
 | A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
 
 If `Complete` or `ops.AbortEmissionChange` returns `DataLoss` and names a View or an
-Action that changes hands, neither can go on before the record is
-[repaired](#repairing-the-records-of-a-subscriber).
+Action that changes hands, neither can go on. See
+[Damaged records](#damaged-records).
 
 **Required processing that stores closed events.** An Action can send a
 command that stores an event of the stream type that the change closes. While
@@ -1077,7 +1060,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | The change must not go on | `ops.AbortEmissionChange` with the ID, from either release. The old contract is active again |
 | `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change, or it has a parked stream, which can also be for a later event. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
 | `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
-| `ops.BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its damaged records. [Repair those](#repairing-the-records-of-a-subscriber) and no others, also a lane without events, or abort the change |
+| `ops.BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its [damaged records](#damaged-records). Abort the change |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
@@ -1299,7 +1282,7 @@ Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
 retention does not remove these records. PostgreSQL schema 54 requires a
-new database. FoundationDB layout 58 requires a new domain and source.
+new database. FoundationDB layout 59 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1448,8 +1431,8 @@ that lost the last commits.
 4. **Inspect** it. The report has the number of events, the subscribers, the
    problems found in the log, streams, outcomes,
    progress and the records of the [emission contract](API.md#emission-contract).
-   `Resume` refuses a database with problems. Repair it, or restore
-   another backup and start again with a new epoch.
+   `Resume` refuses a database with problems. Restore another backup then and
+   start again with a new epoch.
 5. **Answer the questions** of the report from records outside the database.
    urdr cannot answer them and does not keep such records. It stores the answers
    that `Resume` gets, but it does not check that they are true.
@@ -1534,7 +1517,7 @@ restored, every subscriber therefore waits for its own resume:
 | Case | After the restore |
 | --- | --- |
 | A new name, a renamed subscriber, or a copy with `FromRelay` | Paused, also when the source of the copy runs. Resume it by its own name, before or after its first start. |
-| A resumed subscriber whose process restarts or whose lanes were cleared | Goes on. The resume is kept apart from the lanes. |
+| A resumed subscriber whose process restarts | Goes on. |
 | Another restore | Paused again, with every name that has a checkpoint or was ever paused or resumed. |
 
 A database that was never restored starts new subscribers at once, as before.
@@ -1628,28 +1611,22 @@ marks and checkpoints with each other. An outcome whose events are gone is damag
 unless the stream has a deletion mark. An outcome of two streams is checked
 against both. It also reports data on shards that the database does not have and
 the contract of a View or an Action that is damaged, lost or not the one that its
-lanes belong to. On FoundationDB it reports a damaged start record and a key that
-names no subscriber too. `Resume` refuses a database with any of these problems.
-Restore the contract from another backup, because it never changes.
+lanes belong to, and a subscriber that has lost its position on a shard. On
+FoundationDB it reports a damaged start record and a key that names no subscriber
+too. `Resume` refuses a database with any of these problems. Use another backup.
 
 `Inspect` cannot find what the backup itself does not have. It knows that a
-contract is lost from the lanes and, on PostgreSQL, from the processing IDs of an
-Action in `urdr_processors` or, on FoundationDB, from the start record. Without
-any of these, the subscriber looks like one that never started. Lanes that are
-lost are no problem by themselves. The next start chooses their position again and
-discards the failures, parked streams and skips that belong to the former one. The
-other lanes stay as they are. With `FromRelay`, a lost lane takes the position
-that the other relay has now, with the streams it has parked and the skips it
-has not reached. The start is refused with `FailedPrecondition` while that relay
-has no position on the shard or is not the one that the App registers.
+contract or a position is lost from the other records of the subscriber: its
+contract, its lanes and, on PostgreSQL, the processing IDs of an Action in
+`urdr_processors` or, on FoundationDB, the start record. Without any of these, the
+subscriber looks like one that never started.
 
 `Isolate` also finishes when it cannot read what a subscriber was told last. It
 replaces a damaged marker with one that says paused, so nothing runs because of
 the damage, and `Inspect` does not report it. It does the same for a lost marker
 when the lanes of the subscriber show that there was one. Failures from before
 then do not count, and those after the resume do. The handler version comes from
-the lanes. If those were cleared as well, the next process that registers the
-subscriber sets its own version, so start the right release first.
+the lanes.
 
 Outside a restore, a damaged marker still fails the calls that read it. After a
 marker was lost there, the subscriber goes on, but its failures are not listed and
@@ -1750,10 +1727,9 @@ the handler has passed it, and its stream is not parked. Without a retention, th
 default, the record stays for good.
 
 A deletion of the stream needs a decision about its sends first. So
-no request body remains in the Cell after it, unless somebody has
-[cleared a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) with an
-undecided send. The small record goes as described above. Do not put personal data
-in an item ID. Backups keep the bodies that they have.
+no request body remains in the Cell after it. The small record goes as described
+above. Do not put personal data in an item ID. Backups keep the bodies that they
+have.
 
 A record without a decision is never collected.
 
@@ -1914,74 +1890,27 @@ rejection keeps its `Decision` only if it is of the request that was
 forwarded. Durable
 background delivery still requires `RemoteCommand.Send`.
 
-## FoundationDB audit and recovery
+## Damaged records
 
-To exercise recovery locally, run `mise run test:cells foundationdb`.
-It creates two disposable clusters and a PostgreSQL instance in Docker.
-It leaves existing databases alone.
+urdr checks a record when it reads it. A damaged event, stream, lane or registration
+returns `DataLoss` to the call that needs it, and the rest of the Cell goes on. A
+View, an Action or a relay with a damaged or lost lane gets no events from that
+shard. `ops.ReadStatus` shows it as stopped, and `urdr.stopped` is 1 in every
+process that runs it, so alert on those. On PostgreSQL, a lost lane can stay
+unnoticed until the subscriber starts again. Nothing looks for damage in records
+that nobody reads. Restore a backup regularly and run
+[`Inspect`](#checking-a-restored-database) on it to know that it is sound.
 
-The FoundationDB adapter stores cell data under the tuple prefix
-`(domain, ...)` and audit metadata under `("audit", domain, source)` and
-`("audit_cut", domain, source, shard)`.
+There are two ways to go on:
 
-### Inspecting a live domain
+- [Restore a backup](#restoring-an-earlier-state).
+- If only the records of one View, Action or relay are damaged, register it under
+  a new name. An Action also needs new processing IDs.
 
-On a local Cell, [`foundationdb.Inspector`](FOUNDATIONDB.md#local-diagnostics)
-reports event and acknowledgement counts and samples key placement. Use
-`Progress` to check whether a subscriber has caught up before sampling.
-Counts and placement can change between calls.
+The new name starts where its `WithStart` says, so it handles events again that the
+former one has handled, or leaves out events that the former one has not.
 
-### Periodic full audits
-
-Delivery paths run incremental audits from each shard's `audit_cut` watermark.
-To verify historical records below the current watermark (for example, on a
-scheduled maintenance job), call
-`foundationdb.Audit(ctx, client)` on an open client. It scans every shard from
-offset 0 in parallel and verifies every log digest, directory link, stream
-version, and subscriber lane.
-
-### Repairing the records of a subscriber
-
-A change of the emission contract depends on the lanes of a View or an
-Action and on the records of its registration. It checks them like a
-registration does, and returns `DataLoss` if one is damaged. The error ends
-with the names of all damaged records that it has found. Clearing a healthy
-lane loses its position, so repair only what the error names.
-
-| The error names | What to do |
-| --- | --- |
-| `the contract of subscriber …`, damaged or missing | Restore the state entry `contract/<subscriber>` of shard zero from a backup. Never clear it |
-| `the contract of subscriber … does not belong to every lane` | Either side can be damaged. Compare the field `ContractID` of all lanes and of the start record. If they all have one value, restore the state entry of the contract from a backup of this subscriber and leave the lanes alone. If a single lane differs from the others and the start record, that lane is damaged. Handle it like a halted one, for its shard only. If you cannot tell, use a new name |
-| `the state entry "generation/<subscriber>"` (FoundationDB) | Restore this entry of shard zero from a backup. It has the pause, the handler version and the generation, so take a backup in which these are the same as in the healthy lanes: `Paused`, `HandlerVersion` and `Epoch`. Then do step 5 |
-| `the start record of subscriber …` (FoundationDB) | Follow [its procedure](#recovering-a-damaged-subscriber-start-record) |
-| `the contract and the start record …` (FoundationDB) | They name different registrations, and no healthy lane tells which one is right. Restore both from one backup |
-| `the lane of subscriber … on shard …` is damaged (FoundationDB) | Follow [the next section](#recovering-from-an-isolated-subscriber-lane-halt), for the named shards only |
-| `the lane … does not fit the event counter of the shard` (FoundationDB) | Repair nothing yet. The audit in step 2 finds out which of the two is damaged, and halts the lane or the Cell |
-
-1. Stop the workers of that subscriber. Keep a copy of its lanes on every
-   shard and of the records above.
-2. On FoundationDB, run `foundationdb.Audit(ctx, client)`. Repeat
-   `ops.BeginEmissionChange` or `Complete` with the same ID and read the end of
-   the error again.
-3. Repair in the order of the table: first the state entries, then the start
-   record, then the lanes. A cleared lane relies on the others when it starts
-   again.
-4. Register the subscriber again with `App.Migrate`. It compares the records
-   with the registration, and fails while they do not fit.
-5. After you restored the entry `generation/<subscriber>`, pause and resume the
-   subscriber once. If it is paused already and only some lanes are, pausing it
-   succeeds all the same. A lane that starts again takes its state from this
-   entry. If the entry was older than the healthy lanes, one shard would stay
-   paused, or keep an older handler version, and **nothing reports that**. One
-   pause and one resume give the entry and all lanes the same state in a new
-   generation.
-6. Repeat the call of step 2. It can name a record that it could not compare
-   before. When it names none, start the workers.
-
-Without a backup of the contract, abort the change and register the View or
-the Action under a new name.
-
-These answers are not `DataLoss`, and there is nothing to repair:
+These answers are not `DataLoss`, and nothing is damaged:
 
 - `… has not started` or `… has not handled` means that a subscriber is not
   registered or has to go on. Run its release.
@@ -1990,143 +1919,21 @@ These answers are not `DataLoss`, and there is nothing to repair:
 - `… a newer urdr version` means that a newer release registered the
   subscriber. Use that release.
 
-The check cannot find a record that was replaced by an older copy of the same
-registration, or a lane that was rewritten with a matching checksum.
+## FoundationDB operation
 
-### Recovering from an isolated subscriber lane halt
+To exercise recovery locally, run `mise run test:cells foundationdb`.
+It creates two disposable clusters and a PostgreSQL instance in Docker.
+It leaves existing databases alone.
 
-If an audit finds an inconsistent subscriber `lane` row, it marks only that
-subscriber's lane `Halted: true` so cell writes and unrelated subscribers
-keep running, while `Pull`, `RenewGrant`, `Ack`, and `Passed` for that
-subscriber and shard return `DataLoss`. The subscriber goes on with its
-other shards. A worker that looks at every shard gets their events first, and
-`DataLoss` only when it finds none. A busy subscriber can therefore run
-without an error in the log. `Migrate` and `Run` succeed. `ops.ReadStatus` shows
-the subscriber as stopped and `urdr.stopped` is 1 in every process that
-registers it and runs, so alert on those. Both return to normal once the
-lane is repaired. `urdr.lag` leaves the halted shard out.
+The FoundationDB adapter stores cell data under the tuple prefix
+`(domain, ...)`.
 
-If the contract does not have the
-[required processing](API.md#emission-contract) of that subscriber yet, it
-cannot get it while the lane is damaged. `Migrate` succeeds and logs what is
-missing, and all other commands go on. Events of a stream type that is new
-with this processing fail with `Unavailable`. `ops.BeginEmissionChange` and
-`Complete` return `DataLoss` naming the subscriber. `Complete` also returns it
-for a subscriber whose processing the change waits for. An operation that has
-already begun keeps its events closed, so abort it or repair the lane. Repair
-is needed also when the halted shard has no events: the lane has lost where it
-started, and an event can arrive there at any time. Clear the lane and start
-the subscriber as described below. Without events there is nothing to deliver
-again.
+### Inspecting a live domain
 
-Every lane has a checksum and says where it started, also when that is the
-first event. A lane with a missing or changed field returns `DataLoss`
-before the audit finds it, so a wait never succeeds on the strength of a
-wrong start or a missing count of parked streams. This finds accidents and
-not forgeries. It cannot detect a whole lane replaced by an older copy of
-itself, a row rewritten with a matching checksum, or lost `inherited/` and
-`failing/` entries, which have their own keys. Never restore a lane from an
-older copy.
-
-The halted lane counts as unread, so event deletion waits for it. It keeps
-the contract and handler version as far as the row was readable, and up to
-4 KiB of the damaged row in `Damaged`, base64-encoded. The contract of a
-View or Action also has its own record on shard zero. A damaged lane
-therefore never lets another contract, a skip or a handler version change
-through. To recover:
-
-1. Preserve the halted lane record and compare the subscriber's external
-   receipts against the cell log.
-2. Either start a new subscriber name to rebuild from the log (or via
-   `Replay` / `ReplayBatch`), or—after reconciling receipts—clear the halted
-   lane key `(domain bytes, shard, "lane", subscriber)` while that
-   subscriber's workers are stopped. Then start the processes again. Leave
-   the start record `(domain bytes, 0, "started", subscriber)` in place.
-
-A cleared lane has lost its position, and the next start chooses a new one
-for that shard alone. With `FromBeginning`, the default, the shard is
-delivered again from its first stored event, so the destination must still
-hold its receipts. The Cell may have removed outcomes of `Send`, also of a `RemoteCommand`, for
-events that were done longer ago than the retention. Those commands run again, and
-those requests are sent again. The count of open sends goes with the lane. If
-`urdr pending-sends` lists one of the subscriber on that shard, its event fails with
-`DataLoss` when it comes again. With `FromNow`, the shard goes on after its newest event
-and the ones in between are never delivered. Check `WithStart` before you
-clear the lane. With `FromRelay`, the shard goes on where that relay is
-at the time, with the streams it has parked. The pause and handler version
-stay.
-
-The new start also decides what a [command token](API.md#command-tokens)
-means for the shard. Until then `Await` waits. Afterwards it succeeds only
-for events that the subscriber got since. The start discards the failures,
-parked streams and skips of the former lane, so an event skipped before can
-be delivered again. A skip between the two steps fails with
-`FailedPrecondition`.
-
-The new start determines which recorded steps the Action keeps. An Ack
-normally leads to step cleanup, but a crash between Ack and cleanup can
-leave a step behind. If the new start delivers the event again, the Action
-reuses any surviving steps and skips their side effects. This applies to
-`FromBeginning`. Startup cleanup removes steps for events the
-new start leaves out, such as earlier events with `FromNow`.
-
-Until that start, no worker receives a cleared shard, not even one that was
-left running, and a grant from before the clearing cannot be acknowledged.
-The start record tells a cleared lane from a new subscriber, also when all
-lanes are gone. The other shards go on. A worker that finds no work on them
-asks again after the usual retry backoff of at most 120 ms, so a new event
-on a healthy shard can wait that long. Meanwhile it logs, at most every ten
-seconds, that the subscriber has no position or that the group is no longer
-registered. `ops.ReadStatus` shows the subscriber as stopped and `urdr.stopped`
-is 1. An App that does not register the subscriber can delete events that
-the cleared shard has not read, so do not delete streams between the two
-steps.
-
-Never clear the contract record `contract/<subscriber>` in the state of shard
-zero. If it is damaged, missing or not the one that the lanes and the start
-record name, every start of the subscriber and every copy from it fail with
-`DataLoss`. Skips and handler version changes stay refused. `Run` leaves out
-only that group. Processes that already run go on until they restart,
-because a pull does not read the record. It never changes, so restore it from
-any backup, or use a new subscriber name.
-
-### Recovering a damaged subscriber start record
-
-If registration, a pause, a change of the emission contract or `Inspect` reports
-`DataLoss` naming the start record, check
-`(domain bytes, 0, "started", subscriber)`. It is unreadable, or it names
-another registration than the contract and the healthy lanes. A lane audit
-and `ops.ReadStatus` can both look healthy meanwhile. Workers with intact lanes
-may still deliver events.
-
-Stop all workers for that subscriber. Preserve the damaged record, check
-the subscriber's contract and inspect the lanes on every shard.
-
-- If only the start record is damaged and every original lane is healthy,
-  clear just the start record. Run `App.Migrate` with the same registration.
-  It recreates the record without moving the existing checkpoints. Verify
-  registration succeeds before restarting the workers.
-- If any lane is also missing or damaged, do not clear the start record.
-  Restore it from a verified backup of the same subscriber in this domain
-  before following the lane recovery procedure above. Losing both the
-  start record and all lanes can make a previously started subscriber look
-  new and replay old events.
-
-### Recovering from a cell-wide audit halt
-
-If an audit finds shard log or directory corruption, it writes a halt for the
-current epoch to `("audit", domain, source)`. The same transaction sets the
-stop mark in the control record `(domain bytes, shard, "emission")` of every
-shard. `Check()` (`/readyz`), `CommitDecision`, and all delivery RPCs fail with
-`DataLoss`, and so do changes of steps. A write that has read its
-control record before the halt does not commit after it. An audit that
-succeeds, a change of the emission contract and a new release never clear the
-mark. Clearing the audit key alone does not open the Cell. Never edit this key
-or a stop mark to bypass verification. To recover:
-
-1. Stop all writers and consumers for the halted cell.
-2. Preserve a backup/snapshot of the halted database for investigation.
-3. Restore the domain from a verified backup with the procedure below.
+On a local Cell, [`foundationdb.Inspector`](FOUNDATIONDB.md#local-diagnostics)
+reports event and acknowledgement counts and samples key placement. Use
+`Progress` to check whether a subscriber has caught up before sampling.
+Counts and placement can change between calls.
 
 ### Restoring a FoundationDB domain
 
@@ -2134,9 +1941,8 @@ Follow [Restoring an earlier state](#restoring-an-earlier-state). A domain
 consists of these tuple ranges, and all must come from the same version:
 
 - `(domain bytes, ...)`, which has the control records of the emission contract
-- `("audit", domain, ...)` and `("audit_cut", domain, ...)`
 - `("dense", "layout", domain)`, `("dense", "identity", domain)`,
-  `("dense", "history", domain, ...)`, `("dense", "fence", domain)` and
+  `("dense", "history", domain, ...)`, `("dense", "epoch", domain)` and
   `("dense", "approval", domain, ...)`
 - `("dense", "source", source)`
 
@@ -2158,19 +1964,10 @@ where that is acceptable. The cluster recovers right after it, so the next
 `Open` refuse the domain. `Inspect` then names the epoch to repeat `Isolate` with.
 A call that was only slow does nothing once another one has finished.
 
-`Isolate` ends the audit of the old epoch, a halt included, together with its
-`audit_cut` marks. It also moves the control records to the new epoch and clears
-their stop marks. A damaged one stays as it is and is an `emission` problem. If
-the audit found a control record damaged, the halt replaced it by a stopped
-record without its version. Such a backup cannot be used: take one from before
-the damage, and never put back a single control record. `Inspect` reads the
-whole log again, also below the marks. A
-halted or damaged lane is a `progress` problem. So is a damaged
-[start record](#recovering-a-damaged-subscriber-start-record); the subscriber is
-paused all the same.
-[Repair it](#recovering-from-an-isolated-subscriber-lane-halt) by hand, but
-start its processes only after `Resume`. The first delivery in the new epoch
-waits for one more audit.
+`Isolate` also moves the control records to the new epoch. A damaged one stays as it
+is and is an `emission` problem. `Inspect` reads the whole log. A damaged or lost
+lane and a damaged start record are `progress` problems. The subscriber is paused
+all the same.
 
 ## Operator skips for tracked Views
 

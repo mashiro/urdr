@@ -52,7 +52,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   new decisions, including rejections, and [changes](../../emission_change.go)
   can rebuild claims. [Cell tests](../../celltest/emission.go) and
   [packet tests](../../store/foundationdb/emission_test.go) exercise stale
-  writers, audit halts and mixed packets. [Handovers](../../internal/emission/handover.go)
+  writers and mixed packets. [Handovers](../../internal/emission/handover.go)
   move required processing to new owners, and leave its events closed when the
   new registration drops it ([rollback](../../celltest/handover.go)).
   [View waits](../../internal/emission/handover_waits.go) follow the processing
@@ -80,7 +80,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   generation changes and checks dependent Actions. [Registration](../../view_recovery.go)
   restores exclusions [after rollback](../../tests/view_recovery_test.go).
   [Copied starts](../../tests/start_test.go) keep the source's parked work
-  and skips even when [only one lane needs a copy](../../celltest/lostcopy.go).
+  and skips.
   [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
@@ -139,8 +139,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
   by shard and key. The [status](../../internal/cellstate/standing.go) has the
   oldest unresolved event, full parking, waits for a View, unknown sends, passed
-  operator skips, the [age and damage of the audit](../../store/foundationdb/operator.go)
-  and the stage of [running operations](../../internal/emission/operations.go)
+  operator skips and the stage of [running operations](../../internal/emission/operations.go)
   with handovers. It also tells whether the
   [ledgers](../../internal/adminsvc/ledgers.go) that the Cell requires answer.
   The [history](../../internal/cellstate/request.go) pages by target, time and

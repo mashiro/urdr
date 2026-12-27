@@ -426,7 +426,7 @@ func checkOwners(tx Tx, active, next *v.EmissionContract) error {
 func checkOwner(tx Tx, t *v.EmissionType, r *v.RequiredProcessing) error {
 	g, err := tx.Group(r.GetSubscriber())
 	if connect.CodeOf(err) == connect.CodeDataLoss {
-		return connect.Errorf(connect.CodeDataLoss, "%s is required, but it needs repair: %s", work(r), message(err))
+		return connect.Errorf(connect.CodeDataLoss, "%s is required, but its records are damaged: %s", work(r), message(err))
 	}
 	if err != nil {
 		return err
@@ -818,16 +818,16 @@ func drained(tx Tx, op *v.EmissionOperation, active *v.EmissionContract) error {
 		ends[c.GetShard()] = c.GetPosition()
 	}
 	// The error ends with what is damaged and says nothing about other records.
-	damaged := func(name, do string, err error) error {
+	damaged := func(name string, err error) error {
 		if connect.CodeOf(err) != connect.CodeDataLoss {
 			return err
 		}
-		return connect.Errorf(connect.CodeDataLoss, "cannot tell whether %q is done: %s, or abort the change: %s", name, do, message(err))
+		return connect.Errorf(connect.CodeDataLoss, "cannot tell whether %q is done: restore a backup, or abort the change: %s", name, message(err))
 	}
 	for _, name := range op.GetDraining() {
 		g, err := tx.Group(name)
 		if err != nil {
-			return damaged(name, "repair only what is named here, also on a shard without events", err)
+			return damaged(name, err)
 		}
 		for _, r := range active.GetRequired() {
 			if g != nil && r.GetSubscriber() == name && r.GetUntilOperation() == 0 && r.GetContractId() != "" && r.GetContractId() != cellstate.ContractID(g) {
@@ -836,8 +836,7 @@ func drained(tx Tx, op *v.EmissionOperation, active *v.EmissionContract) error {
 		}
 		done, err := tx.Handled(name, ends)
 		if err != nil {
-			// Group could read each record. What does not fit is not known.
-			return damaged(name, "run the audit before you repair anything", err)
+			return damaged(name, err)
 		}
 		if g == nil || !done {
 			return draining(name, op)

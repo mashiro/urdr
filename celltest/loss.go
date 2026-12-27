@@ -2,7 +2,6 @@ package celltest
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -12,44 +11,27 @@ import (
 )
 
 // Loss removes a part of what a storage keeps about the subscriber "list", as a
-// damaged backup or an operator can.
+// damaged backup can.
 type Loss struct {
 	Marker func()
 	Lane   func(shard int)
-	// Source removes a lane of the subscriber "source".
-	Source func(shard int)
 	// Reach gives every lane a generation. A marker that was made again while the
 	// clock was ahead leaves such lanes behind.
 	Reach func(generation uint64)
 }
 
-// CheckGenerations loses the marker or lanes of a subscriber. Its deliveries
-// and its marker must agree on the generation afterwards, because a failure
-// counts only in that of the marker. For each subtest, open must return a new
-// and empty Storage.
+// CheckGenerations loses the marker of a subscriber. Its deliveries and its
+// marker must agree on the generation afterwards, because a failure counts only
+// in that of the marker. A lost lane ends the subscriber. For each subtest, open
+// must return a new and empty Storage.
 func CheckGenerations(t *testing.T, open func(*testing.T) (Storage, Loss)) {
 	t.Helper()
-	first := func(j int) bool { return j == 0 }
-	others := func(j int) bool { return j > 0 }
-	none := func(int) bool { return false }
-	for name, c := range map[string]struct {
-		marker bool
-		lanes  func(shard int) bool
-	}{
-		"nothing":                   {false, none},
-		"marker":                    {true, none},
-		"lanes":                     {false, every},
-		"first lane":                {false, first},
-		"other lanes":               {false, others},
-		"marker and first lane":     {true, first},
-		"marker and other lanes":    {true, others},
-		"marker and all lanes lost": {true, every},
-	} {
+	for _, marker := range []bool{false, true} {
 		for _, restore := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/restore %v", name, restore), func(t *testing.T) {
+			t.Run(fmt.Sprintf("marker lost %v/restore %v", marker, restore), func(t *testing.T) {
 				t.Parallel()
 				s, loss := open(t)
-				checkGeneration(t, s, restore, c.marker, c.lanes, loss)
+				checkGeneration(t, s, restore, marker, loss)
 			})
 		}
 	}
@@ -58,13 +40,11 @@ func CheckGenerations(t *testing.T, open func(*testing.T) (Storage, Loss)) {
 		s, loss := open(t)
 		checkGenerationClock(t, s, loss)
 	})
-	for _, when := range []string{"at once", "after a pause", "in another epoch"} {
-		t.Run("former range/"+when, func(t *testing.T) {
-			t.Parallel()
-			s, loss := open(t)
-			checkFormerRange(t, s, when, loss)
-		})
-	}
+	t.Run("lost lane", func(t *testing.T) {
+		t.Parallel()
+		s, loss := open(t)
+		checkLostLane(t, s, loss)
+	})
 	t.Run("unstarted", func(t *testing.T) {
 		t.Parallel()
 		s, loss := open(t)
@@ -173,40 +153,20 @@ func (w *writer) failOn(left map[int]bool, text string, each func(d *v.PullDeliv
 	}
 }
 
-func checkGeneration(t *testing.T, s Storage, restore, marker bool, lost func(int) bool, loss Loss) {
+func checkGeneration(t *testing.T, s Storage, restore, marker bool, loss Loss) {
 	ctx := t.Context()
 	r := restored{s, t}
 	w := r.open()
-	// Every shard gets a stream.
-	ids := map[int]string{}
-	for i := 0; len(ids) < w.Shards(); i++ {
-		id := fmt.Sprintf("s%d", i)
-		w.commit(writes{id, 1})
-		j, err := w.ShardOf(w.records(id)[0].GetPosition())
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[j] = id
-	}
+	ids := w.everyShard()
 	start := v.StartSubscriberRequest_builder{HandlerVersion: generationVersion}
-	pause := func(paused bool) error {
-		_, err := w.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: paused}.Build())
-		return err
-	}
 	again := func() {
-		if err := pause(true); err != nil {
+		if _, err := w.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		w.resume("list")
 	}
 	w.start("list", start)
 	again()
-	cleared := 0
-	for j := range w.Shards() {
-		if lost(j) {
-			cleared++
-		}
-	}
 	for range 2 { // The second round loses what the first one made again.
 		again()
 		w.passAll()
@@ -222,54 +182,72 @@ func checkGeneration(t *testing.T, s Storage, restore, marker bool, lost func(in
 		if marker {
 			loss.Marker()
 		}
-		for j := range w.Shards() {
-			if lost(j) {
-				loss.Lane(j)
-			}
+		if restore {
+			r.restart()
+			heads, next := w.heads, w.next
+			w = r.open()
+			w.heads, w.next = heads, next
 		}
-		if !restore {
-			if cleared > 0 && cleared < w.Shards() {
-				// The lanes that are left know the state.
-				wantCode(t, "a resume of a running subscriber", pause(false), connect.CodeFailedPrecondition)
+		w.start("list", start)
+		switch {
+		case restore:
+			if d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion}.Build()); err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
+				t.Fatal("a pull before the resume:", d, err)
 			}
-			if marker {
-				w.start("list", start)
-				if cleared < w.Shards() {
-					// A lane that comes back does as the others.
-					left, reached := map[int]bool{}, map[uint64]bool{}
-					for j := range w.Shards() {
-						left[j] = true
-					}
-					w.failOn(left, "old", func(d *v.PullDeliveryResponse, _ string) { reached[d.GetGeneration()] = true })
-					if len(reached) != 1 {
-						t.Fatalf("the lanes have generations %v", reached)
-					}
-				}
-				again() // Nobody but an operator repairs a lost marker.
-				w.checkFailures(every, true)
-				if got := w.generation(); cleared < w.Shards() && got <= before {
-					t.Fatalf("generation %d after %d", got, before)
-				}
-				continue
-			}
-			w.start("list", start)
-			w.checkFailures(lost, cleared == w.Shards())
+			_, err := w.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build())
+			wantCode(t, "another pause", err, connect.CodeFailedPrecondition)
+			w.resume("list")
+		case marker:
+			again() // Nobody but an operator repairs a lost marker.
+		default:
 			continue
 		}
-		r.restart()
-		heads, next := w.heads, w.next
-		w = r.open()
-		w.heads, w.next = heads, next
-		w.start("list", start)
-		if d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion}.Build()); err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
-			t.Fatal("a pull before the resume:", d, err)
-		}
-		wantCode(t, "another pause", pause(true), connect.CodeFailedPrecondition)
-		w.resume("list")
-		if got := w.generation(); (cleared < w.Shards() || !marker) && got <= before {
+		if got := w.generation(); got <= before {
 			t.Fatalf("generation %d after %d", got, before)
 		}
 		w.checkFailures(every, true)
+	}
+}
+
+// everyShard commits an event of another stream on each shard.
+func (w *writer) everyShard() map[int]string {
+	w.t.Helper()
+	ids := map[int]string{}
+	for i := 0; len(ids) < w.Shards(); i++ {
+		id := fmt.Sprintf("s%d", i)
+		w.commit(writes{id, 1})
+		j, err := w.ShardOf(w.records(id)[0].GetPosition())
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		ids[j] = id
+	}
+	return ids
+}
+
+// checkLostLane loses one lane of a subscriber that has started. Nobody can
+// choose another position for it, and a new name starts as usual.
+func checkLostLane(t *testing.T, s Storage, loss Loss) {
+	ctx := t.Context()
+	r := restored{s, t}
+	w := r.open()
+	w.everyShard()
+	w.start("list", v.StartSubscriberRequest_builder{HandlerVersion: generationVersion})
+	loss.Lane(0)
+	for _, req := range []v.StartSubscriberRequest_builder{
+		{Subscriber: "list", HandlerVersion: generationVersion},
+		{Subscriber: "list", HandlerVersion: generationVersion, FromNow: new(true)},
+		{Subscriber: "copy", FromSubscriber: new("list")},
+	} {
+		_, err := w.StartSubscriber(ctx, req.Build())
+		wantCode(t, fmt.Sprintf("a start of %q", req.Subscriber), err, connect.CodeDataLoss)
+	}
+	w.start("fresh", v.StartSubscriberRequest_builder{})
+	for left := w.Shards(); left > 0; left-- {
+		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "fresh"}.Build())
+		if err != nil || len(d.GetGrant().GetRecords()) == 0 {
+			t.Fatal("a new name:", d, err)
+		}
 	}
 }
 
@@ -334,72 +312,4 @@ func checkUnstartedGeneration(t *testing.T, s Storage, loss Loss) {
 	w.resume("list")
 	w.start("list", v.StartSubscriberRequest_builder{HandlerVersion: generationVersion})
 	w.checkFailures(func(j int) bool { return j == at }, true)
-}
-
-// checkFormerRange loses a lane with a parked stream and a failure. They describe
-// a position that is lost too, so they say nothing about what the next start
-// delivers.
-func checkFormerRange(t *testing.T, s Storage, when string, loss Loss) {
-	ctx := t.Context()
-	r := restored{s, t}
-	w := r.open()
-	// Two streams on one shard.
-	a, b, _ := w.streams()
-	parkedToken := w.commit(writes{a, 1})
-	failedToken := w.commit(writes{b, 1})
-	first, second := positions(w.records(a))[0], positions(w.records(b))[0]
-	j, err := w.ShardOf(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := v.StartSubscriberRequest_builder{HandlerVersion: generationVersion}
-	w.start("list", start)
-	d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion, MaxParked: 9}.Build())
-	if err != nil || len(d.GetGrant().GetRecords()) != 2 {
-		t.Fatal(d, err)
-	}
-	if _, err := w.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: d.GetGrant().GetGrantId(), ThroughPosition: first,
-		Park:    []*v.ParkedEvent{v.ParkedEvent_builder{Position: first, Error: "old"}.Build()},
-		Blocked: v.ParkedEvent_builder{Position: second, Error: "old"}.Build()}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	loss.Lane(j)
-	for _, at := range []string{first, second} {
-		_, err := w.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "list", Position: at, Actor: "test"}.Build())
-		wantCode(t, "a skip without a lane", err, connect.CodeFailedPrecondition)
-	}
-	switch when {
-	case "after a pause":
-		for _, paused := range []bool{true, false} {
-			if _, err := w.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: paused}.Build()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		_, err := w.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "list", Position: first, Actor: "test"}.Build())
-		wantCode(t, "a skip before the start", err, connect.CodeFailedPrecondition)
-	case "in another epoch":
-		r.restart()
-		w = r.open()
-		w.resume("list")
-		parkedToken, failedToken = "", "" // Of the epoch before.
-	}
-	w.start("list", start)
-	if parked, err := w.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "list", Limit: 9}.Build()); err != nil || len(parked.GetStreams()) != 0 {
-		t.Errorf("parked %v, %v after the start", parked, err)
-	}
-	if f, err := w.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "list"}.Build()); err != nil || f.HasFailure() {
-		t.Errorf("failure %v, %v after the start", f, err)
-	}
-	for _, token := range []string{parkedToken, failedToken} {
-		if token == "" {
-			continue
-		}
-		if p, err := w.Passed(ctx, v.PassedRequest_builder{Subscriber: "list", Token: token}.Build()); err != nil || p.GetStatus() != v.PassedResponse_STATUS_WAITING {
-			t.Errorf("a wait after the start: %v, %v", p, err)
-		}
-	}
-	d, err = w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion, MaxParked: 9}.Build())
-	if err != nil || (len(d.GetFailures()) > 0) || len(d.GetSkipped()) != 0 || !slices.Equal(positions(d.GetGrant().GetRecords()), []string{first, second}) {
-		t.Errorf("a pull after the start: %v, %v", d, err)
-	}
 }
