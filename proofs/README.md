@@ -24,10 +24,14 @@ unset to run the checks from scratch.
     URDR_PROOF_CACHE="$HOME/.cache/urdr/proofs" mise run test:proofs
 
 Each entry covers one model's source, expected states, invariants, tests
-and fault cases. A change to the checker, TLC configuration, mise task,
-tool configuration or lockfile invalidates all entries. Models that import
-other modules always run. A full cache hit skips starting Apalache.
-The task still checks the Go references and, on a full run, the model list.
+and fault cases. All entries become invalid when the checker, the TLC
+configuration or the mise task changes, or when `mise.lock` has another
+version or checksum for Node.js, Quint with its npm dependencies, the
+evaluator, Apalache or Java. A change to `mise.toml` does the same, except
+in `[tools]` for the other tools. The operating system and CPU type also
+count. Models that import other modules always run. A full cache hit skips
+starting Apalache. The task still checks the Go references and, on a full
+run, the model list.
 Editing Go alone does not change the model. Update the model when the
 protocol changes.
 

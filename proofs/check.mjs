@@ -8,7 +8,7 @@ import { basename, relative, resolve } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
-import { digest, modelCache } from './cache.mjs'
+import { digest, modelCache, toolInputs } from './cache.mjs'
 
 const work = process.env.QUINT_HOME
 const version = process.env.APALACHE_VERSION
@@ -41,11 +41,11 @@ if (!selected.length) {
 for (const model of selected) assert(models.has(model), 'Unknown model ' + model)
 
 // Always check the inventory above and the Go references in test:proofs.
-// The tool lock includes the digest of Quint's npm dependencies.
+// The lock entry of Quint includes the digest of its npm dependencies.
 const cache = modelCache(process.env.URDR_PROOF_CACHE, digest([
   process.platform, process.arch, process.version,
-  ...['../mise.toml', '../mise.lock', '../mise-tasks/test/proofs',
-    'check.mjs', 'cache.mjs', 'Checker.java', 'tlc.json'].map(read),
+  ...toolInputs(read('../mise.toml'), read('../mise.lock')),
+  ...['../mise-tasks/test/proofs', 'check.mjs', 'cache.mjs', 'Checker.java', 'tlc.json'].map(read),
 ]))
 const pending = []
 for (const model of selected) {
