@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 
 	"connectrpc.com/otelconnect"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
@@ -21,10 +22,11 @@ import (
 )
 
 // telemetry sends traces, metrics and logs to the OpenTelemetry collector at
-// OTEL_EXPORTER_OTLP_ENDPOINT, and nothing without it. The other OTEL_*
-// variables work as OpenTelemetry defines them.
+// OTEL_EXPORTER_OTLP_ENDPOINT, and nothing without it or with
+// OTEL_SDK_DISABLED=true. The SDK reads the other OTEL_* variables.
 func telemetry(ctx context.Context) (urdr.Option, func(context.Context) error, error) {
-	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
+	// The SDK for Go does not read OTEL_SDK_DISABLED.
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" || strings.EqualFold(os.Getenv("OTEL_SDK_DISABLED"), "true") {
 		return nil, nil, nil
 	}
 	const name = "{{.Name}}"

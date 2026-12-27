@@ -300,3 +300,45 @@ func TestANewApplicationBuildsAndPassesItsTests(t *testing.T) {
 		}
 	}
 }
+
+// The server that urdr new writes is run as a process, since main loads the
+// files and telemetry reads the environment.
+func TestStarterSettings(t *testing.T) {
+	t.Parallel()
+	server := filepath.Join(t.TempDir(), "server")
+	if out, err := exec.Command("go", "build", "-o", server, "../../examples/starter/cmd/server").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	run := func(t *testing.T, dotenv string, env ...string) string {
+		cmd := exec.CommandContext(t.Context(), server)
+		cmd.Dir, cmd.Env = t.TempDir(), env
+		if err := os.WriteFile(filepath.Join(cmd.Dir, ".env"), []byte(dotenv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("the server started: %s", out)
+		}
+		return string(out)
+	}
+	t.Run("a malformed file does not show its text", func(t *testing.T) {
+		for _, bad := range []string{"secret", "A='secret", "A='x' secret", "A B=secret"} {
+			if out := run(t, bad+"\n"); strings.Contains(out, "secret") {
+				t.Errorf("%q: %s", bad, out)
+			}
+		}
+		if out := run(t, "A='secret\n"); !strings.Contains(out, ".env") || !strings.Contains(out, "KEY=value") {
+			t.Errorf("the error does not say what to fix: %s", out)
+		}
+	})
+	t.Run("OTEL_SDK_DISABLED", func(t *testing.T) {
+		// Setting up an unknown exporter fails, and storage only opens after that.
+		dotenv := "DATABASE_URL=postgres://127.0.0.1:1/none\nOTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1\nOTEL_TRACES_EXPORTER=unknown\n"
+		if out := run(t, dotenv); !strings.Contains(out, "exporter") {
+			t.Fatalf("telemetry did not start: %s", out)
+		}
+		if out := run(t, dotenv, "OTEL_SDK_DISABLED=true"); strings.Contains(out, "exporter") {
+			t.Errorf("telemetry started: %s", out)
+		}
+	})
+}
