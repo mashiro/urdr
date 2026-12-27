@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 #MISE description="Check the Quint models, invariants and expected counterexamples"
-#MISE tools={java="temurin-25.0.5.1+2.0.LTS", "http:apalache"={version="0.62.4", url="https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz", checksum="sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"}, "github:quint-co/quint"={version="0.8.0", version_prefix="evaluator/v"}}
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}/proofs"
 
@@ -40,13 +39,17 @@ if [[ $# -eq 0 ]]; then node --test cache.test.mjs; fi
 out=$(mktemp -d "${TMPDIR:-/tmp}/urdr-proofs-XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 export QUINT_HOME="$out"
-apalache=$(mise where http:apalache)
-dist="$out/apalache-dist-0.62.4/apalache"
-mkdir -p "$dist/bin" "$out/rust-evaluator-v0.8.0"
+# Quint looks for each tool in a directory named after its version. The last
+# part of the install path is the version that mise selected from mise.toml.
+apalache=$(mise where github:apalache-mc/apalache)
+evaluator=$(mise where github:quint-co/quint)
+export APALACHE_VERSION=${apalache##*/}
+dist="$out/apalache-dist-$APALACHE_VERSION/apalache"
+rust="$out/rust-evaluator-v${evaluator##*/}"
+mkdir -p "$dist/bin" "$rust"
 ln -s "$apalache/lib" "$dist/lib"
 # A lost connection must fail the check. Quint otherwise starts another
 # server on all interfaces, outside the lifetime of our loopback server.
 ln -s /usr/bin/false "$dist/bin/apalache-mc"
-evaluator=$(command -v quint_evaluator)
-ln -s "$evaluator" "$out/rust-evaluator-v0.8.0/quint_evaluator"
+ln -s "$evaluator/quint_evaluator" "$rust/quint_evaluator"
 node check.mjs "$@"

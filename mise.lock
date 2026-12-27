@@ -31,6 +31,38 @@ url = "https://github.com/bufbuild/buf/releases/download/v1.76.0/buf-Darwin-x86_
 url_api = "https://api.github.com/repos/bufbuild/buf/releases/assets/828462371"
 provenance = "minisign"
 
+[[tools."github:apalache-mc/apalache"]]
+version = "0.62.4"
+backend = "github:apalache-mc/apalache"
+specifiers = ["0.62.4"]
+
+[tools."github:apalache-mc/apalache".options]
+asset_pattern = "apalache.tgz"
+
+[tools."github:apalache-mc/apalache"."platforms.linux-arm64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+
+[tools."github:apalache-mc/apalache"."platforms.linux-x64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+
+[tools."github:apalache-mc/apalache"."platforms.macos-arm64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+
+[tools."github:apalache-mc/apalache"."platforms.macos-x64"]
+checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+
 [[tools."github:mashiro/otelop"]]
 version = "3.2.0"
 backend = "github:mashiro/otelop"
@@ -141,27 +173,6 @@ checksum = "sha256:7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe
 url = "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-darwin-amd64.tar.gz"
 url_api = "https://api.github.com/repos/golangci/golangci-lint/releases/assets/855358190"
 provenance = "github-attestations"
-
-[[tools."http:apalache"]]
-version = "0.62.4"
-backend = "http:apalache"
-specifiers = ["0.62.4"]
-
-[tools."http:apalache"."platforms.linux-arm64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-
-[tools."http:apalache"."platforms.linux-x64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-
-[tools."http:apalache"."platforms.macos-arm64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-
-[tools."http:apalache"."platforms.macos-x64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
 
 [[tools.java]]
 version = "temurin-25.0.5.1+2.0.LTS"

@@ -12,7 +12,8 @@ directory without the extension.
     mise run test:proofs protocol/Tokens design/Tokens induction/Prefix
 
 The task uses the same Quint CLI. On the first run, mise installs Java,
-Apalache (including TLC) and the Quint evaluator. The task shares one Apalache
+Apalache (including TLC) and the Quint evaluator. Their versions are in
+`mise.toml`, under `[tasks."test:proofs".tools]`. The task shares one Apalache
 server on the loopback interface across checks. The first run needs
 network access to install the tools. No database is needed.
 

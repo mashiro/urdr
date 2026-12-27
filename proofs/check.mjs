@@ -11,7 +11,7 @@ import { stripVTControlCharacters } from 'node:util'
 import { digest, modelCache } from './cache.mjs'
 
 const work = process.env.QUINT_HOME
-const version = '0.62.4'
+const version = process.env.APALACHE_VERSION
 const read = path => readFileSync(path, 'utf8')
 const rows = path => read(path).trim().split('\n').map(line => line.split(/\s+/))
 const models = new Map()
