@@ -18,7 +18,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
-	"github.com/mashiro/urdr/urdrtest"
 )
 
 // A restore leaves the application's database as it was. Nothing tells whether
@@ -28,14 +27,10 @@ import (
 // and opens it again: in the process, behind a server for each epoch, and behind
 // one server that opens the storage again while its clients go on.
 func overRestores(t *testing.T, test func(t *testing.T, cell urdr.Cell, restore func() urdr.Cell)) {
-	overRestoresWithin(t, 0, test)
-}
-
-func overRestoresWithin(t *testing.T, lifetime time.Duration, test func(t *testing.T, cell urdr.Cell, restore func() urdr.Cell)) {
 	for _, over := range []string{"direct", "http", "reopened"} {
 		t.Run(over, func(t *testing.T) {
 			t.Parallel()
-			_, cell, restart := openTestCell(t, 4, 0, lifetime)
+			_, cell, restart := openTestCell(t, 4, 0)
 			if err := cell.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -125,7 +120,7 @@ func (b *books) publicViews(t *testing.T) (n int) {
 // the reasons that ask for something else.
 func wantBefore(t *testing.T, what string, err error) {
 	t.Helper()
-	if !urdr.BeforeRestore(err) || urdr.TokenExpired(err) || urdr.AppliedStatusOf(err) != urdr.AppliedUnknown {
+	if !urdr.BeforeRestore(err) || urdr.AppliedStatusOf(err) != urdr.AppliedUnknown {
 		t.Errorf("%s: %v; want the restore", what, err)
 	}
 }
@@ -436,57 +431,6 @@ func TestARestoreClosesACandidate(t *testing.T) {
 			urdr.WithGeneration(process(b, restored, "v1", nil).view, readFrom("v1")))
 		_, err := fresh.list(awaitCtx(t), "1", "")
 		wantBefore(t, "the query of the public generation", err)
-	})
-}
-
-// The end of the query period hides no evidence and removes none.
-func TestTheQueryPeriodEndsBeforeTheAnswer(t *testing.T) {
-	t.Parallel()
-	const lifetime = 2 * time.Second
-	overRestoresWithin(t, lifetime, func(t *testing.T, cell urdr.Cell, _ func() urdr.Cell) {
-		ctx := awaitCtx(t)
-		b := newBooks(t)
-		db := &interrupted{b, func(string) {}}
-		p := processOn(b, db, cell, "ledger", "v1", nil).migrated(t)
-		expired := func(token string) func() {
-			return func() {
-				eventually(t, "the token expires", func() bool { return urdr.TokenExpired(p.view.Await(ctx, token)) })
-			}
-		}
-		wantExpired := func(what string, err error) {
-			t.Helper()
-			if !urdr.TokenExpired(err) || urdr.BeforeRestore(err) || urdr.AppliedStatusOf(err) != urdr.AppliedUnknown || connect.CodeOf(err) != connect.CodeFailedPrecondition {
-				t.Errorf("%s: %v; want that the token expired", what, err)
-			}
-		}
-		// Nothing runs yet, so this query waits until the end.
-		_, err := p.list(ctx, "1", p.put(t, "1", 7))
-		wantExpired("the waiting query", err)
-
-		urdrtest.Run(t, p.app)
-		first := p.put(t, "1", 5)
-		p.wantList(t, "1", first, 12)
-		db.before = nth("snapshot", 1, expired(first))
-		status, err := p.view.Applied(ctx, first)
-		if status != urdr.AppliedUnknown {
-			t.Errorf("Applied = %v after the end of the period", status)
-		}
-		wantExpired("Applied", err)
-
-		second := p.put(t, "1", 1)
-		p.wantList(t, "1", second, 13)
-		db.before = nth("snapshot", 2, expired(second))
-		got, err := p.list(ctx, "1", second)
-		if got != nil {
-			t.Errorf("the query read %v after the end of the period", got)
-		}
-		wantExpired("the query", err)
-
-		db.before = func(string) {}
-		p.wantList(t, "1", "", 13)
-		if n := len(b.evidence(t)); n != 3 {
-			t.Errorf("%d results are left of 3", n)
-		}
 	})
 }
 

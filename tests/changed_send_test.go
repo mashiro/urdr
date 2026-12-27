@@ -227,7 +227,7 @@ func TestASendIsNotRepeatedAfterTheRetention(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			pool, c, reopen, _ := openDatabase(t, 2, retention, 0)
+			pool, c, reopen, _ := openDatabase(t, 2, retention)
 			first := make(chan sentResult, 1)
 			former := newSendingRelease(newFixtureFor(pool, func() urdr.Cell { return c }), func(ctx context.Context, r *sendingRelease, a urdr.ActionContext) error {
 				res, err := send[0](ctx, r, a)

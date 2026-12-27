@@ -3,7 +3,6 @@ package foundationdb
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"math"
 	"slices"
@@ -51,7 +50,6 @@ type gateway struct {
 	domain, source     string
 	log                logposition.Log
 	tokens             commandtoken.Issuer
-	tokenLifetime      time.Duration
 	shards             int
 	outcomeRetention   time.Duration
 	ephemeralRetention time.Duration
@@ -105,7 +103,7 @@ func openGatewayWithOptions(path, domain, source string, shards int, opts ...Opt
 // adopt makes g a process of one epoch.
 func (g *gateway) adopt(id identity, history logposition.History) {
 	g.log = logposition.New(g.source, g.shards, history)
-	g.tokens = commandtoken.NewIssuer(g.source, id.epoch, id.key)
+	g.tokens = commandtoken.NewIssuer(g.source, id.epoch)
 }
 
 // newGateway connects without reading or creating the domain.
@@ -138,7 +136,6 @@ func newGateway(path, domain, source string, shards int, opts ...Option) (*gatew
 		shards:             shards,
 		ephemeralRetention: ephemeralOutcomeRetention,
 		maxGrantAge:        defaultMaxGrantAge,
-		tokenLifetime:      commandtoken.DefaultLifetime,
 	}
 	var cfg config
 	for _, opt := range opts {
@@ -149,9 +146,6 @@ func newGateway(path, domain, source string, shards int, opts ...Option) (*gatew
 	}
 	if cfg.maxGrantAge != nil && *cfg.maxGrantAge >= 0 {
 		g.maxGrantAge = *cfg.maxGrantAge
-	}
-	if cfg.tokenLifetime > 0 {
-		g.tokenLifetime = cfg.tokenLifetime
 	}
 	g.emissionService = emission.NewService(emissionStore{g})
 	return g, nil
@@ -185,7 +179,7 @@ func (g *gateway) bind(ctx context.Context) (identity, logposition.History, erro
 		a, b, c := tx.Get(layout), tx.Get(owner), tx.Get(identityKey(domain))
 		old, name, raw := a.MustGet(), b.MustGet(), c.MustGet()
 		if old == nil && name == nil {
-			id := identity{epoch: store.NewEpoch(), key: []byte(rand.Text()), state: domainOpen}
+			id := identity{epoch: store.NewEpoch(), state: domainOpen}
 			tx.Set(layout, config)
 			tx.Set(owner, []byte(domain))
 			tx.Set(identityKey(domain), id.pack())
@@ -569,7 +563,7 @@ func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.T
 func valid(s string) bool { return cellatomic.ValidName(s) }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{59, source, shards}
+	config := tuple.Tuple{60, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

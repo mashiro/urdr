@@ -19,7 +19,7 @@ and [API guide](../API.md).
 **Implementation status on 2026-12-24**
 
 The implementation already supports fixed Views and Actions, stable effect
-keys and signed command tokens covering the events written to each stream.
+keys and command tokens covering the events written to each stream.
 A successful wait reports subscriber progress. It cannot establish that
 an external database committed a change or that a recipient accepted a
 request. A fixed group rejects changes to its registered contract.
@@ -309,11 +309,9 @@ cannot prove the update for A1.
   It has at most two ranges and holds no copy of all the events. The outcome
   also keeps each block length and last version to reproduce the same ranges. A
   decision that writes nothing has an empty range. The token has an opaque
-  format that lets the Cell verify what it issued. Direct and HTTP connections
-  both authorize it and check it for tampering. A request that drops one of the
-  ranges is rejected.
-- `Passed` and `Applied` both reject a token with another source, an old epoch
-  or an expired query period, a token for a deleted stream, and an invalid
+  format. A caller can change it, which changes only what this caller waits for.
+- `Passed` and `Applied` both reject a token with another source or an old
+  epoch, a token for a deleted stream, and an invalid
   token. If all ranges are empty, they report that nothing was written. If a
   range includes an event outside the subscription, they report that it is out
   of range. The scope follows section 5.1 and is never inferred from progress.
@@ -533,8 +531,7 @@ this additional write.
 Do not create a permanent list that is always consulted or a `Retry` queue. The
 prohibition record on the application side defends against late workers and
 replay. Keep it for the lifetime of the View generation, as for records of
-application. Expiry of the token's query period alone does not remove it.
-Section 7 defines how rebuilding treats it.
+application. Section 7 defines how rebuilding treats it.
 
 **Skips in an Action.** Skips are rejected for a required handler. If the same
 Group has even one required handler for the same event, operator skips and

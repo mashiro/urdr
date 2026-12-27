@@ -2,7 +2,6 @@ package foundationdb
 
 import (
 	"testing"
-	"time"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -34,7 +33,7 @@ func TestPacketTokens(t *testing.T) {
 		if err != nil || !again.GetReplayed() || again.GetToken() != out[i].GetToken() {
 			t.Fatal(again, err)
 		}
-		ranges, err := g.tokens.Verify(out[i].GetToken(), time.Now())
+		ranges, err := g.tokens.Ranges(out[i].GetToken())
 		if err != nil {
 			t.Fatal(err)
 		}

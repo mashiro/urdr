@@ -57,11 +57,9 @@ type database struct {
 	mu        sync.Mutex
 	source    string
 	keys      orderKeys
-	key       []byte
 	history   logposition.History
 	isolated  bool
 	approval  []byte
-	lifetime  time.Duration
 	shards    int
 	logs      [][]*v1.ClusterRecord
 	streams   map[store.StreamRef][]*v1.ClusterRecord
@@ -189,9 +187,6 @@ type ClusterOptions struct {
 	// OutcomeRetention retains explicit command IDs forever if nonpositive.
 	// Positive durations have a minimum of ten seconds.
 	OutcomeRetention time.Duration
-	// TokenLifetime is how long urdr.Passed answers about a command after its
-	// commit. It defaults to 24 hours and does not depend on OutcomeRetention.
-	TokenLifetime time.Duration
 }
 
 // NewClusterWithOptions creates a cluster with the given options.
@@ -204,17 +199,9 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		panic("urdrtest: invalid shard count")
 	}
 	d = retained(d)
-	lifetime := opts.TokenLifetime
-	if lifetime == 0 {
-		lifetime = commandtoken.DefaultLifetime
-	}
-	if lifetime < 0 {
-		panic("urdrtest: the token lifetime must be positive")
-	}
-	db := &database{retention: d, now: time.Now, lifetime: lifetime,
+	db := &database{retention: d, now: time.Now,
 		source:   "test-" + rand.Text()[:8],
 		keys:     numberKeys,
-		key:      []byte(rand.Text()),
 		history:  logposition.Started(store.NewEpoch()),
 		shards:   shards,
 		logs:     make([][]*v1.ClusterRecord, shards),
@@ -249,7 +236,7 @@ func (d *database) bind() *Cluster {
 	c := &Cluster{
 		positions: log,
 		log:       log,
-		tokens:    commandtoken.NewIssuer(d.source, d.history.Current(), d.key),
+		tokens:    commandtoken.NewIssuer(d.source, d.history.Current()),
 		database:  d,
 		keeps:     d.retention,
 	}
@@ -707,7 +694,7 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
-	ranges, err := c.tokens.Verify(req.GetToken(), time.Now())
+	ranges, err := c.tokens.Ranges(req.GetToken())
 	if err != nil {
 		return nil, c.refuse(ctx, err)
 	}
@@ -722,7 +709,7 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 		}
 		history := c.streams[r.Stream]
 		if r.Last > uint64(len(history)) || history[r.Last-1].GetPosition() != r.Position {
-			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
+			return nil, commandtoken.Unknown()
 		}
 		j := store.Shard(r.Stream, c.shards)
 		if l := c.lanes[laneKey{req.GetSubscriber(), j}]; l != nil {

@@ -162,7 +162,7 @@ func TestAnExpiredLookupLeavesAnotherCommandAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.stageStamped(tx, j, r, head, g.streamKey("outcome", ref, r.GetCommandId()), raw, 0, g.tokenExpiry()); err != nil {
+	if _, err := g.stageStamped(tx, j, r, head, g.streamKey("outcome", ref, r.GetCommandId()), raw, 0); err != nil {
 		t.Fatal(err)
 	}
 	old := v.LookupDecisionRequest_builder{StreamType: ref.Type, StreamId: ref.ID, Command: "add", CommandId: "old",

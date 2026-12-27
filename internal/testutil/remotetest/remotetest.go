@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
@@ -24,23 +23,6 @@ func RunRestore(t *testing.T, open func(*testing.T) celltest.Storage) {
 	t.Run("reopened", func(t *testing.T) {
 		celltest.RunRestore(t, func(t *testing.T) celltest.Storage { return reopenedServer(t, open(t)) })
 	})
-}
-
-// CheckTokenExpiry runs the test of the query period direct and over HTTP.
-func CheckTokenExpiry(t *testing.T, lifetime time.Duration, open func(*testing.T) (urdr.Cell, error)) {
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			t.Parallel()
-			c, err := open(t)
-			if err == nil && over == "http" {
-				c, err = Cell(t, c)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			celltest.CheckTokenExpiry(t, c, lifetime)
-		})
-	}
 }
 
 // Cell serves c until the test ends and returns a client.

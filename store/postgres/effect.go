@@ -11,7 +11,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
@@ -97,10 +96,10 @@ func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.Commit
 		return nil, err
 	}
 	key := decisionKey(cellatomic.Home(r, store.StreamRef{}), r.GetCommandId(), false)
-	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires), TokenExpires: commandtoken.Expiry(s.recordedNow(), s.tokenLifetime),
+	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires),
 		Source: &effectSource{Event: event, ProcessingID: r.GetEffect().GetProcessingId()}}
 	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, recorded_at)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, now()) ON CONFLICT (key) DO NOTHING`,
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::timestamptz, $15::int2, $16::int8, $17::text, $18, now()) ON CONFLICT (key) DO NOTHING`,
 		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()))...)
 	if err != nil || tag.RowsAffected() == 1 {
 		return nil, err

@@ -224,9 +224,9 @@ it commits. Ordinary calls retain their lookup order.
   - An opaque command `Token` lets a query wait on only the shard(s) a
     command wrote. It names the source, its epoch at the commit, and for
     each written stream the first and last version and the last position.
-    A replay of the command ID returns the same token. The Cell signs it
-    and refuses a changed, partial or foreign one, one from before a
-    restore, and one whose query period is over. Event positions include
+    A replay of the command ID returns the same token. The Cell refuses a
+    foreign one, one from before a restore, and one with events that it does
+    not have. A caller can read and change it. Event positions include
     the source too, but are not tokens.
   - Subscription `Cursor` is an opaque shard-watermark token encoding the
     last position seen per shard, its source and the current epoch.
@@ -613,7 +613,7 @@ release wait in the same way before activation.
   public generation alone. They then check the evidence, check that the
   generation is still public and read, in one snapshot of the application's
   database. After that they ask the Cell again, and do not answer if it was
-  restored or the token expired. A query without a token asks the Cell only then.
+  restored. A query without a token asks the Cell only then.
   They distinguish an event that waits from one that is out of range, omitted,
   deleted or without evidence, a command without targets or events, and a
   database that cannot be read. None of these counts as applied.

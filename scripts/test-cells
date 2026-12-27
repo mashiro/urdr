@@ -100,7 +100,7 @@ run_suite() {
             TestPullGoesOnAfterADamagedLane TestDeleteResumesStepSweep
             TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
             TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
-            TestTokenExpiry TestIsolateWithADamagedStartRecord
+            TestIsolateWithADamagedStartRecord
             TestSlowIsolate TestRestoreWakesSweeps TestAStaleProcessKeepsOutcomes
             TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestErasedProof TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations

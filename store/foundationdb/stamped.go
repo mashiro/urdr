@@ -137,7 +137,6 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 	n := uint64(len(r.GetEvents()))
 	var confirmed uint64
 	var future fdb.FutureKey
-	var expires time.Time
 	var t timing
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitDecisionResponse, error) {
 		t.begin()
@@ -179,9 +178,8 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 		if err := contract.CheckDecision(c.epoch, r); err != nil {
 			return nil, err
 		}
-		expires = g.tokenExpiry()
 		rows := g.readRows(tx, contract, changes, r)
-		out, err := g.stageStamped(tx, j, r, head, key, headData, 0, expires)
+		out, err := g.stageStamped(tx, j, r, head, key, headData, 0)
 		if err == nil {
 			err = g.writeRows(tx, rows)
 		}
@@ -215,7 +213,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest,
 	if err != nil || len(stamp) != 10 {
 		return nil, connect.NewError(connect.CodeUnavailable, "unresolved commit stamp")
 	}
-	out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, g.written(ref, out.GetVersion(), uint16(n), stamp, uint16(n-1))))
+	out.SetToken(g.tokens.Issue(g.log.Epoch(), g.written(ref, out.GetVersion(), uint16(n), stamp, uint16(n-1))))
 	return out, nil
 }
 
@@ -349,9 +347,13 @@ func (g *gateway) laneStart(j int, l lane) (tuple.Versionstamp, error) {
 // readLast returns the event at stamp s, which the stream's directory must
 // name too. A deleted event has no body.
 func (g *gateway) readLast(tx fdb.ReadTransaction, j int, s tuple.Versionstamp) (*v.ClusterRecord, error) {
-	key := g.key(j, "log", s)
+	return g.checkLast(tx, j, s, tx.Get(g.key(j, "log", s)).MustGet())
+}
+
+// checkLast is readLast for a row that was read.
+func (g *gateway) checkLast(tx fdb.ReadTransaction, j int, s tuple.Versionstamp, raw []byte) (*v.ClusterRecord, error) {
 	rec := new(v.ClusterRecord)
-	if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: tx.Get(key).MustGet()}, rec); err != nil {
+	if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: g.key(j, "log", s), Value: raw}, rec); err != nil {
 		return nil, err
 	}
 	if rec.HasEvent() {
@@ -399,7 +401,7 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 	if !valid(name) {
 		return nil, invalid()
 	}
-	ranges, err := g.tokens.Verify(r.GetToken(), g.clockNow())
+	ranges, err := g.tokens.Ranges(r.GetToken())
 	if err != nil {
 		return nil, g.refuse(ctx, err)
 	}
@@ -417,12 +419,16 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 			if err != nil {
 				return nil, err
 			}
-			rec, err := g.readLast(tx, j, last)
+			raw := tx.Get(g.key(j, "log", last)).MustGet()
+			if raw == nil {
+				return nil, commandtoken.Unknown()
+			}
+			rec, err := g.checkLast(tx, j, last, raw)
 			if err != nil {
 				return nil, err
 			}
 			if streamRef(rec) != events.Stream || rec.GetVersion() != events.Last {
-				return nil, gap()
+				return nil, commandtoken.Unknown()
 			}
 			if reached[i], err = g.reached(tx, j, name, events, last); err != nil {
 				return nil, err
@@ -497,7 +503,7 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 
 // stageStamped reserves consecutive ordinals starting at base. The caller must
 // abort the entire transaction if any mutation fails.
-func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16, expires time.Time) (*v.CommitDecisionResponse, error) {
+func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
 	if gone(headData) {
@@ -531,9 +537,9 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		}
 		counts := [2]uint16{uint16(n)}
 		if r.HasEffect() {
-			raw, err = g.encodeEffect(r, counts, []uint64{out.GetVersion()}, expiresAt, expires, []store.StreamRef{ref})
+			raw, err = g.encodeEffect(r, counts, []uint64{out.GetVersion()}, expiresAt, []store.StreamRef{ref})
 		} else {
-			raw, err = g.encodeOutcome(r.GetCommand(), hash[:], counts, out, expiresAt, expires)
+			raw, err = g.encodeOutcome(r.GetCommand(), hash[:], counts, out, expiresAt)
 		}
 		if err != nil {
 			return nil, err
@@ -560,7 +566,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		}
 		if key != nil {
 			tx.Set(key, append(make([]byte, 12), raw...))
-			out.SetToken(g.tokens.Issue(g.log.Epoch(), expires))
+			out.SetToken(g.tokens.Issue(g.log.Epoch()))
 		}
 		return out, nil
 	}
@@ -630,9 +636,6 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 	}
 	return ver, raw[8:], true
 }
-
-// tokenExpiry is the end of the query period of a command that commits now.
-func (g *gateway) tokenExpiry() time.Time { return commandtoken.Expiry(g.clockNow(), g.tokenLifetime) }
 
 // outcomeExpiry returns when the outcome of r expires, in Unix seconds, or 0
 // for never. The transaction has read by then that there is no outcome. That

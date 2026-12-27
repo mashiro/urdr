@@ -1871,8 +1871,6 @@ app := urdr.New(cell,
     by default. Positive durations below ten seconds round up to ten seconds.
     Each outcome keeps the time that applied when it was recorded.
     Internal results expire after one hour or the shorter configured duration.
-  - `postgres.WithTokenLifetime(d)` (default 24 hours) sets the query period of
-    [command tokens](#command-tokens).
 
 ### Testing
 
@@ -1941,9 +1939,9 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
 | `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the record that a restore needs: `RecordSkips` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `SkipLedger`, `SkipDirectory` |
@@ -2878,8 +2876,8 @@ caller's HTTP client open.
   a former cluster member and a database of another schema version. No data
   conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
-  binds a domain synchronously. It accepts `WithOutcomeRetention`,
-  `WithTokenLifetime` and `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
+  binds a domain synchronously. It accepts `WithOutcomeRetention`
+  and `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
   file, domain, source and shards from a URL, and
   `foundationdb.Driver{Options: ...}.Open` the options too. Both check the
   context before binding. Cancellation cannot interrupt the bind.
@@ -2894,8 +2892,7 @@ It must survive rollback of all the participating databases. The Cell stays
 closed until `Resume`. From then on every subscriber starts paused until
 `Resume` is called on it, also one with a new name.
 
-Both stores accept `WithOutcomeRetention` to set command outcome retention, and
-`WithTokenLifetime` for the query period of command tokens.
+Both stores accept `WithOutcomeRetention` to set command outcome retention.
 App options carry no storage policy.
 Both databases and the in-memory Cell raise positive values below 10s to
 10s and retain generated outcomes for at most an hour.
@@ -3065,8 +3062,8 @@ listOrders := shopv1.NewOrderServiceListOrdersQuery(list,
 The query looks which generation is public and asks the Cell about that one alone.
 It waits until the evidence is there. It then checks the evidence and the
 public generation and calls the function, all in one snapshot. Before it answers
-it asks the Cell once more, because the token can expire and the Cell can be
-restored while the function reads. `Applied` does the same. The query holds no
+it asks the Cell once more, because the Cell can be restored while the function
+reads. `Applied` does the same. The query holds no
 transaction while it waits. The function's result includes the command's
 updates, and later ones too: a row that the command inserted can be gone after a
 cancellation. When the state of a row matters, check it in the same function.
@@ -3090,10 +3087,8 @@ error for every status that waiting cannot change, and
 A token that is not valid is `InvalidArgument`. An application's database that
 cannot be read is `Unavailable`, because no answer is not a loss. That includes a
 connection that breaks while the function reads, also inside `Paginate`. A token
-past its query period and one from before a restore keep
-[their own reasons](#command-tokens), also when the wait has begun. That the
-token expired says nothing about the evidence, which stays. A
-Connect error that the function itself returns keeps its code. Every one of
+from before a restore keeps [its own reason](#command-tokens), also when the wait
+has begun. A Connect error that the function itself returns keeps its code. Every one of
 the command's events counts, on both streams, and not just the last. An empty
 token asks for no evidence. The query then reads the public generation at once,
 which must still be registered in the application's database. It still asks the
@@ -3272,24 +3267,14 @@ generation's tables.
 
 `Result.Token` names everything that one command wrote. For each stream with
 new events, at most two, it has the first and the last version and the position
-of the last event. It also has the source, its epoch at the commit and the end of
-the token's query period. A command without events gets a token
-too. Repeating a command ID returns the same token for as long as the Cell keeps
-the outcome.
-
-A token has a query period, by default 24 hours from the commit. Set it with
-`WithTokenLifetime` of the `postgres` or `foundationdb` package. Afterwards the
-Cell refuses the token, also when the subscriber handled the events, and a wait
-that has begun ends. Repeating the command returns the same token and does not
-extend the period. The period is independent of how long the Cell keeps the
-outcome (`WithOutcomeRetention`): a token can expire first, and it stays valid
-until its deadline when the outcome is gone.
+of the last event. It also has the source and its epoch at the commit. A command
+without events gets a token too. Repeating a command ID returns the same token for
+as long as the Cell keeps the outcome.
 
 | Token | Error | Reason in `google.rpc.ErrorInfo` | What to do |
 | --- | --- | --- | --- |
-| After its query period | `FailedPrecondition`, `urdr.TokenExpired(err)` | `COMMAND_TOKEN_EXPIRED` | The command stays committed. Drop the token and read without waiting. |
 | From before a restore | `InvalidArgument`, `urdr.BeforeRestore(err)` | `COMMAND_TOKEN_RESTORED` | Send the same command ID again to learn whether the database still has the command. |
-| Changed, incomplete or of another database | `InvalidArgument` | none | Fix the caller. |
+| Broken, of another database, or with events that this one does not have | `InvalidArgument` | none | Fix the caller. |
 
 The domain of these reasons is `urdr`. The errors reach a caller of a generated
 query with an `after` token, so a browser can read them too. A cursor from
@@ -3307,10 +3292,9 @@ A token is not a position. `Delivery.Position` identifies one event, for
 receipts, `ops.SkipFailed` and `caused_by`. `Await` takes only tokens, and nothing
 that takes a position accepts a token.
 
-The Cell signs its tokens with a key that it never sends. It refuses one that
-was changed, lost a stream or came from another database or epoch with
-`InvalidArgument`. The signature hides nothing. Anyone who holds a token can
-read its stream types and IDs, and a token gives no access to a stream.
+Anyone who holds a token can read its stream types and IDs, and can change it. A
+changed token waits for other events, which concerns only its caller, and gives no
+access to a stream. Authorize a query by its request and not by its token.
 
 `View.Await`, `Action.Await`, `Relay.Await` and `AwaitQuery` check both streams
 at one read version:
@@ -3323,7 +3307,6 @@ at one read version:
 | started after one of the events and never gets it | `OutOfRange` |
 | any, and the command wrote no events | returns nil |
 | any, and one of the streams was deleted | `FailedPrecondition` |
-| any, and the query period of the token is over | `FailedPrecondition` |
 
 A relay that starts with `FromRelay` also gets the unread events of the
 streams that were parked for the other one. Those stay in its range after it

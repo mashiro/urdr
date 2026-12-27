@@ -126,7 +126,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 		t.Run(over, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			_, c, restart := openTestCell(t, 4, 0, 0)
+			_, c, restart := openTestCell(t, 4, 0)
 			connected := func(c urdr.Cell) urdr.Cell {
 				if over == "direct" {
 					return c
@@ -179,7 +179,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatalf("replayed %q, want %q", got, old)
 			}
 			for _, token := range tokens {
-				if err := after.view.Await(ctx, token); connect.CodeOf(err) != connect.CodeInvalidArgument || !urdr.BeforeRestore(err) || urdr.TokenExpired(err) {
+				if err := after.view.Await(ctx, token); connect.CodeOf(err) != connect.CodeInvalidArgument || !urdr.BeforeRestore(err) {
 					t.Fatalf("an old token: %v", err)
 				}
 			}

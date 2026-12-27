@@ -46,8 +46,6 @@ type savedOutcome struct {
 	response []byte
 	// expires is in Unix seconds, or zero.
 	expires int64
-	// tokenExpires is the end of the token's query period, in microseconds.
-	tokenExpires time.Time
 }
 
 func (o *savedOutcome) effect() bool { return o.processingID != "" }
@@ -60,20 +58,20 @@ type eventPlace struct {
 
 // encodeOutcome returns the tuple to store after the stamp. A pair names its
 // second stream.
-func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, tokenExpires time.Time, second ...store.StreamRef) ([]byte, error) {
+func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, second ...store.StreamRef) ([]byte, error) {
 	var names tuple.Tuple
 	for _, ref := range second {
 		names = append(names, ref.Type, ref.ID)
 	}
-	return g.packOutcome(command, digest, counts, response, expires, tokenExpires, names)
+	return g.packOutcome(command, digest, counts, response, expires, names)
 }
 
-func (g *gateway) packOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, tokenExpires time.Time, more tuple.Tuple) ([]byte, error) {
+func (g *gateway) packOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, more tuple.Tuple) ([]byte, error) {
 	data, err := proto.Marshal(response)
 	if err != nil {
 		return nil, err
 	}
-	fields := append(tuple.Tuple{command, digest, g.log.Epoch(), int64(counts[0]), int64(counts[1]), data, expires, tokenExpires.UnixMicro()}, more...)
+	fields := append(tuple.Tuple{command, digest, g.log.Epoch(), int64(counts[0]), int64(counts[1]), data, expires}, more...)
 	raw := fields.Pack()
 	if len(raw)+12 > maxValue {
 		return nil, invalid()
@@ -84,7 +82,7 @@ func (g *gateway) packOutcome(command string, digest []byte, counts [2]uint16, r
 // encodeEffect is encodeOutcome for an effect. Another command can find it, so
 // the value names both the command and its streams. The purge needs the event and
 // the handler.
-func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, versions []uint64, expires int64, tokenExpires time.Time, refs []store.StreamRef) ([]byte, error) {
+func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, versions []uint64, expires int64, refs []store.StreamRef) ([]byte, error) {
 	shard, stamp, err := g.place(r.GetEffect().GetPosition())
 	if err != nil {
 		return nil, err
@@ -93,7 +91,7 @@ func (g *gateway) encodeEffect(r *v.CommitDecisionRequest, counts [2]uint16, ver
 	response := v.CommitAtomicResponse_builder{Versions: versions, Rejection: r.GetRejection()}.Build()
 	var streams [2]store.StreamRef
 	copy(streams[:], refs)
-	return g.packOutcome(r.GetCommand(), hash[:], counts, response, expires, tokenExpires,
+	return g.packOutcome(r.GetCommand(), hash[:], counts, response, expires,
 		tuple.Tuple{streams[0].Type, streams[0].ID, streams[1].Type, streams[1].ID, shard, stamp.Bytes(), r.GetEffect().GetProcessingId()})
 }
 
@@ -110,7 +108,7 @@ func (g *gateway) begin(tx fdb.Transaction, r *v.CommitDecisionRequest, expires 
 		}
 		return out, err
 	}
-	value, err := g.encodeEffect(r, [2]uint16{}, nil, expires, g.tokenExpiry(), nil)
+	value, err := g.encodeEffect(r, [2]uint16{}, nil, expires, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +124,11 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 		return nil, gap()
 	}
 	f, err := tuple.Unpack(raw[12:])
-	if err != nil || len(f) != 8 && len(f) != 10 && len(f) != 15 {
+	if err != nil || len(f) != 7 && len(f) != 9 && len(f) != 14 {
 		return nil, gap()
 	}
 	o := &savedOutcome{stamp: raw[:12]}
-	var ok [8]bool
+	var ok [7]bool
 	var first, second int64
 	o.command, ok[0] = f[0].(string)
 	o.digest, ok[1] = f[1].([]byte)
@@ -139,30 +137,28 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 	second, ok[4] = f[4].(int64)
 	o.response, ok[5] = f[5].([]byte)
 	o.expires, ok[6] = f[6].(int64)
-	micros, last := f[7].(int64)
-	ok[7], o.tokenExpires = last && micros > 0, time.UnixMicro(micros).UTC()
-	if ok != [8]bool{true, true, true, true, true, true, true, true} || o.epoch == "" || first < 0 || second < 0 || first+second > 256 {
+	if ok != [7]bool{true, true, true, true, true, true, true} || o.epoch == "" || first < 0 || second < 0 || first+second > 256 {
 		return nil, gap()
 	}
-	if len(f) == 15 {
-		if sent := first+second == 0 && !slices.ContainsFunc(f[8:12], func(name tuple.TupleElement) bool { return name != "" }); !sent {
-			if err := o.parseDecided(f[8:12]); err != nil {
+	if len(f) == 14 {
+		if sent := first+second == 0 && !slices.ContainsFunc(f[7:11], func(name tuple.TupleElement) bool { return name != "" }); !sent {
+			if err := o.parseDecided(f[7:11]); err != nil {
 				return nil, err
 			}
 		}
-		shard, placed := f[12].(int64)
-		stamp, stamped := f[13].([]byte)
-		handler, named := f[14].(string)
+		shard, placed := f[11].(int64)
+		stamp, stamped := f[12].([]byte)
+		handler, named := f[13].(string)
 		if !placed || !stamped || !named || shard < 0 || !committedStamp(string(stamp)) || !valid(handler) {
 			return nil, gap()
 		}
 		o.source, o.processingID = eventPlace{int(shard), decodeStamp(stamp)}, handler
 	}
-	if len(f) == 10 {
-		o.second.Type, _ = f[8].(string)
-		o.second.ID, _ = f[9].(string)
+	if len(f) == 9 {
+		o.second.Type, _ = f[7].(string)
+		o.second.ID, _ = f[8].(string)
 	}
-	if pair := o.command == ""; pair != validStream(o.second) || pair != (len(f) == 10) || !pair && second > 0 && len(o.decided) < 2 {
+	if pair := o.command == ""; pair != validStream(o.second) || pair != (len(f) == 9) || !pair && second > 0 && len(o.decided) < 2 {
 		return nil, gap()
 	}
 	o.counts = [2]uint16{uint16(first), uint16(second)}
@@ -324,7 +320,7 @@ func (o *savedOutcome) token(g *gateway, refs []store.StreamRef, versions []uint
 			return "", gap()
 		}
 	}
-	return g.tokens.Issue(o.epoch, o.tokenExpires, written...), nil
+	return g.tokens.Issue(o.epoch, written...), nil
 }
 
 // written returns the count events of one transaction that end at a version

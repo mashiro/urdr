@@ -30,24 +30,15 @@ func IDReused(err error) bool {
 }
 
 const (
-	tokenExpiredReason   = "COMMAND_TOKEN_EXPIRED"
 	tokenRestoredReason  = "COMMAND_TOKEN_RESTORED"
 	cursorRestoredReason = "CURSOR_RESTORED"
 	viewRestoredReason   = "VIEW_RESTORED"
 )
 
-// TokenExpired is the error for a genuine token after its query period.
-func TokenExpired() *connect.Error {
-	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the query period of the command token is over"), tokenExpiredReason)
-}
-
-// TokenRestored is the error for a genuine token of an earlier epoch.
+// TokenRestored is the error for a token of an earlier epoch.
 func TokenRestored() *connect.Error {
 	return WithReason(connect.NewError(connect.CodeInvalidArgument, "the command token is from before the database was restored"), tokenRestoredReason)
 }
-
-// IsTokenExpired reports whether err is TokenExpired, also from an RPC.
-func IsTokenExpired(err error) bool { return HasReason(err, tokenExpiredReason) }
 
 // IsTokenRestored reports whether err is TokenRestored, also from an RPC.
 func IsTokenRestored(err error) bool { return HasReason(err, tokenRestoredReason) }
@@ -193,7 +184,7 @@ var errOtherEpoch = errors.New("the epoch of the position does not have its plac
 // whether this process may still answer, and its error wins. Everything else
 // needs no call.
 func Refusal(ctx context.Context, err error, current func(context.Context) error) error {
-	if errors.Is(err, errOtherEpoch) || IsTokenRestored(err) || IsTokenExpired(err) {
+	if errors.Is(err, errOtherEpoch) || IsTokenRestored(err) {
 		if stale := current(ctx); stale != nil {
 			return stale
 		}

@@ -25,7 +25,6 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		headData, prior []byte
 	}
 	firstAttempt, hinted, wrote := true, false, false
-	var expires time.Time
 	refs := make([]store.StreamRef, len(jobs))
 	for i, x := range jobs {
 		refs[i] = streamRef(x.r)
@@ -49,7 +48,6 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		t.begin()
 		future = nil
 		hinted, wrote = false, false
-		expires = g.tokenExpiry()
 		if firstAttempt && g.hint != nil {
 			if v := g.hint.version(g.clockNow()); v > 0 {
 				tx.SetReadVersion(v)
@@ -133,7 +131,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 				answers[i].err = err
 				continue
 			}
-			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next, expires)
+			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next)
 			if e == nil {
 				e = g.writeRows(tx, rows[i])
 			}
@@ -190,7 +188,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			}
 			for i, res := range *results {
 				if n := len(jobs[i].r.GetEvents()); res.err == nil && !res.out.GetReplayed() && n != 0 {
-					res.out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, g.written(streamRef(jobs[i].r), res.out.GetVersion(), uint16(n), stamp, lasts[i])))
+					res.out.SetToken(g.tokens.Issue(g.log.Epoch(), g.written(streamRef(jobs[i].r), res.out.GetVersion(), uint16(n), stamp, lasts[i])))
 				}
 			}
 			return *results

@@ -26,7 +26,7 @@ retry limit of 20 on that handle. Reuse the client across requests.
 
 For [application startup](API.md#choosing-a-database-by-import), use
 `foundationdb.Open` or pass a configured `Driver.Open` method.
-Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
+Set `Driver.Options` with `WithOutcomeRetention` and
 `WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
 The App supports Actions, steps
@@ -113,8 +113,7 @@ It does not certify delivery progress.
 Two-stream decisions use one transaction outside the packet of independent
 commands. The gateway reads both heads, checks both versions and assigns
 one sequence of ordinals to the two event blocks. It stores both resulting
-versions, both block lengths, the domain's epoch and the end of the token's
-query period under the first stream, with the type and ID of the second one. A
+versions, both block lengths and the domain's epoch under the first stream, with the type and ID of the second one. A
 [restore](OPERATIONS.md#checking-a-restored-database) checks both streams by them.
 After an ambiguous commit, `LookupAtomic` reconstructs the same token from
 those and the committed versionstamp. Every other outcome has the same fields,
@@ -151,7 +150,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 59. Steps and
+Cell state uses the shard prefix of layout 60. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one request entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
@@ -337,9 +336,8 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 59, a durable source ID and 1–256 shards to the
-domain. It also stores the domain's epochs and the key that signs [command
-tokens](API.md#command-tokens). Every query reads the current epoch, beside its
+Open atomically binds layout 60, a durable source ID and 1–256 shards to the
+domain. It also stores the domain's epochs. Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,
 `("dense", "epoch", domain)`, so its storage servers see the queries of all
 shards. A write of events reads the control record of its shard instead, which
