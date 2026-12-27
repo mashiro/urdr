@@ -46,15 +46,19 @@ type fdbStorage struct {
 	shards int
 	copies *int
 	epochs recovery.EpochRegistry
+	// retention is that of the outcomes, or 0 to keep them.
+	retention time.Duration
+	// ahead is the clock of the purge, which runs ahead so that no grant ends.
+	ahead *testClock
 }
 
 func newFDBStorage(t *testing.T, shards int) fdbStorage {
 	fdbtest.RequireClusters(t)
-	return fdbStorage{t, baseCluster, rand.Text(), shards, new(int), recovery.EpochDirectory(t.TempDir())}
+	return fdbStorage{t: t, file: baseCluster, domain: rand.Text(), shards: shards, copies: new(int), epochs: recovery.EpochDirectory(t.TempDir()), ahead: newTestClock(time.Now())}
 }
 
 func (s fdbStorage) Open(context.Context) (urdr.Cell, error) {
-	c, err := OpenDomain(s.file, s.domain, s.domain, s.shards)
+	c, err := OpenDomain(s.file, s.domain, s.domain, s.shards, WithOutcomeRetention(s.retention))
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +178,40 @@ func (s fdbStorage) restart(t *testing.T) {
 	if err := r.Resume(t.Context(), approval(report)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (s fdbStorage) Expire() bool {
+	s.t.Helper()
+	g, err := openGatewayWithOptions(s.file, s.domain, s.domain, s.shards, WithOutcomeRetention(s.retention))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.ahead.Add(cellatomic.EffectRecheck + cellatomic.ClockSkew + time.Second)
+	g.setClock(s.ahead.Now)
+	if _, err := g.PurgeExpiredOutcomes(s.t.Context(), 0); err != nil {
+		s.t.Fatal(err)
+	}
+	return s.retention > 0
+}
+
+func (s fdbStorage) Lose(name string) bool {
+	s.t.Helper()
+	g := s.gateway(s.t)
+	s.edit(s.t, func(tx fdb.Transaction) {
+		tx.Clear(g.key(0, "started", name))
+		for j := range g.shards {
+			tx.Clear(g.key(j, "lane", name))
+		}
+	})
+	return true
+}
+
+func TestRestoredCollection(t *testing.T) {
+	celltest.RunRestoredCollection(t, func(t *testing.T, retention time.Duration) celltest.ExpiringStorage {
+		s := newFDBStorage(t, 4)
+		s.retention = retention
+		return s
+	})
 }
 
 func TestRestore(t *testing.T) {
@@ -657,7 +695,7 @@ func TestStalePollOfALeasedShard(t *testing.T) {
 	timer := cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "add", ID: "k"})
 	if _, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Reserve: v.TimerReservation_builder{
 		Epoch: c.Epoch(), ReservationId: "k", Schedule: v.ScheduledRequest_builder{
-			TargetRules: "add", Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "a"}.Build()}, Due: timestamppb.New(start.Add(-time.Minute)),
+			Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "a"}.Build()}, Due: timestamppb.New(start.Add(-time.Minute)),
 		}.Build(),
 	}.Build()}.Build()); err != nil {
 		t.Fatal(err)
@@ -863,6 +901,14 @@ func TestInspectFindsDamage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := g.CommitDecision(ctx, sentDecision(g, "e", "effect", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	pair := []*v.CommitDecisionRequest{sentDecision(g, "f", "effects", 0, 1), sentDecision(g, "g", "effects", 0, 1)}
+	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: pair}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	effect := g.streamKey("outcome", store.StreamRef{ID: "effect"}, "effect")
 	if _, err := g.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "list"}.Build()); err != nil {
 		t.Fatal(err)
 	}
@@ -931,6 +977,19 @@ func TestInspectFindsDamage(t *testing.T) {
 				panic(err)
 			}
 			tx.Set(g.streamKey("outcome", ref, "one"), append(make([]byte, 12), raw...))
+		},
+		"outcomes of an effect beyond the stream": func(tx fdb.Transaction) {
+			raw, err := g.encodeEffect(sentDecision(g, "e", "effect", 0, 0), [2]uint16{}, []uint64{9}, 0, time.Now(), []store.StreamRef{{Type: "cart", ID: "e"}})
+			if err != nil {
+				panic(err)
+			}
+			tx.Set(effect, append(make([]byte, 12), raw...))
+		},
+		"outcomes of an effect that name no stream": func(tx fdb.Transaction) {
+			tx.Set(effect, tx.Get(g.streamKey("outcome", ref, "one")).MustGet())
+		},
+		"outcomes of a stream that are of an effect": func(tx fdb.Transaction) {
+			tx.Set(g.streamKey("outcome", ref, "one"), tx.Get(effect).MustGet())
 		},
 		"emission control lost":       func(tx fdb.Transaction) { tx.Clear(g.controlKey(1)) },
 		"emission control unreadable": func(tx fdb.Transaction) { tx.Set(g.controlKey(0), []byte("bad")) },

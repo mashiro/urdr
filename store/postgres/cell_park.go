@@ -16,7 +16,7 @@ import (
 )
 
 // restartLane retries everything at once, for a new generation.
-const restartLane = `blocked_until=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
+const restartLane = `blocked_until=NULL,blocked_later=false,later_at=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
 
 // fullSince is cellstate.Lane.Filled.
 func fullSince(limit, parked string) string {
@@ -46,7 +46,7 @@ func readParks(ctx context.Context, db stateReader, j int16, name string) (cells
 }
 
 // pullParked grants the held events of a stream that is due.
-func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane grantRow, parks cellstate.Parks, ref store.StreamRef) (*v.PullDeliveryResponse, error) {
+func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, r *v.PullDeliveryRequest, lane grantRow, parks cellstate.Parks, ref store.StreamRef) (*v.PullDeliveryResponse, error) {
 	from := parks.Next(ref)
 	rows, err := tx.Query(ctx, `SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
  command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at), epoch
@@ -82,13 +82,14 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane gran
 		return nil, err
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
+	var pending cellstate.PendingEffects
+	if err := tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=coalesce(nullif($4,''),gen_random_uuid()::text),
  issued_at=clock_timestamp(),expires_at=clock_timestamp()+interval '10 seconds',end_seq=checkpoint,shard_turn=true,catch_up=$3
- WHERE name=$1 AND shard=$2 RETURNING grant_id`, name, lane.shard, raw).Scan(&id); err != nil {
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,pending_effects`, r.GetSubscriber(), lane.shard, raw, r.GetRequestId()).Scan(&id, &pending); err != nil {
 		return nil, err
 	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref))
+	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), pending)
 	if err != nil {
 		return nil, err
 	}

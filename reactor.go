@@ -30,6 +30,7 @@ type reactionRunner = engine.ReactionRunner[reactionStream]
 // that get the events of every shard of a Cell and keep a position in each.
 type reactor struct {
 	reactionRunner
+	retries  cellstate.Retries
 	app      *App
 	name     string
 	handlers map[string][]reactionHandler
@@ -49,14 +50,15 @@ type reactor struct {
 	maxBackoff  time.Duration
 	start       StartPosition
 	version     uint64
+	// behindUntil is until when this process is behind other releases
+	// (behindFor), in nanoseconds.
+	behindUntil atomic.Int64
 	// superseded is what the last pull learned about version.
-	superseded atomic.Bool
-	relay      *Relay
-	owner      Follower
-	contract   *v.GroupContract
-	contractID atomic.Value
-	// fixed runs the fixed sends of an Action's handlers again, by processing ID.
-	fixed         map[string]fixedLookup
+	superseded    atomic.Bool
+	relay         *Relay
+	owner         Follower
+	contract      *v.GroupContract
+	contractID    atomic.Value
 	actionLedger  recovery.ActionSkipLedger
 	skipIdentity  func(context.Context) (string, error)
 	workLedger    recovery.WorkLedger
@@ -98,6 +100,8 @@ func WithWorkers(n int) GroupOption {
 // an Action on an event whose handlers there are all optional. It records that
 // with the last error, as ops.SkipFailed does. Without it, the event is retried
 // until it succeeds or is skipped, and the later events of its stream wait.
+// The time counts from the start again after a failure with a step that this
+// release cannot read, because another one recorded it with another type.
 func WithGiveUpAfter(d time.Duration) GroupOption {
 	if d <= 0 {
 		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
@@ -129,6 +133,8 @@ func WithMaxParked(n int) GroupOption {
 // waits for an operator (default UnlimitedRetries). ops.SkipFailed goes on after
 // the event. Resume after Pause, or a higher WithHandlerVersion, retries all
 // waiting streams. An event at which the shard itself waits is always retried.
+// The count starts again after a failure with a step that this release cannot
+// read, because another one recorded it with another type.
 // It excludes WithGiveUpAfter, which ends the retries by skipping the event.
 func WithMaxRetries(n int) GroupOption {
 	if n < UnlimitedRetries || n > math.MaxInt32 {
@@ -247,6 +253,11 @@ type cause struct {
 
 	mu   sync.Mutex
 	sent map[string]bool
+	// unreadStep is set when a step was recorded in a form that this release
+	// cannot read. It holds whatever error the handler returned.
+	unreadStep bool
+	// started are the effects whose first attempt a RemoteCommand made in this run.
+	started []string
 
 	// effects is set in a test without a Cell (urdrtest.React).
 	effects engine.ReactionEffects
@@ -264,6 +275,13 @@ func (c *cause) once(key string) bool {
 	}
 	c.sent[key] = true
 	return true
+}
+
+// starts notes an effect that no earlier run has sent.
+func (c *cause) starts(effect string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started = append(c.started, effect)
 }
 
 // forget lets the handlers send key again in this run, after an error.
@@ -498,7 +516,7 @@ func (r *reactor) setErr(rec store.Record, err error) {
 
 // clearErrs forgets the errors of the events that a grant is done with.
 func (r *reactor) clearErrs(records []store.Record, p cellProgress) {
-	if p.through == "" && (p.blocked != nil || p.outage != nil) {
+	if p.through == "" && (p.blocked != nil || p.none) {
 		return
 	}
 	r.mu.Lock()
@@ -580,7 +598,7 @@ func (r *reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)
+			return c, fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)
 		}
 	}
 	return c, nil

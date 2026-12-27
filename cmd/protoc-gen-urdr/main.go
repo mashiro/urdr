@@ -1116,7 +1116,7 @@ func genCommand1(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts
 	g.P("}")
 	g.P()
 	g.P("// New", c.service.GoName, m.GoName, "CommandWith is New", c.service.GoName, m.GoName, "Command for a handler with an input, which load loads")
-	g.P("// once per run of the command (urdr.NewCommandWith).")
+	g.P("// before the command is decided (urdr.NewCommandWith).")
 	g.P("func New", c.service.GoName, m.GoName, "CommandWith[S ", state, "[S, E], E ", msg, ", I any](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrLoad ",
 		urdrPkg.Ident("Load"), "[*", req, ", I], urdrDecide ", urdrPkg.Ident("DecideWith"), "[S, E, *", req, ", I], urdrOpts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
 	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(urdrStream, (*", req, ").", streamGetter, ", urdrLoad, urdrDecide, ", opts, "...)")
@@ -1146,7 +1146,7 @@ func genCommand2(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts
 	g.P("}")
 	g.P()
 	g.P("// New", c.service.GoName, m.GoName, "CommandWith is New", c.service.GoName, m.GoName, "Command for a handler with an input, which load loads")
-	g.P("// once per run of the command (urdr.NewCommand2With).")
+	g.P("// before the command is decided (urdr.NewCommand2With).")
 	g.P("func New", c.service.GoName, m.GoName, "CommandWith[", types, ", I any](", streams, ", urdrLoad ",
 		urdrPkg.Ident("Load"), "[*", req, ", I], urdrDecide ", urdrPkg.Ident("Decide2With"), "[A, EA, B, EB, *", req, ", I], urdrOpts ...", option, "[*", req, "]) *", result, " {")
 	g.P("return ", urdrPkg.Ident("NewCommand2With"), "(urdrStreamA, (*", req, ").", streamGetter, ", urdrStreamB, (*", req, ").", secondGetter,
@@ -1483,10 +1483,12 @@ func genRemote(g *protogen.GeneratedFile, c command) {
 	g.P("}")
 	g.P()
 	name = "New" + rpc + "Remote"
-	g.P("// ", name, " sends this command from an Action with durable retries.")
+	g.P("// ", name, " sends this command from the app's Actions with durable")
+	g.P("// retries. Keep it while sends of an earlier release may be open, also if")
+	g.P("// no handler uses it (ops.CheckRemotes).")
 	g.P("// commands is as for New", rpc, "Client.")
-	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
-	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")
+	line("func ", name, "(app *", urdrPkg.Ident("App"), ", commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
+	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(app, ", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")
 	g.P("}")
 	g.P()
 	name = "Serve" + rpc

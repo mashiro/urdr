@@ -125,7 +125,7 @@ module Effects {
   }
 
   // Import into a private staging area. Normal execution cannot consume
-  // the partially recovered tuple. No synthetic attempt for a fixed send.
+  // the partially recovered tuple.
   action stageEvidence = all {
     e.stage == "Isolated",
     e' = { ...e, stage: "Staged", choice: e.oldChoice, attempt: e.oldAttempt }

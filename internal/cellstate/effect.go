@@ -2,6 +2,7 @@ package cellstate
 
 import (
 	"math"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -25,6 +26,18 @@ func EffectKey(s *v.EffectSend) string {
 	return EffectPrefix + idempotency.Key(s.GetPosition(), s.GetProcessingId(), string(s.GetItem()), variant, s.GetName())
 }
 
+// SentRecordKey is the EffectKey of the send that a SentEffect with the command ID
+// stands for.
+func SentRecordKey(commandID string) string {
+	return EffectPrefix + strings.TrimPrefix(commandID, cellatomic.EffectPrefix)
+}
+
+// DecideSend returns the record with its decision. Nobody sends the request again or
+// asks with it from now on, so it goes. It can have personal data.
+func DecideSend(r *v.EffectRecord, d *v.Decision) *v.EffectRecord {
+	return v.EffectRecord_builder{Send: cellatomic.WithoutRequest(r.GetSend()), Attempt: r.GetAttempt(), Decision: d}.Build()
+}
+
 // CheckEffect validates an attempt before the adapter looks up its grant.
 func CheckEffect(r *v.RecordEffectRequest) error {
 	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" {
@@ -40,11 +53,12 @@ func invalidSend() error {
 	return connect.NewError(connect.CodeInvalidArgument, "invalid tracked send or decision")
 }
 
-// validSend checks that a prepared command belongs to its effect.
+// validSend checks that a prepared command belongs to its effect. Only an attempt
+// needs the request itself (RecordEffect).
 func validSend(s *v.EffectSend) bool {
 	fixed := s.GetResend()
 	return cellatomic.ValidName(s.GetProcessingId()) && cellatomic.ValidName(s.GetName()) && s.GetPosition() != "" &&
-		cellatomic.ValidName(s.GetDestination()) && s.GetProcedure() != "" && len(s.GetRequest()) > 0 &&
+		cellatomic.ValidName(s.GetDestination()) && s.GetProcedure() != "" &&
 		fixed.GetSource() != "" && fixed.GetEpoch() != "" && fixed.GetOperation() != "" && fixed.GetTargetRules() != "" &&
 		len(fixed.GetInputDigest()) == 32 && fixed.GetCommandId() == EffectKey(s)[len(EffectPrefix):]
 }
@@ -60,14 +74,14 @@ func checkSend(s *v.EffectSend, d *v.Decision) error {
 	return nil
 }
 
-// ReadEffect decodes one immutable request and its current attempt. A fixed
-// send has no attempts, and its record begins with the decision.
+// ReadEffect decodes one immutable request and its current attempt.
 func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 	if e.GetVersion() == 0 && len(e.GetValue()) == 0 {
 		return nil, nil
 	}
 	record := new(v.EffectRecord)
-	if proto.Unmarshal(e.GetValue(), record) != nil || !record.HasSend() || record.GetAttempt() == 0 && !record.HasDecision() || EffectKey(record.GetSend()) != e.GetKey() ||
+	if proto.Unmarshal(e.GetValue(), record) != nil || !record.HasSend() || record.GetAttempt() == 0 || EffectKey(record.GetSend()) != e.GetKey() ||
+		record.HasDecision() == (len(record.GetSend().GetRequest()) > 0) ||
 		record.HasDecision() && !decision.Matches(record.GetDecision(), record.GetSend().GetResend()) {
 		return nil, connect.NewError(connect.CodeDataLoss, "invalid effect record")
 	}
@@ -91,11 +105,8 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 	if err != nil {
 		return nil, nil, err
 	}
-	if record != nil && !proto.Equal(record.GetSend(), r.GetSend()) {
+	if record != nil && !cellatomic.SameSend(record.GetSend(), r.GetSend()) {
 		return nil, nil, otherSend()
-	}
-	if record != nil && record.GetAttempt() == 0 {
-		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "a fixed send has this effect")
 	}
 	out := v.RecordEffectResponse_builder{Record: record}.Build()
 	if record.HasDecision() {
@@ -111,6 +122,9 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 		return nil, nil, connect.NewError(connect.CodeAborted, "the effect attempt changed")
 	}
 	if !r.HasDecision() {
+		if len(r.GetSend().GetRequest()) == 0 {
+			return nil, nil, invalidSend()
+		}
 		// A restored backup may have lost the first request, later attempts,
 		// or even the confirmation. Only a lookup may resolve surviving work.
 		pos, err := store.ParsePosition(r.GetSend().GetPosition())
@@ -126,7 +140,8 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 		out.SetRecord(record)
 	}
 	if r.HasDecision() {
-		record.SetDecision(r.GetDecision())
+		record = DecideSend(record, r.GetDecision())
+		out.SetRecord(record)
 	} else {
 		record.SetAttempt(record.GetAttempt() + 1)
 		out.SetStarted(true)

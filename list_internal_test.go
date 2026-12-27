@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 func ordered[V SortValue](t *testing.T, values ...V) {
@@ -109,6 +110,38 @@ func TestAPageWithRowsOfTheReader(t *testing.T) {
 		}
 		if !slices.EqualFunc(got, want, func(a, b *v.ListedRow) bool { return proto.Equal(a, b) }) {
 			t.Fatalf("round %d: the pages have %v, want %v", round, got, want)
+		}
+	}
+}
+
+func TestChangedValues(t *testing.T) {
+	row := func(version, value, data string) *v.RowChange {
+		r := v.RowChange_builder{List: "open", Version: version, Data: []byte(data)}.Build()
+		if value != "" {
+			r.SetKeys([]*v.RowKey{v.RowKey_builder{Index: "customer", Value: value}.Build()})
+		}
+		return r
+	}
+	second := func(r *v.RowChange) *v.RowChange { r.SetStreamIndex(1); return r }
+	rows := func(r ...*v.RowChange) []*v.RowChange { return r }
+	ann, bob := valueRef("open", "customer", "ann"), valueRef("open", "customer", "bob")
+	for name, c := range map[string]struct {
+		former, rows []*v.RowChange
+		decided      []store.StreamRef
+		want         []store.StreamRef
+	}{
+		"new":                {former: rows(nil), rows: rows(row("2", "ann", "a")), want: []store.StreamRef{ann}},
+		"gone":               {former: rows(row("2", "ann", "a")), rows: rows(row("2", "", "")), want: []store.StreamRef{ann}},
+		"moved":              {former: rows(row("2", "ann", "a")), rows: rows(row("2", "bob", "a")), want: []store.StreamRef{ann, bob}},
+		"decided on":         {former: rows(row("2", "ann", "a")), rows: rows(row("2", "bob", "a")), decided: []store.StreamRef{ann}, want: []store.StreamRef{bob}},
+		"left out":           {former: rows(row("2", "ann", "a"))},
+		"the same":           {former: rows(row("2", "ann", "a")), rows: rows(row("2", "ann", "a"))},
+		"for a former list":  {former: rows(row("2", "ann", "a")), rows: rows(row("2", "ann", "a"), row("1", "ann", "other"))},
+		"another stream":     {former: rows(row("2", "ann", "a"), second(row("2", "bob", "b"))), rows: rows(second(row("2", "", ""))), want: []store.StreamRef{bob}},
+		"nothing in no list": {former: rows(nil), rows: rows(row("2", "", ""))},
+	} {
+		if got := changedValues(c.former, c.rows, c.decided); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q; want %q", name, got, c.want)
 		}
 	}
 }

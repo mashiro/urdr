@@ -1,6 +1,7 @@
 package celltest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,32 @@ func decided(s *v.EffectSend) *v.Decision {
 	return v.Decision_builder{Source: fixed.GetSource(), Epoch: fixed.GetEpoch(), Operation: fixed.GetOperation(), CommandId: fixed.GetCommandId(), InputDigest: fixed.GetInputDigest(), Outcome: v.Decision_OUTCOME_REJECTED}.Build()
 }
 
+// recordOf reads what the Cell keeps of a send, or nil.
+func recordOf(t *testing.T, c urdr.Cell, s *v.EffectSend) *v.EffectRecord {
+	t.Helper()
+	j, err := c.ShardOf(s.GetPosition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.GetState(t.Context(), v.GetStateRequest_builder{Shard: int32(j), Keys: []string{cellstate.EffectKey(s)}}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := cellstate.ReadEffect(out.GetEntries()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// withoutRequest is what the Cell keeps of a send with a decision. The digest in
+// its Resend still tells which request it was.
+func withoutRequest(s *v.EffectSend) *v.EffectSend {
+	s = proto.CloneOf(s)
+	s.SetRequest(nil)
+	return s
+}
+
 func checkEffects(t *testing.T, c urdr.Cell) {
 	checkActionSkip(t, c, false)
 }
@@ -49,7 +76,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	}
 	p.add(p.streams[0], 1)
 	delivery, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId()}.Build())
-	if err != nil || len(delivery.GetGrant().GetRecords()) != 1 {
+	if err != nil || len(delivery.GetGrant().GetRecords()) != 1 || len(delivery.GetUndecided()) != 0 {
 		t.Fatalf("pull %v: %v", delivery, err)
 	}
 	id := delivery.GetGrant().GetGrantId()
@@ -64,6 +91,9 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	wrong.GetSend().SetProcessingId("other")
 	wrong.GetSend().GetResend().SetCommandId(strings.TrimPrefix(cellstate.EffectKey(wrong.GetSend()), cellstate.EffectPrefix))
 	refuse(wrong, connect.CodeFailedPrecondition)
+	wrong = proto.CloneOf(r)
+	wrong.SetSend(withoutRequest(r.GetSend()))
+	refuse(wrong, connect.CodeInvalidArgument)
 	type reply struct {
 		out *v.RecordEffectResponse
 		err error
@@ -127,6 +157,9 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 			t.Fatal(err)
 		}
 		id = retry.GetGrant().GetGrantId()
+		if id != "" && !slices.Equal(retry.GetUndecided(), []uint32{0}) {
+			t.Fatalf("the grant names the undecided events %v, want the first", retry.GetUndecided())
+		}
 	}
 	if id == "" {
 		t.Fatal("no catch-up grant")
@@ -145,6 +178,9 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	if err != nil || !out.GetStarted() || out.GetRecord().GetAttempt() != 2 {
 		t.Fatalf("retry %v: %v", out, err)
 	}
+	if kept := recordOf(t, c, r.GetSend()); !proto.Equal(kept.GetSend(), r.GetSend()) {
+		t.Fatalf("a send without a decision is kept as %v", kept)
+	}
 	if o := outstanding(t, c, name); o.UnknownSends != 1 || !o.UnknownSince.Equal(first.UnknownSince) {
 		t.Fatalf("another attempt of one send: %+v, before %+v", o, first)
 	}
@@ -157,6 +193,20 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 			t.Fatalf("rejection %v: %v", out, err)
 		}
 	}
+	// The request is not needed any more. Whoever has it can still ask with it.
+	kept := recordOf(t, c, r.GetSend())
+	if !proto.Equal(kept.GetSend(), withoutRequest(r.GetSend())) || !proto.Equal(kept, out.GetRecord()) {
+		t.Fatalf("a send with a decision is kept as %v", kept)
+	}
+	again := proto.CloneOf(r)
+	again.SetSend(kept.GetSend())
+	again.SetAfter(0)
+	again.ClearDecision()
+	if out, err := c.RecordEffect(ctx, again); err != nil || out.GetStarted() || !proto.Equal(out.GetRecord(), kept) {
+		t.Fatalf("the decision without the request: %v, %v", out, err)
+	}
+	again.GetSend().SetDestination("elsewhere")
+	refuse(again, connect.CodeFailedPrecondition)
 	if o := outstanding(t, c, name); o.UnknownSends != 0 {
 		t.Fatalf("a decided send: %+v", o)
 	}
@@ -178,7 +228,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	}
 	refuse(r, connect.CodeAborted)
 	after, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId(), MaxParked: 16}.Build())
-	if err != nil || len(after.GetSkipped()) != 1 || after.GetSkipped()[0] != 0 {
+	if err != nil || len(after.GetSkipped()) != 1 || after.GetSkipped()[0] != 0 || len(after.GetUndecided()) != 0 {
 		t.Fatalf("lost skip %v: %v", after, err)
 	}
 	late := effectRequest(name, after.GetGrant().GetGrantId(), skip.GetPosition(), c.Epoch())

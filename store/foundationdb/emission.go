@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -369,6 +370,16 @@ func (t *emissionTx) Change(shard int, changes ...*v.StateChange) error {
 	return err
 }
 
+func (t *emissionTx) Forget(shard int, e *v.StateEntry) error {
+	now, err := t.g.readState(t.tx, shard, []string{e.GetKey()})
+	if err != nil || now[0].GetVersion() != e.GetVersion() || !bytes.Equal(now[0].GetValue(), e.GetValue()) {
+		return err
+	}
+	return t.Change(shard, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
+}
+
+func (t *emissionTx) Now() (time.Time, error) { return t.g.clockNow(), nil }
+
 func (t *emissionTx) Known(name string) (bool, error) {
 	s, err := t.g.subscriber(t.tx, name)
 	if err != nil {
@@ -442,7 +453,7 @@ func (t *emissionTx) Fork(from, to, contractID string) error {
 	}
 	lanes := make([]subscriberLane, len(s.lanes))
 	for j, l := range s.lanes {
-		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Delivered: l.Delivered, DeliveredTo: l.DeliveredTo, Start: l.Start, ContractID: contractID, Frozen: true}}
+		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Start: l.Start, ContractID: contractID, Frozen: true}}
 	}
 	if err := t.g.mark(t.tx, to, lanes, cellstate.Marker{Paused: s.lanes[0].Paused}); err != nil {
 		return err
@@ -517,13 +528,23 @@ func (g *gateway) processor(tx fdb.ReadTransaction, id string) string {
 }
 
 func (t *emissionTx) SetOwner(id, name string) error {
-	key := t.g.key(0, "processor", id)
-	if name == "" {
-		t.tx.Clear(key)
+	if name != "" {
+		t.g.own(t.tx, id, name)
 		return nil
 	}
-	t.tx.Set(key, []byte(name))
+	if owner := t.g.processor(t.tx, id); owner != "" {
+		t.tx.Set(t.g.key(0, "former", id, owner), nil)
+		t.tx.Clear(t.g.key(0, "processor", id))
+	}
 	return nil
+}
+
+// own gives a processing ID to a subscriber. The key "former" names one that had
+// it until a release left its handler out. That release may go, and the handler
+// come back to the events that wait.
+func (g *gateway) own(tx fdb.Transaction, id, name string) {
+	tx.Set(g.key(0, "processor", id), []byte(name))
+	tx.Clear(g.key(0, "former", id, name))
 }
 
 func (t *emissionTx) Starts(name string) ([]string, error) {

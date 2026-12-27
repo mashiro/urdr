@@ -67,8 +67,7 @@ func (c remoteOperator[C, R]) ConfirmWork(ctx context.Context, ledger recovery.W
 	if err := cellstate.CheckEffect(req); err != nil {
 		return nil, err
 	}
-	last.Effect = proto.CloneOf(last.Effect)
-	last.Effect.SetDecision(d)
+	last.Effect = cellstate.DecideSend(last.Effect, d)
 	if err := ledger.RecordWork(ctx, last); err != nil {
 		return nil, err
 	}

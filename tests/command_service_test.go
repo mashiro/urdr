@@ -519,8 +519,8 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 		}
 	},
 	"Send": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
 		return senderEvents(t, until, func(source *fixture, r *urdr.Action) {
+			remote := testv1.NewAccountServiceTransferRemote(source.app, calling(d.transfer, d.commands))
 			reacting.OnEvery(r, source.accounts, "r", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 				d, err := remote.Send(ctx, re.A, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
 				if d.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {

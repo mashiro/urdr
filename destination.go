@@ -44,17 +44,6 @@ func WithDestination(d *Destination) GroupOption {
 	return func(r *reactor) { r.destination = d }
 }
 
-// probing reports whether the destination has yet to answer after an outage.
-// Only one new attempt is admitted in this state.
-func (d *Destination) probing() bool {
-	if d == nil {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.backoff > 0
-}
-
 // wait is only a hint before a pull. No worker waits with a grant.
 func (d *Destination) wait(now time.Time) time.Duration {
 	d.mu.Lock()
@@ -117,6 +106,13 @@ func (d *Destination) finish(now time.Time, generation uint64, failed bool) {
 	}
 }
 
+// otherDestination is the failure of a send to a destination that the handler
+// does not send to now. It belongs to the event, and tells nothing about the
+// Destination of the group.
+type otherDestination struct{ error }
+
+func (e otherDestination) Unwrap() error { return e.error }
+
 var errAtCapacity = errors.New("destination attempt limit reached")
 
 // outage distinguishes an unavailable destination from a failed event.
@@ -134,8 +130,8 @@ func (d *Destination) attempt(ctx context.Context, call func() error) (err error
 		return outage{errAtCapacity}
 	}
 	defer func() {
-		failed := false
-		if err != nil && ctx.Err() == nil {
+		failed, unknown := false, ctx.Err() != nil || errors.As(err, new(otherDestination)) || isEventUnknown(err)
+		if err != nil && !unknown {
 			code := connect.CodeOf(err)
 			failed = code == connect.CodeUnavailable || code == connect.CodeResourceExhausted || code == connect.CodeDeadlineExceeded ||
 				errors.Is(err, context.DeadlineExceeded) || errors.As(err, new(net.Error))
@@ -143,8 +139,8 @@ func (d *Destination) attempt(ctx context.Context, call func() error) (err error
 				err = outage{err}
 			}
 		}
-		if ctx.Err() != nil {
-			// Cancellation tells us nothing about the destination.
+		if unknown {
+			// Cancellation tells us nothing about the destination either.
 			d.mu.Lock()
 			d.active--
 			d.mu.Unlock()

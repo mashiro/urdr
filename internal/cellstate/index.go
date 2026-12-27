@@ -13,15 +13,17 @@ import (
 type DeliveryChange struct {
 	Revoke     bool
 	ActionSkip string
-	// Settled are the entries that the skip needs.
-	Settled []string
-	Failed  *bool
+	Failed     *bool
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
 	// Parked changes the number of parked streams. No written one is due
 	// before RetryAt. It is zero when none is due.
 	Parked  int
 	RetryAt time.Time
+	// LaterAt is RetryAt of the streams that wait for a later release, and
+	// BlockedLater tells that the shard does.
+	LaterAt      time.Time
+	BlockedLater bool
 	// Known tells that one of the entries was stored before.
 	Known bool
 }
@@ -32,6 +34,8 @@ type Lane struct {
 	Failed  bool           `json:",omitempty"`
 	// BlockedUntil delays the shard, but not its parked streams.
 	BlockedUntil time.Time `json:",omitzero"`
+	// BlockedLater tells that the shard waits for a worker of a later release.
+	BlockedLater bool `json:",omitempty"`
 	// Parked is never less than the number of parked streams. The deletion of
 	// one on FoundationDB leaves it too high. A pull corrects it when there is a
 	// new event, a retry is due or a resume made all of them due. Without any
@@ -40,6 +44,8 @@ type Lane struct {
 	Parked int `json:",omitempty"`
 	// RetryAt is zero when no parked stream is retried.
 	RetryAt time.Time `json:",omitzero"`
+	// LaterAt is RetryAt of the streams that wait for a worker of a later release.
+	LaterAt time.Time `json:",omitzero"`
 	// ParkLimit is how many parked streams the worker with the last grant of the
 	// shard allows, and FullSince since when there are as many. It is zero while
 	// there are fewer.
@@ -67,28 +73,36 @@ func (l Lane) Filled(now time.Time) Lane {
 	return l
 }
 
-// Ready reports whether a new event, or a retry, may be due. The parked
-// streams themselves tell whether one is.
-func (l Lane) Ready(unread bool, now time.Time) (fresh, retry bool) {
-	return unread && !now.Before(l.BlockedUntil), l.Parked > 0 && !l.RetryAt.IsZero() && !now.Before(l.RetryAt)
+// Ready reports whether a new event, or a retry, may be due for a worker. The
+// parked streams themselves tell whether one is.
+func (l Lane) Ready(unread bool, now time.Time, behind bool) (fresh, retry bool) {
+	blocked, later := l.BlockedUntil, l.LaterAt
+	if l.BlockedLater {
+		blocked = blocked.Add(LaterGrace(behind))
+	}
+	if !later.IsZero() {
+		later = later.Add(LaterGrace(behind))
+	}
+	at := Earlier(l.RetryAt, later)
+	return unread && !now.Before(blocked), l.Parked > 0 && !at.IsZero() && !now.Before(at)
 }
 
 // Apply returns the lane after the change.
 func (d DeliveryChange) Apply(l Lane, now time.Time) Lane {
 	if d.Failed != nil {
-		l.Failed, l.BlockedUntil = *d.Failed, d.BlockedUntil
+		l.Failed, l.BlockedUntil, l.BlockedLater = *d.Failed, d.BlockedUntil, d.BlockedLater
 	}
 	l.Parked += d.Parked
-	l.RetryAt = Earlier(l.RetryAt, d.RetryAt)
+	l.RetryAt, l.LaterAt = Earlier(l.RetryAt, d.RetryAt), Earlier(l.LaterAt, d.LaterAt)
 	if l.Parked == 0 {
-		l.RetryAt = time.Time{}
+		l.RetryAt, l.LaterAt = time.Time{}, time.Time{}
 	}
 	return l.Filled(now)
 }
 
 // Restart makes a lane retry everything at once, for a new generation.
 func (l Lane) Restart(now time.Time) Lane {
-	l.BlockedUntil = time.Time{}
+	l.BlockedUntil, l.BlockedLater, l.LaterAt = time.Time{}, false, time.Time{}
 	if l.Parked > 0 {
 		l.RetryAt = now
 	}
@@ -123,11 +137,15 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 		delta.Revoke = delta.Revoke || f.Reserved()
 		if key == Failing(name) {
 			failed := e != nil
-			delta.Failed, delta.BlockedUntil = &failed, f.RetryAt
+			delta.Failed, delta.BlockedUntil, delta.BlockedLater = &failed, f.RetryAt, f.waitsForLater()
 		} else {
 			if e != nil {
 				delta.Parked++
-				if !f.Stopped {
+				switch {
+				case f.Stopped:
+				case f.waitsForLater():
+					delta.LaterAt = Earlier(delta.LaterAt, f.RetryAt)
+				default:
 					delta.RetryAt = Earlier(delta.RetryAt, f.RetryAt)
 				}
 			}

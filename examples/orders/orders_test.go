@@ -98,6 +98,29 @@ func TestOrders(t *testing.T) {
 		t.Errorf("placing again: %v, %v, want order %s", again, err, first.GetOrderId())
 	}
 
+	// A customer who sends many at once gets no more than three open orders.
+	buy := func() error {
+		_, err := c.PlaceOrder(ctx, shopv1.PlaceOrderRequest_builder{Email: "c@example.com", TotalCents: 100}.Build())
+		return err
+	}
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = buy() })
+	}
+	wg.Wait()
+	open := 0
+	for _, err := range errs {
+		if err == nil {
+			open++
+		} else if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Error(err)
+		}
+	}
+	if open != 3 {
+		t.Errorf("%d orders are open, want 3", open)
+	}
+
 	urdrtest.Settle(t, app)
 	mail.mu.Lock()
 	defer mail.mu.Unlock()

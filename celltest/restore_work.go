@@ -126,6 +126,9 @@ func checkRestoredWorkGaps(t *testing.T, s Storage) {
 		if open := openSends(t, w); len(open) != 0 {
 			t.Errorf("open sends after the restore: %v", open)
 		}
+		// The backup did not have the send of audit, only the ledger.
+		wantSent(t, w, pay.send)
+		wantSent(t, w, audit.send)
 		// No Action begins another attempt.
 		w.resume("payments")
 		pay.finish(t, w, decided(pay.send))

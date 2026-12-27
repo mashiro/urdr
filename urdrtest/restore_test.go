@@ -41,6 +41,17 @@ func TestRestore(t *testing.T) {
 	})
 }
 
+// Expire changes nothing, because the memory Cell keeps the outcomes of effects.
+func (memoryStorage) Expire() bool { return false }
+
+func (memoryStorage) Lose(string) bool { return false }
+
+func TestRestoredCollection(t *testing.T) {
+	celltest.RunRestoredCollection(t, func(t *testing.T, _ time.Duration) celltest.ExpiringStorage {
+		return memoryStorage{urdrtest.NewCluster(), recovery.EpochDirectory(t.TempDir())}
+	})
+}
+
 func TestTrackedViewBranches(t *testing.T) {
 	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage {
 		return memoryStorage{urdrtest.NewCluster(), recovery.EpochDirectory(t.TempDir())}

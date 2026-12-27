@@ -48,6 +48,12 @@ service CellEmissionService {
   // the same stream types that nobody has used for some time. A release that
   // still has one registers it again and makes its rows from the events.
   rpc RetireLists(RetireListsRequest) returns (RetireListsResponse);
+  // RecordProcess says that a process is there and what its release knows. A process
+  // calls it before its first commit and then at least every 15 seconds. The Cell
+  // forgets one that has not done so for a minute, by the Cell's clock.
+  rpc RecordProcess(RecordProcessRequest) returns (RecordProcessResponse);
+  // ListProcesses returns the processes that are there.
+  rpc ListProcesses(ListProcessesRequest) returns (ListProcessesResponse);
   // FreezeGroups stops new grants and renewals of the groups that the operation
   // changes, and then ends their grants. FailedPrecondition while one of them
   // has work to finish, an effect without a known outcome or a grant that has
@@ -164,7 +170,7 @@ message EmissionContract {
 }
 
 // ListVersion is a list of a stream type as one or more releases make it. A
-// command stores the rows of the versions that its release knows. For all others
+// command stores the rows of the versions that its release can make. For all others
 // the Cell records that the stream's row is outdated.
 message ListVersion {
   string stream_type = 1;
@@ -175,6 +181,21 @@ message ListVersion {
   uint64 number = 4;
   // The rows of all events that were stored before are there.
   bool ready = 5;
+  // What the state of a stream comes from in the release: the field numbers of the
+  // event cases that it knows, its upcaster and the version of the state in its
+  // snapshots. Another release
+  // makes these rows only if it can make exactly the same ones.
+  repeated int32 cases = 6;
+  string conversion = 7;
+  string snapshots = 8;
+  // The versions of a former release that the release makes as well, without the
+  // mark of what the state comes from. It changes while the version stays.
+  repeated string formers = 9;
+  // Commands of a release with this version decide on the rows.
+  bool decides = 10;
+  // The versions of the state, as in snapshots, whose releases make the same rows
+  // as this one. The application says so, and the rows are compared.
+  repeated string same_rows_as = 11;
 }
 
 // EmissionType is what every writer of a stream type agrees on.
@@ -198,6 +219,19 @@ message EmissionCase {
   // The field numbers of the cases that the upcaster may turn it into. Empty
   // when it stays what it is.
   repeated int32 becomes = 3;
+  // No command has stored the case yet, so no release decides without it. The
+  // first command that is to store one changes the contract before. Only a case
+  // that came later than its stream type can be unused.
+  bool unused = 4;
+  // A release that does not know the case may decide without it.
+  bool ignorable = 5;
+}
+
+// StoredCases are event cases that a command is about to store.
+message StoredCases {
+  string stream_type = 1;
+  // The field numbers.
+  repeated int32 numbers = 2;
 }
 
 // ClaimRule is how a stream type claims values in a namespace.
@@ -338,6 +372,12 @@ message ExtendEmissionRequest {
   string source_epoch = 1;
   // What the App registers. It can be a part of the Cell's contract.
   EmissionContract declared = 2;
+  // The lists that the App has used already. They come back whatever has replaced
+  // them. Another list is left out when commands of this release and of another
+  // one decide on it and neither release has the functions of both.
+  repeated string running_lists = 3;
+  // The unused cases that the App is about to store.
+  repeated StoredCases stored = 4;
 }
 message ExtendEmissionResponse {
   EmissionState state = 1;
@@ -448,14 +488,20 @@ message CheckRowsRequest {
   string list = 3;
   string version = 4;
   repeated StreamRow rows = 5;
-  // Unset to read only how far the check is. After the last page it starts
-  // again.
+  // Set when the rows are the next ones of the check. After the last page it
+  // starts again. Without it and without rows, the answer has how far it is.
   RowFill page = 6;
 }
 message CheckRowsResponse {
   RowCheck check = 1;
   // The streams whose stored row is not the given one of the same version.
   repeated string different = 2;
+  // The streams that are at another version than the given row. It says nothing
+  // about them.
+  repeated string moved = 3;
+  // How many of the given rows had no stored row to compare them with, because it
+  // is outdated.
+  uint32 outdated = 4;
 }
 message RetireListsRequest {
   string source_epoch = 1;
@@ -464,9 +510,42 @@ message RetireListsRequest {
   // How long nobody has used a list that goes. Zero for all others at once.
   google.protobuf.Duration unused_for = 3;
 }
-// ListUses has when a version of a list was used last, by its number.
+// ListUses has when a version of a list was used last, by its number, and when a
+// release was there last whose commands decide on it.
 message ListUses {
   map<uint64, google.protobuf.Timestamp> used_at = 1;
+  map<uint64, google.protobuf.Timestamp> decided_at = 2;
+}
+message RecordProcessRequest {
+  string source_epoch = 1;
+  Process process = 2;
+  // The process stops. The Cell forgets it at once.
+  bool stopped = 3;
+}
+message RecordProcessResponse {}
+message ListProcessesRequest {
+  // Remove the records of processes that are gone without having stopped.
+  bool forget = 1;
+}
+message ListProcessesResponse {
+  // In the order of their IDs.
+  repeated Process processes = 1;
+}
+// Process is one running App.
+message Process {
+  // A new one for every start.
+  string id = 1;
+  // The module version of the application.
+  string version = 2;
+  repeated KnownCases knows = 3;
+  // When the Cell last heard of it. The Cell sets this.
+  google.protobuf.Timestamp seen_at = 4;
+}
+// KnownCases are the event cases of a stream type that a release has in its proto.
+message KnownCases {
+  string stream_type = 1;
+  // Field numbers in the event union.
+  repeated int32 numbers = 2;
 }
 message RetireListsResponse {
   // Rows of forgotten lists are left. Call it again to remove more.

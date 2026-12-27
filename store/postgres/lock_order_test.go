@@ -19,7 +19,7 @@ import (
 
 // lockedTables are the tables that a deletion or a restore locks, in the order
 // in which every transaction takes them.
-var lockedTables = []string{"urdr_grants", "urdr_cell_state", "urdr_streams", "urdr_shards", "urdr_meta"}
+var lockedTables = []string{"urdr_grants", "urdr_cell_state", "urdr_streams", "urdr_deletions", "urdr_shards", "urdr_meta"}
 
 // lockOrder returns the tables of lockedTables that work writes, in the order
 // in which it takes them. Each one is locked until the work waits for it.
@@ -86,7 +86,7 @@ func (b *busyShard) lockOrder(work func() error) []string {
 // run before on the same connection.
 func TestWritersLockInOneOrder(t *testing.T) {
 	t.Parallel()
-	const grants, state, streams, shards = "urdr_grants", "urdr_cell_state", "urdr_streams", "urdr_shards"
+	const grants, state, streams, deletions, shards = "urdr_grants", "urdr_cell_state", "urdr_streams", "urdr_deletions", "urdr_shards"
 	start := func(b *busyShard, r v.StartSubscriberRequest_builder) error {
 		_, err := b.StartSubscriber(b.t.Context(), r.Build())
 		return err
@@ -136,6 +136,16 @@ func TestWritersLockInOneOrder(t *testing.T) {
 				return err
 			}
 		}},
+		"a command writes to one stream and reads another": {[]string{streams, deletions, shards}, func(b *busyShard, n int) func() error {
+			return func() error {
+				id := fmt.Sprint("reads", n)
+				_, err := b.CommitAtomic(b.t.Context(), v.CommitAtomicRequest_builder{
+					Decisions: []*v.CommitDecisionRequest{decide("cart", id, n, 1), decide("stock", id, n, 0)},
+				}.Build())
+				return err
+			}
+		}},
+		"a command writes no event": {[]string{deletions}, func(b *busyShard, _ int) func() error { return b.reject }},
 		"a delivery": {[]string{grants}, func(b *busyShard, _ int) func() error {
 			return func() error {
 				d := pull(b)
@@ -218,7 +228,7 @@ func TestWritersLockInOneOrder(t *testing.T) {
 				return errors.Join(err, ack(b, d, false, false))
 			}
 		}},
-		"a deletion ends a parked stream": {[]string{grants, state, streams}, func(b *busyShard, n int) func() error {
+		"a deletion ends a parked stream": {[]string{grants, state, streams, deletions}, func(b *busyShard, n int) func() error {
 			id := "bad"
 			if n > 0 {
 				id = fmt.Sprint("worse", n)
@@ -269,8 +279,10 @@ func TestWritersLockInOneOrder(t *testing.T) {
 	t.Run("a restore", func(t *testing.T) {
 		t.Parallel()
 		b := newBusyShard(t)
-		if got := b.lockOrder(func() error { b.isolate(); return nil }); !slices.Equal(got, lockedTables) {
-			t.Errorf("locks %s, want %s", strings.Join(got, ", "), strings.Join(lockedTables, ", "))
+		// It deletes nothing, and keeps commands out by the other tables.
+		want := slices.DeleteFunc(slices.Clone(lockedTables), func(table string) bool { return table == deletions })
+		if got := b.lockOrder(func() error { b.isolate(); return nil }); !slices.Equal(got, want) {
+			t.Errorf("locks %s, want %s", strings.Join(got, ", "), strings.Join(want, ", "))
 		}
 	})
 }

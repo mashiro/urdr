@@ -267,8 +267,7 @@ func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, 
 //     conflict, as does a new event, which changes the head.
 //   - An ignored subscriber may be anywhere. An acknowledgement that parks the
 //     stream reads its head, and one that retries it reads its entry, so each
-//     of them conflicts with the deletion. If it is an Action with fixed
-//     sends, any change of its lane does. See checkUnsent.
+//     of them conflicts with the deletion.
 //
 // A restore writes the control record that checkRunning reads.
 func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp, lanes fdb.RangeResult) error {
@@ -278,7 +277,6 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 	}
 	unread := cellatomic.NewUnread(r)
 	parked := map[string]fdb.FutureByteSlice{}
-	started := map[string]lane{}
 	prefix := g.key(j, "lane")
 	// others is what is left of the range in which a subscriber can start.
 	others := g.laneRange(j)
@@ -307,7 +305,7 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 			return err
 		}
 		others.Begin = append(row.Key[:len(row.Key):len(row.Key)], 0)
-		unread[name], started[name] = true, l
+		unread[name] = true
 		if l.Checkpoint == 0 {
 			continue
 		}
@@ -332,13 +330,6 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 	behind := maps.Clone(unread)
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
 		return err
-	}
-	for name, l := range started {
-		if behind[name] {
-			if err := g.checkUnsent(tx, name, j, l, ref); err != nil {
-				return err
-			}
-		}
 	}
 	for name, missed := range behind {
 		if missed {

@@ -220,10 +220,18 @@ func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("KEY", "OWNER", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "STATE", "ATTEMPTS", "ACTOR")
 	for _, sc := range res.GetCommands() {
-		owner := cmp.Or(sc.GetReactor(), sc.GetProcessingId())
+		owner := cmp.Or(sc.GetReactor(), named(sc.GetHandlerName(), sc.GetProcessingId()))
 		row(w, sc.GetKey(), owner, sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), scheduledState(sc), sc.GetAttempts(), sc.GetActor())
 	}
 	return w.Flush()
+}
+
+// named shows both names of a handler or an effect that was renamed.
+func named(name, stored string) string {
+	if name == "" {
+		return stored
+	}
+	return fmt.Sprintf("%s (stored as %s)", name, stored)
 }
 
 func scheduledState(sc *urdrv1.ScheduledCommand) string {
@@ -269,7 +277,7 @@ func (c *cli) evidence(ctx context.Context, cmd *ucli.Command) error {
 	w := c.table("KEY", "VERDICT", "HELD", "OWNER", "TIMER_ID", "COMMAND", "DETAIL")
 	for _, e := range res.GetCommands() {
 		verdict := enumName(e.GetVerdict(), "SCHEDULED_COMMAND_VERDICT_")
-		row(w, e.GetKey(), verdict, e.GetHeld(), cmp.Or(e.GetReactor(), e.GetProcessingId()), e.GetTimerId(), e.GetCommand(), e.GetDetail())
+		row(w, e.GetKey(), verdict, e.GetHeld(), cmp.Or(e.GetReactor(), named(e.GetHandlerName(), e.GetProcessingId())), e.GetTimerId(), e.GetCommand(), e.GetDetail())
 	}
 	return w.Flush()
 }
@@ -491,7 +499,7 @@ func (c *cli) pendingSends(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("KEY", "SUBSCRIBER", "PROCESSING", "EFFECT", "POSITION", "DESTINATION", "ATTEMPT", "ATTEMPTED_AT")
 	for _, s := range res.GetSends() {
-		row(w, s.GetKey(), s.GetSubscriber(), s.GetProcessingId(), s.GetName(), s.GetPosition(), s.GetDestination(), s.GetAttempt(), timeText(s.GetAttemptedAt()))
+		row(w, s.GetKey(), s.GetSubscriber(), named(s.GetHandlerName(), s.GetProcessingId()), named(s.GetEffectName(), s.GetName()), s.GetPosition(), s.GetDestination(), s.GetAttempt(), timeText(s.GetAttemptedAt()))
 	}
 	if next := res.GetNextCursor(); next != "" {
 		row(w, "--cursor", next)

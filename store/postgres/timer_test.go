@@ -29,7 +29,7 @@ func TestAReservationWaitsForADeletion(t *testing.T) {
 		_, err := b.ChangeTimer(ctx, v.ChangeTimerRequest_builder{SourceEpoch: b.Epoch(),
 			Timer: v.TimerName_builder{Kind: v.TimerName_KIND_DIRECT, Command: "add", Id: "late"}.Build(),
 			Reserve: v.TimerReservation_builder{Epoch: b.Epoch(), ReservationId: "one", Schedule: v.ScheduledRequest_builder{
-				TargetRules: "1/cart", Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "quiet"}.Build()}, Due: timestamppb.New(time.Now().Add(time.Hour)),
+				Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "quiet"}.Build()}, Due: timestamppb.New(time.Now().Add(time.Hour)),
 			}.Build()}.Build(),
 		}.Build())
 		reserved <- err

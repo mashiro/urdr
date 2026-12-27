@@ -24,3 +24,4 @@ cmd/urdr/urdr
 # Local agent settings; the skills in .claude/skills are shared
 .claude/*
 !.claude/skills/
+/foundationdb-logs/

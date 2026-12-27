@@ -24,8 +24,9 @@ connections to return to its pool. Closing a FoundationDB Cell cancels
 queue watches. The binding keeps one handle per cluster file for the
 process. Canceling startup cannot interrupt a synchronous bind or undo it.
 Set `WithOutcomeRetention` in the store options of either database
-(`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
-redelivery. Each outcome keeps the time that applied when it was recorded, so a
+(`postgres` or `foundationdb`). Keep outcomes for longer than callers repeat a
+command. An outcome of `Send` stays until its Action is done with the event,
+also when that takes longer. Each outcome keeps the time that applied when it was recorded, so a
 shorter retention does not forget earlier ones sooner. See
 [Changing the outcome retention](#changing-the-outcome-retention).
 A failed audit blocks delivery even when command writes continue.
@@ -94,12 +95,13 @@ other error, `urdr.ReasonOf` says what to do:
 | `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
 | `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
 | `RESEND_UNDECIDED` | The time to decide the request ended less than a minute ago, or an earlier attempt may still decide it | Send the same request again later. If it lasts longer than a minute, look for a transaction on `urdr_commands` that does not end, and compare the clocks |
-| `RETENTION_TOO_SHORT` | The request may be sent for longer than the server keeps outcomes. Another server may have decided it | See [Changing the outcome retention](#changing-the-outcome-retention) |
 | `RESEND_EXPIRED` | The server forgets outcomes, and no server decides the request any more | The same as for `OUTCOME_UNKNOWN` |
 | `REQUEST_CHANGED` | An interceptor or the RPC's handler changed the prepared request. Nothing was decided | Fix the server as in [API.md](API.md#sending-a-command-again), then send the same request again |
 | `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
 | `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller. It does not prove that the refused request never ran, because an earlier outcome can have been forgotten and the id taken by another request since |
 | `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
+| `EVENT_UNKNOWN` | A later release has stored an event that this process does not know. This process cannot decide it | Finish the deployment, or see [Adding an event case](#adding-an-event-case) |
+| `EVENT_KNOWN_NOWHERE` | The same, and no running process knows the event | Deploy a release that has the event, and send the same request again |
 
 During a rolling deployment that changes the target rules, both versions
 refuse the prepared requests of the other. A new request is prepared by the
@@ -109,10 +111,14 @@ the old version until the clients have no errors with `TARGET_RULES_CHANGED`,
 or deploy such a change as a new RPC.
 
 Clients that prepare requests need servers that name their RPCs in
-`urdr.ServeCommands`. Deploy the servers first. A server without the service,
+`urdr.ServeCommands`. Deploy the servers first, wait until every one of them runs
+the new version, and then deploy the clients. A server without the service,
 also one that you roll back to, answers `Unimplemented` and decides nothing.
 The client does not fall back to the command's own RPC. While both versions
-run, some attempts get `Unimplemented`. Send the same request again. If
+run, it repeats the call for up to three seconds until it reaches a server with
+the service. That needs a load balancer that chooses a server for each request. One
+that chooses it for each connection can send every attempt to the same server. If
+the client still returns `Unimplemented`, send the same request again. If
 you roll back all servers, prepared requests wait until the new version is back.
 A server whose Cell is reached over HTTP needs a Cell server of the
 new version too. An old Cell server refuses the commit of a prepared request
@@ -144,38 +150,50 @@ Keep these requirements in mind for every server that serves the service:
 
 ### Changing the outcome retention
 
-Changing `WithOutcomeRetention` affects prepared requests that are not settled:
+Change `WithOutcomeRetention` with a rolling update, in either direction. It
+needs no other step, and going back needs none either. Servers with different
+retentions decide the same requests:
 
-| Change | What happens to a request that was prepared before |
-| --- | --- |
-| Shorter | It gets `RETENTION_TOO_SHORT` until its time is at most the new retention and one minute away. Then it is decided until its time is over |
-| From never forgetting to a retention | It has no time, so it gets `RETENTION_TOO_SHORT` as long as the server has a retention. An outcome that was recorded is still returned |
-| Longer, or never forgetting again | It is decided until its time is over, as before |
+- An outcome keeps the time that was stored with it.
+- A prepared request brings the time until which it may be sent. The server that
+  decides it keeps the outcome at least until then, even if its own retention is
+  shorter.
+- A request that was prepared while the server forgot nothing has no such time.
+  Its outcome stays forever. So does every outcome that was recorded without a
+  retention.
 
-A server never keeps an outcome for longer than its retention, one minute more
-at most, because a request asks for it. Settle the requests without a time
-before you set a retention for the first time: let the clients send them
-until they have an outcome, then change the servers. If some are left
-afterwards, remove the retention again, let the clients finish, and set it
-again. Outcomes that were recorded in between without a retention stay forever.
+A client with a [fixed contract](API.md#sending-a-command-again) goes on giving
+its requests the retention that the contract names. To make their outcomes expire
+with the new retention, ask for a new contract and configure it.
 
-A client with a [fixed contract](API.md#sending-a-command-again) gives each new
-request the retention that the contract names. After the change to a shorter one,
-or from never forgetting to a retention, the server refuses all of its new
-requests, and waiting does not help. So with `WithContract` and with
-`WithRemoteContract`:
+A command that is sent without preparing it has only the retention of the server
+that decided it. Before you make the retention shorter, check that it is still
+longer than callers repeat such commands. This includes a handler that calls
+`Execute` with a command ID of its own. A `Send`, also of a `RemoteCommand`, needs
+it only if you
+[clear a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) and have
+it start at the beginning.
 
-1. Settle the requests that were sent with the old contract. They keep it.
-2. Change the retention.
-3. Ask for a new contract, and configure it. 
+### Outcomes of Actions that wait
 
-A longer retention needs no new contract, but the client only uses it with one.
+The Cell removes an expired outcome of a `Send` only after the Action has passed
+the event. While a stream is parked or an Action is paused, its outcomes stay and
+the Cell looks again every hour. Once it finds an event done, it keeps the outcome
+for the retention once more, and for an hour at least, because a worker that has
+lost its grant can still have an attempt. So the storage for outcomes grows with
+the events that wait, and not only with the retention.
 
-While servers with different retentions run together, one of them can answer
-`RETENTION_TOO_SHORT` and another decide the same request. That is safe. A clock
-that jumps back by more than a minute, or a client that prepares with a
-fixed contract and has a clock that is more than one minute ahead, leads to
-`RETENTION_TOO_SHORT` too.
+This also holds for a handler that a release has removed, because you can go back
+to the former release and the handler gets its waiting events again. When only the
+handler is gone, its Action passes these events at their next retry, and the
+outcomes go after that. When no release runs the Action any more, the outcomes of
+the events that it has not passed stay. To have them removed, run a release that
+still has the Action, without the handler if it should send nothing, until
+`ops.ReadStatus` shows that the Action has caught up and has no parked streams.
+
+The Cell treats the note that a send to another application has begun for an
+effect in the same way. That note keeps a release that sends a command of the App
+instead from sending twice.
 
 ### A Cell of another application
 
@@ -232,7 +250,6 @@ carries a `urdr.v1.Decision`.
 | The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
 | The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
 | The time to decide the prepared request is over by less than a minute, or an earlier attempt may still decide it, and it has no outcome | `FailedPrecondition`, `RESEND_UNDECIDED` | No |
-| The prepared request may be sent for longer than the server keeps outcomes, and it has no outcome | `FailedPrecondition`, `RETENTION_TOO_SHORT` | No |
 | The time to decide the prepared request is over for every server and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
 | An interceptor or the handler changed the prepared request | `InvalidArgument`, `REQUEST_CHANGED` | No |
 | The server does not name the command's RPC in `ServeCommands` | `Unimplemented` | No |
@@ -303,14 +320,24 @@ shows it as `firing`. When its error can never go away, such as a value that
 another stream keeps for good, end the attempts with `urdr unschedule
 --give-up`. An earlier attempt may have run the command, so check that first.
 `urdr unschedule` without the flag cancels only a command whose firing is not
-committed.
+committed. A process that stops during an attempt gives the command back at once.
+While a Cell server restarts, the process repeats the result of the attempt. If the
+answer to its request for the attempt was lost, it gives the attempt back.
+After a crash, another process tries it when the lease of a minute is over.
 
-A schedule also keeps the target rules of the command. After a deployment that
-changes them or removes the command, only a process of the old release runs it.
-A process that cannot run a due command does not take it, also when it would
-choose another stream for the request under the same rules. The command keeps its
-attempts, stays cancelable unless it is already `firing`, and counts as overdue.
-Nothing is logged about it, so look in `urdr scheduled` for one past its time.
+A deployment can change which streams a command is for. Either release then runs
+what the other one scheduled, on the streams that it chooses itself, and the
+command takes effect once. Nothing has to wait for the end of the deployment or be
+scheduled again, also when the new release is taken back. While more than one
+release runs, an attempt that outlives its lease of a minute can move a command
+that another release moves at the same time. After eight moves the attempt ends
+with `Unavailable`, is logged as failed and is tried again later like any other.
+
+After a deployment that removes a command, only a process of the old release runs
+what is scheduled of it. A process without the command does not take it. The
+command keeps its attempts, stays cancelable unless it is already `firing`, and
+counts as overdue. Nothing is logged about it, so look in `urdr scheduled` for one
+past its time. Keep the command registered until none is left.
 
 Such commands never stop other shards. On their own shard a scheduler has to read
 past the ones that were due earlier. It goes on where the last poll ended, up to
@@ -319,10 +346,7 @@ several polls. A poll follows 250 ms after the end of the one before. If new
 ones with an earlier due time keep arriving faster than that, the commands
 behind them on the shard wait until this ends.
 
-During a rollout the commands wait until the new release starts. After it, keep a
-process of the old release until its schedules are done, or remove them and
-schedule the commands again. First check whether a command that is `firing` was
-already decided.
+During a rollout, what only the new release has waits until it starts.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
@@ -347,6 +371,14 @@ event, its error and the next retry.
   once, pause and resume the group.
   A stream that shows no next retry has used up `WithMaxRetries` and needs
   one of these.
+- If the error says that the release does not know an event, nothing failed. The
+  event waits for a process of the release that stores it, and that one takes it at the
+  next retry. If you went back to the older release, it waits until the later one runs
+  again.
+- If the error says that a step was recorded with another type of result, the
+  release is wrong and not the event. Go back, or deploy one that
+  [keeps the type](API.md#changing-a-step). The event waits for it, also with
+  `WithGiveUpAfter` and `WithMaxRetries`.
 - If the event can never succeed and every handler of its case is
   [optional](API.md#6-reacting-to-events), skip it with
   `urdr skip <name> --event <position>`. The stream goes on after it, and the
@@ -397,9 +429,6 @@ stage as labels. IDs, positions and error texts are only in the status.
 
 How to read them:
 
-- A [fixed send](#reconciling-fixed-sends) has no record before it is sent.
-  The count excludes these sends. Check them with `ops.ReconcileFixedSends` on
-  the paused Action.
 - A tracked send that is on its way also counts as unknown. Alert on the duration and
   not on the count. `UNKNOWN_SINCE` is when the first send for the event began,
   so it can be older than the attempt that is open.
@@ -497,9 +526,14 @@ also records the actor and advances one generation marker on shard zero.
 This makes every existing failure due without rewriting any failure payload.
 The give-up interval starts again at the first failure after resume. The pause and the
 decision to grant work serialize on the same row or key. Workers may
-finish an outstanding batch and acknowledge it. After a crash, an
-unacknowledged batch can be redelivered once its lease expires and
-delivery resumes. Deduplicate by event position. Starting the subscriber
+finish an outstanding batch and acknowledge it. A process that stops
+acknowledges the events that it has handled and gives the others back, so
+that another process has them at once. While a Cell server restarts, a process repeats
+the acknowledgement until the lease expires, or for three seconds once it stops.
+In the same way it gives back events that the Cell may have granted without an
+answer. After a crash, or if the Cell does not answer in that time, an
+unacknowledged batch can be redelivered once its lease expires and delivery resumes. The same is so when a handler goes on for
+longer than the lease after the stop. Deduplicate by event position. Starting the subscriber
 again leaves its checkpoint and pause flag intact.
 
 During a FoundationDB audit halt, operators can inspect events, stream
@@ -511,7 +545,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 45. On
+checks. Use a fresh FoundationDB domain and source for layout 56. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -769,6 +803,34 @@ be deleted in the Cell alone. [Erase it](#erasing-a-stream-from-tracked-views).
 
 #### Adding an event case
 
+A process that does not know a stored event
+[refuses the commands that depend on it](API.md#adding-an-event). So release the case
+in two steps:
+
+1. Release the code that knows the case, with `urdr.ReadsOnly` for it. Wait until no
+   process of a release before it runs.
+2. Remove `ReadsOnly`, and release the commands that store it.
+
+Run `ops.CheckEmission` with the code of each release before you deploy it. It fails
+with `FailedPrecondition` if the first step is missing or if a process from before it
+still runs. A process that crashed counts for another minute. One that uses neither
+`urdr.App.Run`, `Serve` nor `Handler` counts for a minute after each command. A
+process that serves requests by itself has to call `App.Close` last when it stops.
+Otherwise it counts for another minute, too. An event with `urdr.Ignorable` needs only
+one release.
+
+Only these two steps make sure that no command fails. If you store the case in one step
+anyway, clients of the generated code look for a process that knows it for at most ten
+seconds, and then fail as well. They fail at once if no such process runs, as after a
+return to the former release. At the start of the deployment few processes know it. If
+one of 100 does and each attempt goes to any of them, about one command in eight that
+depends on the event finds none in 200 attempts. Other clients see
+`Unavailable` with `EVENT_UNKNOWN` and have to send the command again. Commands that
+decide on a list of the stream type can also be `Aborted` or `Unavailable` more often
+until the former release has stopped, because the two no longer share the rows. The
+same happens when you go back from the second release to one before the first.
+`ops.CheckEmission` with the code of the older release says so before you do.
+
 The first process of the new release adds the case to the
 [emission contract](API.md#emission-contract). Processes of the old release go
 on storing the other cases. If a View or Action of the new release requires
@@ -814,7 +876,7 @@ A process of an old release can meet a case that it does not know:
 
 So for the second kind deploy the readers before anybody writes the case:
 
-1. Release a version that knows the case but has no command that writes it. Keep
+1. Release a version that knows the case and has `urdr.ReadsOnly` for it. Keep
    the old View in it, and list all of its old cases with `WithCase`. That is the
    same contract as before, so the View keeps its progress and tables. Leave the
    upcaster's results for the old cases as they are. Add a generation of the View
@@ -865,8 +927,9 @@ the rows of both releases side by side, and each release reads its own.
    type. To do it ahead of the deployment, call `App.Migrate` and then
    `ops.PrepareLists` in a job. Several processes can do it at once, and one
    that stops loses nothing.
-2. While both releases run, a command stores the rows of its own release and
-   records that the stream's row in the other version is outdated. Each process
+2. While both releases run, a command stores the rows of its own release. It
+   also stores the row of the other version if it can make the same one, and
+   otherwise records that this row is outdated. Each process
    that runs its App makes such rows from the events about once a second. A
    reader makes those that are left when it asks, so its page still has every
    command that has returned. This costs it time in proportion to them, but it
@@ -892,6 +955,113 @@ more than the state, such as the time.
 
 The Cell keeps at most four versions of a list. A fifth one replaces the
 oldest.
+
+#### Changing a list that commands decide on
+
+A command with [`urdr.RowsBy`](API.md#deciding-on-a-list) commits only while no
+row of the list is outdated. Commands of a release that does not make these
+rows leave them outdated, and under load the others then fail with `Aborted` or
+`Unavailable`. So the releases that run side by side have to make the same rows.
+Each kind of change has a way to do that without a stop, and a release that
+does not take it is refused when it starts, as described below:
+
+- **A new rule.** Release the list or its index first, and the command that
+  decides on it next. While a release without the list runs, its commands leave
+  the rows outdated.
+- **Another row, index or order.** Keep the former functions for one release:
+
+  ```go
+  former := urdr.NewList(orders, "open", Order.OpenRowBefore)
+  urdr.By(former, "email", (*shopv1.Order).GetEmail)
+  list := urdr.NewList(orders, "open", Order.OpenRow,
+  	urdr.WithListVersion[*shopv1.Order]("2"), urdr.WithFormerList(former))
+  ```
+
+  Its commands store the rows of both versions and decide on the former one
+  while the release before runs. Remove `former` in the release after that.
+  This needs the same `Apply`. If that changes too, take two releases: first the
+  state, with the same rows, and then the rows.
+  Commands of the new release look for their value in the former rows. If they
+  now look for something else than the former function of `By` returns, such as
+  an address in lower case, give the index another name.
+- **A new event.** Release the code that knows it first and the command that stores
+  it next, as in [Adding an event case](#adding-an-event-case). Until the event is
+  stored, the new release makes the rows of the former one as well, and both decide on
+  them. Once it is stored, a release that does not know it does not decide on the list
+  any more, unless the event is `urdr.Ignorable`. With snapshots, a command on a
+  stream that has the new event reads all its events while the former version of the
+  list is there. All other streams cost nothing more.
+- **Another state**, that is another version for `SnapshotEvery`. If the rows
+  stay the same, say so:
+
+  ```go
+  orders.SnapshotEvery(100, "2") // It was "1".
+  list := urdr.NewList(orders, "open", Order.OpenRow,
+  	urdr.WithSameRowsAsState[*shopv1.Order]("1"))
+  ```
+
+  Its commands make the rows of both releases and decide on the former ones while
+  the release before runs. If the rows change with the state, let the state keep
+  what the former rows need, and change the rows in the release after that with
+  `urdr.WithFormerList`. Leave `WithSameRowsAsState` until the state changes
+  again. Removing it makes the rows of the list again.
+  A stream that gets its first snapshots, or has none any more, needs nothing: its
+  rows are taken to be the same and compared.
+- **An upcaster** needs [an operation](API.md#emission-contract). Only one of the
+  releases can store events at a time. If a stream has an upcaster that stays as it
+  is and gets a new event, both releases run, but their commands can disturb each
+  other as above.
+
+A release does not start if commands of a release of the last 24 hours decide on
+the list too, and neither makes the rows of both: `urdr.Run` and
+`ops.PrepareLists` fail with `FailedPrecondition`. This is so when you leave
+`former` or `WithSameRowsAsState` out, too early or at all, or skip a release.
+Once no process of the other release runs, call `ops.RetireLists` with the code of
+the new one. It removes all versions that this code does not have.
+`ops.CheckEmission` reports it before you deploy. A refused release leaves
+nothing that keeps the former one from starting.
+
+**When the rows are not the same.** The new release cannot know whether what
+`WithSameRowsAsState` says is right, so it compares. While it makes its rows of
+the stored events, it compares each stream with the row that the former release
+has stored. Before a later process starts to serve, it does the same for the
+streams that the former release has changed since. A difference stops the start
+with `FailedPrecondition` and names a stream. That release goes on, and no row
+of it has been replaced before the first process serves. To find out which side
+is wrong, run `ops.CheckLists` with the code of the former release:
+
+- It reports nothing: the new release makes other rows. Stop it and call
+  `ops.RetireLists` with the code of the former release, which removes what the new
+  one has left. Then start the corrected one.
+- It reports the stream, too: the stored rows were wrong before, because a function
+  or `Apply` was changed without another version of the list. Repair them first
+  with a release that changes only `urdr.WithListVersion` and keeps the former
+  list (`urdr.WithFormerList`). Then change the state.
+
+A difference that no stored event shows cannot be found at the start. When a later
+event shows it, a running App of either release logs an error, and `ops.CheckLists`
+reports it. Until then the former release may have decided on wrong rows. If the new
+release is right, finish the deployment and call `ops.RetireLists` with its code. If
+it is wrong, stop it and make the same call, and right after it another one with the
+code of the former release. Together they remove all rows that the wrong release has
+made. The former release makes its own again, and until that is done its commands
+that decide on them are `Unavailable`. Then start the corrected release.
+
+A row that is outdated at the start cannot be compared either. The process logs
+how many there were.
+
+**Commands before the start.** A process that sends commands without `urdr.Run`,
+such as a job, does not make the rows of the former release before the ones of its
+own are there. It leaves them outdated, and the former release makes them again.
+Call `ops.PrepareLists` in it first if it sends many.
+
+A process of the former release can start again at any time, and you can go back
+to that release as it was. Both decide on the version that both make.
+
+**A changed rule.** Each release obeys its own while both run. After you lower a
+limit from five to three, the former release still accepts a fourth. If that
+must not happen, stop the former release first. Rows that already break a new
+rule stay. Only the next command is refused.
 
 #### Handing a View or an Action over
 
@@ -1114,10 +1284,10 @@ conflicts with it:
 
 | | First attempt | After a conflict |
 | --- | --- | --- |
-| Commands with events, on every shard | Go on. Those on the stream itself can wait | Wait until the attempt ends |
+| Commands with events, on every shard | Go on. Those on the stream itself can wait, and those that also read another stream or decide on a list wait while it commits | Wait until the attempt ends |
 | Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the attempt ends |
 | Steps, schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
-| Commands without events, such as rejections | Go on | Go on |
+| Commands without events, such as rejections | Go on until the stream is removed, and wait while the deletion commits | The same |
 | Queries and other reads | Go on | Go on |
 
 After a conflict, the deletion locks `urdr_grants`, `urdr_cell_state` and
@@ -1138,8 +1308,9 @@ database user stays in force:
 - `idle_in_transaction_session_timeout` is at most 2 s in every attempt.
   PostgreSQL ends the transaction if the process that deletes is lost, even
   when nothing closes its connection. Until then, a subscriber on which the
-  stream is parked can get nothing from that shard. A process that stops for
-  longer than this during a deletion gets `Unavailable`.
+  stream is parked can get nothing from that shard, and if
+  the process is lost while it commits, commands that only read something wait
+  too. A process that stops for longer than this during a deletion gets `Unavailable`.
 
 Do not run deletions during maintenance on these tables. A deletion that keeps
 conflicting with other work can ask for the locks and give up several times, and
@@ -1155,8 +1326,8 @@ cancelled call can also come after a commit. It is safe to repeat the
 deletion in every case.
 
 To erase many streams, call `Delete` for one after the other and leave pauses
-between them. Deletions that run at the same time conflict with each other as
-well, and each conflict makes the writers of all shards wait. Watch the latency
+between them. The deletions of one process take turns. Those of several processes
+conflict with each other, and each conflict makes the writers of all shards wait. Watch the latency
 of commands and `Behind` while you do it, and prefer quiet hours.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
@@ -1190,8 +1361,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 39 requires a
-new database. FoundationDB layout 45 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 52 requires a
+new database. FoundationDB layout 56 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1218,10 +1389,9 @@ applies, because it would leave the rows of the View. Use
   that one of its events scheduled, holds the decision back until it ended. The
   log names it. Cancel it, or give up on it if its firing is committed. To let it
   run, abort. `Stream.Delete` refuses such a stream too.
-- An `Action` with [fixed sends](#reconciling-fixed-sends) that was given an event
-  of the stream holds the decision back until it passes the event or its sends
-  are recorded, also as an ignored subscriber and also when it got the event during
-  the operation. Reconcile them, or abort.
+- A send without a recorded outcome for an event of the stream holds the decision
+  back, also one of an ignored subscriber. [Reconcile it](#reconcile-a-send-of-a-paused-action),
+  or abort.
 - A View that no running App has any more still takes part, because its tables can
   hold the stream. Run an App that has it and its `OnErase`.
 - If the application's database has lost the generation that the Cell serves, the
@@ -1303,7 +1473,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 39 and refuses a database of any other schema
+This version needs schema 52 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1330,6 +1500,7 @@ ahead of its data.
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_emission` | Per-shard epoch and version of the [emission contract](API.md#emission-contract) |
 | `urdr_emission_records` | The versions of the contract and its operations |
+| `urdr_deletions` | Per-shard control rows by which a deletion conflicts with commands that only read a stream |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
 
 ### PostgreSQL backups
@@ -1462,7 +1633,7 @@ remove an entry. If it is lost, keep a restored database isolated.
 
 | Ledger | Isolated database | What happens |
 | --- | --- | --- |
-| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. Its scheduled commands and unresolved sends in the backup end, because they had ended before the erasure. Its fixed sends are not checked again for the same reason. |
+| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. Its scheduled commands and unresolved sends in the backup end, because they had ended before the erasure. |
 | `aborted` | anything but decided | The stream is open. |
 | `preparing` | decided, or aborting | The ledger gets that result, and the database follows. |
 | `preparing` | anything else | Nobody knows. `Inspect` reports a problem and `Resume` refuses. |
@@ -1794,6 +1965,7 @@ operational APIs and telemetry. Inspect the destination as well as the source.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
 supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
+The destination cannot see how far the Action of another application is.
 A destination that forgets outcomes decides a request only until the deadline
 that its contract gave when the request was prepared. A retry after that fails
 with `RESEND_UNDECIDED` for one minute and with `RESEND_EXPIRED` after it,
@@ -1817,21 +1989,44 @@ client.
 `RemoteCommand.Send` and `SendItem` retain the prepared command, logical
 destination, effect key and attempt in the source Cell. The record is on
 the event's shard. It includes the request body and any item ID. It does
-not store the response body. These records currently have no automatic
-collection. Deleting a stream does not erase them. Restrict access to
-worker state and backups. Avoid this path for data that must disappear
-with a stream.
+not store the response body. Restrict access to worker state and backups.
 
-After a lost reply, restart with the same processing ID, authorization
-scope and request. The worker asks for the recorded decision before
+The request body goes from the Cell in the transaction that records the
+destination's decision. A record of a few hundred bytes remains, with the
+decision, the digest of the request and the item ID. With `WithOutcomeRetention`
+it goes once the retention is over and the event is done, like the outcome of a
+command that an Action sent. The event is done when every Action that has or had
+the handler has passed it, and its stream is not parked. Without a retention, the
+default, the record stays for good.
+
+An erasure or a deletion of the stream needs a decision about its sends first. So
+no request body remains in the Cell after it, unless somebody has
+[cleared a halted lane](#recovering-from-an-isolated-subscriber-lane-halt) with an
+undecided send. The small record goes as described above. Do not put personal data
+in an item ID. Backups and a
+[work ledger](#restore-action-work-from-a-ledger) keep the bodies that they have.
+
+A record without a decision is never collected. One that
+[RestoreWork](#restore-action-work-from-a-ledger) has put back has
+[rules of its own](#records-that-a-restore-puts-back).
+
+After a lost reply, restart with the same processing ID and authorization
+scope. The worker asks for the recorded decision before
 sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
-or missing result alone does not justify compensation. Do not skip, erase
-or change the destination while an attempt is unresolved. A handler that
-omits a previous call on redelivery cannot reconcile it. Its Ack cannot
-pass the affected event, even on a retry of a parked stream. Recover the
-original handler and reconcile the send. Ignoring this subscriber during
-deletion cannot override an outstanding send.
+or missing result alone does not justify compensation. Do not skip or erase
+an event while an attempt is unresolved. No Ack passes it, even on a retry of a
+parked stream. Ignoring this subscriber during deletion cannot override an
+outstanding send.
+
+A release that sends something else, or nothing, finishes the recorded send
+[with its own request](API.md#change-or-remove-a-remote-send). It waits if it
+does not have the `RemoteCommand` of that destination. The error of the parked
+stream and a warning then name the destination. Deploy a release that has the
+constructor. Run `ops.CheckRemotes` before you leave one out. With a Cell behind
+HTTP, upgrade its servers before the applications. An older server does not tell
+a worker about the open sends that no handler makes now, and refuses to pass
+their events.
 
 Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
 with `--cursor` and the value printed after the page. Each row identifies
@@ -1907,6 +2102,13 @@ events from before the restore. Keep those deliveries on hold until the
 external work has been accounted for. `ops.ReconcileSend` resolves only an entry
 that the Cell still has, and only by its last attempt there. Attempts after
 the backup are not in that entry. Compare it with independent records first.
+
+The Cell cannot refuse a release that sends a command of the App under the same
+effect name instead. Without a ledger, nothing in the restored Cell shows that a
+request had been sent. Do not start such a release until these deliveries are
+reconciled. Restoring the work from a complete ledger puts the note of the send
+back, and the command then does not run.
+
 ### Restore Action work from a ledger
 
 #### Begin to record the work of a running Action
@@ -1999,79 +2201,42 @@ to copy the decision, if the ledger was unavailable
 before the handover. The send still belongs to the owner and contract of its
 first recorded attempt. An attempt still pending in the backup must match them.
 
+#### Records that a restore puts back
+
+RestoreWork goes through the whole ledger, so it also puts back records of sends
+that the Cell had removed before the backup. With `WithOutcomeRetention`, the Cell
+removes them again once their events are done, and the retention or an hour after
+that, whichever is longer. Without a retention they stay for good, like the records
+of all other sends. The rest of this section is about a Cell with one. The recovery
+does not know the retention, so the first process that looks at a record after the
+restore decides by its own.
+
+Some of the records have to wait, because the Action that sent is not in the backup, or did
+not have the handler there. It gets the event again when it is registered. So a
+record waits unless the backup has the Action that sent, and that one has passed the
+event, or has or had the handler.
+
+The wait ends when an Action gets the handler that neither had it in the backup nor
+had given it up there. The record then goes like any other, once that Action has
+passed the event. An Action from the backup that runs again does not end the wait,
+because it can pass the event without the handler.
+
+Two limits remain:
+
+- If no such Action comes, the records stay, for example when the Action from the
+  backup keeps the handler for good. That is a few hundred bytes for each send that a
+  later Action made between the backup and the failure. A record from before the
+  backup can stay in the same way only if the Action that sent had no lanes there any
+  more, or had handed the handler over in a split before it was done with the event.
+  Records that stay delay nothing else.
+- If another new Action takes the handler first and the retention is over after it has
+  passed the event, an Action that starts from the beginning later sends again. That
+  is the same in a Cell that was never restored.
+
 Keep requests, Step results, decisions and verdicts private. Include the ledger
 in your retention and erasure plan. A deleted event cannot become runnable by
 importing a Step. If the backup contradicts the original contract, RestoreWork
 fails. Restore another backup or keep the storage isolated.
-
-### Reconciling fixed sends
-
-A handler of `OnSend` records nothing before it sends, so `urdr pending-sends`
-does not list its sends. Any delivered event that the Action has not passed can
-have been sent. A skip or deletion of such an event fails with "its fixed sends
-are not settled". Usually the Action only has to handle the event. If it cannot,
-let the application run this:
-
-```go
-if err := ops.Pause(ctx, payments); err != nil {
-    return err
-}
-open, err := ops.ReconcileFixedSends(ctx, payments)
-```
-
-The call fails with `FailedPrecondition` while a worker still has a grant. Try
-again after its lease of ten seconds. It makes the commands of each delivered
-event again, looks each one up at its destination and records the decisions. It
-sends and passes nothing. Each recorded event appears in the operator requests
-as "Reconciled sends".
-
-`open` lists the events with a send that has no known decision. A lookup that
-finds nothing does not show that the command was never sent, because it can
-still arrive. Resume the Action, so that it sends the command again, or repeat
-the call later. After a decision for every send, a pause must end before a
-skip, as for any other failure.
-
-An event whose `Send` always fails has no complete set of decisions. Neither an
-operator nor `WithGiveUpAfter` can skip it, even if nothing was ever sent. Deploy
-a corrected `Send` that makes the same sends for the events it already handled.
-
-A parked stream counts with all its events up to the checkpoint, also those that
-no worker has got. A deletion checks at most 1024 delivered events of a stream
-and refuses more. If an operator cleared a lane in the database, the next start
-takes every event of the shard for delivered.
-
-The records contain the requests. They and the marks of complete events are not
-collected, and the deletion of a stream does not erase them.
-
-If a handover moved the handler, the new owner reconciles the events, also those
-that only the former owner was given. A handover that ends the handler waits
-until the former release has passed them. If that one cannot, reconcile and skip
-them there, or abort the operation.
-
-After a restore from a backup, every event that the restore kept and the Action
-has not passed counts as delivered, because the workers of the lost time can
-have got it. Reconcile the sends in this order:
-
-1. Restore the recorded work of the Action [from its
-   ledger](#restore-action-work-from-a-ledger), if it has one, and resume the
-   storage. All Actions stay paused.
-2. Deploy the Action with the same handlers and destinations as before, and
-   call `ops.ReconcileFixedSends`. It records the decisions that the destinations
-   have.
-3. Resume the Action. An event with all decisions goes on with the original
-   effect keys. Any other event from before the restore is not sent again. Its
-   handler looks the command up at each retry, so a command that arrives late
-   still settles it.
-
-A command that was never sent before the restore has no decision either, and
-nothing in the Cell tells the two apart. Such an event stays open until its
-destination has decided the command. The default retries park its stream. Settle
-it with the owner of the destination.
-
-A lookup covers only the events that the restored log has. Use the evidence for
-the questions `recovery.Sends` and `recovery.Decisions` for commands of events
-that the restore removed, for Actions and destinations that were registered
-after the backup, and for an Action that you register again with `FromNow`.
 
 ### A stalled destination
 
@@ -2300,7 +2465,10 @@ through. To recover:
 A cleared lane has lost its position, and the next start chooses a new one
 for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
-hold its receipts. With `FromNow`, the shard goes on after its newest event
+hold its receipts. The Cell may have removed outcomes of `Send`, also of a `RemoteCommand`, for
+events that were done longer ago than the retention. Those commands run again, and
+those requests are sent again. Give the open sends of the lane a decision before you
+clear it ([ReconcileSend](#reconcile-a-send-of-a-paused-action)). With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
 clear the lane. With `FromRelay`, the shard goes on where that relay is
 at the time, with the streams it has parked. The pause and handler version

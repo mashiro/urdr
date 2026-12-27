@@ -66,13 +66,14 @@ type Parked struct {
 	// an operator (urdr.WithMaxRetries). Nothing is retried during a pause.
 	RetryAt time.Time
 	// Waiting says that the event did not fail, but waits for a View
-	// (urdr.WithPublicView, urdr.WithAppliedView). Error names the View then,
-	// and Failures is zero.
+	// (urdr.WithPublicView, urdr.WithAppliedView) or for a process of a later
+	// release (urdr.ReasonEventUnknown). Error says for what. Since is
+	// when it began to wait, and Failures counts the ones before.
 	Waiting bool
 }
 
 // ListParked lists one page of the streams of a group that wait because an event
-// of theirs failed, or waits for a View. Pass the next cursor as after to
+// of theirs failed or waits (Parked.Waiting). Pass the next cursor as after to
 // continue. The last page has an empty one, and none has more than 1000 streams.
 // A page can be shorter than limit.
 func ListParked(ctx context.Context, group Group, after string, limit int) (parked []Parked, next string, err error) {

@@ -38,7 +38,11 @@ func Step(ctx context.Context, a ActionContext, name string, fn func(context.Con
 
 // StepResult returns the first committed choice, even if a concurrent
 // worker computed a different value. Use that result to choose later sends.
-// A nil result records an empty message. A change of type fails the step.
+// A nil result records an empty message.
+//
+// The type of T is stored with the result, so keep it for good and convert in the
+// handler. A step that a release recorded with another type fails. The event then
+// waits for a release that asks for the recorded one.
 func StepResult[T proto.Message](ctx context.Context, a ActionContext, name string, fn func(context.Context) (T, error), opts ...StepOption) (T, error) {
 	var zero T
 	typ := zero.ProtoReflect().Type()
@@ -85,7 +89,7 @@ func actionStep(ctx context.Context, a ActionContext, name, typ string, compute 
 		}
 		span.End()
 	}()
-	step := v.ActionStep_builder{Position: a.position, ProcessingId: a.processingID, Name: name, ResultType: typ}.Build()
+	step := v.ActionStep_builder{Position: a.position, ProcessingId: a.processingID, Name: a.names.effect(name), ResultType: typ}.Build()
 	if o.item != nil {
 		step.SetItem([]byte(*o.item))
 	}
@@ -99,6 +103,9 @@ func actionStep(ctx context.Context, a ActionContext, name, typ string, compute 
 	for {
 		r.SetGrantId(g.id())
 		out, err := g.cell.RecordEffect(ctx, r)
+		if cellstate.IsStepType(err) && step.GetName() != name {
+			err = fmt.Errorf("the step %s: %w", a.names.both(step.GetName()), err)
+		}
 		if err != nil {
 			return nil, undecided(err)
 		}
@@ -141,6 +148,7 @@ func (a ActionContext) testStep(ctx context.Context, name, typ string, compute f
 	if !cellatomic.ValidName(name) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid step name")
 	}
+	_ = a.names.effect(name) // It panics for the same names as a run with a Cell.
 	key := "step/" + name
 	if o.item != nil {
 		key = fmt.Sprintf("step/%q/%q", name, *o.item)

@@ -13,6 +13,7 @@ fi
 if [[ -z ${URDR_TEST_POSTGRES_URL:-} || -z ${URDR_TEST_REDIS_URL:-} ]]; then
     exec scripts/with-test-db postgres redis -- "$0" "$@"
 fi
+scripts/trim-go-cache
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT
 cover() {

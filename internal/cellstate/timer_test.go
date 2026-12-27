@@ -185,6 +185,25 @@ func (c *timerCell) due() map[string]*v.TimerFiring {
 	return out
 }
 
+// attempts returns how often the only scheduled command has failed.
+func (c *timerCell) attempts() int {
+	c.t.Helper()
+	for k, e := range c.state {
+		if !strings.HasPrefix(k, timerNames) && !strings.HasPrefix(k, timerFirings) {
+			continue
+		}
+		var timer Timer
+		if err := Decode(e, &timer); err != nil {
+			c.t.Fatal(err)
+		}
+		if timer.Schedule != nil {
+			return timer.Schedule.Attempts
+		}
+	}
+	c.t.Fatal("nothing is scheduled")
+	return 0
+}
+
 func (c *timerCell) wantCode(what string, err error, want connect.Code) {
 	c.t.Helper()
 	if connect.CodeOf(err) != want {
@@ -196,7 +215,7 @@ var actionTimer = v.TimerName_builder{Kind: v.TimerName_KIND_ACTION, Owner: "unp
 
 func scheduled(request string, due time.Time) *v.ScheduledRequest {
 	return v.ScheduledRequest_builder{
-		Request: []byte(request), TargetRules: "1/order", Targets: []*v.StreamName{v.StreamName_builder{Type: "order", Id: "1"}.Build()},
+		Request: []byte(request), Targets: []*v.StreamName{v.StreamName_builder{Type: "order", Id: "1"}.Build()},
 		InputDigest: []byte(request), Due: timestamppb.New(due),
 	}.Build()
 }
@@ -237,6 +256,32 @@ func (c *timerCell) decide(name *v.TimerName, kind v.TimerDecision_Kind, id stri
 		d.Evidence = "ticket"
 	}
 	return c.change(v.ChangeTimerRequest_builder{Timer: name, Decide: d.Build()}.Build(), nil)
+}
+
+// An attempt of a process that cannot decide the command is none. Otherwise the first
+// real failure would be followed by a long wait.
+func TestARefusalOfAFormerReleaseIsNoAttempt(t *testing.T) {
+	c := newTimerCell(t)
+	if _, err := c.react(cause("one", "a", 5), scheduled("first", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		later bool
+		want  int
+	}{{true, 0}, {true, 0}, {false, 1}, {true, 1}} {
+		f, err := c.claim(actionTimer, only(t, c.due()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.SetRetryAt(timestamppb.New(c.now))
+		f.SetLaterRelease(step.later)
+		if err := c.settle(actionTimer, f); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.attempts(); got != step.want {
+			t.Errorf("after an attempt with later release %v: %d attempts, want %d", step.later, got, step.want)
+		}
+	}
 }
 
 func only(t *testing.T, due map[string]*v.TimerFiring) *v.TimerFiring {
@@ -282,10 +327,15 @@ func TestTheOwningStreamOrdersATimer(t *testing.T) {
 		_, err := c.react(cause("one", "a", 3), s)
 		c.wantCode(name+" of the same event", err, connect.CodeFailedPrecondition)
 	}
+	// Another release can choose other streams. The first ones stay.
 	moved := scheduled("new", at)
 	moved.GetTargets()[0].SetId("2")
-	_, err = c.react(cause("one", "a", 3), moved)
-	c.wantCode("another target of the same event", err, connect.CodeFailedPrecondition)
+	if _, err := c.react(cause("one", "a", 3), moved); err != nil {
+		t.Fatal(err)
+	}
+	if again := only(t, c.due()).GetOperationId(); again != first {
+		t.Fatal("another release made another operation")
+	}
 
 	// Neither a firing nor a cancellation forgets the last event.
 	f, err := c.claim(actionTimer, only(t, c.due()))
@@ -877,7 +927,7 @@ func (q *damagedQueue) GetState(_ context.Context, r *v.GetStateRequest) (*v.Get
 
 func TestDamagedDueIndex(t *testing.T) {
 	q := &damagedQueue{}
-	w := TimerWorker{Runs: func(command, _ string) bool { return command == "credit" }}
+	w := TimerWorker{Runs: func(command string) bool { return command == "credit" }}
 	var sweep DueSweep
 	poll := func() error { return FireDue(t.Context(), q, 0, w, &sweep, func(int) {}) }
 	if err := poll(); connect.CodeOf(err) != connect.CodeDataLoss {
@@ -889,4 +939,45 @@ func TestDamagedDueIndex(t *testing.T) {
 	if !slices.Equal(q.reads, []string{"a", "c"}) {
 		t.Fatalf("read %v, want the timers on both sides of the damaged entry", q.reads)
 	}
+}
+
+// A process that lost the answer of its claim gets the same attempt again, but not
+// more time, and no other process gets it.
+func TestAClaimIsRepeatedWithinItsLease(t *testing.T) {
+	c := newTimerCell(t)
+	if _, err := c.react(cause("one", "a", 1), scheduled("first", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	try := func(f *v.TimerFiring, id string) (uint64, error) {
+		out, err := c.change(v.ChangeTimerRequest_builder{Timer: actionTimer, Claim: v.TimerFiring_builder{
+			OperationId: f.GetOperationId(), Version: f.GetVersion(), AttemptId: id,
+		}.Build()}.Build(), nil)
+		return out.GetFiringVersion(), err
+	}
+	for _, round := range []string{"the name", "a waiting firing"} {
+		f := only(t, c.due())
+		first, err := try(f, round)
+		if err != nil {
+			t.Fatal(round, err)
+		}
+		c.now = c.now.Add(FiringLease / 2)
+		if again, err := try(f, round); err != nil || again != first {
+			t.Fatalf("%s: repeated = %d, %v, want %d", round, again, err, first)
+		}
+		_, err = try(f, "another")
+		c.wantCode(round+": another attempt", err, connect.CodeAborted)
+		c.now = c.now.Add(FiringLease / 2)
+		_, err = try(f, round)
+		c.wantCode(round+": after the lease", err, connect.CodeAborted)
+	}
+	f := only(t, c.due())
+	version, err := try(f, "last")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.settle(actionTimer, v.TimerFiring_builder{OperationId: f.GetOperationId(), Version: version, RetryAt: timestamppb.New(c.now.Add(time.Second))}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = try(f, "last")
+	c.wantCode("an attempt that has ended", err, connect.CodeAborted)
 }

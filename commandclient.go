@@ -12,6 +12,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 )
 
@@ -22,7 +23,10 @@ import (
 //
 // It never sends a prepared request to the command's own RPC, which an older
 // server has too and would run without looking at what was prepared. A server
-// without the CommandService answers Unimplemented and decides nothing.
+// without the CommandService answers Unimplemented and decides nothing. Every
+// call then looks for another server for up to three seconds. It does so for up to
+// ten when a server does not know an event that a later release has stored
+// (ReasonEventUnknown), unless the server says that no running process does. A client in the server's own process does not.
 //
 // A request is prepared for the server's contract: the database, its epoch, how
 // the server chooses streams and how long it remembers outcomes. By default
@@ -68,7 +72,9 @@ func (c *CommandClient[C, R]) Contract(ctx context.Context, request C) (*v.Comma
 	if err != nil {
 		return nil, err
 	}
-	answer, err := c.commands.PrepareCommand(ctx, v.PrepareCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
+	answer, err := served(ctx, c.local(), func() (*v.PrepareCommandResponse, error) {
+		return c.commands.PrepareCommand(ctx, v.PrepareCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
+	})
 	if err != nil {
 		return nil, c.unserved(decision.Undecided(err))
 	}
@@ -90,12 +96,12 @@ func (c *CommandClient[C, R]) checkContract(contract *v.CommandContract) error {
 // new request.
 //
 // The client never asks for another contract. After a restore of the server's
-// database, a change of its target rules, or a shorter retention of its
-// outcomes (ReasonRetentionTooShort), the server refuses all requests of the
-// client, also new ones, until the application makes a client with the new
+// database or a change of its target rules, the server refuses all requests of
+// the client, also new ones, until the application makes a client with the new
 // contract. That is meant: only the application knows which of its requests
-// were sent before, and those must keep their contract. Waiting does not help
-// new requests, whose time to be decided starts when they are made.
+// were sent before, and those must keep their contract. After a change of the
+// retention, the server keeps the outcomes of the client's requests for as long
+// as the contract says, or longer.
 func (c *CommandClient[C, R]) WithContract(contract *v.CommandContract) (*CommandClient[C, R], error) {
 	if err := c.checkContract(contract); err != nil {
 		return nil, err
@@ -140,9 +146,9 @@ func (c *CommandClient[C, R]) PrepareFixed(request C) (C, error) {
 	return prepared(withCommandID(request, c.commandID, c.setCommandID), c.commandID, contractFrom(c.fixed, time.Now()), c.setCommandID)
 }
 
-// contractFrom returns a fixed contract for a request that is made now. A
-// server that forgets outcomes decides it only for as long as it remembers
-// them. It refuses a request from a clock that is too far ahead.
+// contractFrom returns a fixed contract for a request that is made now. If the
+// server forgot outcomes when the contract was made, the request is decided only
+// for that long, and the server keeps its outcome until then.
 func contractFrom(fixed *v.CommandContract, now time.Time) *v.CommandContract {
 	contract := proto.CloneOf(fixed)
 	contract.ClearDecideBefore()
@@ -152,9 +158,67 @@ func contractFrom(fixed *v.CommandContract, now time.Time) *v.CommandContract {
 	return contract
 }
 
+// A client looks for a server that serves the command for up to servedWithin, and
+// for one that knows every event of its streams for up to knownWithin. The first
+// pause is servedPause. At the start of a deployment one server of many knows the
+// event, and nothing tells the client which.
+const (
+	servedWithin   = 3 * time.Second
+	knownWithin    = 10 * time.Second
+	servedPause    = 5 * time.Millisecond
+	servedMaxPause = 50 * time.Millisecond
+)
+
+// served repeats a call until it reaches a server that serves the command with
+// the CommandService and can decide it. During a deployment, others run beside it.
+// They decide nothing. Such a server closes the connection (leave), so that the
+// next call can come to another one. A local call always comes to this process.
+func served[T any](ctx context.Context, local bool, call func() (T, error)) (T, error) {
+	if local {
+		return call()
+	}
+	start, pause, within := time.Now(), servedPause, time.Duration(0)
+	for {
+		out, err := call()
+		switch {
+		case isElsewhere(err):
+			within = knownWithin
+		case isUnserved(err):
+			within = max(within, servedWithin)
+		default:
+			return out, err
+		}
+		if time.Since(start)+pause > within {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return out, err
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, servedMaxPause)
+	}
+}
+
+// local tells whether this process decides the commands of the client.
+func (c *CommandClient[C, R]) local() bool {
+	s, ok := c.commands.(*CommandService)
+	return ok && s.rpcs[c.procedure].local
+}
+
+func isUnserved(err error) bool {
+	return connect.CodeOf(err) == connect.CodeUnimplemented && !decision.Rejected(err)
+}
+
+// isElsewhere reports whether a process of a later release can decide the command
+// that this one did not. Then one runs that knows the event.
+func isElsewhere(err error) bool {
+	return isEventUnknown(err) && !cellatomic.HasReason(err, cellatomic.EventKnownNowhereReason) && !decision.Rejected(err)
+}
+
 // unserved explains that a server has no CommandService.
 func (c *CommandClient[C, R]) unserved(err error) error {
-	if connect.CodeOf(err) == connect.CodeUnimplemented && !decision.Rejected(err) {
+	if isUnserved(err) {
 		return connect.Errorf(connect.CodeUnimplemented, "the server does not serve %s with urdr.v1.CommandService", c.procedure).WithCause(err)
 	}
 	return err
@@ -183,9 +247,15 @@ func (c *CommandClient[C, R]) Execute(ctx context.Context, request C) (R, error)
 // send executes a prepared request.
 func (c *CommandClient[C, R]) send(ctx context.Context, request C) (R, error) {
 	var zero R
-	response, err := executePrepared[C, R](ctx, c.commands, c.procedure, request)
+	response, err := served(ctx, c.local(), func() (R, error) {
+		response, err := executePrepared[C, R](ctx, c.commands, c.procedure, request)
+		if err != nil {
+			err = answered(request, err)
+		}
+		return response, err
+	})
 	if err != nil {
-		return zero, c.unserved(answered(request, err))
+		return zero, c.unserved(err)
 	}
 	if !accepts(response, request) {
 		return zero, connect.Errorf(connect.CodeUnknown, "the server answered %s without its decision; the outcome is unknown", c.operation)
@@ -209,7 +279,9 @@ func (c *CommandClient[C, R]) Lookup(ctx context.Context, request C) (*v.Decisio
 	if err != nil {
 		return nil, err
 	}
-	answer, err := c.commands.LookupCommand(ctx, v.LookupCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
+	answer, err := served(ctx, c.local(), func() (*v.LookupCommandResponse, error) {
+		return c.commands.LookupCommand(ctx, v.LookupCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
+	})
 	if err != nil {
 		return nil, c.unserved(decision.Undecided(err))
 	}

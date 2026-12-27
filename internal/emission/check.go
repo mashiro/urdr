@@ -108,6 +108,7 @@ type typeRules struct {
 	governed  bool
 	rules     string
 	cases     map[int32]string
+	unused    map[int32]bool
 	claims    map[string]bool
 	allClosed bool
 	closed    map[int32]bool
@@ -120,9 +121,10 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{},
 		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}}
 	for _, t := range contract.GetTypes() {
-		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
+		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, unused: map[int32]bool{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
 		for _, c := range t.GetCases() {
 			r.cases[c.GetNumber()] = c.GetName()
+			r.unused[c.GetNumber()] = c.GetUnused()
 		}
 		for _, c := range t.GetClaims() {
 			r.claims[c.GetNamespace()] = true
@@ -209,6 +211,9 @@ func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
 
 // CheckDecision is Check for one stream without unique values.
 func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) error {
+	if r.GetMoved() {
+		return nil // It decides nothing about the stream.
+	}
 	if err := CheckVersion(epoch, d.Version(), r.GetEmission()); err != nil {
 		return err
 	}
@@ -230,6 +235,9 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 		if name, ok := t.cases[e.GetEventNumber()]; !ok || name != e.GetEventCase() {
 			return Refused("the emission contract of the stream type %q has no event case %q with the number %d", typ, e.GetEventCase(), e.GetEventNumber())
 		}
+		if t.unused[e.GetEventNumber()] {
+			return Refused("the emission contract of the stream type %q has the event case %q as unused, which its first writer has to change before", typ, e.GetEventCase())
+		}
 		if t.closed[e.GetEventNumber()] {
 			return closed("the event " + e.GetEventCase() + " of " + typ)
 		}
@@ -244,16 +252,22 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 // where the rows are, without the lists that the contract does not have. The
 // caller records the outdated ones in the same transaction.
 func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, []Outdated) {
-	uniques := r.GetUniques()
-	if slices.ContainsFunc(uniques, func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
-		uniques = make([]*v.UniqueChange, len(uniques))
+	stored := &v.CommitAtomicRequest{}
+	// The events are not copied, so take the fields and not a clone.
+	for field, value := range r.ProtoReflect().Range {
+		stored.ProtoReflect().Set(field, value)
+	}
+	if slices.ContainsFunc(r.GetUniques(), func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
+		uniques := make([]*v.UniqueChange, len(r.GetUniques()))
 		for i, u := range r.GetUniques() {
 			uniques[i] = proto.CloneOf(u)
 			uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
 		}
+		stored.SetUniques(uniques)
 	}
 	rows, outdated := d.Rows(r.GetDecisions(), r.GetRows())
-	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build(), outdated
+	stored.SetRows(rows)
+	return stored, outdated
 }
 
 // LookupNamespace returns where to look up a value of the namespace.

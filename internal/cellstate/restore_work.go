@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/recovery"
 )
@@ -58,6 +59,19 @@ type WorkRepair struct {
 	Progress, Record *v.StateEntry
 	Shard            int
 	Resolve          bool
+	// Sent is set if the backup does not have the send at all. Write it as when
+	// the send begins (Begins), but with the current time as its end, so that the
+	// Cell removes it as soon as nobody asks for it any more. The retention is not
+	// known here.
+	Sent *v.CommitDecisionRequest
+	// Waits is set with Sent if the one that sent is not in the backup, or neither has
+	// the processing ID there nor has passed the event. It is then registered later,
+	// and can handle the event from the beginning. The end of Sent counts only once
+	// the processing ID has or had an owner with lanes that is not one of Holders.
+	Waits bool
+	// Holders are those with lanes in the backup that have the processing ID there, or
+	// had it (IsolatedWork.Holders).
+	Holders []string
 }
 
 // ResolvePending removes only the send that gained a decision.
@@ -65,7 +79,8 @@ func (r WorkRepair) ResolvePending(p PendingEffects, position string) (PendingEf
 	return p.resolved(position)
 }
 
-func workConflict() error {
+// WorkConflict refuses a ledger that says something else than the backup.
+func WorkConflict() error {
 	return connect.NewError(connect.CodeFailedPrecondition, "Action work conflicts with the isolated backup")
 }
 
@@ -78,6 +93,40 @@ type IsolatedWork struct {
 	// Event returns the shard and stream type of a retained event. One that
 	// was deleted in the backup has an empty stream type.
 	Event func(position string) (int, string, error)
+	// Holders returns the owner of a processing ID and each subscriber that had it
+	// until a release left its handler out. Progress tells whether a subscriber has
+	// lanes, and whether it will not get an event any more. Both are nil for a Cell
+	// that keeps every send.
+	Holders  func(processingID string) ([]string, error)
+	Progress func(subscriber, position string) (inCell, passed bool, err error)
+}
+
+// waits tells whether a subscriber that is registered later may ask for the send, and
+// returns the holders in the Cell. The one that sent goes on from its own lanes. So if
+// it has passed the event, or still holds the processing ID, the Cell knows how long
+// it needs the send. The progress of any other holder proves nothing, because one
+// whose handler was left out passes the event without reading the send.
+func (c IsolatedWork) waits(w recovery.ActionWork) (bool, []string, error) {
+	if c.Holders == nil {
+		return false, nil, nil
+	}
+	in, passed, err := c.Progress(w.Subscriber, w.Position())
+	if err != nil || in && passed {
+		return false, nil, err
+	}
+	names, err := c.Holders(w.Effect.GetSend().GetProcessingId())
+	if err != nil || in && slices.Contains(names, w.Subscriber) {
+		return false, nil, err
+	}
+	var holders []string
+	for _, name := range names {
+		if in, _, err := c.Progress(name, w.Position()); err != nil {
+			return false, nil, err
+		} else if in {
+			holders = append(holders, name)
+		}
+	}
+	return true, holders, nil
 }
 
 // workPlace is where the backup has room for an entry.
@@ -99,7 +148,7 @@ func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
 	}
 	if CheckEffect(req) != nil || ActionKey(req) != w.Key || ContractID(w.Group) != w.Contract || w.Group.GetWorkLedger() != w.Ledger ||
 		!slices.ContainsFunc(w.Group.GetHandlers(), func(h *v.GroupHandler) bool { return h.GetProcessingId() == id }) {
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	lost, err := c.Log.Lost(w.Position())
 	if err != nil {
@@ -116,7 +165,7 @@ func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
 	// side of the backup. Check both contracts against the same event and
 	// ledger. An unresolved attempt cannot cross a handover.
 	if !Processes(w.Group, id, at.stream) {
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	if at.owner, err = c.Owner(id); err != nil {
 		return at, err
@@ -133,14 +182,14 @@ func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
 		return at, err
 	}
 	if !Processes(at.contract, id, at.stream) {
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	switch at.contract.GetWorkLedger() {
 	case w.Ledger:
 	case "": // The Action began to record its work after the backup.
 		at.gap = recovery.WorkUnregistered
 	default:
-		return at, workConflict()
+		return at, WorkConflict()
 	}
 	return at, nil
 }
@@ -156,7 +205,7 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 	src, next := page.Review()
 	epoch := c.Log.Epoch()
 	if src != c.Log.PositionInfo().GetSource() || next.Epoch != epoch || next.Operation == "" {
-		return nil, workConflict()
+		return nil, WorkConflict()
 	}
 	key := reviewKey(epoch, next.Ledger)
 	mark, err := c.State(0, key)
@@ -171,30 +220,30 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		done, reconciled := last.Done, last.Reconciled
 		last.Done, last.Reconciled = next.Done, 0
 		if last != next {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		if done >= next.Done {
 			return nil, nil
 		}
 		if done+1 != next.Done {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		next.Reconciled = reconciled
 	} else if next.Done > 1 {
-		return nil, workConflict()
+		return nil, WorkConflict()
 	}
 	var at workPlace
 	w := page.Entry()
 	if next.Count > 0 {
 		if w.Ledger != next.Ledger {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		}
 		if at, err = c.place(w); err != nil {
 			return nil, err
 		}
 		if at.gap != "" {
 			if !page.Reconciled(at.gap) {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			next.Reconciled++
 		}
@@ -214,15 +263,16 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		if old.GetVersion() != 0 {
 			prior := new(v.ActionStep)
 			if old.GetVersion() != 1 || proto.Unmarshal(old.GetValue(), prior) != nil || !proto.Equal(step, prior) {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			return change, nil
 		}
 		message = step
 	} else {
-		if !record.HasDecision() || record.GetAttempt() >= math.MaxInt64 {
-			return nil, workConflict()
+		if !record.HasDecision() || record.GetAttempt() == 0 || record.GetAttempt() >= math.MaxInt64 {
+			return nil, WorkConflict()
 		}
+		record = DecideSend(record, record.GetDecision())
 		prior, err := ReadEffect(old)
 		if err != nil {
 			return nil, err
@@ -233,18 +283,24 @@ func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 		}
 		if prior != nil && !prior.HasDecision() {
 			var pending outstanding
-			if at.owner != w.Subscriber || ContractID(at.contract) != w.Contract || !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
+			if at.owner != w.Subscriber || ContractID(at.contract) != w.Contract || !cellatomic.SameSend(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
 				Decode(open, &pending) != nil || pending.Subscriber != w.Subscriber || pending.Attempt != prior.GetAttempt() {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			change.Resolve = true
 		} else if open.GetVersion() != 0 {
-			return nil, workConflict()
+			return nil, WorkConflict()
 		} else if prior != nil {
 			if !proto.Equal(prior, record) {
-				return nil, workConflict()
+				return nil, WorkConflict()
 			}
 			return change, nil
+		}
+		if prior == nil {
+			change.Sent = cellatomic.SentEffect(record.GetSend())
+			if change.Waits, change.Holders, err = c.waits(w); err != nil {
+				return nil, err
+			}
 		}
 		message = record
 		version = record.GetAttempt() + 1

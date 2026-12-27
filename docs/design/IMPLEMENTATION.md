@@ -112,30 +112,21 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   [Action steps](../../step.go) preserve a typed choice under the
-  processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
-  [Fixed sends](../../fixed_send.go) write nothing before a send. Each lane
-  keeps the end of its grants, and [settlements](../../internal/cellstate/fixed.go)
-  protect delivered events from a skip and a deletion.
-  [Cell tests](../../celltest/fixed.go) end grants in every way, and
-  [application tests](../../tests/fixed_send_test.go) lose replies and
-  reconcile a paused Action. A [handover](../../internal/emission/handover.go)
-  keeps the end and the settlements, and ends a handler only after its former
-  owner has passed what it was given
-  ([tests](../../celltest/handover_fixed.go)).
+  processing ID. An event [waits](../../proofs/protocol/StepTypes.qnt) for a
+  release that reads the type ([tests](../../tests/step_release_test.go)). [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
   of a paused Action, also [after a restore](../../celltest/reconcile.go).
   [External evidence](../../recovery/restore_work.go) can restore the choice
   and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
   [Recovery across a split](../../proofs/protocol/MovedWork.qnt) checks
   the contract of each owner against the same processing ID.
-  After a restore, a [fixed send](../../internal/logposition/log.go) counts as
-  delivered for every event that the log kept and is only looked up
-  ([Cell test](../../celltest/fixed.go),
-  [application test](../../tests/fixed_send_test.go)). An erasure of the source
-  stream waits for their settlement, and no worker gets the events after its
-  decision ([Cell tests](../../celltest/fixed.go),
-  [races](../../store/foundationdb/delete_race_test.go)). At the destination, [an authorized lookup](../../tests/resend_test.go)
-  can still confirm a decision after either stream was erased.
+  An erasure of the source stream waits for the outcome of its sends, and no
+  worker sends for the events after its decision
+  ([model](../../proofs/protocol/ErasedSends.qnt),
+  [Cell test](../../celltest/erasures.go),
+  [races](../../store/foundationdb/delete_race_test.go)). At the destination,
+  [an authorized lookup](../../tests/resend_test.go) can still confirm a decision
+  after either stream was erased.
 - [x] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and
@@ -203,12 +194,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   The console shows these operations and their history. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
   [Destination limits](../../destination.go) slow attempts during outages and
-  [restore concurrency in stages](../../destination_test.go). Fixed sends
-  [probe with a lookup](../../proofs/protocol/SendProbe.qnt) after an outage.
+  [restore concurrency in stages](../../destination_test.go). Tracked sends
+  [look up first](../../proofs/protocol/SendLookups.qnt) after an outage.
   [Ledger checks](../../tests/ledger_status_test.go) compare the IDs of work,
-  skip and timer ledgers. They do not scan the contents. The count of unknown
-  sends covers tracked sends. [Fixed sends](../../tests/fixed_send_test.go)
-  require a lookup to tell which decisions are still missing.
+  skip and timer ledgers. They do not scan the contents.
   Extensions by `App.Migrate` and retired Views are outside the operation history.
 
 ## 4. Measurement and acceptance

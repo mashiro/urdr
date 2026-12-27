@@ -45,6 +45,11 @@ GO_VERSION=$(go env GOVERSION)
 export GO_VERSION=${GO_VERSION#go}
 cleanup() {
     "${compose[@]}" down --volumes
+    if [[ -d $project/foundationdb-logs ]]; then
+        rm -rf foundationdb-logs
+        mv "$project/foundationdb-logs" foundationdb-logs
+        echo "The FoundationDB logs of the failed run are in foundationdb-logs" >&2
+    fi
     rm -f "$project/postgres.out" "$project/memory.out" "$project/foundationdb.out"
     rmdir "$project"
 }

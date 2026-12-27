@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -113,13 +114,20 @@ func TestDeletingAStreamBetweenPagesOfClaims(t *testing.T) {
 					})
 					owners := next.parts()
 					change := func(ctx context.Context, r *deployment) error {
+						var last error
 						for {
 							op, err := ops.BeginEmissionChange(ctx, r.app, "parts")
 							if err == nil {
 								return op.Complete(ctx)
 							}
 							if connect.CodeOf(err) != connect.CodeUnavailable {
-								return err
+								return errors.Join(err, last)
+							}
+							last = err
+							select {
+							case <-ctx.Done():
+								return errors.Join(ctx.Err(), last)
+							case <-time.After(50 * time.Millisecond):
 							}
 						}
 					}
@@ -200,7 +208,7 @@ func emailChanged(id string, permit *v.EmissionPermit) *v.CommitDecisionRequest 
 }
 
 // extendAccountEvents registers field 99 as a later release would.
-func extendAccountEvents(t *testing.T, cell urdr.Cell) *v.EmissionPermit {
+func extendAccountEvents(t *testing.T, cell urdr.Cell, ignorable bool) *v.EmissionPermit {
 	t.Helper()
 	ctx := t.Context()
 	at, err := cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
@@ -210,10 +218,11 @@ func extendAccountEvents(t *testing.T, cell urdr.Cell) *v.EmissionPermit {
 	later := proto.CloneOf(at.GetContract())
 	for _, typ := range later.GetTypes() {
 		if typ.GetStreamType() == "account" {
-			typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed"}.Build()))
+			typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed", Ignorable: ignorable}.Build()))
 		}
 	}
-	out, err := cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later}.Build())
+	out, err := cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later,
+		Stored: []*v.StoredCases{v.StoredCases_builder{StreamType: "account", Numbers: []int32{99}}.Build()}}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +237,7 @@ func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		old.migrate(t)
-		permit := extendAccountEvents(t, old.cell)
+		permit := extendAccountEvents(t, old.cell, false)
 		if _, err := old.cell.CommitDecision(ctx, emailChanged("later", permit)); err != nil {
 			t.Fatal(err)
 		}

@@ -2,7 +2,7 @@
 // answered. Replies get lost, the server's target rules change, a restore
 // drops or keeps the outcome, and a new request in the restored database has
 // the same command ID. Some servers forget outcomes, their clocks differ and
-// their retention changes. Some are too old to know what a question or a
+// each has another retention. Some are too old to know what a question or a
 // prepared request is. Some callers may not run the command. An attempt may
 // stop between its last look at the clock and its commit, and goes on after its
 // caller gave up.
@@ -21,7 +21,10 @@ module Resend {
   pure val skew = if (fault == "clock") 0 else 1
 
   // What a target recorded under the command ID. Epoch 0 stands for nothing.
-  type Outcome = { epoch: int, kind: str, own: bool }
+  // It stays for as long as its server keeps it ("server") or the prepared
+  // request may be decided ("request"). With "told", the prepared request was
+  // answered with it and it can still go like the first kind.
+  type Outcome = { epoch: int, kind: str, own: bool, stays: str }
   // An attempt that the database runs. Until it holds the key of the outcome, it
   // waits for it. Then it looks at its clock for the last time, and commits this
   // at any time later. No kind stands for no attempt.
@@ -39,8 +42,11 @@ module Resend {
     first: { epoch: int, rule: int },
     // The request was prepared for an epoch or rules that had ended.
     stale: bool,
-    // The server forgets outcomes, and does so too early for the request until
-    // its time is nearer.
+    // The request has a time until which it may be decided. One that was
+    // prepared for a server that forgets nothing has none.
+    timed: bool,
+    // The server that has the request forgets outcomes, and keeps them for less
+    // time than the request may be sent.
     forgets: bool,
     short: bool,
     time: int,
@@ -63,11 +69,11 @@ module Resend {
     // The caller was told that nothing was decided yet, and something was.
     misled: bool,
     // Every decision of the caller's request, also those a restore dropped.
-    history: List[{ target: str, kind: str }]
+    history: List[{ target: str, kind: str, plain: bool }]
   }
   var s: State
 
-  pure val none = { epoch: 0, kind: "", own: false }
+  pure val none = { epoch: 0, kind: "", own: false, stays: "server" }
   pure val nobody = { target: "", kind: "", ahead: 0, holds: false }
   pure def target(rule) = if (rule == 1) "B" else "C"
 
@@ -81,7 +87,7 @@ module Resend {
       short implies forgets,
       s' = {
         epoch: 1, known: 1, rule: 1, old: old, results: Map("B" -> none, "C" -> none),
-        first: { epoch: 1, rule: 1 }, stale: false, forgets: forgets, short: short, time: 0, ahead: 0,
+        first: { epoch: 1, rule: 1 }, stale: false, timed: forgets, forgets: forgets, short: short, time: 0, ahead: 0,
         pc: "new", pending: nobody, sent: false, reply: "none", allowed: allowed, claimed: claimed, billed: false,
         over: false, broken: false, misled: false, history: []
       }
@@ -96,20 +102,16 @@ module Resend {
   // An outcome of another epoch than the request's first one is not its own.
   // Its own request gets it for as long as the server has it.
   def found(ahead) =
-    if (saved.epoch == 0 or (fault == "hide" and s.forgets and s.time + ahead >= before)) "miss"
+    if (saved.epoch == 0 or (fault == "hide" and s.timed and s.time + ahead >= before)) "miss"
     else if (saved.epoch == s.first.epoch or fault == "adopt") saved.kind
     else "other"
 
   // Until its time, a request without an outcome was not decided. Then nobody
   // can tell, and it is over once no clock is before its time.
   def ended(ahead) =
-    if (not(s.forgets) or s.time + ahead < before) "no"
+    if (not(s.timed) or s.time + ahead < before) "no"
     else if (s.time + ahead < before + skew) "later"
     else "expired"
-
-  // A server with a shorter retention than the request asks for decides it
-  // only when its time is near.
-  def early(ahead) = s.short and s.time + ahead < before - 1
 
   // The request is over only when no attempt can commit any more. The server
   // makes sure of that by ending the one that holds the key, or says that it
@@ -123,9 +125,27 @@ module Resend {
       billed: s.billed or (safe == "accepted" and s.sent) }
 
   def decided(on, kind) = { ...s,
-    results: s.results.set(on, { epoch: s.epoch, kind: kind, own: true }),
-    history: s.history.append({ target: on, kind: kind }),
+    results: s.results.set(on, { epoch: s.epoch, kind: kind, own: true, stays: "request" }),
+    history: s.history.append({ target: on, kind: kind, plain: false }),
     broken: s.broken or s.over }
+
+  // The prepared request finds an outcome. It lasts for as long as the request
+  // may be decided before anybody is told of it.
+  def finds(state, got) =
+    if (not(got.in(Set("accepted", "rejected"))) or saved.stays == "request") state
+    else { ...state, results: state.results.set(stream, { ...saved, stays: if (fault == "unheld") "told" else "request" }) }
+
+  // The caller also sends the same command without preparing it, under the same
+  // command ID. The server keeps that outcome as long as it keeps any. After the
+  // time of the prepared request it is a new command.
+  action plain(kind) = all {
+    not(s.pc.in(Set("new", "decide"))),
+    s.allowed, not(s.over), not(s.timed) or s.time < before,
+    { epoch: s.epoch, rule: s.rule } == s.first,
+    saved.epoch == 0, not(s.pending.holds),
+    s' = { ...s, results: s.results.set(stream, { epoch: s.epoch, kind: kind, own: true, stays: "server" }),
+      history: s.history.append({ target: stream, kind: kind, plain: true }) }
+  }
 
   // An old server runs whatever reaches the command's own RPC.
   action probed = all {
@@ -147,14 +167,15 @@ module Resend {
       else if (fault == "memory") { epoch: s.known, rule: s.rule }
       else { epoch: s.epoch, rule: s.rule }
     s' = { ...s, first: first, stale: first != { epoch: s.epoch, rule: s.rule },
-      known: if (fault == "memory") s.known else s.epoch, pc: "idle", billed: s.billed or fault == "question" }
+      timed: s.forgets, known: if (fault == "memory") s.known else s.epoch, pc: "idle", billed: s.billed or fault == "question" }
   }
 
   // A caller with a fixed contract prepares without asking. The contract is
-  // from the start of the caller, and it may know that it is old.
-  action fix = all {
+  // from the start of the caller, and it may know that it is old. The server may
+  // have forgotten nothing then.
+  action fix(timed) = all {
     s.pc == "new",
-    s' = { ...s, first: { epoch: 1, rule: 1 }, pc: "idle" }
+    s' = { ...s, timed: timed, first: { epoch: 1, rule: 1 }, pc: "idle" }
   }
 
   // An old server does not answer. Without an outcome, an earlier one may be
@@ -173,7 +194,7 @@ module Resend {
       else if (ended(ahead) == "expired") (if (fault == "vague") "undecided" else "expired")
       else if (ended(ahead) == "later") (if (fault == "hasty") "undecided" else "later")
       else "undecided"
-    s' = { ...told(answer, ends), billed: s.billed or (fault == "question" and answer == "undecided") }
+    s' = finds({ ...told(answer, ends), billed: s.billed or (fault == "question" and answer == "undecided") }, answer)
   }
 
   action receive(ahead, ends) = all {
@@ -193,13 +214,11 @@ module Resend {
     else if (s.first.rule != s.rule and fault != "rule")
       s' = { ...now, reply: "incompatible" }
     else if (got != "miss")
-      s' = { ...now, known: known, reply: got, billed: s.billed or got == "accepted" }
+      s' = finds({ ...now, known: known, reply: got, billed: s.billed or got == "accepted" }, got)
     else if (s.first.epoch != known and fault != "retag")
       s' = { ...now, known: known, reply: "unknown" }
     else if (ended(ahead) != "no" and fault != "late" and fault != "cellid")
       s' = { ...told(ended(ahead), ends), sent: true, ahead: ahead, known: known }
-    else if (early(ahead))
-      s' = { ...told(if (fault == "brief") "expired" else "short", ends), sent: true, ahead: ahead, known: known }
     else
       s' = { ...now, known: known, reply: "none", pc: "decide" }
   }
@@ -256,7 +275,7 @@ module Resend {
       else if (got != "miss") got
       else if (s.known != s.epoch) "unknown"
       else ended(s.ahead)
-    s' = { ...told(answer, ends), known: s.epoch, pc: "idle" }
+    s' = finds({ ...told(answer, ends), known: s.epoch, pc: "idle" }, answer)
   }
 
   action answer = all {
@@ -268,16 +287,25 @@ module Resend {
     s' = { ...s, pc: "idle", reply: "lost" }
   }
 
-  action tick = all { s.forgets, s.time < 4, s' = { ...s, time: s.time + 1 } }
-  // A process removes an outcome when it is over by its own clock.
+  action tick = all { s.time < 4, s' = { ...s, time: s.time + 1 } }
+  // A process removes an outcome when it is over by its own clock. The outcome
+  // stays for as long as the request may be decided, whatever the retention of
+  // the server that recorded it: for ever if the request has no time.
   action forget(ahead) = all {
-    s.forgets,
-    s.time + ahead >= before + skew or fault == "early",
+    s.forgets or s.timed,
+    val brief = s.results.get("B").stays != "request"
+    all {
+    (brief and s.forgets) or (s.timed and s.time + ahead >= before + skew) or fault == "early" or (fault == "brief" and s.short)
+      or (fault == "endless" and s.time + ahead >= before + skew),
     s.results.get("B").own,
-    s' = { ...s, results: s.results.set("B", none) }
+    // An outcome of a command without preparation that went before the prepared
+    // request found it counts for nothing.
+    s' = { ...s, results: s.results.set("B", none), history: if (s.results.get("B").stays == "server") [] else s.history }
+    }
   }
-  // Another version of the server has another retention.
-  action configure = all { s.forgets, s' = { ...s, short: not(s.short) } }
+  // Another server has another retention, or none. A request is decided by
+  // whichever it reaches.
+  action configure(forgets, short) = all { short implies forgets, s' = { ...s, forgets: forgets, short: short } }
 
   // A caller that lost the request prepares the same one again. Its deadline
   // comes from the event that it is sent for.
@@ -311,13 +339,14 @@ module Resend {
     s.pc != "new",
     s.first.epoch == 1,
     s.results.get("B").epoch == 0,
-    s' = { ...s, results: s.results.set("B", { epoch: 2, kind: kind, own: false }) }
+    s' = { ...s, results: s.results.set("B", { epoch: 2, kind: kind, own: false, stays: "server" }) }
   }
 
   action step = any {
     probed,
     prepare,
-    fix,
+    fix(true),
+    fix(false),
     nondet ahead = Set(0, 1).oneOf()
     nondet ends = Set(true, false).oneOf()
     any { lookup(ahead, ends), receive(ahead, ends), recover(ends), forget(ahead) },
@@ -330,7 +359,9 @@ module Resend {
     answer,
     lose,
     tick,
-    configure,
+    configure(false, false),
+    configure(true, false),
+    configure(true, true),
     restart,
     route,
     release,
@@ -339,16 +370,18 @@ module Resend {
     restore(false),
     fresh("accepted"),
     fresh("rejected"),
+    plain("accepted"),
+    plain("rejected"),
     s' = s
   }
 
   val once = s.history.length() <= 1
-  val fixed = s.history.indices().forall(i => s.history[i].target == target(s.first.rule))
+  val fixed = s.history.indices().forall(i => s.history[i].plain or s.history[i].target == target(s.first.rule))
   // The caller believes an outcome only if its own request had it.
   val proven = s.reply.in(Set("accepted", "rejected")) implies
     s.history.indices().exists(i => s.history[i].kind == s.reply)
   // Neither a question nor an unprepared request decides anything.
-  val quiet = s.sent or s.history.length() == 0
+  val quiet = s.sent or s.history.indices().forall(i => s.history[i].plain)
   // A new request that asked the server is for what the server is now.
   val current = not(s.stale)
   // The server says that nothing was decided so far only when that is certain.

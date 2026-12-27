@@ -32,33 +32,33 @@ url_api = "https://api.github.com/repos/bufbuild/buf/releases/assets/828462371"
 provenance = "minisign"
 
 [[tools."github:mashiro/otelop"]]
-version = "3.1.0"
+version = "3.2.0"
 backend = "github:mashiro/otelop"
 specifiers = ["latest"]
 
 [tools."github:mashiro/otelop"."platforms.linux-arm64"]
-checksum = "sha256:3035d3bd23112bf6b54fa51832b4ff00262b8bf1d6feacd40adb3fdcfd8093a2"
+checksum = "sha256:2aa4f91534090faa74553fcdfebe405106f7291acdbb3fedf3740b6352fdda3c"
 checksum_source = "mise-versions"
-url = "https://github.com/mashiro/otelop/releases/download/v3.1.0/otelop_3.1.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/870666276"
+url = "https://github.com/mashiro/otelop/releases/download/v3.2.0/otelop_3.2.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/921768528"
 
 [tools."github:mashiro/otelop"."platforms.linux-x64"]
-checksum = "sha256:1cbbe84960042135b1ea34a46fdd64544967299c8c782351d2318f1c783c1ccf"
+checksum = "sha256:13cf9379a6879d2755a23e6c3c6e94af4aeb27cce6051f8959f7f31563f429eb"
 checksum_source = "mise-versions"
-url = "https://github.com/mashiro/otelop/releases/download/v3.1.0/otelop_3.1.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/870666271"
+url = "https://github.com/mashiro/otelop/releases/download/v3.2.0/otelop_3.2.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/921768529"
 
 [tools."github:mashiro/otelop"."platforms.macos-arm64"]
-checksum = "sha256:be73a350119e523450abce70c37baba4b29120759b010427e1e9ce4238f6d5b0"
+checksum = "sha256:4fac513da642c1d6f4c2a687b5cc5ce6d1ae1eeed4a53cf24d3d23ea7dc9136c"
 checksum_source = "mise-versions"
-url = "https://github.com/mashiro/otelop/releases/download/v3.1.0/otelop_3.1.0_darwin_arm64.zip"
-url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/870666269"
+url = "https://github.com/mashiro/otelop/releases/download/v3.2.0/otelop_3.2.0_darwin_arm64.zip"
+url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/921768534"
 
 [tools."github:mashiro/otelop"."platforms.macos-x64"]
-checksum = "sha256:a49c64776481f58da78c69defd6560dd99051bdf914c0a4de083fad66a66864d"
+checksum = "sha256:a704e37e1c9a09e1b787dfc7cfa145aff1e4713477fe79cb030fd3a868d4aaa6"
 checksum_source = "mise-versions"
-url = "https://github.com/mashiro/otelop/releases/download/v3.1.0/otelop_3.1.0_darwin_amd64.zip"
-url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/870666270"
+url = "https://github.com/mashiro/otelop/releases/download/v3.2.0/otelop_3.2.0_darwin_amd64.zip"
+url_api = "https://api.github.com/repos/mashiro/otelop/releases/assets/921768527"
 
 [[tools."github:quint-co/quint"]]
 version = "0.8.0"

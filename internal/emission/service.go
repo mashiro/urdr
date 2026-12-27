@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -48,6 +49,11 @@ type Tx interface {
 	State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error)
 	// Change applies changes to the state of a shard, like ApplyState.
 	Change(shard int, changes ...*v.StateChange) error
+	// Forget removes an entry from the state of a shard if it is still the same one. The
+	// versions of an entry begin again after its end, so its value counts too.
+	Forget(shard int, entry *v.StateEntry) error
+	// Now is the time by the clock that ends the grants of the Cell.
+	Now() (time.Time, error)
 	// Known tells whether there is anything of a subscriber.
 	Known(name string) (bool, error)
 	// SetLanes gives every lane of a started group a contract, and stops or
@@ -77,11 +83,22 @@ type Tx interface {
 	// rows have the name of the stored list, and the streams are in the order of
 	// their IDs.
 	StoreRows(streamType string, rows []*v.StreamRow, fill bool) error
-	// Differ returns the streams that have the version and another row, which is
-	// not outdated. It reads everything at one moment.
-	Differ(streamType string, rows []*v.StreamRow) ([]string, error)
+	// Differ compares rows with the stored ones, all at one moment.
+	Differ(streamType string, rows []*v.StreamRow) (Difference, error)
 	Lanes
 	Streams
+}
+
+// Difference is what a comparison of rows with the stored ones finds. A deleted
+// stream is in none of them.
+type Difference struct {
+	// Different are the streams that have the version and another row, which is not
+	// outdated.
+	Different []string
+	// Moved are the streams that have another version.
+	Moved []string
+	// Outdated counts the streams that have the version and an outdated row.
+	Outdated uint32
 }
 
 // Store is what a Cell implements for the service.
@@ -251,7 +268,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			next, err := extended(tx, state, active, declared)
+			next, err := extended(tx, state, active, declared, r.GetRunningLists(), r.GetStored())
 			if err != nil {
 				return err
 			}
@@ -273,7 +290,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			next, err := extended(tx, state, active, declared)
+			next, err := extended(tx, state, active, declared, r.GetRunningLists(), r.GetStored())
 			if err != nil {
 				return err
 			}
@@ -297,7 +314,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 	}
 }
 
-func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContract) (*v.EmissionContract, error) {
+func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContract, running []string, stored []*v.StoredCases) (*v.EmissionContract, error) {
 	declared, err := owned(tx, active, declared)
 	if err != nil {
 		return nil, err
@@ -312,7 +329,11 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 		next = proto.CloneOf(active)
 	}
 	// Lists have nothing to do with an operation.
-	if err := addLists(next, declared, has); err != nil {
+	if err := addLists(next, declared, running, has); err != nil {
+		return nil, err
+	}
+	// Neither have the events that commands may store already.
+	if err := use(state, next, declared, stored); err != nil {
 		return nil, err
 	}
 	switch {
@@ -729,6 +750,13 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			}
 			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
 				return err
+			}
+			for _, t := range contract.GetTypes() {
+				for _, c := range t.GetCases() {
+					if k := caseOf(find(active, t.GetStreamType()), c.GetNumber()); k != nil {
+						c.SetUnused(k.GetUnused())
+					}
+				}
 			}
 			contract.SetLists(active.GetLists())
 			contract.SetListNumber(active.GetListNumber())

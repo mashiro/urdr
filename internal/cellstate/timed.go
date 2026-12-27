@@ -57,7 +57,7 @@ func TimedCommand(ref store.StreamRef, e *v.StateEntry) (n *v.TimerName, operati
 
 // streams returns the ones whose erasure has to wait for the command.
 func (t Timer) streams() []store.StreamRef {
-	refs := slices.Clone(t.Schedule.Targets)
+	refs := slices.Concat(t.Schedule.Targets, t.Schedule.Tried)
 	if t.Stream != (store.StreamRef{}) {
 		refs = append(refs, t.Stream)
 	}
@@ -97,10 +97,14 @@ func (s timerState) index(changes []change) (map[store.StreamRef][]change, error
 	}
 	after, out := commandsOf(now), map[store.StreamRef][]change{}
 	for operation, t := range after {
-		if _, ok := before[operation]; ok {
-			continue // The firing of a command keeps its streams.
+		var kept []store.StreamRef
+		if old, ok := before[operation]; ok {
+			kept = old.streams() // The firing of a command keeps its streams.
 		}
 		for _, ref := range t.streams() {
+			if slices.Contains(kept, ref) {
+				continue
+			}
 			out[ref] = append(out[ref], Put(TimedPrefix(ref)+operation, timed{t.Schedule.Timer}, Any))
 		}
 	}

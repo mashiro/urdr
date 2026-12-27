@@ -1,10 +1,13 @@
 package foundationdb
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -12,10 +15,12 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
@@ -127,6 +132,57 @@ func TestPacket(t *testing.T) {
 	_, errs = g.commitPacket(ctx, []*v.CommitDecisionRequest{decision("a", "stale", 0, 1), decision("b", "next", 3, 1)})
 	if connect.CodeOf(errs[0]) != connect.CodeAborted || errs[1] != nil {
 		t.Fatal(errs)
+	}
+}
+
+func sentDecision(g *gateway, id, key string, expected uint64, n int) *v.CommitDecisionRequest {
+	r := decision(id, key, expected, n)
+	at := g.position(0, []byte{9: 1, 11: 0})
+	r.SetEffect(v.EffectSource_builder{Position: at, ProcessingId: "sender"}.Build())
+	return r
+}
+
+// TestPacketWithARepeatedEffect repeats effects on other streams, together with
+// commands on the streams where they were decided. Every member gets its answer
+// from the one transaction.
+func TestPacketWithARepeatedEffect(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	for name, indexed := range map[string]bool{"with an index": true, "without an index": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			domain := fmt.Sprint("packet-effect-", indexed)
+			g, err := openCart("/tmp/4500.cluster", domain, domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !indexed {
+				g.index = nil
+			}
+			first, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{sentDecision(g, "a", "one", 0, 1), sentDecision(g, "b", "two", 0, 1), decision("w", "before", 0, 1)})
+			for i, err := range errs {
+				if err != nil || first[i].GetReplayed() {
+					t.Fatal(first, errs)
+				}
+			}
+			var timed timing
+			// "x" is new, and "w" is not.
+			out, errs := g.commitPacket(withTiming(ctx, &timed), []*v.CommitDecisionRequest{
+				decision("a", "three", 1, 2), decision("b", "four", 1, 1), sentDecision(g, "x", "one", 0, 1), sentDecision(g, "w", "two", 1, 1), sentDecision(g, "y", "five", 0, 1),
+			})
+			for i, want := range []bool{false, false, true, true, false} {
+				if errs[i] != nil || out[i].GetReplayed() != want || out[i].HasAdopted() != want {
+					t.Errorf("member %d = %v, %v, want the outcome of an earlier command: %v", i, out[i], errs[i], want)
+				}
+			}
+			if timed.split {
+				t.Error("the members committed one by one")
+			}
+			for i, n := range map[int]int{2: 0, 3: 1} {
+				if out[i].GetToken() != first[n].GetToken() {
+					t.Errorf("member %d has the token %q, want that of the first command", i, out[i].GetToken())
+				}
+			}
+		})
 	}
 }
 
@@ -1065,12 +1121,187 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	}
 }
 
+// The outcome of an effect of no subscriber in the Cell expires like others. It
+// and its index entry are on the shard of the effect.
+func TestPurgeOfEffects(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "ret-effect", "ret-effect", 8, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	count := func(kind string) (n int) {
+		t.Helper()
+		for j := range g.shards {
+			if _, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+				n += len(tx.GetRange(tupleChildren(g.key(j, kind)), fdb.RangeOptions{}).GetSliceOrPanic())
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n
+	}
+	const effects = 12
+	for i := range effects {
+		r := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(g, fmt.Sprint("a", i), fmt.Sprint("effect", i), 0, i%2)}}.Build()
+		if i%3 == 0 {
+			r.SetDecisions(append(r.GetDecisions(), sentDecision(g, fmt.Sprint("b", i), fmt.Sprint("effect", i), 0, 1)))
+		}
+		if _, err := g.CommitAtomic(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.Set(base.Add(10*time.Minute + time.Second))
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 || count("outcome") != effects {
+		t.Fatalf("purged %d before every clock is past the expiry, %v, %d are left", n, err, count("outcome"))
+	}
+	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != effects || count("outcome_exp") != effects {
+		t.Fatalf("the first look at %d, %v, left %d outcomes and %d entries", n, err, count("outcome"), count("outcome_exp"))
+	}
+	clk.Add(cellatomic.EffectRecheck)
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != effects || count("outcome") != 0 || count("outcome_exp") != 0 {
+		t.Fatalf("purged %d, %v, and %d outcomes and %d entries are left", n, err, count("outcome"), count("outcome_exp"))
+	}
+}
+
+// A damaged record of a request to another application stays for an operator, and
+// holds up nothing else on its shard.
+func TestPurgeBesideADamagedSend(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "ret-damaged", "ret-damaged", 1, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	damaged := sentDecision(g, "a", "damaged", 0, 0)
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.key(0, "state", cellstate.SentRecordKey(damaged.GetCommandId())), []byte("half of it"))
+		_, err := g.begin(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: damaged.GetCommandId(), Effect: damaged.GetEffect()}.Build(), 1)
+		return nil, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	other := sentDecision(g, "b", "other", 0, 0)
+	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{other}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
+	for range 3 {
+		if _, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil {
+			t.Fatal(err)
+		}
+		clk.Add(cellatomic.EffectRecheck)
+	}
+	left := func(r *v.CommitDecisionRequest) bool {
+		raw, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+			return tx.Get(g.streamKey("outcome", cellatomic.Home(r, store.StreamRef{}), r.GetCommandId())).MustGet(), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw.([]byte) != nil
+	}
+	if !left(damaged) || left(other) {
+		t.Errorf("the outcome of the damaged send is left = %v, and the other one = %v", left(damaged), left(other))
+	}
+}
+
+// The outcome of an effect stays until its handler is done with the event,
+// however long that takes.
+func TestPurgeOfEffectsThatWait(t *testing.T) {
+	c := openMailCell(t)
+	ctx := t.Context()
+	c.outcomeRetention = 10 * time.Minute
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	c.setClock(clk.Now)
+
+	events := map[string]*v.EffectSource{}
+	source := func(name, typ, id string) {
+		events[name] = v.EffectSource_builder{Position: c.store(typ, id, 0), ProcessingId: "mail-" + typ}.Build()
+	}
+	source("done", "cart", "a")
+	c.drain()
+	source("parked", "note", "b")
+	c.settle(park)
+	source("not delivered", "cart", "c")
+	for name, at := range events {
+		d := decision(name, name, 0, 0)
+		d.SetEffect(at)
+		d.SetRejection([]byte("no"))
+		if _, err := c.CommitDecision(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	purge := func(looked int, left ...string) {
+		t.Helper()
+		if n, err := c.PurgeExpiredOutcomes(ctx, 0); err != nil || n != looked {
+			t.Errorf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
+		}
+		for name, at := range events {
+			r := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: name, Command: "add", CommandId: name, Payload: []byte(name), Effect: at}.Build()
+			out, err := c.LookupDecision(ctx, r)
+			if err != nil || out.HasOutcome() != slices.Contains(left, name) {
+				t.Errorf("the outcome of the event that is %s = %v, %v, want it only for %v", name, out, err, left)
+			}
+		}
+	}
+	past := 10*time.Minute + cellatomic.ClockSkew + time.Second
+	later := func() {
+		clk.Set(base.Add(past))
+		past += cellatomic.EffectRecheck
+	}
+	start := v.StartSubscriberRequest_builder{Subscriber: "other", Contract: v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{ProcessingId: "other-cart", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()}.Build()
+	if _, err := c.other.StartSubscriber(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	move := func(owner string) {
+		c.raw(func(tx fdb.Transaction) { tx.Set(c.key(0, "processor", "mail-cart"), []byte(owner)) })
+	}
+	// A process without a grant can still have an attempt, so what is done stays
+	// for the retention once more.
+	later()
+	purge(3, "done", "parked", "not delivered")
+	purge(0, "done", "parked", "not delivered")
+	later()
+	purge(3, "parked", "not delivered")
+	c.drain()
+	later()
+	purge(2, "parked", "not delivered")
+	// The Action that gets the handler has not passed the event.
+	move("other")
+	later()
+	purge(2, "parked", "not delivered")
+	move("mail")
+	later()
+	purge(2, "parked", "not delivered")
+	later()
+	purge(2, "parked")
+	c.pause(true)
+	c.pause(false) // It retries the parked event.
+	c.drain()
+	later()
+	purge(1, "parked")
+	later()
+	purge(1)
+}
+
 // TestOneRequestRunsOnceOnTwoClocks has a process whose clock is ahead remove
 // expired outcomes, while one whose clock is behind may still get the request.
+// The request may be sent for longer than both retain outcomes.
 func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	const retention = 10 * time.Second
+	const retention, window = 10 * time.Second, 2 * time.Minute
 	for _, apart := range []time.Duration{0, 2 * time.Second, 20 * time.Second, cellatomic.ClockSkew} {
 		t.Run(apart.String(), func(t *testing.T) {
 			domain := "clocks-" + apart.String()
@@ -1089,25 +1320,123 @@ func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
 			request := func(expected uint64) *v.CommitDecisionRequest {
 				r := decision("a", "k", expected, 1)
 				r.SetPrepared(true)
-				r.SetDecideBefore(timestamppb.New(base.Add(retention)))
+				r.SetDecideBefore(timestamppb.New(base.Add(window)))
 				return r
 			}
 			if _, err := slow.CommitDecision(ctx, request(0)); err != nil {
 				t.Fatal(err)
 			}
-			for now = base.Add(retention - 100*time.Millisecond); now.Before(base.Add(retention + 3*cellatomic.ClockSkew)); now = now.Add(9 * time.Second) {
+			for now = base.Add(retention - 100*time.Millisecond); now.Before(base.Add(window + 3*cellatomic.ClockSkew)); now = now.Add(9 * time.Second) {
 				if _, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil {
 					t.Fatal(err)
 				}
 				for name, g := range map[string]*gateway{"slow": slow, "fast": fast} {
 					// The App folds the stream again, so it expects version 1.
 					if out, err := g.CommitDecision(ctx, request(1)); err == nil && !out.GetReplayed() {
-						t.Fatalf("the %s process decided the request again %v after its time", name, now.Sub(base.Add(retention)))
+						t.Fatalf("the %s process decided the request again %v after its time", name, now.Sub(base.Add(window)))
 					}
 				}
 			}
 			if n, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
 				t.Errorf("%d outcomes are left, %v", n, err)
+			}
+		})
+	}
+}
+
+// TestAShorterRetentionKeepsWhatWasStored has a process with a longer retention
+// record an outcome that one with a shorter retention reads and purges.
+func TestAShorterRetentionKeepsWhatWasStored(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	open := func(retention time.Duration, now time.Time) *gateway {
+		g, err := openGatewayWithOptions("/tmp/4500.cluster", "shorter-retention", "shorter-retention", 1, WithOutcomeRetention(retention))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.setClock(func() time.Time { return now })
+		return g
+	}
+	start := time.Now().Truncate(time.Second)
+	if _, err := open(time.Hour, start).CommitDecision(ctx, decision("a", "k", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		after time.Duration
+		kept  bool
+	}{{50 * time.Minute, true}, {2 * time.Hour, false}} {
+		g := open(10*time.Second, start.Add(c.after))
+		if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || (n == 0) != c.kept {
+			t.Errorf("%d outcomes were removed after %v, %v", n, c.after, err)
+		}
+		found, err := g.LookupDecision(ctx, v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Payload: []byte("k")}.Build())
+		if err != nil || found.HasOutcome() != c.kept {
+			t.Errorf("after %v the outcome is there = %v, %v; want %v", c.after, found.HasOutcome(), err, c.kept)
+		}
+	}
+}
+
+// TestAPreparedRequestKeepsAnOutcomeThatWasNotPrepared has a process remove
+// expired outcomes after a prepared request found one that was recorded without
+// it. The outcome has one entry in the index of expiries, with the later time.
+func TestAPreparedRequestKeepsAnOutcomeThatWasNotPrepared(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const window = 2 * time.Hour
+	for _, by := range []string{"commit", "packet", "lookup", "atomic-lookup"} {
+		t.Run(by, func(t *testing.T) {
+			domain := "kept-for-prepared-" + by
+			g, err := openGatewayWithOptions("/tmp/4500.cluster", domain, domain, 1, WithOutcomeRetention(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().Truncate(time.Second)
+			now := start
+			g.setClock(func() time.Time { return now })
+			first, err := g.CommitDecision(ctx, decision("a", "k", 0, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := decision("a", "k", 1, 1)
+			request.SetPrepared(true)
+			request.SetDecideBefore(timestamppb.New(start.Add(window)))
+			lookup := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Payload: []byte("k"),
+				Prepared: true, DecideBefore: request.GetDecideBefore()}.Build()
+			find := func() (token string, err error) {
+				switch by {
+				case "packet":
+					outs, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{request, decision("b", now.String(), 0, 0)})
+					return outs[0].GetToken(), errs[0]
+				case "lookup":
+					out, err := g.LookupDecision(ctx, lookup)
+					return out.GetOutcome().GetToken(), err
+				case "atomic-lookup":
+					out, err := g.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: lookup}.Build())
+					return out.GetOutcome().GetToken(), err
+				}
+				out, err := g.CommitDecision(ctx, request)
+				return out.GetToken(), err
+			}
+			for _, after := range []time.Duration{time.Minute, time.Hour + 2*cellatomic.ClockSkew, window - time.Second} {
+				now = start.Add(after)
+				if _, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil {
+					t.Fatal(err)
+				}
+				if token, err := find(); err != nil || token != first.GetToken() {
+					t.Fatalf("%v later the request has the token %q, %v; want the first one", after, token, err)
+				}
+			}
+			entries, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+				key := g.outcomeExpiryKey(0, start.Add(window).Unix(), store.StreamRef{Type: "cart", ID: "a"}, "k")
+				old := g.outcomeExpiryKey(0, start.Add(time.Hour).Unix(), store.StreamRef{Type: "cart", ID: "a"}, "k")
+				return [2]bool{tx.Get(old).MustGet() != nil, tx.Get(key).MustGet() != nil}, nil
+			})
+			if err != nil || entries != [2]bool{false, true} {
+				t.Errorf("the index has the former and the later time = %v, %v", entries, err)
+			}
+			now = start.Add(window + 2*cellatomic.ClockSkew)
+			if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n == 0 {
+				t.Errorf("%d outcomes were removed in the end, %v", n, err)
 			}
 		})
 	}
@@ -1149,6 +1478,17 @@ func TestExpiredGrantsOnFoundationDB(t *testing.T) {
 	}
 	g.setClock(clk.Now)
 	celltest.CheckExpiredGrants(t, g.client(), clk.Add)
+}
+
+func TestOverdueForALaterReleaseOnFoundationDB(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	clk := newTestClock(time.Now().Truncate(time.Second))
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-overdue", "grant-overdue", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	celltest.CheckOverdueForLater(t, g.client(), clk.Add)
 }
 
 func TestRenewGrantMaxAgeCap(t *testing.T) {
@@ -1278,5 +1618,117 @@ func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	a, err := g.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Minute)}.Build())
 	if err != nil || a.GetTotalEvents() != 1 {
 		t.Fatal(a, err)
+	}
+}
+
+// Sends that wait for an owner which never comes, more than one purge looks at, hold
+// up neither the ones whose owner is there nor the other outcomes.
+func TestWaitingSendsHoldUpNothing(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	name := rand.Text()
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", name, name, 2, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	const limit = 3
+	ids := map[string]int{"stuck": 2 * limit, "early": 2 * limit, "nobody": 2 * limit, "free": 1}
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		for id, n := range ids {
+			for i := range n {
+				r := sentDecision(g, "a", fmt.Sprint(id, i), 0, 0)
+				r.GetEffect().SetProcessingId(id)
+				if _, err := g.restoreSend(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: r.GetCommandId(), Effect: r.GetEffect()}.Build(), true, []string{"known"}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		for id, owner := range map[string]string{"stuck": "known", "free": "new", "early": "registered without lanes"} {
+			g.own(tx, id, owner)
+		}
+		g.recordStart(tx, "known", subscriber{}, "")
+		g.recordStart(tx, "new", subscriber{}, "")
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(g, "b", "other", 0, 0)}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Add(10*time.Minute + cellatomic.ClockSkew + time.Second)
+	if n, err := g.PurgeExpiredOutcomes(ctx, limit); err != nil || n != 1 {
+		t.Fatalf("the purge looked at %d outcomes, %v, want only the other one", n, err)
+	}
+	waits := map[string]int{}
+	seen := 0
+	groups, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		for j := range g.shards {
+			for id := range ids {
+				waits[id] += len(tx.GetRange(tupleChildren(g.waitingKey(j, id, g.log.Epoch())), fdb.RangeOptions{}).GetSliceOrPanic())
+			}
+			for _, kv := range tx.GetRange(tupleChildren(g.key(j, "outcome_exp")), fdb.RangeOptions{}).GetSliceOrPanic() {
+				if bytes.Equal(kv.Value, eventDone) {
+					seen++
+				}
+			}
+		}
+		return len(tx.GetRange(tupleChildren(g.key(0, "wait")), fdb.RangeOptions{}).GetSliceOrPanic()), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids["free"] = 0
+	if !maps.Equal(waits, ids) || seen != 1 || groups != 3 {
+		t.Errorf("waiting: %v, looked at %d others, %v groups", waits, seen, groups)
+	}
+}
+
+// The outcome of an effect that was recorded with a retention goes also when the
+// process that looks at it has none. One that a restore put back then stays.
+func TestAProcessWithoutARetentionKeepsWhatWasRestored(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	name := rand.Text()
+	recorder, err := openGatewayWithOptions("/tmp/4501.cluster", name, name, 1, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recorder.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{sentDecision(recorder, "a", "recorded", 0, 0)}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	g, err := openGateway("/tmp/4501.cluster", name, name, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := newTestClock(time.Now())
+	g.setClock(clk.Now)
+	r := sentDecision(g, "a", "restored", 0, 0)
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		return g.restoreSend(tx, v.CommitDecisionRequest_builder{Command: "pay", CommandId: r.GetCommandId(), Effect: r.GetEffect()}.Build(), false, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, looked := range []int{2, 1, 0} {
+		clk.Add(cellatomic.EffectRecheck + cellatomic.ClockSkew + time.Second)
+		if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != looked {
+			t.Fatalf("the purge looked at %d outcomes, %v, want %d", n, err, looked)
+		}
+	}
+	left, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		var ids []string
+		for _, kv := range tx.GetRange(tupleChildren(g.key(0, "outcome")), fdb.RangeOptions{}).GetSliceOrPanic() {
+			key, err := tuple.Unpack(kv.Key)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, key[len(key)-1].(string))
+		}
+		return ids, nil
+	})
+	if err != nil || !slices.Equal(left.([]string), []string{r.GetCommandId()}) {
+		t.Errorf("left %v, %v, want the restored one", left, err)
 	}
 }

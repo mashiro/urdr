@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"maps"
@@ -73,7 +74,7 @@ func (s *Stream[S, E]) keptBefore(ref store.StreamRef, through uint64) (longest 
 	return longest, ok
 }
 
-func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, cached bool, err error) {
+func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, seen caseSet, cached bool, err error) {
 	defer func() { err = undecided(err) }()
 	// Reuse only immutable events. Always ask the current owner for the
 	// head, even when this process was the last writer.
@@ -90,17 +91,17 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			key = pinnedRef(ref)
 			kept, cached = s.keptBefore(ref, through)
 		}
-		state, version, err = s.foldKept(id, kept)
+		state, version, seen, err = s.foldKept(id, kept)
 		if err != nil && through != 0 {
 			// The stored events may do where the kept snapshot does not decode.
 			var empty S
-			kept, cached, state, version, err = cachedState{}, false, empty, 0, nil
+			kept, cached, state, version, seen, err = cachedState{}, false, empty, 0, nil, nil
 		}
 		if err != nil {
-			return state, version, cached, err
+			return state, version, seen, cached, err
 		}
 		if through == 0 && ctx.Value(proposalRef{}) == ref {
-			return state, version, cached, nil
+			return state, version, seen, cached, nil
 		}
 		// Readers may still hold this slice when concurrent folds append.
 		kept.events = slices.Clip(kept.events)
@@ -119,7 +120,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		if page == nil {
 			req := v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build()
 			if version == 0 && useSnapshot {
-				req.SetSnapshotStateVersion(s.snapshotStateVersion())
+				req.SetSnapshotStateVersion(s.snapshotName())
 			}
 			page, err = s.app.cell.ReadHistory(ctx, req)
 			// A deletion in another App invalidates an immutable prefix.
@@ -130,32 +131,34 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				page, err = s.app.cell.ReadHistory(ctx, req)
 				if err == nil && page.GetThroughVersion() == 0 {
 					var empty S
-					return empty, 0, false, nil
+					return empty, 0, nil, false, nil
 				}
 			}
 			if err != nil {
-				return state, version, cached, err
+				return state, version, seen, cached, err
 			}
 		}
 		if through != 0 && page.GetThroughVersion() != through || page.GetThroughVersion() < version {
-			return state, version, cached, connect.NewError(connect.CodeDataLoss, "history version changed")
+			return state, version, seen, cached, connect.NewError(connect.CodeDataLoss, "history version changed")
 		}
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
 			snap := page.GetSnapshot()
-			if !useSnapshot || snap.GetStateVersion() != s.snapshotStateVersion() || snap.GetVersion() <= version || snap.GetVersion() > through {
+			if !useSnapshot || snap.GetStateVersion() != s.snapshotName() || snap.GetVersion() <= version || snap.GetVersion() > through {
 				useSnapshot = false
 				skipPrefetch = true
 				continue
 			}
-			decoded, derr := s.decodeState(snap.GetData())
+			decoded, cases, derr := s.unpack(snap.GetData())
 			if derr != nil {
-				slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
+				if !errors.Is(derr, errOtherEvents) {
+					slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
+				}
 				useSnapshot = false
 				skipPrefetch = true
 				continue
 			}
-			state = decoded
+			state, seen = decoded, cases
 			version = snap.GetVersion()
 			useSnapshot = false
 			if keep {
@@ -171,11 +174,11 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 		for _, record := range page.GetRecords() {
 			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id || record.GetStreamType() != s.typ {
-				return state, version, cached, connect.NewError(connect.CodeDataLoss, "history gap")
+				return state, version, seen, cached, connect.NewError(connect.CodeDataLoss, "history gap")
 			}
 			event, err := s.decode(store.Record{Stream: ref, Version: record.GetVersion(), Case: record.GetEvent().GetEventCase(), Data: record.GetEvent().GetData()})
 			if err != nil {
-				return state, version, cached, err
+				return state, version, seen, cached, err
 			}
 			if keep {
 				data := record.GetEvent().GetData()
@@ -188,6 +191,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 					kept = cachedState{}
 				}
 			}
+			seen = seen.with(s.caseOf(event, record.GetEvent().GetData()))
 			state = state.Apply(event)
 			version++
 		}
@@ -196,33 +200,43 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				if key != ref && s.snapshotEvery > 0 && uint64(len(kept.events)) >= s.snapshotEvery {
 					// No commit replaces these events by a snapshot, so that
 					// they would grow with the stream.
-					if data, err := s.encodeState(state); err == nil {
+					if data, err := s.pack(state, seen); err == nil {
 						kept = cachedState{base: version, snapshot: data}
 					}
 				}
 				cache.put(key, kept)
 			}
-			return state, version, cached, nil
+			return state, version, seen, cached, nil
 		}
 		if len(page.GetRecords()) == 0 {
-			return state, version, cached, connect.NewError(connect.CodeOutOfRange, "incomplete history")
+			return state, version, seen, cached, connect.NewError(connect.CodeOutOfRange, "incomplete history")
 		}
 	}
 }
 
+// lineAttempts is how many times more often than others a command is decided that
+// has the turns of the rows. It only loses against other processes.
+const lineAttempts = 4
+
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
-	defer func() { err = undecided(err) }()
+	ephemeral := run.key == ""
+	defer func() {
+		if ephemeral && run.uncertain {
+			err = maybeDecided(err)
+		}
+		err = undecided(err)
+	}()
 	var zero Result[S]
 	if err := c.app.refuseFormer(ctx); err != nil {
 		return zero, err
 	}
 	refs, hash := run.refs, run.hash
-	ephemeral := run.key == ""
 	if ephemeral {
 		run.key = "generated/" + NewID()
 	}
 	var input any
-	prepared, turned := false, false
+	// inLine is set once the command has the turns of the rows that it reads.
+	prepared, turned, inLine := false, false, false
 	// Another run of this request in the process may decide it while this one
 	// waits for its turn. looked is how many had their turn before the last
 	// lookup of the outcome.
@@ -233,13 +247,24 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 		defer copies.Leave()
 	}
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
+	reads := &rowReads{app: c.app}
+	if ctx.Value(rowReadsKey{}) != nil {
+		ctx = context.WithValue(ctx, rowReadsKey{}, nil) // The Load of another command sends this one.
+	}
+	outside := ctx
+	// overtaken is set when another command has changed the rows. The next attempt
+	// follows at once: it has the turns, or it gets in line for them.
+	overtaken := false
+	var loaded time.Time
+	var passed time.Duration // How long the command let others pass.
 	var last error
-	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
-		observation.attempts = tries + 1
+	for tries, lost := 0, 0; tries < c.app.engine.MaxAttempts; tries++ {
+		observation.attempts = tries + lost + 1
 		refresh := propose && tries == 1 && connect.CodeOf(last) == connect.CodeAborted
-		if tries > 0 && !refresh && !remoteRetry(ctx, tries) {
+		if tries > 0 && !refresh && !overtaken && !remoteRetry(ctx, tries) {
 			return zero, ctx.Err()
 		}
+		overtaken = false
 		foldCtx := ctx
 		var prefetched *v1.ReadHistoryResponse
 		var prefix uint64
@@ -272,7 +297,18 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			if err != nil {
 				return zero, err
 			}
-			input, err = c.load(ctx, cmd)
+			if values := reads.values(); turned && !inLine && len(values) > 0 {
+				// Commands get in each other's way. In this process, the ones that
+				// decide on the rows now do it one after another.
+				give, err := c.app.engine.TakeRowTurns(outside, values)
+				if err != nil {
+					return zero, err
+				}
+				defer give()
+				inLine = true
+			}
+			loaded = time.Now()
+			input, err = c.load(reads.begin(ctx), cmd)
 			if err != nil {
 				return zero, err
 			}
@@ -310,10 +346,17 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 				prefetched = nil
 			}
 		}
+		if prepared && !inLine && c.app.engine.RowsWanted(outside, reads.values()) {
+			// Others are in line for the rows. This command would change them before
+			// the first one has decided, again and again. Get in line, too.
+			prepared = false
+			tries--
+			continue
+		}
 		if prefetched != nil {
 			foldCtx = context.WithValue(foldCtx, historyPrefix{refs[0], prefix}, prefetched)
 		}
-		state, versions, cached, err := c.fold(foldCtx, refs, nil)
+		state, versions, seen, cached, err := c.fold(foldCtx, refs, nil)
 		observation.cached = cached
 		if err != nil {
 			last = err
@@ -340,6 +383,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			Prepared:         run.prepared,
 			DecideBefore:     run.decideBefore,
 			Firing:           run.firing,
+			Effect:           run.effect,
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
@@ -353,8 +397,14 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			}
 			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
 		} else if err = c.required(refs, versions); err == nil {
+			// What a rejection by version says does not depend on the events.
+			err = c.knows(ctx, refs, seen)
+		}
+		if err == nil {
 			former = c.formerRows(refs, versions, state)
-			events, next, err = c.decide(ctx, state, cmd, input)
+			if events, next, err = c.decide(ctx, state, cmd, input); err == nil {
+				err = c.storable(events)
+			}
 		}
 		var snaps []store.SnapshotWrite
 		if err != nil {
@@ -379,39 +429,77 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			req.SetRejection(data)
 		}
 		var pair *v1.CommitAtomicRequest
-		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) {
-			if pair, err = c.atomicRequest(req, refs, versions, events, former, next); err != nil {
+		view := c.app.emitted.latest.Load()
+		if len(refs) == 2 || (len(c.app.uniques)+len(c.app.lists) > 0 && len(events) > 0) || len(reads.all) > 0 {
+			if pair, err = c.atomicRequest(ctx, req, refs, versions, seen, events, former, next, reads.all); err != nil {
 				return zero, err
 			}
 		}
-		var out *v1.CommitAtomicResponse
-		if pair != nil {
-			out, err = underContract(ctx, c.app, pair.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
-				return c.app.cell.CommitAtomic(ctx, pair)
-			})
-		} else {
+		decisions := pair.GetDecisions()
+		if pair == nil {
+			decisions = []*v1.CommitDecisionRequest{req}
 			if len(events) > 0 {
-				snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
-			}
-			var one *v1.CommitDecisionResponse
-			if one, err = underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
-				return c.app.cell.CommitDecision(ctx, req)
-			}); err == nil {
-				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
-				out = cellatomic.Single(one)
+				snaps = c.setRemoteEvents(req, refs, versions, seen, events, next)
 			}
 		}
+		out, err := underContract(ctx, c.app, decisions, func() (*v1.CommitAtomicResponse, error) {
+			if !inLine {
+				waited, done := c.app.engine.LetRowsPass(outside, changedValues(former, pair.GetRows(), reads.values()), engine.PassTime-observation.waited-passed)
+				defer done()
+				passed += waited
+			}
+			if latest := c.app.emitted.latest.Load(); latest != view && len(events) > 0 {
+				// The rows depend on the lists that the contract has. The Cell would
+				// take one that is left out as unchanged for one that nobody has made.
+				rows, err := c.rowChanges(ctx, refs, versions, seen, events, former, next)
+				if err != nil {
+					return nil, err
+				}
+				if pair == nil && len(rows) > 0 {
+					pair = v1.CommitAtomicRequest_builder{Decisions: decisions}.Build()
+				}
+				if pair != nil {
+					pair.SetRows(rows)
+				}
+				view = latest
+			}
+			if err := reads.known(ctx); err != nil {
+				return nil, err
+			}
+			if pair != nil {
+				return c.app.cell.CommitAtomic(ctx, pair)
+			}
+			one, err := c.app.cell.CommitDecision(ctx, req)
+			if err == nil {
+				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
+			}
+			return cellatomic.Single(one), err
+		})
 		if err != nil {
 			last = err
 			switch {
 			case cellatomic.HasReason(err, cellatomic.EpochEndedReason):
 				return c.recovered(ctx, run, observation)
-			case emission.IsRefused(err):
+			case emission.IsRefused(err) || cellatomic.HasReason(err, cellatomic.EventUnknownReason):
 				return zero, err
 			case connect.CodeOf(err) == connect.CodeUnavailable:
-				run.uncertain = true
+				if !emission.IsClosed(err) { // The Cell has refused this one.
+					run.uncertain = true
+				}
 				continue
 			case connect.CodeOf(err) == connect.CodeAborted:
+				if reads.refused(err) {
+					prepared, overtaken = false, true
+					if inLine && lost > 0 {
+						// Once can be a command of this process that was not in line yet.
+						c.app.engine.RowsLost(reads.values(), time.Since(loaded))
+					}
+					if inLine && lost < lineAttempts*c.app.engine.MaxAttempts {
+						// Another command was faster, so that commands do go on.
+						lost++
+						tries--
+					}
+				}
 				continue
 			}
 			return zero, c.cellError(err)
@@ -434,7 +522,7 @@ func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expect
 		prefix = c.app.cache.prefixVersion(run.refs[0])
 		req.SetHistoryAfterVersion(prefix)
 		if prefix == 0 {
-			req.SetSnapshotStateVersion(c.kept[0].snapshotStateVersion())
+			req.SetSnapshotStateVersion(c.kept[0].snapshotName())
 		}
 	}
 	found, err := c.app.cell.LookupDecision(ctx, req)
@@ -477,16 +565,16 @@ func (c *Command[S, C]) staleResult(ctx context.Context, run attempt, tries int,
 	return Result[S]{}, connect.NewError(connect.CodeAborted, "unexpected stream version")
 }
 
-func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
+func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, seen []caseSet, events [][]store.NewEvent, next S) []store.SnapshotWrite {
 	var batch []*v1.DecidedEvent
-	for _, e := range events {
+	for _, e := range events[0] {
 		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, EventNumber: e.Number, Data: e.Data}.Build())
 	}
 	req.SetEvents(batch)
 	if len(batch) == 0 {
 		return nil
 	}
-	snaps := c.snapshot(refs, versions, []uint64{versions[0] + uint64(len(batch))}, next)
+	snaps := c.snapshot(refs, versions, seen, events, next)
 	if len(snaps) > 0 {
 		req.SetSnapshot(v1.StreamSnapshot_builder{
 			StateVersion: snaps[0].StateVersion,
@@ -527,6 +615,9 @@ func (cache *stateCache) recordRemoteCommit(ref store.StreamRef, before uint64, 
 }
 
 func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.CommitAtomicResponse, next S, tries int, observation *commandTrace) (Result[S], error) {
+	if out.HasAdopted() {
+		return c.adopted(ctx, run, out, tries, observation)
+	}
 	var zero Result[S]
 	refs, versions := run.refs, out.GetVersions()
 	if len(versions) != len(refs) {
@@ -537,39 +628,81 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 	if err := run.adopts(out.GetEpoch()); err != nil {
 		return zero, err
 	}
-	d := c.decision(run, out)
-	if len(out.GetRejection()) > 0 {
-		rejection, err := engine.UnmarshalRejection(out.GetRejection())
-		if err != nil {
-			return zero, err
-		}
-		return zero, decision.Recorded(rejection, d)
+	if err := c.outcome(run, out); err != nil {
+		return zero, err
 	}
 	if observation.replayed {
-		// A lost response can be recovered while the new owner is still
-		// catching up. Retry only the pinned read within the original budget.
-		for {
-			var err error
-			next, _, _, err = c.fold(ctx, refs, versions)
-			if err == nil {
-				break
-			}
-			if connect.CodeOf(err) == connect.CodeOutOfRange {
-				// The versions that the outcome names are gone.
-				return zero, c.cellError(cellatomic.Deleted())
-			}
-			tries++
-			if connect.CodeOf(err) != connect.CodeUnavailable || tries >= c.app.engine.MaxAttempts {
-				return zero, err
-			}
-			if !remoteRetry(ctx, tries) {
-				return zero, ctx.Err()
-			}
+		var err error
+		if next, err = c.stateAfter(ctx, refs, versions, tries); err != nil {
+			return zero, err
 		}
 	}
 	res := result(refs, versions, observation.token, next)
-	res.Decision = d
+	res.Decision = c.decision(run, out)
 	return res, nil
+}
+
+// stateAfter returns the state that a decided command left.
+func (c *Command[S, C]) stateAfter(ctx context.Context, refs []store.StreamRef, versions []uint64, tries int) (S, error) {
+	var zero S
+	// A lost response can be recovered while the new owner is still
+	// catching up. Retry only the pinned read within the original budget.
+	for {
+		state, _, _, _, err := c.fold(ctx, refs, versions)
+		if err == nil {
+			return state, nil
+		}
+		if connect.CodeOf(err) == connect.CodeOutOfRange {
+			// The versions that the outcome names are gone.
+			return zero, c.cellError(cellatomic.Deleted())
+		}
+		tries++
+		if connect.CodeOf(err) != connect.CodeUnavailable || tries >= c.app.engine.MaxAttempts {
+			return zero, err
+		}
+		if !remoteRetry(ctx, tries) {
+			return zero, ctx.Err()
+		}
+	}
+}
+
+// adopted returns the outcome that an effect has from another request. A
+// rejection comes with the Result, too.
+func (c *Command[S, C]) adopted(ctx context.Context, run attempt, out *v1.CommitAtomicResponse, tries int, observation *commandTrace) (Result[S], error) {
+	a := out.GetAdopted()
+	refs, versions := make([]store.StreamRef, len(a.GetStreams())), make([]uint64, len(a.GetStreams()))
+	for i, s := range a.GetStreams() {
+		refs[i], versions[i] = cellatomic.Ref(s), s.GetVersion()
+	}
+	if len(refs) == 0 {
+		return Result[S]{}, connect.NewError(connect.CodeDataLoss, "incomplete adopted outcome")
+	}
+	observation.replayed, observation.version, observation.token = true, versions[0], out.GetToken()
+	known := slices.EqualFunc(refs, run.refs, func(a, b store.StreamRef) bool { return a.Type == b.Type })
+	run.refs = refs
+	d := c.proof(run, out.GetEpoch(), versions, len(out.GetRejection()) > 0)
+	d.SetOperation(a.GetCommand())
+	d.SetInputDigest(nil) // It is not the one of this request.
+	var state S
+	if len(out.GetRejection()) == 0 && known {
+		var err error
+		if state, err = c.stateAfter(ctx, refs, versions, tries); err != nil {
+			return Result[S]{}, err
+		}
+	}
+	if !known {
+		slog.WarnContext(ctx, "urdr: a send got the outcome of a command on streams of other types, which was decided for the effect before", "command", c.name, "decided", a.GetCommand(), "stream", refs[0], "effect", run.key)
+	}
+	res := result(refs, versions, out.GetToken(), state)
+	res.Decision, res.Adopted = d, true
+	if len(out.GetRejection()) == 0 {
+		return res, nil
+	}
+	rejection, err := engine.UnmarshalRejection(out.GetRejection())
+	if err != nil {
+		return Result[S]{}, err
+	}
+	return res, decision.Recorded(rejection, d)
 }
 
 func remotePause(ctx context.Context) bool { return remoteRetry(ctx, 1) }
@@ -680,6 +813,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 func (r *reactor) startWorkers(ctx context.Context, wg *sync.WaitGroup) {
 	for range r.workers {
 		wg.Go(func() {
+			defer r.retries.Wait()
 			var lastWarn time.Time
 			fails := 0
 			for ctx.Err() == nil {
@@ -1056,10 +1190,20 @@ func (r *reactor) pull(ctx context.Context) error {
 		return err
 	}
 	r.setRefused(nil)
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
+	settle, settled := cellstate.Settling(ctx)
+	defer settled()
+	request := rand.Text()
+	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Behind: time.Now().UnixNano() < r.behindUntil.Load(), Emission: permit}.Build())
 	if emission.IsChanged(err) {
 		_, err = r.app.readEmission(ctx, view)
 		return err
+	}
+	if connect.CodeOf(err) == connect.CodeUnavailable {
+		// The Cell may have granted events all the same. They would wait for the lease.
+		r.retries.Go(ctx, remoteGrantLease, func(ctx context.Context) error {
+			_, err := c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, RequestId: request}.Build())
+			return err
+		})
 	}
 	if err != nil {
 		return err
@@ -1134,36 +1278,50 @@ func (r *reactor) pull(ctx context.Context) error {
 	if runErr != nil {
 		return runErr
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	r.clearErrs(records, progress)
+	// A handler can have ended long after the process was told to stop.
+	settle, settled = cellstate.Settling(ctx)
+	defer settled()
 	grantMu.Lock()
 	finalGrantID := grantID
 	grantMu.Unlock()
-	if progress.outage != nil && progress.through == "" {
-		_, err = c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
-	} else {
-		_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+	end := func(ctx context.Context) error {
+		var err error
+		if progress.none {
+			_, err = c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+		} else {
+			_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+		}
+		if err != nil {
+			return err
+		}
+		return r.settled(ctx, grant, records, delivery, progress)
 	}
+	err = end(settle)
 	// Whoever sees an error here finds the failure in the status too.
 	for _, f := range progress.errs {
 		r.setErr(f.rec, f.err)
 	}
-	if err != nil {
-		return err
+	if connect.CodeOf(err) == connect.CodeUnavailable {
+		r.retries.Go(ctx, remoteGrantLease, end)
 	}
+	return err
+}
+
+// settled removes what the Cell kept for the retries of events that have passed.
+func (r *reactor) settled(ctx context.Context, grant *deliveryGrant, records []store.Record, delivery *v1.PullDeliveryResponse, progress cellProgress) error {
 	if progress.skips > 0 {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
-	if r.contract != nil && !r.contract.GetView() {
-		if err := grant.collect(ctx, r); err != nil {
+	if r.contract == nil || r.contract.GetView() {
+		return nil
+	}
+	if err := grant.collect(ctx, r); err != nil {
+		return err
+	}
+	for _, i := range delivery.GetSkipped() {
+		if err := r.collectSkipped(ctx, records[i].Position); err != nil {
 			return err
-		}
-		for _, i := range delivery.GetSkipped() {
-			if err := r.collectSkipped(ctx, records[i].Position); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

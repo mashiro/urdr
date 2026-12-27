@@ -1,6 +1,7 @@
 package foundationdb
 
 import (
+	"cmp"
 	"context"
 
 	"connectrpc.com/connect/v2"
@@ -41,6 +42,17 @@ func (g *gateway) isolatedWork(tx fdb.ReadTransaction, owner func(string) (strin
 			return j, "", nil
 		}
 		return j, rec.GetStreamType(), nil
+	}, Holders: func(id string) ([]string, error) {
+		return g.holders(tx, id)()
+	}, Progress: func(name, pos string) (bool, bool, error) {
+		j, stamp, err := g.place(pos)
+		if err != nil {
+			return false, false, err
+		}
+		if !g.inCell(tx, name) {
+			return false, false, nil
+		}
+		return true, g.passed(tx, []visit{{name, eventPlace{j, stamp}}})[0], nil
 	}}
 }
 
@@ -114,6 +126,11 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			tx.Set(key, encodeLane(l))
 			if err := put(j, cellstate.SendMarker(w.Effect.GetSend()), nil); err != nil {
 				return nil, err
+			}
+		}
+		if change.Sent != nil {
+			if decided, err := g.restoreSend(tx, change.Sent, change.Waits, change.Holders); err != nil || decided != nil {
+				return nil, cmp.Or(err, cellstate.WorkConflict())
 			}
 		}
 		if change.Record != nil {

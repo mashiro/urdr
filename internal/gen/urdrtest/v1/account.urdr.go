@@ -20,7 +20,7 @@ func NewAccountServiceOpenCommand[S urdr.State[S, E], E proto.Message](urdrStrea
 }
 
 // NewAccountServiceOpenCommandWith is NewAccountServiceOpenCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewAccountServiceOpenCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*OpenRequest, I], urdrDecide urdr.DecideWith[S, E, *OpenRequest, I], urdrOpts ...urdr.CommandOption[*OpenRequest]) *urdr.Command[S, *OpenRequest] {
 	return urdr.NewCommandWith(urdrStream, (*OpenRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId), urdr.WithTargetRules[*OpenRequest]("field 1"), urdr.WithNewID[*OpenRequest](urdr.NewID)}, urdrOpts...)...)
 }
@@ -44,10 +44,12 @@ func NewAccountServiceOpenClient(commands urdrv1connect.CommandServiceClient) *u
 	return urdr.NewCommandClient[*OpenRequest, *OpenResponse]("/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId)
 }
 
-// NewAccountServiceOpenRemote sends this command from an Action with durable retries.
+// NewAccountServiceOpenRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewAccountServiceOpenClient.
-func NewAccountServiceOpenRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
-	return urdr.NewRemoteCommand[*OpenRequest, *OpenResponse]("urdrtest.v1.AccountService.Open", "/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId, opts...)
+func NewAccountServiceOpenRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
+	return urdr.NewRemoteCommand[*OpenRequest, *OpenResponse](app, "urdrtest.v1.AccountService.Open", "/urdrtest.v1.AccountService/Open", commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId, opts...)
 }
 
 // ServeAccountServiceOpen lets the clients of the RPC send a request again. Pass it
@@ -73,7 +75,7 @@ func NewAccountServiceDepositCommand[S urdr.State[S, E], E proto.Message](urdrSt
 }
 
 // NewAccountServiceDepositCommandWith is NewAccountServiceDepositCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*DepositRequest, I], urdrDecide urdr.DecideWith[S, E, *DepositRequest, I], urdrOpts ...urdr.CommandOption[*DepositRequest]) *urdr.Command[S, *DepositRequest] {
 	return urdr.NewCommandWith(urdrStream, (*DepositRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId), urdr.WithTargetRules[*DepositRequest]("field 1")}, urdrOpts...)...)
 }
@@ -96,10 +98,12 @@ func NewAccountServiceDepositClient(commands urdrv1connect.CommandServiceClient)
 	return urdr.NewCommandClient[*DepositRequest, *DepositResponse]("/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)
 }
 
-// NewAccountServiceDepositRemote sends this command from an Action with durable retries.
+// NewAccountServiceDepositRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewAccountServiceDepositClient.
-func NewAccountServiceDepositRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
-	return urdr.NewRemoteCommand[*DepositRequest, *DepositResponse]("urdrtest.v1.AccountService.Deposit", "/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId, opts...)
+func NewAccountServiceDepositRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
+	return urdr.NewRemoteCommand[*DepositRequest, *DepositResponse](app, "urdrtest.v1.AccountService.Deposit", "/urdrtest.v1.AccountService/Deposit", commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId, opts...)
 }
 
 // ServeAccountServiceDeposit lets the clients of the RPC send a request again. Pass it
@@ -125,7 +129,7 @@ func NewAccountServiceWithdrawCommand[S urdr.State[S, E], E proto.Message](urdrS
 }
 
 // NewAccountServiceWithdrawCommandWith is NewAccountServiceWithdrawCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewAccountServiceWithdrawCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*WithdrawRequest, I], urdrDecide urdr.DecideWith[S, E, *WithdrawRequest, I], urdrOpts ...urdr.CommandOption[*WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
 	return urdr.NewCommandWith(urdrStream, (*WithdrawRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId), urdr.WithTargetRules[*WithdrawRequest]("field 1"), urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
@@ -148,10 +152,12 @@ func NewAccountServiceWithdrawClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*WithdrawRequest, *WithdrawResponse]("/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId)
 }
 
-// NewAccountServiceWithdrawRemote sends this command from an Action with durable retries.
+// NewAccountServiceWithdrawRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewAccountServiceWithdrawClient.
-func NewAccountServiceWithdrawRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
-	return urdr.NewRemoteCommand[*WithdrawRequest, *WithdrawResponse]("urdrtest.v1.AccountService.Withdraw", "/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId, opts...)
+func NewAccountServiceWithdrawRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
+	return urdr.NewRemoteCommand[*WithdrawRequest, *WithdrawResponse](app, "urdrtest.v1.AccountService.Withdraw", "/urdrtest.v1.AccountService/Withdraw", commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId, opts...)
 }
 
 // ServeAccountServiceWithdraw lets the clients of the RPC send a request again. Pass it
@@ -176,7 +182,7 @@ func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B u
 }
 
 // NewAccountServiceTransferCommandWith is NewAccountServiceTransferCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommand2With).
+// before the command is decided (urdr.NewCommand2With).
 func NewAccountServiceTransferCommandWith[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, I any](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrLoad urdr.Load[*TransferRequest, I], urdrDecide urdr.Decide2With[A, EA, B, EB, *TransferRequest, I], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
 	return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithTargetRules[*TransferRequest]("field 1,2"), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
 }
@@ -201,10 +207,12 @@ func NewAccountServiceTransferClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*TransferRequest, *TransferResponse]("/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId)
 }
 
-// NewAccountServiceTransferRemote sends this command from an Action with durable retries.
+// NewAccountServiceTransferRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewAccountServiceTransferClient.
-func NewAccountServiceTransferRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
-	return urdr.NewRemoteCommand[*TransferRequest, *TransferResponse]("urdrtest.v1.AccountService.Transfer", "/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId, opts...)
+func NewAccountServiceTransferRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
+	return urdr.NewRemoteCommand[*TransferRequest, *TransferResponse](app, "urdrtest.v1.AccountService.Transfer", "/urdrtest.v1.AccountService/Transfer", commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId, opts...)
 }
 
 // ServeAccountServiceTransfer lets the clients of the RPC send a request again. Pass it

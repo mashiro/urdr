@@ -31,6 +31,9 @@ type eventRules struct {
 	// nil when the upcaster may turn any case into any other.
 	becomes map[int32][]int32
 	claims  []*v.ClaimRule
+	// ignorable and readsOnly have the field numbers of the events that Ignorable
+	// and ReadsOnly name.
+	ignorable, readsOnly []int32
 }
 
 // allows tells whether the upcaster may turn an event of one case into the
@@ -53,7 +56,7 @@ func (s *Stream[S, E]) declared() *v.EmissionType {
 	fields := s.oneof.Fields()
 	for i := range fields.Len() {
 		n := int32(fields.Get(i).Number())
-		t.Cases = append(t.Cases, v.EmissionCase_builder{Number: n, Name: string(fields.Get(i).Name()), Becomes: s.rules.becomes[n]}.Build())
+		t.Cases = append(t.Cases, v.EmissionCase_builder{Number: n, Name: string(fields.Get(i).Name()), Becomes: s.rules.becomes[n], Ignorable: slices.Contains(s.rules.ignorable, n)}.Build())
 	}
 	return t.Build()
 }
@@ -65,7 +68,7 @@ func (a *App) declared() (*v.EmissionContract, error) {
 		c.SetTypes(append(c.GetTypes(), declare()))
 	}
 	for _, l := range a.lists {
-		c.SetLists(append(c.GetLists(), v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version()}.Build()))
+		c.SetLists(append(c.GetLists(), l.declared()))
 	}
 	for _, r := range a.reactors {
 		if !r.required {
@@ -95,7 +98,12 @@ type emissionView struct {
 	// unsettled has the stream types of which the Cell keeps other lists than
 	// this release makes.
 	unsettled map[string]bool
-	read      time.Time
+	// unmade tells why commands of this release cannot decide beside another one.
+	// The contract does not have the lists then.
+	unmade error
+	// problem says what eventProblems found.
+	problem string
+	read    time.Time
 }
 
 // emissionKnown keeps the last view. A stale one is never wrong for long,
@@ -138,19 +146,34 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 	}
 	epoch, state, contract := a.cell.Epoch(), current.GetState(), current.GetContract()
 	refused := emission.Refusals(contract, declared)
-	if len(refused) > 0 || len(emission.Missing(contract, declared)) > 0 {
-		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared}.Build())
+	problem := ""
+	if err := a.eventProblems(contract, nil); err != nil {
+		problem = err.Error()
+		if old == nil || old.problem != problem {
+			slog.WarnContext(ctx, "urdr: this release and others do not know the same events; see ops.CheckEmission", "err", err)
+		}
+	}
+	if len(refused) > 0 || emission.NewMark(contract, declared) || len(emission.Missing(contract, declared)) > 0 || emission.NewRule(contract, declared) {
+		out, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: epoch, Declared: declared, RunningLists: a.runningLists()}.Build())
 		switch {
 		case err == nil:
 			state, contract = out.GetState(), out.GetContract()
 			refused = emission.Refusals(contract, declared)
 		case !emission.IsClosed(err):
 			return nil, err
+		default:
+			// An operation is running. Another release can have said meanwhile what it
+			// does with a list.
+			if current, err = a.cell.ReadEmission(ctx, &v.ReadEmissionRequest{}); err != nil {
+				return nil, err
+			}
+			state, contract = current.GetState(), current.GetContract()
+			refused = emission.Refusals(contract, declared)
 		}
 	}
 	view := &emissionView{version: state.GetVersion(), contract: contract, declared: declared,
 		permits: emission.Permits(epoch, state, declared), refused: refused,
-		unsettled: emission.OtherLists(contract, declared), read: time.Now()}
+		unsettled: emission.OtherLists(contract, declared), unmade: a.admit(contract), problem: problem, read: time.Now()}
 	a.emitted.latest.Store(view)
 	return view, nil
 }
@@ -161,6 +184,9 @@ func (e *emissionView) missing() error {
 	for _, typ := range slices.Sorted(maps.Keys(e.refused)) {
 		errs = append(errs, e.refused[typ])
 	}
+	if e.unmade != nil {
+		errs = append(errs, e.unmade)
+	}
 	if lacks := emission.Missing(e.contract, e.declared); len(lacks) > 0 {
 		errs = append(errs, connect.Errorf(connect.CodeFailedPrecondition, "the emission contract of this Cell does not have %s", strings.Join(lacks, ", ")))
 	}
@@ -169,6 +195,18 @@ func (e *emissionView) missing() error {
 
 // CheckEmission implements operator.App.
 func (a appOperator) CheckEmission(ctx context.Context) error {
+	// Reading the contract below adds the events to it.
+	current, err := a.cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
+	if err != nil {
+		return undecided(err)
+	}
+	living, err := a.listProcesses(ctx)
+	if err != nil {
+		return undecided(err)
+	}
+	if err := a.eventProblems(current.GetContract(), living); err != nil {
+		return err
+	}
 	view, err := a.readEmission(ctx, a.emitted.latest.Load())
 	if err != nil {
 		return undecided(err)
@@ -264,12 +302,23 @@ func (a *App) stateIn(ctx context.Context) epochState {
 func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDecisionRequest, send func() (R, error)) (R, error) {
 	var none R
 	var view *emissionView
+	if len(decisions) > 0 {
+		a.present(ctx)
+	}
 	for changes := 0; ; changes++ {
 		var err error
 		if view, err = a.emissionNow(ctx); err != nil {
 			return none, err
 		}
 		a.useLists(ctx, view)
+		opened, err := a.openEvents(ctx, view, decisions)
+		if emission.IsRefused(err) {
+			err = view.because(err, decisions)
+		}
+		if err != nil {
+			return none, err
+		}
+		view = opened
 		for _, d := range decisions {
 			d.SetEmission(view.permits[d.GetStreamType()])
 		}

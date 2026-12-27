@@ -217,7 +217,7 @@
 	{#if parked}
 		<Section title="Parked streams">
 			<p class="text-muted-foreground">
-				Each has an event that failed or waits for a View, and its later events wait for it. The reactor goes on with the other streams. {#if paused}Resuming
+				Each has an event that failed, or that waits for a View or a later release, and its later events wait for it. The reactor goes on with the other streams. {#if paused}Resuming
 					the reactor retries them all.{:else}A stream without a next retry waits until you skip its event, or pause and
 					resume the reactor.{/if}
 			</p>

@@ -199,3 +199,152 @@ func (ts *turns) hold(t *testing.T, streams ...store.StreamRef) func() {
 	}
 	return give
 }
+
+var hot = []store.StreamRef{{Type: "rows", ID: "ada"}}
+
+func TestRowsAreWantedWhileACommandHasTheirTurn(t *testing.T) {
+	t.Parallel()
+	e, ctx := New(), context.Background()
+	if e.RowsWanted(ctx, hot) {
+		t.Error("nobody is there")
+	}
+	give, err := e.TakeRowTurns(ctx, hot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.RowsWanted(ctx, hot) || e.RowsWanted(ctx, []store.StreamRef{{Type: "rows", ID: "bob"}}) {
+		t.Error("only this value is wanted")
+	}
+	in, end, _, err := e.TakeTurns(ctx, []store.StreamRef{{Type: "account", ID: "a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.RowsWanted(in, hot) {
+		t.Error("a command that another one sends waits for nobody")
+	}
+	end()
+	give()
+	if e.RowsWanted(ctx, hot) {
+		t.Error("the command has gone")
+	}
+}
+
+func TestRowsPassOnlyForAShortTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctx := New(), context.Background()
+		pass := func(want time.Duration) {
+			t.Helper()
+			took, done := e.LetRowsPass(ctx, hot, PassTime)
+			if took != want {
+				t.Errorf("the command waited %s; want %s", took, want)
+			}
+			time.Sleep(time.Millisecond) // The change of the rows.
+			done()
+		}
+		pass(0)
+		give, err := e.TakeRowTurns(ctx, hot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass(PassTime) // The other one does not end.
+		if took, done := e.LetRowsPass(ctx, hot, 0); took != 0 {
+			t.Errorf("the command waited %s without any time left", took)
+		} else {
+			done()
+		}
+		next, start := make(chan struct{}), time.Now()
+		go func() {
+			defer close(next)
+			give, err := e.TakeRowTurns(ctx, hot)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			// It decides on what those have changed that waited before it.
+			if took := time.Since(start); took != PassTime/2+time.Millisecond {
+				t.Errorf("the next one had its turn after %s", took)
+			}
+			time.Sleep(PassTime)
+			give()
+		}()
+		synctest.Wait()
+		time.AfterFunc(PassTime/2, give)
+		// Many at once wait for the one command, not for the next or each other.
+		var wg sync.WaitGroup
+		for range 2 * e.turns.limit {
+			wg.Go(func() { pass(PassTime / 2) })
+		}
+		wg.Wait()
+		<-next
+		if len(e.turns.streams) != 0 {
+			t.Errorf("%d turns are left", len(e.turns.streams))
+		}
+	})
+}
+
+// A command on two values that never gets the second one has not decided. Those
+// that wait for it go on at once.
+func TestRowsPassACommandThatGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctx := New(), context.Background()
+		both := []store.StreamRef{hot[0], {Type: "rows", ID: "bob"}}
+		give, err := e.TakeRowTurns(ctx, both[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits, cancel := context.WithTimeout(ctx, PassTime/2)
+		defer cancel()
+		go func() {
+			if _, err := e.TakeRowTurns(waits, both); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v; want DeadlineExceeded", err)
+			}
+		}()
+		synctest.Wait()
+		took, done := e.LetRowsPass(ctx, hot, PassTime)
+		if took != PassTime/2 {
+			t.Errorf("the command waited %s", took)
+		}
+		done()
+		give()
+		if len(e.turns.streams) != 0 {
+			t.Errorf("%d turns are left", len(e.turns.streams))
+		}
+	})
+}
+
+// Another process gets a moment without a change once in a while, and only as
+// long as it is there.
+func TestAProcessMakesRoomForAFasterOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctx := New(), context.Background()
+		pauses := func() (n int) {
+			for range 2 * rivalTurns {
+				give, err := e.TakeRowTurns(ctx, hot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				give()
+				if e.RowsWanted(ctx, hot) {
+					n++
+				}
+			}
+			time.Sleep(2 * maxPause)
+			return n
+		}
+		if n := pauses(); n != 0 {
+			t.Errorf("%d pauses without another process", n)
+		}
+		e.RowsLost(hot, time.Minute)
+		if n := pauses(); n != 2 {
+			t.Errorf("%d pauses; want 2", n)
+		}
+		time.Sleep(rivalTime)
+		if n := pauses(); n != 0 {
+			t.Errorf("%d pauses after the other process has gone", n)
+		}
+		e.RowsLost(nil, 0)
+		if len(e.turns.rivals) != 0 || len(e.turns.streams) != 0 {
+			t.Errorf("%d values and %d turns are left", len(e.turns.rivals), len(e.turns.streams))
+		}
+	})
+}

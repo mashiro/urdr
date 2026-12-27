@@ -20,7 +20,7 @@ func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream
 }
 
 // NewUserServiceCreateCommandWith is NewUserServiceCreateCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*UserServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
 	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString), urdr.WithTargetRules[*UserServiceCreateRequest]("field 1")}, urdrOpts...)...)
 }
@@ -43,10 +43,12 @@ func NewUserServiceCreateClient(commands urdrv1connect.CommandServiceClient) *ur
 	return urdr.NewCommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
 }
 
-// NewUserServiceCreateRemote sends this command from an Action with durable retries.
+// NewUserServiceCreateRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewUserServiceCreateClient.
-func NewUserServiceCreateRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewRemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse]("urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
+func NewUserServiceCreateRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.NewRemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse](app, "urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
 }
 
 // ServeUserServiceCreate lets the clients of the RPC send a request again. Pass it
@@ -110,7 +112,7 @@ func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStrea
 }
 
 // NewOrderServiceCreateCommandWith is NewOrderServiceCreateCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*OrderServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *OrderServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
 	return urdr.NewCommandWith(urdrStream, (*OrderServiceCreateRequest).GetOrderId, urdrLoad, urdrDecide, urdrOpts...)
 }

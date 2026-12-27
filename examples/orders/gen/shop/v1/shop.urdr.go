@@ -20,7 +20,7 @@ func NewOrderServicePlaceOrderCommand[S urdr.State[S, E], E proto.Message](urdrS
 }
 
 // NewOrderServicePlaceOrderCommandWith is NewOrderServicePlaceOrderCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServicePlaceOrderCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*PlaceOrderRequest, I], urdrDecide urdr.DecideWith[S, E, *PlaceOrderRequest, I], urdrOpts ...urdr.CommandOption[*PlaceOrderRequest]) *urdr.Command[S, *PlaceOrderRequest] {
 	return urdr.NewCommandWith(urdrStream, (*PlaceOrderRequest).GetOrderId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*PlaceOrderRequest]{urdr.WithCommandID((*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId), urdr.WithTargetRules[*PlaceOrderRequest]("field 1"), urdr.WithNewID[*PlaceOrderRequest](urdr.NewID), urdr.WithNewStream[*PlaceOrderRequest]}, urdrOpts...)...)
 }
@@ -44,10 +44,12 @@ func NewOrderServicePlaceOrderClient(commands urdrv1connect.CommandServiceClient
 	return urdr.NewCommandClient[*PlaceOrderRequest, *PlaceOrderResponse]("/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId)
 }
 
-// NewOrderServicePlaceOrderRemote sends this command from an Action with durable retries.
+// NewOrderServicePlaceOrderRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewOrderServicePlaceOrderClient.
-func NewOrderServicePlaceOrderRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse] {
-	return urdr.NewRemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse]("shop.v1.OrderService.PlaceOrder", "/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId, opts...)
+func NewOrderServicePlaceOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse] {
+	return urdr.NewRemoteCommand[*PlaceOrderRequest, *PlaceOrderResponse](app, "shop.v1.OrderService.PlaceOrder", "/shop.v1.OrderService/PlaceOrder", commands, (*PlaceOrderRequest).GetCommandId, (*PlaceOrderRequest).SetCommandId, opts...)
 }
 
 // ServeOrderServicePlaceOrder lets the clients of the RPC send a request again. Pass it
@@ -73,7 +75,7 @@ func NewOrderServiceConfirmOrderCommand[S urdr.State[S, E], E proto.Message](urd
 }
 
 // NewOrderServiceConfirmOrderCommandWith is NewOrderServiceConfirmOrderCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServiceConfirmOrderCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*ConfirmOrderRequest, I], urdrDecide urdr.DecideWith[S, E, *ConfirmOrderRequest, I], urdrOpts ...urdr.CommandOption[*ConfirmOrderRequest]) *urdr.Command[S, *ConfirmOrderRequest] {
 	return urdr.NewCommandWith(urdrStream, (*ConfirmOrderRequest).GetOrderId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*ConfirmOrderRequest]{urdr.WithCommandID((*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId), urdr.WithTargetRules[*ConfirmOrderRequest]("field 1"), urdr.WithExistingStream[*ConfirmOrderRequest]}, urdrOpts...)...)
 }
@@ -96,10 +98,12 @@ func NewOrderServiceConfirmOrderClient(commands urdrv1connect.CommandServiceClie
 	return urdr.NewCommandClient[*ConfirmOrderRequest, *ConfirmOrderResponse]("/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId)
 }
 
-// NewOrderServiceConfirmOrderRemote sends this command from an Action with durable retries.
+// NewOrderServiceConfirmOrderRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewOrderServiceConfirmOrderClient.
-func NewOrderServiceConfirmOrderRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse] {
-	return urdr.NewRemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse]("shop.v1.OrderService.ConfirmOrder", "/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId, opts...)
+func NewOrderServiceConfirmOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse] {
+	return urdr.NewRemoteCommand[*ConfirmOrderRequest, *ConfirmOrderResponse](app, "shop.v1.OrderService.ConfirmOrder", "/shop.v1.OrderService/ConfirmOrder", commands, (*ConfirmOrderRequest).GetCommandId, (*ConfirmOrderRequest).SetCommandId, opts...)
 }
 
 // ServeOrderServiceConfirmOrder lets the clients of the RPC send a request again. Pass it
@@ -125,7 +129,7 @@ func NewOrderServiceCancelOrderCommand[S urdr.State[S, E], E proto.Message](urdr
 }
 
 // NewOrderServiceCancelOrderCommandWith is NewOrderServiceCancelOrderCommand for a handler with an input, which load loads
-// once per run of the command (urdr.NewCommandWith).
+// before the command is decided (urdr.NewCommandWith).
 func NewOrderServiceCancelOrderCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CancelOrderRequest, I], urdrDecide urdr.DecideWith[S, E, *CancelOrderRequest, I], urdrOpts ...urdr.CommandOption[*CancelOrderRequest]) *urdr.Command[S, *CancelOrderRequest] {
 	return urdr.NewCommandWith(urdrStream, (*CancelOrderRequest).GetOrderId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CancelOrderRequest]{urdr.WithCommandID((*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId), urdr.WithTargetRules[*CancelOrderRequest]("field 1"), urdr.WithExistingStream[*CancelOrderRequest]}, urdrOpts...)...)
 }
@@ -148,10 +152,12 @@ func NewOrderServiceCancelOrderClient(commands urdrv1connect.CommandServiceClien
 	return urdr.NewCommandClient[*CancelOrderRequest, *CancelOrderResponse]("/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId)
 }
 
-// NewOrderServiceCancelOrderRemote sends this command from an Action with durable retries.
+// NewOrderServiceCancelOrderRemote sends this command from the app's Actions with durable
+// retries. Keep it while sends of an earlier release may be open, also if
+// no handler uses it (ops.CheckRemotes).
 // commands is as for NewOrderServiceCancelOrderClient.
-func NewOrderServiceCancelOrderRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CancelOrderRequest, *CancelOrderResponse] {
-	return urdr.NewRemoteCommand[*CancelOrderRequest, *CancelOrderResponse]("shop.v1.OrderService.CancelOrder", "/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId, opts...)
+func NewOrderServiceCancelOrderRemote(app *urdr.App, commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CancelOrderRequest, *CancelOrderResponse] {
+	return urdr.NewRemoteCommand[*CancelOrderRequest, *CancelOrderResponse](app, "shop.v1.OrderService.CancelOrder", "/shop.v1.OrderService/CancelOrder", commands, (*CancelOrderRequest).GetCommandId, (*CancelOrderRequest).SetCommandId, opts...)
 }
 
 // ServeOrderServiceCancelOrder lets the clients of the RPC send a request again. Pass it

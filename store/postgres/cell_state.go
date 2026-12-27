@@ -171,18 +171,15 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 			if err := pending.CanSkip(delta.ActionSkip); err != nil {
 				return err
 			}
-			if err := checkSettled(ctx, tx, j, delta.Settled); err != nil {
-				return err
-			}
 		}
 		if delta.Revoke {
 			batch.Queue("UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2", name, j)
 		}
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
- blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
- parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END,
+ blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,blocked_later=CASE WHEN $3 IS NULL THEN blocked_later ELSE $7 END,
+ parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END,later_at=CASE WHEN parked+$5>0 THEN least(later_at,$8) END,
  full_since=`+fullSince("park_limit", "parked+$5")+`
- WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt)).
+ WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt), delta.BlockedLater, instant(delta.LaterAt)).
 			Exec(func(tag pgconn.CommandTag) error {
 				// Only a lane that was lost leaves failures without one. The next
 				// start clears them.

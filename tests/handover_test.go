@@ -143,6 +143,51 @@ func TestSplitAction(t *testing.T) {
 	})
 }
 
+// A handler goes to another Action while the rest of its work fails. Its send
+// was decided, and the new owner neither repeats nor loses it.
+func TestASplitKeepsSends(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		dst := newFixture(t)
+		dst.migrate(t)
+		calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+		calls.calls.Store(1) // Loses no reply.
+		old, next := open(nil), open(nil)
+		pay := func(r *deployment, on *urdr.Action, rest error) {
+			bank := trackedDeposit(r.app, calls)
+			urdr.On(on, r.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+				d, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+				if err != nil {
+					return err
+				}
+				if d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED || d.GetCommandId() != a.Effect("credit") {
+					t.Errorf("decision %v", d)
+				}
+				r.note("pay " + a.ID)
+				return rest
+			})
+		}
+		whole := urdr.NewAction(old.app, "accounts")
+		pay(old, whole, errors.New("the rest failed"))
+		urdr.On(whole, old.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](old, "ledger"))
+		old.migrate(t)
+		stop := run(t, old.app)
+		deposit(t, old.fixture, "source", 7)
+		eventually(t, "the event is parked with its decision", func() bool { return whole.Err() != nil && len(old.notes()) > 0 })
+
+		payments, ledger := urdr.NewAction(next.app, "payments"), urdr.NewAction(next.app, "accounts")
+		pay(next, payments, nil)
+		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
+		run(t, next.app)
+		changeEmission(t, next.app, "split", ops.WithSplit(ledger, payments))
+		stop()
+		urdrtest.Settle(t, next.app)
+		next.wantNotes(t, "ledger source", "pay source")
+		if n := accountBalance(t, dst.cell, "target"); n != 7 || calls.calls.Load() != 2 || calls.lookups.Load() != 0 {
+			t.Fatalf("balance %d after %d calls and %d lookups", n, calls.calls.Load()-1, calls.lookups.Load())
+		}
+	})
+}
+
 // A worker of the former release is still in its handler. The change waits for
 // it, says so, and either goes on or gives the group back.
 func TestReplaceWaitsForTheWorker(t *testing.T) {

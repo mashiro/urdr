@@ -33,9 +33,18 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		return nil, err
 	}
 	key := cellstate.ActionKey(r)
+	begins := cellstate.Begins(c.state[shard][key], r)
+	if begins != nil {
+		if decided, err := c.decidedFor(begins); err != nil || decided != nil {
+			return v.RecordEffectResponse_builder{Decided: decided}.Build(), err
+		}
+	}
 	out, next, err := cellstate.RecordEffect(c.state[shard][key], r)
 	if err != nil || next == nil {
 		return out, err
+	}
+	if begins != nil {
+		c.begin(begins)
 	}
 	if !r.HasStep() {
 		pending, err := granted.Effects.After(granted.Event, out)

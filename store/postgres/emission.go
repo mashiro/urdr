@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -140,7 +141,16 @@ func (t *emissionTx) Get(key string) ([]byte, error) {
 	if t.reads {
 		return emissionGet(t.ctx, t.tx, "")(key)
 	}
-	return emissionGet(t.ctx, t.tx, " FOR UPDATE")(key)
+	get := emissionGet(t.ctx, t.tx, " FOR UPDATE")
+	if value, err := get(key); value != nil || err != nil {
+		return value, err
+	}
+	// A record that does not exist cannot be locked. Two changes would both be
+	// the first one.
+	if _, err := t.tx.Exec(t.ctx, "LOCK TABLE urdr_emission_records IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		return nil, err
+	}
+	return get(key)
 }
 
 func (t *emissionTx) Put(key string, value []byte) error {
@@ -232,6 +242,16 @@ func (t *emissionTx) Change(shard int, changes ...*v.StateChange) error {
 	return t.c.db.applyState(t.ctx, t.tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: changes}.Build())
 }
 
+func (t *emissionTx) Forget(shard int, e *v.StateEntry) error {
+	_, err := t.tx.Exec(t.ctx, "DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$2 AND version=$3 AND value=$4", shard, e.GetKey(), int64(e.GetVersion()), sqlBytes(e.GetValue()))
+	return err
+}
+
+func (t *emissionTx) Now() (now time.Time, err error) {
+	err = t.tx.QueryRow(t.ctx, "SELECT clock_timestamp()").Scan(&now)
+	return now, err
+}
+
 func (t *emissionTx) Known(name string) (known bool, err error) {
 	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1)
  OR EXISTS(SELECT FROM urdr_cell_state WHERE shard=0 AND key=ANY($2::text[]))`, name, cellstate.SubscriberKeys(name)).Scan(&known)
@@ -285,8 +305,8 @@ func (t *emissionTx) Unresolved(name string) (open bool, err error) {
 }
 
 func (t *emissionTx) Fork(from, to, contractID string) error {
-	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,delivered_seq,start_seq,contract_id,unstarted,paused,frozen)
- SELECT $2,shard,checkpoint,delivered_seq,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
+	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,start_seq,contract_id,unstarted,paused,frozen)
+ SELECT $2,shard,checkpoint,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
 	if err != nil {
 		return err
 	}
@@ -320,13 +340,20 @@ func (t *emissionTx) Owner(id string) (owner string, err error) {
 	return owner, err
 }
 
+// notFormerSQL is for a subscriber that has the processing ID again.
+const notFormerSQL = `DELETE FROM urdr_former_processors WHERE processing_id=$1 AND subscriber=$2`
+
 func (t *emissionTx) SetOwner(id, name string) error {
 	if name == "" {
-		_, err := t.tx.Exec(t.ctx, `DELETE FROM urdr_processors WHERE processing_id=$1`, id)
+		_, err := t.tx.Exec(t.ctx, `WITH gone AS (DELETE FROM urdr_processors WHERE processing_id=$1 RETURNING processing_id,subscriber)
+ INSERT INTO urdr_former_processors(processing_id,subscriber) SELECT processing_id,subscriber FROM gone ON CONFLICT DO NOTHING`, id)
 		return err
 	}
-	_, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES($1,$2)
- ON CONFLICT(processing_id) DO UPDATE SET subscriber=excluded.subscriber`, id, name)
+	if _, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES($1,$2)
+ ON CONFLICT(processing_id) DO UPDATE SET subscriber=excluded.subscriber`, id, name); err != nil {
+		return err
+	}
+	_, err := t.tx.Exec(t.ctx, notFormerSQL, id, name)
 	return err
 }
 
@@ -462,7 +489,7 @@ func (s *database) streamMark(ctx context.Context, tx pgx.Tx, ref store.StreamRe
 
 // SetMark also updates the stream row without a change. An append that has its
 // snapshot from before this transaction then starts over, and so does one that
-// makes the row.
+// makes the row. One that only reads the stream finds markDeletion.
 func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	shard := t.c.db.shard(ref)
 	if m == emission.Open {
@@ -470,6 +497,9 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 		return err
 	}
 	if _, err := t.tx.Exec(t.ctx, "UPDATE urdr_streams SET version=version WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID); err != nil {
+		return err
+	}
+	if err := t.c.db.markDeletion(t.ctx, t.tx); err != nil {
 		return err
 	}
 	state := streamClosed

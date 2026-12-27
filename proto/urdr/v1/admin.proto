@@ -140,6 +140,23 @@ message Reactor {
   google.protobuf.Timestamp last_seen_at = 3;
   // The types of the streams whose events it reacts to.
   repeated string stream_types = 4;
+  // The handlers of an Action that have a new name, or whose effects have one.
+  repeated RenamedHandler renamed_handlers = 5;
+}
+
+// The names that the code has for a handler and its effects, where the Cell keeps
+// other ones (WithStoredName, WithStoredEffect).
+message RenamedHandler {
+  // The processing ID that the Cell stores.
+  string processing_id = 1;
+  // The name in the code. It is the same if only effects were renamed.
+  string name = 2;
+  repeated RenamedEffect effects = 3;
+}
+
+message RenamedEffect {
+  string stored_name = 1;
+  string name = 2;
 }
 
 message GetStatusRequest {}
@@ -352,8 +369,8 @@ message Progress {
   // when the first of them has.
   uint32 full_shards = 92;
   google.protobuf.Timestamp full_since = 93;
-  // The events that wait for a View and did not fail, and since when the first
-  // of them does.
+  // The events that wait for a View or a later release, and since when the first of
+  // them does.
   uint32 waiting = 94;
   google.protobuf.Timestamp waiting_since = 95;
   // The tracked sends without a recorded decision, and when the first of them
@@ -435,7 +452,8 @@ message ParkedStream {
   // When it is retried next, unless the reactor is paused; unset when it waits
   // for an operator.
   google.protobuf.Timestamp retry_at = 8;
-  // The event did not fail, but waits for a tracked View, which error names.
+  // The event did not fail, but waits for a tracked View or for a process of a later
+  // release, as error says.
   bool waiting = 9;
 }
 
@@ -518,9 +536,6 @@ enum RequestKind {
   REQUEST_KIND_VIEW_APPLIED = 6;
   // ops.ReconcileSend; its name is the Action's.
   REQUEST_KIND_RECONCILE_SEND = 9;
-  // ops.ReconcileFixedSends recorded what destinations decided about
-  // an event.
-  REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
   // A change of the emission contract (ops.BeginEmissionChange). It has an
   // entry for each stage that it reached, like the next two.
   REQUEST_KIND_EMISSION_CHANGE = 90;
@@ -651,7 +666,7 @@ message ListScheduledCommandsRequest {
   // Only the commands the reactor's timers scheduled; any without it.
   string reactor = 5;
   // Only the commands of the timers that this processing ID of an Action
-  // owns; any without it.
+  // owns; any without it. It is the stored one of a renamed handler.
   string processing_id = 6;
 }
 
@@ -689,6 +704,8 @@ message ScheduledCommand {
   string timer_id = 12;
   // The processing ID that owns the timer of an Action.
   string processing_id = 13;
+  // The name of that handler in the code, if it was renamed.
+  string handler_name = 15;
   // Whether its firing is committed. A cancellation or a new schedule of the
   // timer does not stop it any more.
   bool firing = 14;
@@ -747,6 +764,8 @@ message ScheduledCommandEvidence {
   string processing_id = 8;
   // The epoch in which it was scheduled.
   string epoch = 9;
+  // The name of the handler in the code, if it was renamed.
+  string handler_name = 10;
 }
 
 enum ScheduledCommandVerdict {
@@ -787,4 +806,9 @@ message PendingSend {
   string destination = 6;
   uint64 attempt = 7;
   google.protobuf.Timestamp attempted_at = 8;
+  // The RPC of the destination that the request is for.
+  string procedure = 9;
+  // The names of the handler and of the effect in the code, if they were renamed.
+  string handler_name = 10;
+  string effect_name = 11;
 }

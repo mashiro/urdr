@@ -1,6 +1,7 @@
 package urdrtest
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -19,13 +20,19 @@ import (
 // Reopen returns another Cluster on the same contents, as another process would
 // open it. It fails between Isolate and Resume of Recovery. After a restore
 // only a Cluster that was opened later works.
-func (c *Cluster) Reopen() (*Cluster, error) {
+func (c *Cluster) Reopen() (*Cluster, error) { return c.ReopenWithRetention(c.keeps) }
+
+// ReopenWithRetention is Reopen for a process with another OutcomeRetention, as
+// two releases of an application have during a deployment.
+func (c *Cluster) ReopenWithRetention(d time.Duration) (*Cluster, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.isolated {
 		return nil, cellatomic.Isolated()
 	}
-	return c.bind(), nil
+	out := c.bind()
+	out.keeps = retained(d)
+	return out, nil
 }
 
 // Backup copies the contents. Each call of restore opens another Cluster with
@@ -33,6 +40,7 @@ func (c *Cluster) Reopen() (*Cluster, error) {
 // to it.
 func (c *Cluster) Backup() (restore func() *Cluster) {
 	backup := c.copy()
+	backup.retention = c.keeps
 	return func() *Cluster { return backup.copy().bind() }
 }
 
@@ -336,6 +344,13 @@ func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage)
 	change, err := d.isolatedWork().RepairWork(page)
 	if err != nil || change == nil {
 		return err
+	}
+	if change.Sent != nil {
+		c := d.bind()
+		if decided, err := c.decidedFor(change.Sent); err != nil || decided != nil {
+			return cmp.Or(err, cellstate.WorkConflict())
+		}
+		c.begin(change.Sent)
 	}
 	j := int32(change.Shard)
 	if change.Resolve {

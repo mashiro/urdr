@@ -53,33 +53,11 @@ func ConfirmWork[C, R proto.Message](ctx context.Context, remote *urdr.RemoteCom
 	return operator.Of[operator.Remote](remote).ConfirmWork(ctx, ledger, source, key)
 }
 
-// UnresolvedSend is a delivered event for which a handler of urdr.OnSend has
-// sends without a known decision.
-type UnresolvedSend struct {
-	Position     string
-	Type, ID     string
-	Version      uint64
-	ProcessingID string
-	// Err tells why. A destination that knows no decision does not prove that it
-	// will not get the command later.
-	Err error
-}
-
-// ReconcileFixedSends records what the destinations decided about the events
-// that an Action was given and has not passed. It takes a paused Action whose
-// grants have ended, sends nothing and passes no event. The events that it
-// returns still have sends without a known decision. A resume makes the Action
-// send them again, except for the events from before a restore. For those it only
-// asks again.
-//
-// The Action must be registered with the same handlers and destinations. Its
-// streams that wait for a retry count with all their events before the
-// checkpoint, also those that no worker has got.
-func ReconcileFixedSends(ctx context.Context, action *urdr.Action) ([]UnresolvedSend, error) {
-	open, err := operations(action).ReconcileFixedSends(ctx)
-	out := make([]UnresolvedSend, len(open))
-	for i, s := range open {
-		out[i] = UnresolvedSend(s)
-	}
-	return out, err
+// CheckRemotes returns nil when this release has the RemoteCommand of every send
+// without a decision, and otherwise an error that names the destinations and the
+// Actions. Call it in a job of the new release before a deployment that leaves a
+// RemoteCommand out, once no process sends with it any more. An event with such
+// a send waits for a release that has the RemoteCommand. It changes nothing.
+func CheckRemotes(ctx context.Context, app *urdr.App) error {
+	return operator.Of[operator.App](app).CheckRemotes(ctx)
 }

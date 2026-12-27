@@ -133,13 +133,16 @@ func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	saved := prepareOpen(t, next, "a")
 	late := prepareOpen(t, next, "late")
 	late.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(-time.Hour)))
-	for range 2 {
-		for _, r := range []*testv1.OpenRequest{saved, late} {
+	// The client looks for another server for a while.
+	var asks sync.WaitGroup
+	for _, r := range []*testv1.OpenRequest{saved, late, saved, late} {
+		asks.Go(func() {
 			if _, err := testv1.NewAccountServiceOpenClient(oldApp.commands).Execute(ctx, r); connect.CodeOf(err) != connect.CodeUnimplemented {
 				t.Errorf("an old application server: %v, want Unimplemented", err)
 			}
-		}
+		})
 	}
+	asks.Wait()
 	wantEvents(t, f, 0, "sending to an old application server")
 
 	// An old Cell server decodes the fields that it knows, and hands them to
@@ -255,7 +258,7 @@ func lookupWithoutPrepared(r *urdrv1.LookupDecisionRequest) *urdrv1.LookupDecisi
 func withoutPrepared(r *urdrv1.CommitDecisionRequest) *urdrv1.CommitDecisionRequest {
 	r = proto.CloneOf(r)
 	r.SetPrepared(false)
-	r.SetPreparedCommandId("")
+	r.SetGuardedCommandId("")
 	r.ClearDecideBefore()
 	return r
 }
@@ -393,8 +396,8 @@ func TestAFixedContractHasADeadlineForEachRequest(t *testing.T) {
 }
 
 // TestAFixedContractOutlivesTheRetentionItNames has a server that keeps
-// outcomes for a shorter time than when the contract was fixed. It refuses the
-// new requests of the client for as long as the client keeps the contract.
+// outcomes for another time than when the contract was fixed. The client goes on
+// without a new contract.
 func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
 	t.Parallel()
 	onPaths(t, func(t *testing.T, over string) {
@@ -420,14 +423,10 @@ func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
 			}
 			for n := range 3 {
 				_, err := client.Execute(ctx, openReq(fmt.Sprint(name, n), ""))
-				if name == "less" {
-					if err != nil {
-						t.Errorf("from a contract for %s: %v", name, err)
-					}
-					events++
-					continue
+				if err != nil {
+					t.Errorf("from a contract for %s: %v", name, err)
 				}
-				wantReason(t, err, urdr.ReasonRetentionTooShort)
+				events++
 			}
 			// A client with the new contract goes on.
 			next, err := asking.WithContract(now)
@@ -461,14 +460,15 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	}
 	commands.prepared.Store(0)
 	var sent atomic.Pointer[testv1.DepositRequest]
-	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	bank := calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		sent.Store(r)
 		res, err := sending[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, nil, commands)(ctx, r)
 		if err == nil {
 			err = errNoResponse
 		}
 		return res, err
-	}, commands), urdr.WithRemoteContract(contract))
+	}, commands)
+	remote := testv1.NewAccountServiceDepositRemote(source.app, bank, urdr.WithRemoteContract(contract))
 	delivered := make(chan struct{})
 	reacting.OnEvery(urdr.NewAction(source.app, "sender"), source.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		if err := remote.SendAccepted(ctx, re.A, "copy", depositReq("x", 1)); err == nil {
@@ -483,9 +483,10 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	cell.restore("restored")
 
 	next := newFixtureFor(source.db, source.another)
+	again := testv1.NewAccountServiceDepositRemote(next.app, bank, urdr.WithRemoteContract(contract))
 	refused := make(chan error, 1)
 	reacting.OnEvery(urdr.NewAction(next.app, "sender"), next.accounts, "sender", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-		_, err := remote.Send(ctx, re.A, "copy", depositReq("x", 1))
+		_, err := again.Send(ctx, re.A, "copy", depositReq("x", 1))
 		select {
 		case refused <- err:
 		default:
@@ -502,50 +503,42 @@ func TestAFixedRemoteContractSurvivesAStop(t *testing.T) {
 	}
 }
 
-// TestAScheduleKeepsItsStreamsWithoutNamedRules schedules commands whose
-// function for the stream has no name. A deployment then changes it.
-func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
+// TestAScheduleMovesWithoutNamedRules schedules commands whose function for the
+// stream has no name, in a request and for an event. A deployment then changes
+// the function, and runs both on the streams that it chooses.
+func TestAScheduleMovesWithoutNamedRules(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	f := newFixtureFor(testCellStore(t, 1, 0))
+	ctx, due := t.Context(), time.Now().Add(2*time.Second)
 	bind := func(f *fixture, stream func(*testv1.NoopRequest) string) *urdr.Command[Account, *testv1.NoopRequest] {
 		later := urdr.NewCommand(f.accounts, stream, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 			return urdr.Events(testv1.Deposited_builder{Amount: 7}.AccountEvent()), nil
 		})
 		urdr.On(urdr.NewAction(f.app, "timer", urdr.WithMaxBackoff(20*time.Millisecond)), f.accounts, (*testv1.AccountEvent).GetOpened, "timer/opened",
 			func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
-				return later.Schedule(ctx, r, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "timer"}.Build())
+				return later.Schedule(ctx, r, "later", due, testv1.NoopRequest_builder{AccountId: "timer"}.Build())
 			})
 		return later
 	}
 	first := bind(f, (*testv1.NoopRequest).GetAccountId)
 	f.migrate(t)
-	if _, err := scheduleNew(ctx, first, "request", time.Now(), testv1.NoopRequest_builder{AccountId: "request"}.Build()); err != nil {
+	if _, err := scheduleNew(ctx, first, "request", due, testv1.NoopRequest_builder{AccountId: "request"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.open.Execute(ctx, openReq("a", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
+	stop := run(t, f.app)
+	eventually(t, "the event is handled", func() bool { return len(schedules(t, f.cell)) == 2 })
+	stop()
+	if left := schedules(t, f.cell); len(left) != 2 || left[0].Attempts+left[1].Attempts != 0 {
+		t.Fatalf("schedules = %+v, want two that are not due", left)
+	}
 	next := newFixtureFor(f.db, f.another)
 	bind(next, func(r *testv1.NoopRequest) string { return "moved-" + r.GetAccountId() })
-	nextCtx, stop := context.WithCancel(ctx)
-	ended := make(chan struct{})
-	go func() { defer close(ended); next.app.Run(nextCtx) }()
-	fireNext(t, next, "after")
-	stop()
-	<-ended
-	for _, sc := range schedules(t, f.cell) {
-		if sc.Timer.ID == "request" && (sc.Firing || sc.Attempts != 0) {
-			t.Errorf("%+v: the changed function took the command", sc)
-		}
-	}
-	for _, id := range []string{"moved-request", "request"} {
-		if got := f.balance(t, id); got != 0 {
-			t.Errorf("the changed function moved %d to %s", got, id)
-		}
-	}
-	urdrtest.Run(t, f.app)
-	eventually(t, "the function of the schedule runs it", func() bool { return f.balance(t, "request") == 7 })
+	run(t, next.app)
+	eventually(t, "the changed function runs both", func() bool { return len(schedules(t, f.cell)) == 0 })
+	balances(t, next, map[string]int64{"request": 0, "timer": 0, "moved-request": 7, "moved-timer": 7})
 }
 
 // TestAReactionSchedulesWithoutNamedRules runs one to its end. Its group must
@@ -567,31 +560,4 @@ func TestAReactionSchedulesWithoutNamedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the scheduled command runs", func() bool { return f.balance(t, "late") == 7 })
-}
-
-// TestAnUndecidedRequestIsDecidedOnceItsTimeIsNear sends one that was prepared
-// for a longer retention than the server has now. The refusal does not say
-// that the request is over, because it is not.
-func TestAnUndecidedRequestIsDecidedOnceItsTimeIsNear(t *testing.T) {
-	t.Parallel()
-	onPaths(t, func(t *testing.T, over string) {
-		ctx := t.Context()
-		f := newRetainingFixture(t, 10*time.Second)
-		f.migrate(t)
-		server := path(t, over, f, serveOpen(f.open))
-		client := testv1.NewAccountServiceOpenClient(server.commands)
-		saved := prepareOpen(t, server, "a")
-		saved.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(72 * time.Second)))
-		_, err := client.Execute(ctx, saved)
-		wantReason(t, err, urdr.ReasonRetentionTooShort)
-		if d, err := client.Lookup(ctx, saved); d != nil || err != nil {
-			t.Errorf("lookup = %v, %v; want no decision yet", d, err)
-		}
-		wantEvents(t, f, 0, "the refusal")
-		eventually(t, "the request is decided", func() bool { _, err = client.Execute(ctx, saved); return err == nil })
-		if _, err := client.Execute(ctx, saved); err != nil {
-			t.Error(err)
-		}
-		wantEvents(t, f, 1, "the decision")
-	})
 }

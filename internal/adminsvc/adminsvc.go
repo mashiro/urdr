@@ -284,6 +284,10 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	if limit == 0 {
 		limit = defaultSchedules
 	}
+	names, err := s.names(ctx)
+	if err != nil {
+		return nil, err
+	}
 	f := store.ScheduleFilter{Command: req.GetCommand(), Limit: limit}
 	switch {
 	case req.GetReactor() != "" && req.GetProcessingId() != "":
@@ -328,7 +332,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 		case store.TimerOfReactor:
 			c.Reactor = sc.Timer.Owner
 		case store.TimerOfAction:
-			c.ProcessingId = sc.Timer.Owner
+			c.ProcessingId, c.HandlerName = sc.Timer.Owner, names.handler(sc.Timer.Owner)
 		case store.TimerDirect:
 		}
 		out[i] = c.Build()
@@ -422,6 +426,10 @@ func (s *Service) ReviewScheduledCommands(ctx context.Context, req *urdrv1.Revie
 	if err != nil {
 		return nil, err
 	}
+	names, err := s.names(ctx)
+	if err != nil {
+		return nil, err
+	}
 	findings = slices.DeleteFunc(findings, func(f recovery.TimerFinding) bool { return f.Operation <= req.GetAfterKey() })
 	findings = findings[:min(len(findings), int(cmp.Or(req.GetLimit(), defaultSchedules)))]
 	out := make([]*urdrv1.ScheduledCommandEvidence, len(findings))
@@ -433,7 +441,7 @@ func (s *Service) ReviewScheduledCommands(ctx context.Context, req *urdrv1.Revie
 		case store.TimerOfReactor:
 			e.Reactor = f.Owner
 		case store.TimerOfAction:
-			e.ProcessingId = f.Owner
+			e.ProcessingId, e.HandlerName = f.Owner, names.handler(f.Owner)
 		case store.TimerDirect:
 		}
 		out[i] = e.Build()
@@ -462,37 +470,50 @@ func (s *Service) decide(ctx context.Context, key string, choose func(store.Sche
 	return successor, nil
 }
 
-// decided reports whether the Cell has the outcome of a scheduled command.
+// decided reports whether the Cell has the decision of a scheduled command, also
+// one on the streams that another release moved it to.
 func (s *Service) decided(ctx context.Context, sc store.Scheduled) (bool, error) {
 	if len(sc.Targets) == 0 {
 		return false, connect.NewError(connect.CodeDataLoss, "the scheduled command names no stream")
 	}
-	first := urdrv1.LookupDecisionRequest_builder{
-		StreamType: sc.Targets[0].Type, StreamId: sc.Targets[0].ID, Command: sc.Timer.Command, CommandId: sc.Key, Payload: sc.InputDigest,
-	}.Build()
-	if len(sc.Targets) == 1 {
-		found, err := s.cell.LookupDecision(ctx, first)
-		return found.HasOutcome(), err
+	at := &engine.Moved{Targets: sc.Targets, CommandID: sc.Key}
+	for {
+		found, rejection, err := s.outcome(ctx, sc, at)
+		if err != nil || !found {
+			return false, err
+		}
+		if at, err = engine.MovedTo(rejection); err != nil || at == nil {
+			return err == nil, err
+		}
 	}
-	found, err := s.cell.LookupAtomic(ctx, urdrv1.LookupAtomicRequest_builder{First: first, SecondStreamType: sc.Targets[1].Type, SecondStreamId: sc.Targets[1].ID}.Build())
-	return found.HasOutcome(), err
+}
+
+func (s *Service) outcome(ctx context.Context, sc store.Scheduled, at *engine.Moved) (found bool, rejection []byte, err error) {
+	first := urdrv1.LookupDecisionRequest_builder{
+		StreamType: at.Targets[0].Type, StreamId: at.Targets[0].ID, Command: sc.Timer.Command, CommandId: at.CommandID, Payload: sc.InputDigest,
+	}.Build()
+	if len(at.Targets) == 1 {
+		res, err := s.cell.LookupDecision(ctx, first)
+		return res.HasOutcome(), res.GetOutcome().GetRejection(), err
+	}
+	res, err := s.cell.LookupAtomic(ctx, urdrv1.LookupAtomicRequest_builder{First: first, SecondStreamType: at.Targets[1].Type, SecondStreamId: at.Targets[1].ID}.Build())
+	return res.HasOutcome(), res.GetOutcome().GetRejection(), err
 }
 
 var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
-	cellstate.RequestViewApplied:         urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
-	cellstate.RequestResume:              urdrv1.RequestKind_REQUEST_KIND_RESUME,
-	cellstate.RequestSkipFailed:          urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
-	cellstate.RequestUnschedule:          urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
-	cellstate.RequestGiveUpFiring:        urdrv1.RequestKind_REQUEST_KIND_GIVE_UP_FIRING,
-	cellstate.RequestRebook:              urdrv1.RequestKind_REQUEST_KIND_REBOOK,
-	cellstate.RequestPause:               urdrv1.RequestKind_REQUEST_KIND_PAUSE,
-	cellstate.RequestHandlerVersion:      urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
-	cellstate.RequestReconcileSend:       urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
-	cellstate.RequestEmissionChange:      urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
-	cellstate.RequestGroupHandover:       urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
-	cellstate.RequestViewSwitch:          urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
-	cellstate.RequestStreamErasure:       urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE,
-	cellstate.RequestReconcileFixedSends: urdrv1.RequestKind_REQUEST_KIND_RECONCILE_FIXED_SENDS,
+	cellstate.RequestViewApplied:    urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
+	cellstate.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
+	cellstate.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
+	cellstate.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
+	cellstate.RequestGiveUpFiring:   urdrv1.RequestKind_REQUEST_KIND_GIVE_UP_FIRING,
+	cellstate.RequestRebook:         urdrv1.RequestKind_REQUEST_KIND_REBOOK,
+	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
+	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
+	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
+	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
+	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
+	cellstate.RequestViewSwitch:     urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
+	cellstate.RequestStreamErasure:  urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
@@ -725,5 +746,17 @@ func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) 
 
 // ListPendingSends implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListPendingSends(ctx context.Context, req *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
-	return cellstate.PendingSends(ctx, s.cell, req)
+	names, err := s.names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cellstate.PendingSends(ctx, s.cell, req)
+	if err != nil {
+		return nil, err
+	}
+	for _, send := range out.GetSends() {
+		send.SetHandlerName(names.handler(send.GetProcessingId()))
+		send.SetEffectName(names.effect(send.GetProcessingId(), send.GetName()))
+	}
+	return out, nil
 }

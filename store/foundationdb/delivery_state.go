@@ -19,7 +19,7 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 		}
 		failure = entries[0]
 	}
-	return cellstate.Delivery(p, l.Epoch, failure)
+	return cellstate.Delivery(p, l.Epoch, failure, l.Effects)
 }
 
 // indexDelivery updates the summary in the same transaction as the state
@@ -44,9 +44,6 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]ce
 			l.Unstarted = true
 		}
 		if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
-			return err
-		}
-		if err := g.checkSettled(tx, j, delta.Settled); err != nil {
 			return err
 		}
 		if delta.Revoke {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
@@ -59,8 +60,7 @@ type Reacted struct {
 // Read the commands and timers with Sent, Scheduled and Canceled. A handler
 // that reaches the App's store another way (Execute, a stream's History or
 // StateAt, ScheduleAt) needs an App with a store. For the state, register it
-// with urdr.OnWithState and pass WithHistory. The function of urdr.OnSend is
-// not supported, as fixed sends need a Cell.
+// with urdr.OnWithState and pass WithHistory.
 //
 // The event's Type is the stream's. Its ID, Version, Position and Metadata are
 // as given. Position is required for a send, a timer or an effect key, which
@@ -174,7 +174,7 @@ func (e *reactionEffects) Step(processingID, name string, item *string, typ stri
 	e.mu.Unlock()
 	if ok {
 		if recorded.typ != typ {
-			return nil, connect.Errorf(connect.CodeFailedPrecondition, "the step %q was recorded with a result of type %q, not %q", name, recorded.typ, typ)
+			return nil, cellstate.StepTypeError(name, recorded.typ, typ)
 		}
 		return recorded.data, nil
 	}

@@ -76,27 +76,29 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-// TestADeadlineDoesNotExtendTheRetentionAtWill sends requests with a time far
-// ahead to a Cell that forgets.
-func TestADeadlineDoesNotExtendTheRetentionAtWill(t *testing.T) {
+// TestAnOutcomeOutlastsItsRequest records requests with every time in Cells with
+// every retention.
+func TestAnOutcomeOutlastsItsRequest(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	for _, retention := range []time.Duration{10 * time.Second, time.Hour} {
-		for ahead := time.Duration(0); ahead < 3*time.Hour; ahead += 10 * time.Second {
-			r := v.CommitDecisionRequest_builder{Prepared: true, DecideBefore: timestamppb.New(now.Add(ahead))}.Build()
+	for _, retention := range []time.Duration{0, 10 * time.Second, time.Hour} {
+		for ahead := 10 * time.Second; ahead < 3*time.Hour; ahead += 10 * time.Second {
+			before := now.Add(ahead)
+			r := v.CommitDecisionRequest_builder{Prepared: true, DecideBefore: timestamppb.New(before)}.Build()
 			expires, err := OutcomeExpiry(r, now, retention)
-			if kept := expires.Sub(now); err == nil && kept > retention+ClockSkew {
-				t.Errorf("an outcome is kept for %v with a retention of %v", kept, retention)
+			if err != nil {
+				t.Fatalf("%v ahead of a retention of %v: %v", ahead, retention, err)
 			}
-			want := ""
-			switch {
-			case ahead == 0:
-				want = ResendUndecidedReason
-			case ahead > retention+ClockSkew:
-				want = RetentionTooShortReason
+			want := later(now.Add(retention), before)
+			if retention == 0 {
+				want = time.Time{}
 			}
-			if got := ReasonOf(err); got != want {
-				t.Errorf("%v ahead of a retention of %v: %q (%v), want %q", ahead, retention, got, err, want)
+			if !expires.Equal(want) {
+				t.Errorf("%v ahead of a retention of %v: the outcome expires at %v, want %v", ahead, retention, expires, want)
 			}
+		}
+		lasting := v.CommitDecisionRequest_builder{Prepared: true}.Build()
+		if expires, err := OutcomeExpiry(lasting, now, retention); err != nil || !expires.IsZero() {
+			t.Errorf("a request without a time and a retention of %v: %v, %v; want no end", retention, expires, err)
 		}
 	}
 }

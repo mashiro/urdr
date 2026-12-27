@@ -39,7 +39,7 @@ jobs:
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
       - &mise
         name: Install development tools
-        uses: jdx/mise-action@v5.6.1
+        uses: jdx/mise-action@v5.6.2
       - name: Wait for the Go cache
         wait: cache
 
@@ -185,6 +185,15 @@ jobs:
         env:
           URDR_CELL_CACHE: ${{ runner.temp }}/cell-cache
         run: mise run test:cells ${{ matrix.cell }}
+
+      - name: Upload the FoundationDB logs of a failed run
+        if: failure() && matrix.cell == 'foundationdb'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: foundationdb-logs
+          path: foundationdb-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload ${{ matrix.cell }} coverage
         uses: actions/upload-artifact@v7.0.2

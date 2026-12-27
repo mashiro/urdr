@@ -297,6 +297,15 @@ func (tx *emissionTx) Change(shard int, changes ...*v.StateChange) error {
 	return err
 }
 
+func (tx *emissionTx) Forget(shard int, e *v.StateEntry) error {
+	if now := tx.c.state[int32(shard)][e.GetKey()]; now == nil || now.GetVersion() != e.GetVersion() || !bytes.Equal(now.GetValue(), e.GetValue()) {
+		return nil
+	}
+	return tx.Change(shard, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
+}
+
+func (tx *emissionTx) Now() (time.Time, error) { return tx.c.now(), nil }
+
 func (tx *emissionTx) Known(name string) (bool, error) {
 	for _, key := range cellstate.SubscriberKeys(name) {
 		if tx.c.state[0][key] != nil {
@@ -350,7 +359,7 @@ func (tx *emissionTx) Fork(from, to, contractID string) error {
 	marker := cellstate.Marker{Paused: tx.c.paused(from)}
 	for j := range tx.c.shards {
 		source := tx.c.lanes[laneKey{from, j}]
-		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack, delivered: source.delivered}
+		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack}
 	}
 	_, err := tx.c.applyState(cellstate.Mark(to, marker))
 	return err

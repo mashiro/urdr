@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/store"
 )
 
 func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
@@ -17,7 +21,9 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		return nil, err
 	}
 	var result *v.RecordEffectResponse
+	var decided *outcome
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		result, decided = nil, nil
 		if err := emission.CheckState(c.Epoch(), r); err != nil {
 			return err
 		}
@@ -32,6 +38,15 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		entries, err := readState(ctx, tx, j, []string{key})
 		if err != nil {
 			return err
+		}
+		if begins := cellstate.Begins(entries[key], r); begins != nil {
+			expires, err := cellatomic.OutcomeExpiry(begins, c.db.now(), c.db.OutcomeRetention())
+			if err != nil {
+				return err
+			}
+			if decided, err = c.begin(ctx, tx, c.db, begins, expires, false); err != nil || decided != nil {
+				return err
+			}
 		}
 		out, next, err := cellstate.RecordEffect(entries[key], r)
 		result = out
@@ -64,7 +79,38 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		}
 		return nil, storageError(err)
 	}
+	if decided != nil {
+		out, err := c.atomicResponse(ctx, *decided, nil, "", nil, true, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		return v.RecordEffectResponse_builder{Decided: out}.Build(), nil
+	}
 	return result, nil
+}
+
+// begin records that a send begins (cellstate.Begins). If a command was decided for
+// the effect, it returns the outcome of that one, and the send must not happen.
+// restored is for one that a restore puts back.
+func (b *binding) begin(ctx context.Context, tx pgx.Tx, s *database, r *v.CommitDecisionRequest, expires time.Time, restored bool) (*outcome, error) {
+	event, err := b.eventKey(r.GetEffect().GetPosition())
+	if err != nil {
+		return nil, err
+	}
+	key := decisionKey(cellatomic.Home(r, store.StreamRef{}), r.GetCommandId(), false)
+	o := outcome{Key: key, Epoch: b.tokens.Epoch(), Command: r.GetCommand(), Expires: storedTime(expires), TokenExpires: commandtoken.Expiry(s.recordedNow(), s.tokenLifetime),
+		Source: &effectSource{Event: event, ProcessingID: r.GetEffect().GetProcessingId()}}
+	tag, err := tx.Exec(ctx, `INSERT INTO urdr_commands (`+commandColumns+`, send_key, restored, recorded_at)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, $19, $20, now()) ON CONFLICT (key) DO NOTHING`,
+		append(outcomeArgs(o), cellstate.SentRecordKey(r.GetCommandId()), restored)...)
+	if err != nil || tag.RowsAffected() == 1 {
+		return nil, err
+	}
+	o, err = scanOutcome(tx.QueryRow(ctx, outcomeSQL, key))
+	if err == nil && len(o.Streams) == 0 {
+		err = cellatomic.SendLost()
+	}
+	return &o, err
 }
 
 // ApplyDelivery changes the steps of an event that a relay handles.

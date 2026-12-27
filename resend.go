@@ -12,6 +12,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -53,13 +54,6 @@ const (
 	// say that no earlier attempt was decided. Send the same request again
 	// later, and do not issue it as a new one.
 	ReasonResendUndecided Reason = cellatomic.ResendUndecidedReason
-	// ReasonRetentionTooShort is of a prepared request without an outcome that
-	// may be sent for longer than this server keeps outcomes, for example
-	// because its retention was made shorter. A server with a longer retention
-	// may still decide it, and so does this one when the request has a time and
-	// it is near. Do not issue it as a new one. Clients with a fixed contract
-	// need a new one (WithContract), or every new request of theirs is refused.
-	ReasonRetentionTooShort Reason = cellatomic.RetentionTooShortReason
 	// ReasonRequestChanged is of a prepared request that is not the same any
 	// more when it reaches the command, for example because an interceptor
 	// filled in a field. It was not decided. Derive such values in the
@@ -71,6 +65,16 @@ const (
 	// ReasonOverloaded is of a command that found too many others waiting for
 	// its stream in this process (WithMaxQueued). Try it again later.
 	ReasonOverloaded Reason = cellatomic.OverloadedReason
+	// ReasonEventUnknown is of a command that this release did not decide, because
+	// it does not know a stored event that the decision depends on. A later release
+	// has stored it (Ignorable). Send the same request to a process of that release,
+	// as the generated client does. If the request has a command ID, an earlier
+	// attempt may have been decided, and that process then answers with its outcome.
+	ReasonEventUnknown Reason = cellatomic.EventUnknownReason
+	// ReasonEventKnownNowhere is ReasonEventUnknown when no process runs that knows the
+	// event, such as after a return to the former release. Do not look for another
+	// process. Send the same request again once a release runs that has the event.
+	ReasonEventKnownNowhere Reason = cellatomic.EventKnownNowhereReason
 )
 
 // ReasonOf returns the reason that urdr gave err, or "".
@@ -137,8 +141,21 @@ type attempt struct {
 	decideBefore *timestamppb.Timestamp
 	// firing is set for the command of a committed firing.
 	firing bool
+	// effect is set for a command that an Action sends. key is then the ID of the
+	// effect, whose outcome can be of another command.
+	effect *v.EffectSource
 	// uncertain is set when a commit of this run may have gone through.
 	uncertain bool
+}
+
+// maybeDecided is for a command without an ID after a commit that may have gone
+// through. Some errors say that a process did not decide the command and that it can
+// be sent again. It could then be decided twice.
+func maybeDecided(err error) error {
+	if !isEventUnknown(err) && !emission.IsRefused(err) && !cellatomic.HasReason(err, cellatomic.OverloadedReason) {
+		return err
+	}
+	return connect.Errorf(connect.CodeUnknown, "the outcome of the command is unknown: an earlier attempt may have been committed, and the next one failed: %v", err)
 }
 
 func (a attempt) ephemeral() bool { return len(a.hash) == 0 }
@@ -328,7 +345,7 @@ func (a attempt) answered(found bool, undecided string) error {
 func (c *Command[S, C]) lookupRequest(run attempt) *v.LookupDecisionRequest {
 	return v.LookupDecisionRequest_builder{
 		StreamType: run.refs[0].Type, StreamId: run.refs[0].ID, Command: c.name, CommandId: run.key,
-		ReconcileErased: run.reconcileErased, Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared,
+		ReconcileErased: run.reconcileErased, Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared, Effect: run.effect,
 	}.Build()
 }
 

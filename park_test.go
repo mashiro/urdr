@@ -40,6 +40,12 @@ func TestExpiredGrants(t *testing.T) {
 	})
 }
 
+func TestOverdueForALaterRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		celltest.CheckOverdueForLater(t, urdrtest.NewCluster(), time.Sleep)
+	})
+}
+
 // slowCell answers a wait after a delay, as a busy database does.
 type slowCell struct {
 	*urdrtest.Cluster
@@ -62,6 +68,52 @@ func TestRandomParkingOnASlowCell(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// busyCell fails the first try of each question and each renewal, as a database
+// under load can.
+type busyCell struct {
+	slowCell
+	tried map[string]bool
+}
+
+func (c busyCell) busy(request string) error {
+	if c.tried[request] = !c.tried[request]; c.tried[request] {
+		return connect.NewError(connect.CodeUnavailable, "busy")
+	}
+	return nil
+}
+
+func (c busyCell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	if err := c.busy("passed " + r.GetToken()); err != nil {
+		return nil, err
+	}
+	return c.slowCell.Passed(ctx, r)
+}
+
+func (c busyCell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
+	if err := c.busy("event " + r.GetPosition()); err != nil {
+		return nil, err
+	}
+	return c.slowCell.PassedEvent(ctx, r)
+}
+
+func (c busyCell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
+	if err := c.busy("renew " + r.GetGrantId()); err != nil {
+		return nil, err
+	}
+	return c.slowCell.RenewGrant(ctx, r)
+}
+
+func TestRandomParkingOnABusyCell(t *testing.T) {
+	for seed := range uint64(12) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := busyCell{slowCell{urdrtest.NewCluster(), 80 * time.Millisecond}, map[string]bool{}}
+				celltest.CheckRandomParking(t, c, seed, false)
+			})
+		})
 	}
 }
 

@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "39"
+const schemaVersion = "52"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -34,6 +34,12 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_emission (
 		shard   INT2 PRIMARY KEY,
 		version INT8 NOT NULL
+	)`,
+	// The rows by which a deletion conflicts with commands that only read
+	// (checkDeletions, markDeletion).
+	`CREATE TABLE IF NOT EXISTS urdr_deletions (
+		shard   INT2 PRIMARY KEY,
+		changes INT8 NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_emission_records (
 		key   TEXT COLLATE "C" PRIMARY KEY,
@@ -141,7 +147,36 @@ var schemaDDL = []string{
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	// When the outcome may be forgotten. Null for never.
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`,
-	`CREATE INDEX IF NOT EXISTS urdr_commands_expires_at ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL`,
+	// The event and the handler of an effect, null for other commands, and whether
+	// the purge has seen that the event is done.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS event_shard INT2, ADD COLUMN IF NOT EXISTS event_seq INT8, ADD COLUMN IF NOT EXISTS processing_id TEXT,
+	 ADD COLUMN IF NOT EXISTS event_done BOOLEAN NOT NULL DEFAULT false`,
+	// Two purges each look for their own, and must not read those of the other.
+	`CREATE INDEX IF NOT EXISTS urdr_commands_expired ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL AND processing_id IS NULL`,
+	`CREATE INDEX IF NOT EXISTS urdr_commands_expired_effects ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL AND processing_id IS NOT NULL`,
+	// The key in urdr_cell_state of the record of a request to another
+	// application, which the purge removes with the row.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS send_key TEXT`,
+	// A send that a restore put back for a subscriber which is registered later has
+	// no end until the processing ID has an owner that is not among the holders of
+	// the backup (releaseSends). They are the same for each send of one restore.
+	// The table with the many rows has one index, so a search in its order can use no
+	// other one.
+	`CREATE TABLE IF NOT EXISTS urdr_waiting_groups (
+		processing_id TEXT COLLATE "C" NOT NULL,
+		epoch         TEXT COLLATE "C" NOT NULL,
+		holders       TEXT[] NOT NULL,
+		PRIMARY KEY (processing_id, epoch)
+	)`,
+	`CREATE TABLE IF NOT EXISTS urdr_waiting_sends (
+		processing_id TEXT COLLATE "C" NOT NULL,
+		epoch         TEXT COLLATE "C" NOT NULL,
+		key           TEXT COLLATE "C" NOT NULL,
+		PRIMARY KEY (processing_id, epoch, key)
+	)`,
+	// A send that a restore put back. The first purge that looks at it decides by its
+	// own retention how long it stays.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS restored BOOLEAN NOT NULL DEFAULT false`,
 	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
 	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,
@@ -315,5 +350,6 @@ func (s *database) startStatements() []string {
 			ON CONFLICT (shard) DO NOTHING`,
 		`INSERT INTO urdr_emission (shard, version) SELECT shard, ` + strconv.Itoa(emission.FirstVersion) + `
 			FROM urdr_shards WHERE ` + mine + ` ON CONFLICT (shard) DO NOTHING`,
+		`INSERT INTO urdr_deletions (shard, changes) SELECT shard, 0 FROM urdr_shards WHERE ` + mine + ` ON CONFLICT (shard) DO NOTHING`,
 	}
 }

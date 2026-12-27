@@ -21,7 +21,7 @@ import (
 // or a urdr.RemoteCommand as an application's command does, for a test without
 // that application. Pass it to a generated constructor:
 //
-//	remote := cartv1.NewCartServiceAddItemRemote(urdrtest.Destination(handle))
+//	remote := cartv1.NewCartServiceAddItemRemote(app, urdrtest.Destination(handle))
 //
 // handle runs once for each command ID, and its response or rejection is
 // remembered in memory and sent with its Decision. An error whose code is not a

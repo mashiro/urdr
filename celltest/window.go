@@ -2,12 +2,15 @@ package celltest
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -103,12 +106,8 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 	past, ended := now.Add(-2*cellatomic.ClockSkew), now.Add(-10*time.Second)
 	soon, later := now.Add(time.Hour), now.Add(retention+time.Hour)
 	// Only after past has every process stopped to decide the request. The
-	// others may still be decided, by another process or later. A Cell with a
-	// retention keeps no outcome for as long as lasting and later may be sent.
-	forgets := ""
-	if retention > 0 {
-		forgets = cellatomic.RetentionTooShortReason
-	}
+	// others may still be decided, by another process or later. The retention of
+	// this Cell refuses none that was prepared under another one.
 	for _, w := range []windowedCommand{{c, false}, {c, true}} {
 		name := "one-stream"
 		if w.pair {
@@ -122,11 +121,11 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 				refused  string
 			}{
 				{"plain", false, time.Time{}, ""},
-				{"lasting", true, time.Time{}, forgets},
+				{"lasting", true, time.Time{}, ""},
 				{"past", true, past, cellatomic.ResendExpiredReason},
 				{"ended", true, ended, cellatomic.ResendUndecidedReason},
 				{"soon", true, soon, ""},
-				{"later", true, later, forgets},
+				{"later", true, later, ""},
 			} {
 				id := name + "-" + r.id
 				_, err := w.commit(t, id, r.prepared, r.before)
@@ -185,6 +184,47 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 			t.Fatal(err)
 		}
 	}
+	// These were decided without preparing them, so their outcomes would go with
+	// the retention. A prepared request finds each of them in time.
+	far := before.Add(time.Hour)
+	finds := map[string]func(w windowedCommand, id string) (bool, error){
+		"lookup":         func(w windowedCommand, id string) (bool, error) { return w.lookup(t, id, far) },
+		"commit":         func(w windowedCommand, id string) (bool, error) { return w.commit(t, id, true, far) },
+		"lookup-forever": func(w windowedCommand, id string) (bool, error) { return w.lookup(t, id, time.Time{}) },
+		"commit-forever": func(w windowedCommand, id string) (bool, error) { return w.commit(t, id, true, time.Time{}) },
+		"twice": func(w windowedCommand, id string) (bool, error) {
+			if found, err := w.lookup(t, id, far); err != nil || !found {
+				return found, err
+			}
+			return w.lookup(t, id, before.Add(-5*time.Second)) // It takes nothing away.
+		},
+	}
+	eachFound := func(check func(w windowedCommand, how, id string)) {
+		for shape, w := range commands {
+			for how := range finds {
+				check(w, how, "plain-"+shape+"-"+how)
+			}
+		}
+	}
+	eachFound(func(w windowedCommand, how, id string) {
+		if _, err := w.commit(t, id, false, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := finds[how](w, id); err != nil || !found {
+			t.Errorf("%s of a command that was not prepared = %v, %v", id, found, err)
+		}
+	})
+	// The event of an effect can wait for longer than the retention.
+	sender := newSendingCell(t, c, "kept-source")
+	sent := map[string]sentCommand{
+		"reaction/kept-one": {"add", "one", []string{"kept-a"}, ""},
+		"reaction/kept-two": {"add", "one", []string{"kept-b", "kept-c"}, ""},
+	}
+	for id, s := range sent {
+		if _, err := s.commit(t, sender, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Time is what expires an outcome, so this has to wait for it.
 	time.Sleep(time.Until(before) - 500*time.Millisecond)
 	for id, w := range commands {
@@ -210,6 +250,23 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 			t.Errorf("%s wrote %d events, want 1", id, got)
 		}
 	}
+	for id, s := range sent {
+		if out, err := s.lookup(t, c, id, sender.source); err != nil || !out.GetReplayed() {
+			t.Errorf("the lookup of %s after the retention = %v, %v", id, out, err)
+		}
+		s.payload = "two"
+		if out, err := s.commit(t, sender, id); err != nil || !out.HasAdopted() {
+			t.Errorf("%s with another payload after the retention = %v, %v", id, out, err)
+		}
+	}
+	eachFound(func(w windowedCommand, _, id string) {
+		if found, _, err := w.ask(t, id, false, time.Time{}); err != nil || !found {
+			t.Errorf("the outcome of %s, which a prepared request found, is there = %v, %v", id, found, err)
+		}
+		if replayed, err := w.commit(t, id, true, far); err != nil || !replayed {
+			t.Errorf("%s by the prepared request after the retention: replayed = %v, %v", id, replayed, err)
+		}
+	})
 }
 
 // Deadline is a Cell for RunDeadline.
@@ -230,6 +287,7 @@ type Deadline struct {
 func RunDeadline(t *testing.T, open func(t *testing.T, clock func() time.Time) Deadline) {
 	t.Helper()
 	t.Run("firing", func(t *testing.T) { checkFiringKept(t, open) })
+	t.Run("processes", func(t *testing.T) { checkProcesses(t, open) })
 	for _, shape := range Shapes {
 		for _, asks := range []string{"lookup", "commit"} {
 			t.Run(shape.Name+"-"+asks, func(t *testing.T) {
@@ -442,4 +500,87 @@ func (c *stoppingClock) ahead(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.offset = d
+}
+
+// checkProcesses records processes, some of which stop, crash or are silent for a
+// while.
+func checkProcesses(t *testing.T, open func(t *testing.T, clock func() time.Time) Deadline) {
+	clock := &stoppingClock{}
+	d := open(t, clock.now)
+	ctx := t.Context()
+	if err := d.Cell.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	record := func(id string, stopped bool) {
+		t.Helper()
+		p := v.Process_builder{Id: id, Version: "v1", Knows: []*v.KnownCases{v.KnownCases_builder{StreamType: "cart", Numbers: []int32{1, 3}}.Build()}}.Build()
+		if _, err := d.Cell.RecordProcess(ctx, v.RecordProcessRequest_builder{SourceEpoch: d.Cell.Epoch(), Process: p, Stopped: stopped}.Build()); err != nil {
+			t.Fatal(id, err)
+		}
+	}
+	has := func(want ...string) {
+		t.Helper()
+		out, err := d.Cell.ListProcesses(ctx, &v.ListProcessesRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, p := range out.GetProcesses() {
+			got = append(got, p.GetId())
+			if k := p.GetKnows(); p.GetVersion() != "v1" || !p.HasSeenAt() || len(k) != 1 || k[0].GetStreamType() != "cart" || !slices.Equal(k[0].GetNumbers(), []int32{1, 3}) {
+				t.Errorf("the record is %v", p)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the processes are %q, want %q", got, want)
+		}
+	}
+	at := func(after time.Duration) {
+		clock.ahead(after)
+		if d.Ahead != nil {
+			d.Ahead(after)
+		}
+	}
+	has()
+	record("a", false)
+	record("b", false)
+	record("c", false)
+	has("a", "b", "c")
+	record("b", true)
+	record("b", true)
+	has("a", "c")
+	at(40 * time.Second)
+	record("a", false)
+	has("a", "c")
+	at(70 * time.Second)
+	has("a") // Nobody has heard of c for more than a minute.
+	record("c", false)
+	has("a", "c")
+	at(3 * time.Minute)
+	record("d", false)
+	has("d")
+	if _, err := d.Cell.ListProcesses(ctx, v.ListProcessesRequest_builder{Forget: true}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	has("d")
+	entries, err := d.Cell.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "process/", Limit: 10}.Build())
+	if err != nil || len(entries.GetEntries()) != 1 {
+		t.Errorf("the Cell keeps the records %v, %v", entries, err)
+	}
+	// A process that comes back is not removed with its former record.
+	for i := range 20 {
+		at(3*time.Minute + time.Duration(2*i+2)*time.Minute)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if _, err := d.Cell.ListProcesses(ctx, v.ListProcessesRequest_builder{Forget: true}.Build()); err != nil {
+				t.Error(err)
+			}
+		})
+		record("d", false)
+		wg.Wait()
+		has("d")
+	}
+	if _, err := d.Cell.RecordProcess(ctx, v.RecordProcessRequest_builder{SourceEpoch: d.Cell.Epoch(), Process: &v.Process{}}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("a process without an ID: %v", err)
+	}
 }

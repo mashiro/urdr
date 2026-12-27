@@ -39,8 +39,8 @@ func (c *loseEffectReply) LookupCommand(ctx context.Context, r *v.LookupCommandR
 	c.lookups.Add(1)
 	return c.CommandServiceClient.LookupCommand(ctx, r)
 }
-func trackedDeposit(c urdrv1connect.CommandServiceClient) *urdr.RemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse] {
-	return urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("bank", urdrtestv1connect.AccountServiceDepositProcedure, c, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
+func trackedDeposit(app *urdr.App, c urdrv1connect.CommandServiceClient) *urdr.RemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse] {
+	return urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](app, "bank", urdrtestv1connect.AccountServiceDepositProcedure, c, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
 }
 func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	t.Parallel()
@@ -49,9 +49,9 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	dst.migrate(t)
 	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
 	failed := make(chan error, 1)
-	first := urdr.NewAction(src.app, "payments")
+	first, bank := urdr.NewAction(src.app, "payments"), trackedDeposit(src.app, calls)
 	urdr.On(first, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		_, err := trackedDeposit(calls).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		_, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		failed <- err
 		<-ctx.Done()
 		return ctx.Err()
@@ -81,20 +81,14 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 		t.Fatalf("missing send details: %v", send)
 	}
 	again := newFixtureFor(src.db, src.another)
-	second := urdr.NewAction(again.app, "payments")
+	second, remote := urdr.NewAction(again.app, "payments"), trackedDeposit(again.app, calls)
 	urdr.On(second, again.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		remote := trackedDeposit(calls)
-		if _, err := remote.Send(ctx, a, "credit", depositReq("changed", e.GetAmount())); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			return errors.New("another target was not refused")
+		d, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		if err != nil {
+			return err
 		}
-		for range 2 {
-			d, err := remote.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
-			if err != nil {
-				return err
-			}
-			if d.GetCommandId() != a.Effect("credit") || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
-				return errors.New("wrong decision")
-			}
+		if d.GetCommandId() != a.Effect("credit") || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
+			return errors.New("wrong decision")
 		}
 		return nil
 	})
@@ -135,7 +129,7 @@ func TestActionRetriesALostStartBeforeAcknowledging(t *testing.T) {
 	dst := newFixture(t)
 	dst.migrate(t)
 	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-	remote := trackedDeposit(calls)
+	remote := trackedDeposit(src.app, calls)
 	var deliveries atomic.Int32
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
@@ -177,19 +171,17 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 	src, dst := newFixture(t), newFixture(t)
 	dst.migrate(t)
 	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
-	remote := trackedDeposit(calls)
+	remote := trackedDeposit(src.app, calls)
 	action := urdr.NewAction(src.app, "payments")
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		for range 2 {
-			d, err := remote.Send(ctx, a, "credit", depositReq("target", -1))
-			if err != nil {
-				return err
-			}
-			if d.GetOutcome() != v.Decision_OUTCOME_REJECTED || d.GetCommandId() != a.Effect("credit") {
-				t.Errorf("unexpected rejection %v", d)
-			}
+		d, err := remote.Send(ctx, a, "credit", depositReq("target", -1))
+		if err != nil {
+			return err
 		}
-		d, err := remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
+		if d.GetOutcome() != v.Decision_OUTCOME_REJECTED || d.GetCommandId() != a.Effect("credit") {
+			t.Errorf("unexpected rejection %v", d)
+		}
+		d, err = remote.SendItem(ctx, a, "credit", "", depositReq("target", e.GetAmount()))
 		if err != nil {
 			return err
 		}
@@ -237,8 +229,9 @@ func payingAction(t *testing.T, src *fixture, commands urdrv1connect.CommandServ
 }
 
 func payOnDeposit(src *fixture, action *urdr.Action, commands urdrv1connect.CommandServiceClient, answers chan<- error, leave <-chan struct{}) {
+	bank := trackedDeposit(src.app, commands)
 	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
-		d, err := trackedDeposit(commands).Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		d, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
 		if err == nil && d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
 			err = errors.New("not accepted")
 		}
@@ -288,7 +281,7 @@ func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
 	if err := answer(ctx, answers); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("the first send: %v", err)
 	}
-	bank, send := trackedDeposit(calls), onlyPendingSend(t, src.app)
+	bank, send := trackedDeposit(newFixtureFor(src.db, src.another).app, calls), onlyPendingSend(t, src.app)
 	operator := urdr.WithActor(ctx, "ops")
 	if _, err := ops.ReconcileSend(operator, bank, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("a send of a running Action: %v", err)
@@ -296,7 +289,7 @@ func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
 	if err := ops.Pause(operator, action); err != nil {
 		t.Fatal(err)
 	}
-	other := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("other", urdrtestv1connect.AccountServiceDepositProcedure, calls, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
+	other := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](newFixtureFor(src.db, src.another).app, "other", urdrtestv1connect.AccountServiceDepositProcedure, calls, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
 	before := calls.lookups.Load()
 	for what, refused := range map[string]func() (*v.Decision, error){
 		"another destination": func() (*v.Decision, error) { return ops.ReconcileSend(operator, other, action, send) },
@@ -411,7 +404,7 @@ func TestReconcileArchivedDecision(t *testing.T) {
 		}
 		return proof, nil
 	}
-	c := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("bank", urdrtestv1connect.AccountServiceDepositProcedure, bank, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithDecisionArchive(lookup))
+	c := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](newFixtureFor(src.db, src.another).app, "bank", urdrtestv1connect.AccountServiceDepositProcedure, bank, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithDecisionArchive(lookup))
 	standby := urdr.NewAction(newFixtureFor(src.db, src.another).app, "payments")
 	if _, err := ops.ReconcileSend(operator, c, standby, send); connect.CodeOf(err) != connect.CodeFailedPrecondition || queries != 0 {
 		t.Fatal("standby lookup", err, queries)
@@ -481,7 +474,7 @@ func TestReconcilingAnUndecidedSendLeavesItOpen(t *testing.T) {
 	}
 	close(leave)
 	send := onlyPendingSend(t, src.app)
-	if d, err := ops.ReconcileSend(ctx, trackedDeposit(calls), action, send); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition || calls.lookups.Load() != 1 {
+	if d, err := ops.ReconcileSend(ctx, trackedDeposit(newFixtureFor(src.db, src.another).app, calls), action, send); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition || calls.lookups.Load() != 1 {
 		t.Fatalf("an undecided send: %v, %v after %d lookups", d, err, calls.lookups.Load())
 	}
 	if again := onlyPendingSend(t, src.app); again.GetAttempt() != 1 || calls.calls.Load() != 1 {
@@ -518,7 +511,7 @@ func TestAnOperatorReconcilesASendFromBeforeARestore(t *testing.T) {
 		after := r.reopen()
 		action := payingAction(t, after, calls, answers, nil)
 		send := onlyPendingSend(t, after.app)
-		d, err := ops.ReconcileSend(ctx, trackedDeposit(calls), action, send)
+		d, err := ops.ReconcileSend(ctx, trackedDeposit(newFixtureFor(after.db, after.another).app, calls), action, send)
 		if err != nil || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
 			t.Fatalf("reconciled %v, %v", d, err)
 		}
@@ -534,4 +527,114 @@ func TestAnOperatorReconcilesASendFromBeforeARestore(t *testing.T) {
 			t.Errorf("%d executions", calls.calls.Load())
 		}
 	})
+}
+
+// The destination erased the stream after it had decided. Its answer has no body
+// then, but proves the outcome, and the event goes on.
+func TestASendFindsTheDecisionOfAnErasedStream(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	src, dst := newFixture(t), newFixture(t)
+	dst.migrate(t)
+	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+	bank := trackedDeposit(src.app, calls)
+	action := urdr.NewAction(src.app, "payments", urdr.WithMaxBackoff(10*time.Millisecond))
+	var lost atomic.Int32
+	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+		d, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		if err != nil {
+			lost.Add(1)
+			if _, err := dst.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "account", StreamId: "target"}.Build()); err != nil {
+				t.Error(err)
+			}
+			return err
+		}
+		if d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED || d.GetCommandId() != a.Effect("credit") {
+			t.Errorf("decision %v", d)
+		}
+		return nil
+	})
+	src.migrate(t)
+	cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, src.app)
+	if err := action.Await(ctx, cmd.Token); err != nil {
+		t.Fatal(err, action.Err())
+	}
+	if lost.Load() != 1 || calls.calls.Load() != 1 || calls.lookups.Load() != 1 {
+		t.Fatalf("%d failures, %d executions, %d lookups", lost.Load(), calls.calls.Load(), calls.lookups.Load())
+	}
+}
+
+// recoveringBank loses the reply to the first command and stays down for one
+// lookup.
+type recoveringBank struct {
+	urdrv1connect.CommandServiceClient
+	accepted       bool
+	sends, lookups atomic.Int32
+	early          atomic.Bool
+}
+
+func (b *recoveringBank) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	if b.sends.Add(1) == 1 {
+		if b.accepted {
+			if _, err := b.CommandServiceClient.ExecuteCommand(ctx, r); err != nil {
+				return nil, err
+			}
+		}
+		return nil, connect.NewError(connect.CodeUnavailable, "lost connection")
+	}
+	if b.lookups.Load() < 2 {
+		b.early.Store(true)
+	}
+	return b.CommandServiceClient.ExecuteCommand(ctx, r)
+}
+
+func (b *recoveringBank) LookupCommand(ctx context.Context, r *v.LookupCommandRequest) (*v.LookupCommandResponse, error) {
+	if b.lookups.Add(1) == 1 {
+		return nil, connect.NewError(connect.CodeUnavailable, "still down")
+	}
+	return b.CommandServiceClient.LookupCommand(ctx, r)
+}
+
+// After an outage a send with an unknown outcome is looked up. It is made again
+// only when the destination answers that it has no decision.
+func TestASendAfterAnOutageLooksUpFirst(t *testing.T) {
+	t.Parallel()
+	for name, accepted := range map[string]bool{"accepted": true, "missing": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			src, dst := newFixture(t), newFixture(t)
+			dst.migrate(t)
+			calls := &recoveringBank{CommandServiceClient: depositEndpoint(t, dst), accepted: accepted}
+			bank := trackedDeposit(src.app, calls)
+			action := urdr.NewAction(src.app, "payments", urdr.WithDestination(urdr.NewDestination(2, 100)))
+			urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+				_, err := bank.Send(ctx, a, "credit", depositReq("target", e.GetAmount()))
+				return err
+			})
+			src.migrate(t)
+			cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+			if err != nil {
+				t.Fatal(err)
+			}
+			urdrtest.Run(t, src.app)
+			if err := action.Await(ctx, cmd.Token); err != nil {
+				t.Fatal(err, action.Err())
+			}
+			want := int32(2)
+			if accepted {
+				want = 1
+			}
+			if calls.early.Load() || calls.sends.Load() != want || calls.lookups.Load() != 2 {
+				t.Fatalf("%d sends, %d lookups, sent before a successful lookup: %v", calls.sends.Load(), calls.lookups.Load(), calls.early.Load())
+			}
+			if balance := accountBalance(t, dst.cell, "target"); balance != 7 {
+				t.Fatalf("balance %d", balance)
+			}
+		})
+	}
 }

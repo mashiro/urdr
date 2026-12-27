@@ -227,7 +227,11 @@ func (s *Service) forgetWork(ctx context.Context, ref store.StreamRef) error {
 					return err
 				}
 				if slices.Contains(positions, position) {
-					gone = append(gone, cellstate.Delete(e.GetKey(), cellstate.Any))
+					send, err := cellstate.ForgetSend(e)
+					if err != nil {
+						return err
+					}
+					gone = append(gone, send...)
 				}
 			}
 			if len(gone) > 0 {
@@ -284,8 +288,7 @@ func (s *Service) eraseAgain(ctx context.Context, e ledgerEntry) error {
 		if m, err := tx.Mark(ref); err != nil {
 			return err
 		} else if m != Erased {
-			// The decision found every fixed send settled. The backup can lack
-			// these records, so nothing asks for them again.
+			// The decision found every send decided, so nothing asks again.
 			if err := tx.Unpark(ref); err != nil {
 				return err
 			}

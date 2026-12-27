@@ -42,7 +42,7 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 			destination.migrate(t)
 			respond := testv1.RespondAccountServiceDeposit(destination.deposit)
 			var calls, runs atomic.Int32
-			remote := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("ledger.deposit", urdrtestv1connect.AccountServiceDepositProcedure, calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+			remote := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](source.app, "ledger.deposit", urdrtestv1connect.AccountServiceDepositProcedure, calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 				res, err := respond(ctx, req)
 				if calls.Add(1) == 1 {
 					if err != nil {
@@ -83,7 +83,7 @@ func TestRemoteCommandSeparatesBusinessRejection(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	commands := urdr.NewCommandService(testv1.ServeAccountServiceWithdraw(destination.withdraw, testv1.RespondAccountServiceWithdraw(destination.withdraw)))
-	remote := urdr.NewRemoteCommand[*testv1.WithdrawRequest, *testv1.WithdrawResponse]("ledger.withdraw", urdrtestv1connect.AccountServiceWithdrawProcedure, commands, (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
+	remote := urdr.NewRemoteCommand[*testv1.WithdrawRequest, *testv1.WithdrawResponse](source.app, "ledger.withdraw", urdrtestv1connect.AccountServiceWithdrawProcedure, commands, (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
 	var rejected atomic.Int32
 	r := urdr.NewAction(source.app, "reserve")
 	urdr.On(r, source.accounts, (*testv1.AccountEvent).GetDeposited, "reserve/deposited",
@@ -129,10 +129,11 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	var calls atomic.Int32
-	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	bank := calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		calls.Add(1)
 		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
-	}, depositCommands(destination)))
+	}, depositCommands(destination))
+	remote := testv1.NewAccountServiceDepositRemote(source.app, bank)
 	delivered := make(chan struct{})
 	urdr.On(urdr.NewAction(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited, "transfer/deposited",
 		func(ctx context.Context, re urdr.ActionContext, d *testv1.Deposited) error {
@@ -147,6 +148,7 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 
 	app := urdr.New(source.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	remote = testv1.NewAccountServiceDepositRemote(app, bank)
 	urdr.On(urdr.NewAction(app, "transfer"), accounts, (*testv1.AccountEvent).GetDeposited, "transfer/deposited",
 		func(ctx context.Context, re urdr.ActionContext, d *testv1.Deposited) error {
 			return remote.SendAccepted(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
@@ -158,11 +160,11 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 	}
 }
 
-func TestNamedRemoteEffectsSeparateActionsAndRejectChangedPayload(t *testing.T) {
+func TestNamedRemoteEffectsSeparateActionsAndHappenOnce(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	var calls, changed atomic.Int32
-	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	remote := testv1.NewAccountServiceDepositRemote(source.app, calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		calls.Add(1)
 		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
 	}, depositCommands(destination)))
@@ -174,11 +176,10 @@ func TestNamedRemoteEffectsSeparateActionsAndRejectChangedPayload(t *testing.T) 
 				}
 				decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()+1))
 				if decision != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition {
-					return errors.New("changed request was not rejected before delivery")
+					return errors.New("a second send of the effect was not refused before delivery")
 				}
 				changed.Add(1)
-				// The Action may not finish with a send that failed.
-				return remote.SendAccepted(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+				return nil
 			})
 	}
 	runSourceDeposit(t, source)
@@ -191,7 +192,7 @@ func TestRemoteCommandWithFakeClientNeedsNoDatabase(t *testing.T) {
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	calls := 0
-	remote := testv1.NewAccountServiceDepositRemote(urdrtest.Destination(func(_ context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	remote := testv1.NewAccountServiceDepositRemote(app, urdrtest.Destination(func(_ context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		calls++
 		if req.GetCommandId() == "" || req.GetAmount() != 10 {
 			t.Fatalf("request = %v", req)
@@ -216,7 +217,7 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	commands := urdr.NewCommandService(testv1.ServeAccountServiceWithdraw(destination.withdraw, testv1.RespondAccountServiceWithdraw(destination.withdraw)))
-	remote := urdr.NewRemoteCommand[*testv1.WithdrawRequest, *testv1.WithdrawResponse]("ledger.withdraw", urdrtestv1connect.AccountServiceWithdrawProcedure, commands, (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
+	remote := urdr.NewRemoteCommand[*testv1.WithdrawRequest, *testv1.WithdrawResponse](source.app, "ledger.withdraw", urdrtestv1connect.AccountServiceWithdrawProcedure, commands, (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
 	var local, away atomic.Int32
 	overdraw := urdr.NewAction(source.app, "overdraw")
 	urdr.On(overdraw, source.accounts, (*testv1.AccountEvent).GetDeposited, "overdraw/deposited",
@@ -288,7 +289,7 @@ func TestAnActionSendsRemoteCommandsAtOnce(t *testing.T) {
 	var calls atomic.Int32
 	inFlight := make(chan struct{}, sends)
 	all := make(chan struct{})
-	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	remote := testv1.NewAccountServiceDepositRemote(source.app, calling(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		// No call returns before every one of them is in flight.
 		if calls.Add(1) == sends {
 			close(all)
@@ -342,7 +343,7 @@ func TestASendIsNotRepeatedAfterTheDestinationForgot(t *testing.T) {
 	var mu sync.Mutex
 	var sent []*testv1.DepositRequest
 	respond := testv1.RespondAccountServiceDeposit(destination.deposit)
-	remote := testv1.NewAccountServiceDepositRemote(calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	bank := calling(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 		mu.Lock()
 		sent = append(sent, r)
 		first := len(sent) == 1
@@ -352,9 +353,10 @@ func TestASendIsNotRepeatedAfterTheDestinationForgot(t *testing.T) {
 			err = errNoResponse
 		}
 		return res, err
-	}, depositCommands(destination)))
+	}, depositCommands(destination))
 	delivered := make(chan struct{})
 	sending := func(f *fixture, sent func(context.Context, error) error) {
+		remote := testv1.NewAccountServiceDepositRemote(f.app, bank)
 		urdr.On(urdr.NewAction(f.app, "sender"), f.accounts, (*testv1.AccountEvent).GetDeposited, "copy", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
 			return sent(ctx, remote.SendAccepted(ctx, a, "copy", depositReq("x", 1)))
 		})

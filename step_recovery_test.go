@@ -48,9 +48,9 @@ func TestStepRecoveryGoesOnBesideAHaltedLane(t *testing.T) {
 				t.Fatal(err)
 			}
 			run, cancel := context.WithCancel(ctx)
-			defer synctest.Wait()
-			defer cancel()
-			go app.Run(run)
+			done := make(chan struct{})
+			go func() { defer close(done); app.Run(run) }()
+			defer func() { cancel(); <-done }()
 			work(func() string {
 				out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
 				if err != nil {
@@ -126,7 +126,8 @@ func TestActionStepCleanupAfterLostAck(t *testing.T) {
 				t.Fatal(err)
 			}
 			run, cancel := context.WithCancel(ctx)
-			go app.Run(run)
+			done := make(chan struct{})
+			go func() { defer close(done); app.Run(run) }()
 			synctest.Wait()
 			if i == 0 {
 				out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "test"}.Build())
@@ -139,7 +140,7 @@ func TestActionStepCleanupAfterLostAck(t *testing.T) {
 			}
 			synctest.Wait()
 			cancel()
-			synctest.Wait()
+			<-done
 			check(1 - i)
 		}
 	})

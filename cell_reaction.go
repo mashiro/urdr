@@ -17,10 +17,17 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func (r *reactor) applyCell(ctx context.Context, rec store.Record) (*cause, error) {
+// applyCell handles one event. undecidedSend tells that a send of an earlier run has
+// no decision yet.
+func (r *reactor) applyCell(ctx context.Context, rec store.Record, undecidedSend bool) (*cause, error) {
 	c, err := r.react(ctx, rec, nil)
 	if err != nil {
-		return nil, err
+		return c, err
+	}
+	if undecidedSend {
+		if err := r.finishSends(ctx, rec.Position, rec.Shard, c.started); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.storeTimers(ctx); err != nil {
 		return nil, undecided(err)
@@ -46,6 +53,8 @@ type cellBatch struct {
 	blocked    *v.ParkedEvent
 	errs       []eventErr
 	revoked    bool
+	// undecided are the positions of the events with a send that has no decision.
+	undecided map[string]bool
 	// skips counts the events that a handler or WithGiveUpAfter skipped.
 	skips int
 }
@@ -54,7 +63,8 @@ type cellBatch struct {
 // it, or nothing with blocked.
 type cellProgress struct {
 	revoked bool
-	outage  error
+	// none is a grant without a result, which goes back as it is.
+	none    bool
 	through string
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
@@ -85,25 +95,32 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	if err != nil {
 		return cellProgress{}, err
 	}
+	for _, i := range delivery.GetUndecided() {
+		if int(i) >= len(records) {
+			return cellProgress{}, connect.NewError(connect.CodeDataLoss, "invalid indexes of undecided sends")
+		}
+		if b.undecided == nil {
+			b.undecided = map[string]bool{}
+		}
+		b.undecided[records[i].Position] = true
+	}
 	n, err := b.run(ctx, active)
 	if b.revoked {
 		return cellProgress{revoked: true}, nil
 	}
-	var deferred error
+	if ctx.Err() != nil && err != nil {
+		err = nil // The process stops. What it has handled is done.
+	}
 	if unavailable(err) && n < len(active) {
-		deferred = err
 		if !errors.Is(err, errAtCapacity) {
 			b.errs = append(b.errs, eventErr{active[n], err})
 		}
 		err = nil
 	}
-	if ctx.Err() != nil {
-		return cellProgress{}, ctx.Err()
-	}
 	if err != nil {
 		return cellProgress{}, err
 	}
-	done := cellProgress{outage: deferred, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
+	done := cellProgress{park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
 	at := func(pos string) int {
 		return slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position == pos })
 	}
@@ -116,6 +133,7 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 			done.through = rec.Position
 		}
 	}
+	done.none = n < len(active) && done.through == "" && done.blocked == nil
 	for _, i := range delivery.GetSkipped() {
 		if n == len(active) || int(i) <= at(done.through) {
 			done.skips++
@@ -157,10 +175,13 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	_, split := b.r.split.Load(b.shard)
 	if !split && (b.r.batch != nil || (b.r.relay != nil && b.r.maxParked > 0)) {
 		n, err := b.r.runRemoteBatch(ctx, records)
-		if err == nil || ctx.Err() != nil {
-			return len(records), err
+		if err == nil {
+			return len(records), nil
 		}
 		start = max(0, n)
+		if ctx.Err() != nil {
+			return start, err
+		}
 		if unavailable(err) {
 			return start, err
 		}
@@ -176,7 +197,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			slog.WarnContext(ctx, "urdr: a batch failed; handling its events one at a time", "reactor", b.r.name, "events", len(records), "err", err)
 		}
 		if alone && start < len(records) {
-			if blocked, err := b.failed(ctx, records[start], err); blocked || err != nil {
+			if blocked, err := b.failed(ctx, records[start], err, false); blocked || err != nil {
 				return start, err
 			}
 			start++
@@ -184,7 +205,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	}
 	unmet := b.r.unmetWaits(ctx, records)
 	if ctx.Err() != nil {
-		return 0, ctx.Err()
+		return start, ctx.Err()
 	}
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
@@ -222,7 +243,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		var c *cause
 		apply := func() error {
 			var err error
-			c, err = b.r.applyCell(work, rec)
+			c, err = b.r.applyCell(work, rec, b.undecided[rec.Position])
 			return err
 		}
 		var err error
@@ -238,12 +259,16 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			if work.Err() != nil {
 				return i, nil
 			}
-			if blocked, err := b.failed(ctx, rec, err); blocked || err != nil {
+			if blocked, err := b.failed(ctx, rec, err, c != nil && c.unreadStep); blocked || err != nil {
 				return i, err
 			}
 			continue
 		}
 		if c.skipped != "" {
+			if work.Err() != nil {
+				// The end of the context can be why the handler gave up.
+				return i, nil
+			}
 			b.skips++
 		}
 	}
@@ -254,15 +279,25 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 }
 
 // failed parks the stream of a failed event, gives up on the event, or reports
-// that the shard has to wait for it.
-func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (blocked bool, err error) {
+// that the shard has to wait for it. unreadStep tells that the release failed and
+// not the event, so nobody gives up on it.
+func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, unreadStep bool) (blocked bool, err error) {
 	pos := rec.Position
 	if errors.As(cause, new(skipError)) {
 		slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", b.r.name, "position", pos, "err", cause)
 		b.skips++
 		return false, nil
 	}
-	if d := b.r.giveUpAfter; d > 0 && b.failure.GetPosition() == pos && time.Since(time.UnixMicro(b.failure.GetSinceMicros())) >= d {
+	if isEventUnknown(cause) {
+		// The event did not fail. A process of the release that knows the other event
+		// can take it, so nobody counts this or gives up.
+		here := !isRemote(cause) // Otherwise a server of another application is behind.
+		if here {
+			b.r.behindUntil.Store(time.Now().Add(behindFor).UnixNano())
+		}
+		return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), Waiting: true, LaterRelease: here}.Build()), nil
+	}
+	if d := b.r.giveUpAfter; d > 0 && !unreadStep && b.failure.GetPosition() == pos && b.failure.GetCountedMicros() != 0 && time.Since(time.UnixMicro(b.failure.GetCountedMicros())) >= d {
 		gone, err := b.giveUp(ctx, rec)
 		if err != nil {
 			return false, err
@@ -280,7 +315,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})
-	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()), nil
+	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error()), UnreadStep: unreadStep}.Build()), nil
 }
 
 // parkEvent parks the stream of an event, or reports that the shard has to wait
@@ -321,7 +356,9 @@ func (r *reactor) skipCell(ctx context.Context, pos string) error {
 
 func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
-	work := cellstate.TimerWorker{Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Accepts: a.engine.Accepts, Run: func(sc store.Scheduled) bool {
+	retries := new(cellstate.Retries)
+	defer retries.Wait()
+	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) cellstate.Ran {
 		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 	}}
 	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())

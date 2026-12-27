@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -130,13 +131,31 @@ func (p *parker) fails(id string, version int) *v.ParkedEvent {
 	return v.ParkedEvent_builder{Position: p.at[id][version-1], Error: "broken"}.Build()
 }
 
+// eventually sends r again for a while when the Cell is unavailable, as a
+// database under load can be. Only for requests that are safe to repeat. The
+// limit is longer than a try may take, but shorter than the lease of a grant.
+func eventually[Req, Res any](ctx context.Context, call func(context.Context, Req) (Res, error), r Req) (Res, error) {
+	start := time.Now()
+	for tries := 1; ; tries++ {
+		res, err := call(ctx, r)
+		if err == nil {
+			return res, nil
+		}
+		if connect.CodeOf(err) != connect.CodeUnavailable || time.Since(start) > 8*time.Second {
+			// The message of a connect error leaves its cause out.
+			return res, fmt.Errorf("%w (cause: %v, tries: %d, after %v)", err, errors.Unwrap(err), tries, time.Since(start))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (p *parker) passed(id string, version int) bool {
 	p.t.Helper()
-	res, err := p.Passed(p.t.Context(), v.PassedRequest_builder{Subscriber: p.sub, Token: p.tokens[id][version-1]}.Build())
+	res, err := eventually(p.t.Context(), p.Passed, v.PassedRequest_builder{Subscriber: p.sub, Token: p.tokens[id][version-1]}.Build())
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	event, err := p.PassedEvent(p.t.Context(), v.PassedEventRequest_builder{Subscriber: p.sub, Position: p.at[id][version-1]}.Build())
+	event, err := eventually(p.t.Context(), p.PassedEvent, v.PassedEventRequest_builder{Subscriber: p.sub, Position: p.at[id][version-1]}.Build())
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -194,6 +213,40 @@ func (p *parker) pause(paused bool) {
 
 // tick moves a fake clock, which gives an operator's request its identity.
 func (p *parker) tick() { time.Sleep(10 * time.Microsecond) }
+
+// checkParkUnreadStep fails an event because the release cannot read a recorded
+// step. These failures wait longer and longer like others, but end no retries,
+// and only the ones after them count for giving up.
+func checkParkUnreadStep(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	p := newParker(t, c, "unread", 1)
+	a := p.streams[0]
+	p.add(a, 1)
+	unread := p.fails(a, 1)
+	unread.SetUnreadStep(true)
+	d := p.granted(1, "a1")
+	since := int64(0)
+	for i, step := range []struct {
+		event   *v.ParkedEvent
+		counted bool
+	}{{p.fails(a, 1), true}, {unread, false}, {unread, false}, {unread, false}, {p.fails(a, 1), true}} {
+		p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{step.event}, MaxRetries: new(uint32(1)), MaxBackoffMillis: 1})
+		d = p.granted(1, "a1")
+		f := d.GetFailure()
+		if i == 0 {
+			since = f.GetSinceMicros()
+		}
+		counted := f.GetCountedMicros()
+		if f.GetFailures() != uint32(i+1) || f.GetSinceMicros() != since || (counted != 0) != step.counted || i == 0 && counted != since || i > 0 && counted != 0 && counted <= since {
+			t.Fatalf("after failure %d: %v", i+1, f)
+		}
+	}
+	counted := d.GetFailure().GetCountedMicros()
+	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}, MaxRetries: new(uint32(1)), MaxBackoffMillis: 1})
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetRetryMicros() != 0 || got[0].GetCountedMicros() != counted {
+		t.Fatalf("the retries of the event itself do not end: %v", got)
+	}
+}
 
 func checkPark(t *testing.T, c urdr.Cell) {
 	t.Helper()
@@ -553,7 +606,7 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 				continue
 			}
 			late[i].renewed = time.Now()
-			if _, err := p.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
+			if _, err := eventually(ctx, p.RenewGrant, v.RenewGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 				fail("renew: %v", err)
 			}
 		}
@@ -773,7 +826,35 @@ func checkRelease(t *testing.T, c urdr.Cell) {
 		_, err := c.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build())
 		return err
 	}
-	for _, parked := range []bool{false, true} {
+	// lose is a pull whose answer does not arrive. Only its own ID ends the grant.
+	lose := func(request string) {
+		t.Helper()
+		var d *v.PullDeliveryResponse
+		for deadline := time.Now().Add(10 * time.Second); len(d.GetGrant().GetRecords()) == 0; time.Sleep(5 * time.Millisecond) {
+			var err error
+			if d, err = c.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 1, RequestId: request}.Build()); err != nil || time.Now().After(deadline) {
+				t.Fatalf("pull = %v, %v", d, err)
+			}
+		}
+		end := func(request string) error {
+			_, err := c.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: p.sub, RequestId: request}.Build())
+			return err
+		}
+		if err := end("another"); connect.CodeOf(err) != connect.CodeAborted {
+			t.Fatalf("another request released the grant: %v", err)
+		}
+		if err := end(request); err != nil {
+			t.Fatal(err)
+		}
+		if err := end(request); connect.CodeOf(err) != connect.CodeAborted {
+			t.Fatalf("a second release = %v", err)
+		}
+		if connect.CodeOf(p.ack(d, v.AckRequest_builder{})) != connect.CodeAborted {
+			t.Fatal("accepted the grant of a released request")
+		}
+	}
+	for i, parked := range []bool{false, true} {
+		lose(fmt.Sprint("lost-", i))
 		d := p.granted(1, "a1 a2")
 		if err := release(d); err != nil {
 			t.Fatal(err)
@@ -791,4 +872,95 @@ func checkRelease(t *testing.T, c urdr.Cell) {
 			p.acked(next, v.AckRequest_builder{})
 		}
 	}
+}
+
+// checkParkLaterRelease fails events that wait for a process of a later release.
+// A worker that is behind leaves them to others, which get them at once.
+func checkParkLaterRelease(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	p := newParker(t, c, "later", 2)
+	a, b := p.streams[0], p.streams[1]
+	// behind pulls as such a worker once every retry has come due. A pull can find only
+	// events of streams that wait.
+	behind := func(want string) *v.PullDeliveryResponse {
+		t.Helper()
+		var d *v.PullDeliveryResponse
+		for range 20 {
+			time.Sleep(5 * time.Millisecond)
+			var err error
+			if d, err = p.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 2, Behind: true}.Build()); err != nil {
+				t.Fatal(err)
+			}
+			if want == "" || p.events(d) != "" {
+				break
+			}
+		}
+		if got := p.events(d); got != want {
+			t.Fatalf("a worker that is behind got %q, want %q", got, want)
+		}
+		return d
+	}
+	later := func(id string, version int) *v.ParkedEvent {
+		e := p.fails(id, version)
+		e.SetWaiting(true)
+		e.SetLaterRelease(true)
+		return e
+	}
+
+	p.add(a, 1)
+	p.acked(p.granted(2, "a1"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 1)}})
+	behind("")
+	// It gets a stream that waits for another reason.
+	p.add(b, 1)
+	p.acked(p.granted(2, "b1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(b, 1)}})
+	p.acked(behind("b1"), v.AckRequest_builder{})
+	p.acked(p.granted(2, "a1"), v.AckRequest_builder{})
+	p.progress(0, 0)
+
+	// The same without room to park.
+	p.add(a, 1)
+	p.acked(p.granted(2, "a2"), v.AckRequest_builder{Blocked: later(a, 2)})
+	behind("")
+	p.acked(p.granted(2, "a2"), v.AckRequest_builder{})
+	p.progress(0, 0)
+
+	// The next failure of an event can have another reason.
+	p.add(a, 1)
+	p.acked(p.granted(2, "a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	p.acked(p.granted(2, "a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}})
+	p.acked(behind("a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	behind("")
+	// The failure of the later release still counts. After another one it stops.
+	if got := p.listed(p.sub); len(got) != 1 || !got[0].GetWaiting() || got[0].GetFailures() != 1 || got[0].GetCountedMicros() != 0 {
+		t.Fatalf("the failure before is lost: %v", got)
+	}
+	p.acked(p.granted(2, "a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(1))})
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetWaiting() || got[0].GetFailures() != 2 || got[0].GetRetryMicros() != 0 {
+		t.Fatalf("the retries do not end: %v", got)
+	}
+	restart := func() {
+		p.pause(true)
+		p.pause(false)
+	}
+	restart()
+	p.acked(behind("a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	behind("")
+	// After a restart everybody tries it again.
+	restart()
+	p.acked(behind("a3"), v.AckRequest_builder{Park: []*v.ParkedEvent{later(a, 3)}})
+	// Nothing waits for a later release after a skip.
+	p.add(a, 1)
+	if _, err := p.skip(t.Context(), p.at[a][2]); err != nil {
+		t.Fatal(err)
+	}
+	p.acked(behind("a3 a4"), v.AckRequest_builder{})
+	p.progress(0, 0)
+	p.add(a, 1)
+	p.acked(p.granted(2, "a5"), v.AckRequest_builder{Blocked: later(a, 5)})
+	behind("")
+	if _, err := p.skip(t.Context(), p.at[a][4]); err != nil {
+		t.Fatal(err)
+	}
+	p.acked(behind("a5"), v.AckRequest_builder{})
+	p.progress(0, 0)
 }

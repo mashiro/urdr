@@ -554,6 +554,7 @@ func checkRowsOfOtherCode(t *testing.T, e *emissionCell) {
 	e.must(e.placeAs(listed("1"), "e", 0, orderRow(0, "x@a", "e/1")))
 	e.must(e.placeAs(listed(), "e", 1))
 	e.must(e.placeAs(listed("1"), "f", 0, orderRow(0, "x@a", "f/1")))
+	version := uint64(1)
 	check := func(page *v.RowFill, ids ...string) *v.CheckRowsResponse {
 		t.Helper()
 		r := v.CheckRowsRequest_builder{SourceEpoch: e.epoch, StreamType: "order", List: "orders", Version: "1", Page: page}.Build()
@@ -562,7 +563,7 @@ func checkRowsOfOtherCode(t *testing.T, e *emissionCell) {
 			if id == "f" {
 				row = orderRow(0, "", "")
 			}
-			r.SetRows(append(r.GetRows(), v.StreamRow_builder{StreamId: id, Version: 1, Row: row}.Build()))
+			r.SetRows(append(r.GetRows(), v.StreamRow_builder{StreamId: id, Version: version, Row: row}.Build()))
 		}
 		out, err := e.CheckRows(t.Context(), r)
 		if err != nil {
@@ -574,14 +575,18 @@ func checkRowsOfOtherCode(t *testing.T, e *emissionCell) {
 		t.Fatal(out)
 	}
 	// "b" has another value in an index, "c" none, "d" other data and "f" a row
-	// too many. "e" is outdated anyway.
-	if out := check(fillRows("", "f", false), "a", "b", "c", "d", "e", "f"); !slices.Equal(out.GetDifferent(), []string{"b", "c", "d", "f"}) || out.GetCheck().GetCursor() != "f" || !out.GetCheck().HasCheckedAt() {
+	// too many. "e" has gone on, and its row says nothing until it is made.
+	if out := check(fillRows("", "f", false), "a", "b", "c", "d", "e", "f"); !slices.Equal(out.GetDifferent(), []string{"b", "c", "d", "f"}) || !slices.Equal(out.GetMoved(), []string{"e"}) || out.GetOutdated() != 0 || out.GetCheck().GetCursor() != "f" || !out.GetCheck().HasCheckedAt() {
 		t.Fatal(out)
 	}
 	if out := check(fillRows("", "x", false), "a"); len(out.GetDifferent()) != 0 || out.GetCheck().GetCursor() != "f" {
 		t.Fatal(out) // It is late.
 	}
 	if out := check(fillRows("f", "", true)); out.GetCheck().GetCursor() != "" {
+		t.Fatal(out)
+	}
+	version = 2
+	if out := check(fillRows("", "e", false), "e"); len(out.GetDifferent())+len(out.GetMoved()) != 0 || out.GetOutdated() != 1 {
 		t.Fatal(out)
 	}
 	e.wantList("1", []string{"a/1", "former", "e/1", "f/1"}, "e=2")

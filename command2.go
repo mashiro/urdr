@@ -51,18 +51,19 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 		kept:    []keptStream{a, b},
 		load:    loader(load),
 		streams: func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
-		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, bool, error) {
+		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, []caseSet, bool, error) {
 			both := Both[A, B]{AID: refs[0].ID, BID: refs[1].ID}
 			var va, vb uint64
+			var seenA, seenB caseSet
 			var ca, cb bool
 			var err error
-			if both.A, va, ca, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0)); err != nil {
-				return both, nil, false, err
+			if both.A, va, seenA, ca, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0)); err != nil {
+				return both, nil, nil, false, err
 			}
-			if both.B, vb, cb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1)); err != nil {
-				return both, nil, false, err
+			if both.B, vb, seenB, cb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1)); err != nil {
+				return both, nil, nil, false, err
 			}
-			return both, []uint64{va, vb}, ca || cb, nil
+			return both, []uint64{va, vb}, []caseSet{seenA, seenB}, ca || cb, nil
 		},
 		decide: func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {
 			// Without a load function there is no input: its zero value.
@@ -93,21 +94,27 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			return append(ua, ub...), nil
 		},
 		formerRows: func(refs []store.StreamRef, before []uint64, state Both[A, B]) []*v.RowChange {
-			return append(a.formerRows(refs[0], before[0], state.A), b.formerRows(refs[1], before[1], state.B)...)
+			rb := b.formerRows(refs[1], before[1], state.B)
+			for _, r := range rb {
+				if r != nil {
+					r.SetStreamIndex(1)
+				}
+			}
+			return append(a.formerRows(refs[0], before[0], state.A), rb...)
 		},
-		rowChanges: func(refs []store.StreamRef, former []*v.RowChange, state Both[A, B]) ([]*v.RowChange, error) {
-			ra, err := a.rowChanges(refs[0], former[:len(a.lists)], state.A)
+		rowChanges: func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state Both[A, B]) ([]*v.RowChange, error) {
+			ra, err := a.rowChanges(ctx, refs[0], before[0], seen[0], events[0], former[:len(a.lists)], state.A)
 			if err != nil {
 				return nil, err
 			}
-			rb, err := b.rowChanges(refs[1], former[len(a.lists):], state.B)
+			rb, err := b.rowChanges(ctx, refs[1], before[1], seen[1], events[1], former[len(a.lists):], state.B)
 			for _, r := range rb {
 				r.SetStreamIndex(1)
 			}
 			return append(ra, rb...), err
 		},
-		snapshot: func(refs []store.StreamRef, before, after []uint64, state Both[A, B]) []store.SnapshotWrite {
-			return append(a.snapshot(refs[0], before[0], after[0], state.A), b.snapshot(refs[1], before[1], after[1], state.B)...)
+		snapshot: func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state Both[A, B]) []store.SnapshotWrite {
+			return append(a.snapshot(refs[0], before[0], seen[0], events[0], state.A), b.snapshot(refs[1], before[1], seen[1], events[1], state.B)...)
 		},
 	}
 	return c.bind(opts, a.typ, b.typ)

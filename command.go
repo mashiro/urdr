@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -27,7 +28,10 @@ import (
 // such as FailedPrecondition, rejects it.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
-// Load loads external read-only input once before deciding a command.
+// Load loads external read-only input before deciding a command. It runs once,
+// also when the command is decided again because its stream has changed. Only when
+// rows that it has read with RowsBy have changed, all of it runs again, with
+// whatever else it calls.
 type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 
 // DecideWith is Decide receiving external input I loaded by Load.
@@ -71,20 +75,22 @@ type Command[S any, C proto.Message] struct {
 	rules        string
 	unnamedRules bool
 	streams      func(C) []store.StreamRef
-	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
+	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, []caseSet, bool, error)
 	kept         []keptStream
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
 	// formerRows returns the rows of a state, which Apply can change in place.
 	formerRows func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange
-	rowChanges func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error)
-	snapshot   func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite
+	rowChanges func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error)
+	snapshot   func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state S) []store.SnapshotWrite
 }
 
 type keptStream interface {
 	seed(id string)
-	snapshotStateVersion() string
+	snapshotName() string
+	knows(ctx context.Context, id string, seen caseSet) error
+	only(number int32) bool
 }
 
 // Result is the outcome of executing a command.
@@ -107,6 +113,14 @@ type Result[S any] struct {
 	// Decision is the record of the command that the Cell committed. Respond
 	// puts it in the response. It is nil in urdrtest.React.
 	Decision *v.Decision
+	// Adopted is set by Send if another request was decided for the effect, as
+	// after a change of the handler. The effect happens once, so this is the
+	// outcome of that request, and the one of this call has not run. Decision
+	// names its command. The other fields are of its streams. State is empty if
+	// they are of other types than the ones of this command. If the request went to
+	// another application (RemoteCommand), Token is empty too, and of two streams
+	// only the first is in IDs. Its rejection does not have the reason.
+	Adopted bool
 }
 
 // CommandOption configures a command.
@@ -236,9 +250,9 @@ func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id
 		app:     stream.app,
 		kept:    []keptStream{stream},
 		streams: func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error) {
-			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
-			return state, []uint64{version}, cached, err
+		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, []caseSet, bool, error) {
+			state, version, seen, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
+			return state, []uint64{version}, []caseSet{seen}, cached, err
 		},
 		decide: func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
 			// Without a load function there is no input: its zero value.
@@ -256,11 +270,11 @@ func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id
 		formerRows: func(refs []store.StreamRef, before []uint64, state S) []*v.RowChange {
 			return stream.formerRows(refs[0], before[0], state)
 		},
-		rowChanges: func(refs []store.StreamRef, former []*v.RowChange, state S) ([]*v.RowChange, error) {
-			return stream.rowChanges(refs[0], former, state)
+		rowChanges: func(ctx context.Context, refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, former []*v.RowChange, state S) ([]*v.RowChange, error) {
+			return stream.rowChanges(ctx, refs[0], before[0], seen[0], events[0], former, state)
 		},
-		snapshot: func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
-			return stream.snapshot(refs[0], before[0], after[0], state)
+		snapshot: func(refs []store.StreamRef, before []uint64, seen []caseSet, events [][]store.NewEvent, state S) []store.SnapshotWrite {
+			return stream.snapshot(refs[0], before[0], seen[0], events[0], state)
 		},
 	}
 }
@@ -338,12 +352,12 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 		m := msg.New().Interface().(C)
 		return m, proto.Unmarshal(s.Data, m)
 	}
-	accepts := func(s store.Scheduled) bool {
+	chosen := func(s store.Scheduled) ([]store.StreamRef, error) {
 		m, err := decode(s)
-		if err == nil {
-			_, err = c.sameTargets(s, m)
+		if err != nil {
+			return nil, err
 		}
-		return err == nil
+		return c.targets(s, m)
 	}
 	run := func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
@@ -355,18 +369,13 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		refs, err := c.sameTargets(s, m)
-		if err != nil {
-			fail(span, err)
-			return ctx, err
-		}
-		_, err = c.run(withOrigin(ctx, s.Origin), m, attempt{refs: refs, key: s.Key, firing: s.Firing}, true)
+		err = c.fire(withOrigin(ctx, s.Origin), m, s)
 		if err != nil && !decision.Final(err) {
 			fail(span, err)
 		}
 		return ctx, err
 	}
-	if !c.app.engine.Register(c.name, engine.Command{Rules: c.rules, Accepts: accepts, Run: run}) {
+	if !c.app.engine.Register(c.name, engine.Command{Targets: chosen, Run: run}) {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
 	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
@@ -411,7 +420,7 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 			key = appKey(id)
 		}
 	}
-	return c.execute(ctx, cmd, key, false)
+	return c.execute(ctx, cmd, key)
 }
 
 func appKey(id string) string { return "app/" + id }
@@ -452,12 +461,12 @@ func (c *Command[S, C]) named(cmd C, key string) ([]store.StreamRef, error) {
 	return refs, nil
 }
 
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (Result[S], error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (Result[S], error) {
 	refs, err := c.named(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
 	}
-	return c.run(ctx, cmd, attempt{refs: refs, key: key}, authorizeOnce)
+	return c.run(ctx, cmd, attempt{refs: refs, key: key}, false)
 }
 
 // run executes a command whose streams and key are known.
@@ -473,8 +482,8 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 	}()
 	denial := c.authorized(ctx, cmd)
 	observation.denied = denial != nil
-	if len(refs) == 2 && refs[0] == refs[1] {
-		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	if err := distinct(refs); err != nil {
+		return Result[S]{}, err
 	}
 	if len(refs) == 2 && observation.span.IsRecording() {
 		observation.span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
@@ -490,12 +499,11 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 	if c.expected != nil {
 		expected = c.expected(cmd)
 	}
-	requestHash, err := c.requestHash(cmd, key)
-	if err != nil {
-		return Result[S]{}, err
+	if run.hash == nil {
+		if run.hash, err = c.requestHash(cmd, key); err != nil {
+			return Result[S]{}, err
+		}
 	}
-
-	run.hash = requestHash
 	if run, err = c.begin(ctx, cmd, run); err != nil {
 		return Result[S]{}, err
 	}
@@ -511,6 +519,13 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 		}
 	}
 	return out, err
+}
+
+func distinct(refs []store.StreamRef) error {
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	}
+	return nil
 }
 
 func result[S any](refs []store.StreamRef, versions []uint64, token string, state S) Result[S] {
@@ -558,7 +573,15 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of an Action's handler, once however often
 // the handler runs for the event. effect names the send within the handler. The
 // command ID derives from the event, the processing ID and effect, as
-// ActionContext.Effect does, so keep the name and the command fixed.
+// ActionContext.Effect does, so keep the name fixed, and use each for one
+// command of the event.
+//
+// The effect happens once. If a former release, or an earlier run of the handler,
+// had another command or another request decided under the name, Send returns the
+// outcome of that one (Result.Adopted) and does not run this one.
+//
+// The command is one of an App on the Action's Cell. Use a RemoteCommand for that
+// of another Cell.
 //
 // rejected is the command's own refusal, for the handler to act on: ignoring it
 // loses it. Return err for urdr to retry the event. It is any error without a
@@ -584,19 +607,35 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 	if !cellatomic.ValidName(effect) {
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name")
 	}
-	id, rc := a.effectKey(effect, item), a.c
-	key := "reaction/" + id
-	if !rc.once(c.name + "/" + key) {
-		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends %s twice for one event: name each effect, or use SendItem", effect, c.name)
+	stored := a.names.effect(effect)
+	id, rc := a.effectKey(stored, item), a.c
+	key := cellatomic.EffectPrefix + id
+	// A RemoteCommand has the same effects.
+	if !rc.once(id) {
+		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q sends a second command, %s, for one event: name each effect, or use SendItem", effect, c.name)
 	}
 	defer func() {
 		if err != nil {
-			rc.forget(c.name + "/" + key)
+			rc.forget(id)
 		}
 	}()
 	ctx = withOrigin(rc.work.in(ctx), rc.origin)
 	if rc.effects == nil {
-		res, err = c.execute(ctx, cmd, key, true)
+		if err := c.sameCell(ctx, a); err != nil {
+			return Result[S]{}, nil, err
+		}
+		var refs []store.StreamRef
+		if refs, err = c.named(cmd, key); err == nil {
+			err = usable(refs)
+		}
+		if err == nil {
+			res, err = c.run(ctx, cmd, attempt{refs: refs, key: key, effect: a.effectSource()}, true)
+		} else {
+			res, err = c.sentBefore(ctx, cmd, key, a.effectSource(), err)
+		}
+		if cellatomic.HasReason(err, cellatomic.EffectSentReason) {
+			res, err = finishSent[S](ctx, a, id, stored, item, c.name)
+		}
 	} else {
 		refs := c.streams(cmd)
 		err = rc.effects.Send(c.name, cmd, refs, c.newID, func() error { return c.authorized(deciding(ctx, refs), cmd) })
@@ -607,10 +646,96 @@ func (c *Command[S, C]) send(ctx context.Context, a ActionContext, effect string
 			}
 		}
 	}
-	if cellatomic.IDReused(err) {
-		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "effect %q on %q changed its request", effect, c.name).WithCause(err)
-	}
 	return settled(res, err)
+}
+
+// sameCell refuses a send of another Cell's Action. The Cell of the command could
+// not tell for how long the event can ask for the outcome.
+func (c *Command[S, C]) sameCell(ctx context.Context, a ActionContext) error {
+	id, err := c.app.identity(ctx)
+	if err != nil {
+		return undecided(err)
+	}
+	if at, err := store.ParsePosition(a.position); err != nil || at.Source != id.GetSource() {
+		return connect.Errorf(connect.CodeFailedPrecondition, "the command %s belongs to an App on another Cell than the Action: send it with a RemoteCommand", c.name)
+	}
+	return nil
+}
+
+// finishSent is for an effect that another release began as a request to another
+// application, which can be decided at any time. It finishes that send, and returns
+// the decision about it as an adopted one.
+func finishSent[S any](ctx context.Context, a ActionContext, id, effect string, item *string, command string) (res Result[S], err error) {
+	if a.sends == nil {
+		return res, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
+	}
+	if err := a.sends.begin(id); err != nil {
+		return res, err
+	}
+	defer func() {
+		_, decided := decision.Of(err)
+		if decided {
+			a.sends.finish(id, nil)
+		} else {
+			a.sends.finish(id, err)
+		}
+	}()
+	g := a.sends.grant
+	send := v.EffectSend_builder{Position: a.position, ProcessingId: a.processingID, Name: effect}.Build()
+	if item != nil {
+		send.SetItem([]byte(*item))
+	}
+	record, err := readEffect(ctx, g.cell, send)
+	if err != nil {
+		return res, err
+	}
+	if record == nil {
+		return res, cellatomic.SendLost()
+	}
+	saved := record.GetSend()
+	slog.WarnContext(ctx, "urdr: a send goes on with the request to another application that an earlier run began for the effect", "action", g.subscriber, "effect", a.names.both(effect), "command", command, "destination", saved.GetDestination(), "began", saved.GetResend().GetOperation(), "position", a.position)
+	d, err := g.finish(ctx, saved)
+	if err != nil {
+		return res, otherDestination{err}
+	}
+	res = Result[S]{Type: d.GetStreamType(), ID: d.GetStreamId(), IDs: []string{d.GetStreamId()}, Versions: d.GetVersions(), Decision: d, Adopted: true}
+	if len(res.Versions) > 0 {
+		res.Version = res.Versions[0]
+	}
+	if d.GetOutcome() == v.Decision_OUTCOME_REJECTED {
+		// The destination alone knows the reason.
+		return res, decision.Recorded(connect.Errorf(connect.CodeFailedPrecondition, "the destination %q rejected %s", saved.GetDestination(), d.GetOperation()), d)
+	}
+	return res, nil
+}
+
+// effectSource tells the Cell for how long an outcome can be asked for.
+func (a ActionContext) effectSource() *v.EffectSource {
+	return v.EffectSource_builder{Position: a.position, ProcessingId: a.processingID}.Build()
+}
+
+// sentBefore returns the outcome of an effect for a command that cannot run,
+// since it names no usable streams. Without one, it returns why.
+func (c *Command[S, C]) sentBefore(ctx context.Context, cmd C, key string, effect *v.EffectSource, invalid error) (Result[S], error) {
+	// No request has this hash, so an outcome is always that of another one.
+	run := attempt{key: key, effect: effect, hash: []byte("no usable streams")}
+	for _, ref := range c.streams(cmd) {
+		// The Cell wants names, but finds the outcome by the effect.
+		run.refs = append(run.refs, store.StreamRef{Type: ref.Type, ID: fmt.Sprint(len(run.refs))})
+	}
+	var err error
+	if run.id, err = c.app.identity(ctx); err != nil {
+		return Result[S]{}, undecided(err)
+	}
+	out, err := c.find(ctx, run)
+	if err != nil {
+		return Result[S]{}, undecided(err)
+	}
+	if out == nil {
+		return Result[S]{}, invalid
+	}
+	var empty S
+	return c.remoteResult(ctx, run, out, empty, 0, new(commandTrace))
 }
 
 // settled splits the error of a command that urdr sent into its recorded
@@ -626,9 +751,14 @@ func settled[R any](res R, err error) (R, *connect.Error, error) {
 // It returns a rejection as an error that carries the *connect.Error. The
 // rejection is recorded, so a retry gets it again: the event waits for an
 // operator, or an optional handler skips it (WithOptionalProcessing). Use Send
-// to act on a rejection.
+// to act on a rejection. A corrected request gets the earlier rejection too, and
+// the error then names the command that was rejected. Give the send a new effect
+// name to have it decided.
 func (c *Command[S, C]) SendAccepted(ctx context.Context, a ActionContext, effect string, cmd C) error {
-	_, rejected, err := c.Send(ctx, a, effect, cmd)
+	res, rejected, err := c.Send(ctx, a, effect, cmd)
+	if rejected != nil && res.Adopted {
+		return Skip(fmt.Errorf("urdr: %s did not run, because %s was rejected for the effect %q before (use a new effect name to have it decided again): %w", c.name, res.Decision.GetOperation(), effect, rejected))
+	}
 	return accepted(c.name, rejected, err)
 }
 

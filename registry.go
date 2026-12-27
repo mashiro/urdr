@@ -47,7 +47,7 @@ func (a *App) application() *urdrv1.Application {
 	var reactors []*urdrv1.Reactor
 	for _, r := range a.reactors {
 		reactors = append(reactors, urdrv1.Reactor_builder{
-			Name: r.name, Workers: uint32(r.workers), StreamTypes: slices.Sorted(maps.Keys(r.handlers)),
+			Name: r.name, Workers: uint32(r.workers), StreamTypes: slices.Sorted(maps.Keys(r.handlers)), RenamedHandlers: a.renamed(r),
 		}.Build())
 	}
 	slices.SortFunc(reactors, func(x, y *urdrv1.Reactor) int { return cmp.Compare(x.GetName(), y.GetName()) })

@@ -3,5 +3,6 @@
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
+scripts/trim-go-cache
 golangci-lint run ./...
 go run ./internal/checkapi
