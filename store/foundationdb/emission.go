@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"slices"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -359,16 +358,6 @@ func (t *emissionTx) Change(shard int, changes ...*v.StateChange) error {
 	_, err := t.g.applyState(t.tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: changes}.Build())
 	return err
 }
-
-func (t *emissionTx) Forget(shard int, e *v.StateEntry) error {
-	now, err := t.g.readState(t.tx, shard, []string{e.GetKey()})
-	if err != nil || now[0].GetVersion() != e.GetVersion() || !bytes.Equal(now[0].GetValue(), e.GetValue()) {
-		return err
-	}
-	return t.Change(shard, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
-}
-
-func (t *emissionTx) Now() (time.Time, error) { return t.g.clockNow(), nil }
 
 func (t *emissionTx) Known(name string) (bool, error) {
 	s, err := t.g.subscriber(t.tx, name)

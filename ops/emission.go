@@ -113,9 +113,8 @@ func AbortEmissionChange(ctx context.Context, app *urdr.App, operationID string)
 // that is upcast in another way. BeginEmissionChange makes the contract follow
 // this release. It also names the events that this release stores and that no
 // release has read before it, and the stored ones that it does not know
-// (urdr.ReadsOnly, urdr.Ignorable). It fails too while a process runs that does not
-// know an event which this release stores. Run it before a rollout to stop one that
-// needs an operation or another release first.
+// (urdr.ReadsOnly, urdr.Ignorable). Run it before a rollout to stop one that needs an
+// operation or another release first.
 func CheckEmission(ctx context.Context, app *urdr.App) error {
 	return operator.Of[operator.App](app).CheckEmission(ctx)
 }

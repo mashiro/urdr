@@ -327,24 +327,14 @@ An application can say that an event does not matter (`Ignorable`), which the co
 keeps for good. A snapshot of a release without the event says that it leaves the event
 out. Only a release that does not know the event either uses it. A release can say that
 it only reads one (`ReadsOnly`). When it runs everywhere before the one that stores
-the event, no command is refused. The check before a deployment
-(`ops.CheckEmission`) requires that such a release has come first and that no process
-runs any more that does not know the event.
-
-Each process has a record in the Cell with the event cases that its release knows. It
-writes the record before its first commit and renews it every 15 seconds. The Cell
-forgets it when the process stops, or after a minute without a renewal, by the clock
-that the Cell uses for its grants. A refusal reads these records after the command was
-refused, and gives the reason `EVENT_KNOWN_NOWHERE` if no process knows the event. No
-decision depends on the records, and a commit goes on if its process cannot write one.
-A wrong record costs a client its search or makes it end early.
+the event, no command is refused. The check before a deployment (`ops.CheckEmission`) requires that such a release has come first.
+It does not see which processes run.
 
 An upcaster does not get an event that the release does not know, so it cannot hide one.
 
 A prepared request that is refused can be sent again to any process: its command ID
-keeps it from being decided twice. The generated client does so for up to ten seconds if
-a process runs that knows the event, and the server closes the connection that it
-answered on. A command without an ID is
+keeps it from being decided twice. The generated client does so for up to ten seconds,
+and the server closes the connection that it answered on. A command without an ID is
 refused for this reason only if no commit of it may have gone through. Otherwise its
 outcome is unknown, and the error says so. A handler of an Action that meets such a
 refusal leaves its event to a worker of a later release. The failure names the event

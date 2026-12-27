@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -213,16 +212,6 @@ func (t *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.Sta
 
 func (t *emissionTx) Change(shard int, changes ...*v.StateChange) error {
 	return t.c.db.applyState(t.ctx, t.tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: changes}.Build())
-}
-
-func (t *emissionTx) Forget(shard int, e *v.StateEntry) error {
-	_, err := t.tx.Exec(t.ctx, "DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$2 AND version=$3 AND value=$4", shard, e.GetKey(), int64(e.GetVersion()), sqlBytes(e.GetValue()))
-	return err
-}
-
-func (t *emissionTx) Now() (now time.Time, err error) {
-	err = t.tx.QueryRow(t.ctx, "SELECT clock_timestamp()").Scan(&now)
-	return now, err
 }
 
 func (t *emissionTx) Known(name string) (known bool, err error) {

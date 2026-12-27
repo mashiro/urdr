@@ -156,12 +156,6 @@ type CellEmission interface {
 	// the same stream types that nobody has used for some time. A release that
 	// still has one registers it again and makes its rows from the events.
 	RetireLists(context.Context, *v.RetireListsRequest) (*v.RetireListsResponse, error)
-	// RecordProcess says that a process is there and what its release knows. A process
-	// calls it before its first commit and then at least every 15 seconds. The Cell
-	// forgets one that has not done so for a minute, by the Cell's clock.
-	RecordProcess(context.Context, *v.RecordProcessRequest) (*v.RecordProcessResponse, error)
-	// ListProcesses returns the processes that are there.
-	ListProcesses(context.Context, *v.ListProcessesRequest) (*v.ListProcessesResponse, error)
 	// FreezeGroups stops new grants and renewals of the groups that the operation
 	// changes, and then ends their grants. FailedPrecondition while one of them
 	// has work to finish, an effect without a known outcome or a grant that has

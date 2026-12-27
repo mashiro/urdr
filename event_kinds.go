@@ -50,24 +50,16 @@ func ReadsOnly[S State[S, E], E, V proto.Message](stream *Stream[S, E], event fu
 // errOtherEvents is of a snapshot of a release that knows other events.
 var errOtherEvents = errors.New("the snapshot leaves out other events than this release does")
 
-// eventUnknown refuses a command that depends on an event of another release. It says
-// if no process of such a release runs. The work of a handler waits for one in any case.
-// id is the stream that has the event, or empty for a list.
-func (a *App) eventUnknown(ctx context.Context, typ string, number int32, c *v.EmissionCase, id, where string) error {
+// eventUnknown refuses a command that depends on an event of another release. id is the
+// stream that has the event, or empty for a list.
+func (a *App) eventUnknown(typ string, number int32, c *v.EmissionCase, id, where string) error {
 	name := fmt.Sprintf("with the number %d", number)
 	if c != nil {
 		name = fmt.Sprintf("%q", c.GetName())
 	}
-	unknown := func(who string) *connect.Error {
-		return connect.Errorf(connect.CodeUnavailable, "this release does not know the event %s of the stream type %q, which %s: %s", name, typ, where, who)
-	}
-	event := cellatomic.EventNeed{Type: typ, Number: number}
-	if a.workIn(ctx).epoch == "" && a.nobodyKnows(ctx, typ, number) {
-		// The first reason is the one that the caller sees (ReasonOf).
-		err := cellatomic.WithReason(unknown("no running process does, and the command can be decided once a release runs that has the event"), cellatomic.EventKnownNowhereReason)
-		return cellatomic.EventUnknown(err, event, id, a.source)
-	}
-	return cellatomic.EventUnknown(unknown("a process of the release that stores the event can decide the command"), event, id, a.source)
+	return cellatomic.EventUnknown(connect.Errorf(connect.CodeUnavailable,
+		"this release does not know the event %s of the stream type %q, which %s: a process of the release that stores the event can decide the command", name, typ, where),
+		cellatomic.EventNeed{Type: typ, Number: number}, id, a.source)
 }
 
 func isEventUnknown(err error) bool {
@@ -135,7 +127,7 @@ func (s *Stream[S, E]) knows(ctx context.Context, id string, seen caseSet) error
 	if err != nil || !found {
 		return err
 	}
-	return s.app.eventUnknown(ctx, s.typ, number, c, id, fmt.Sprintf("%q has", id))
+	return s.app.eventUnknown(s.typ, number, c, id, fmt.Sprintf("%q has", id))
 }
 
 // knows refuses the states that a command is to decide on.
@@ -198,7 +190,7 @@ func (l *listRows) known(ctx context.Context) error {
 	if err != nil || !found {
 		return err
 	}
-	return l.app.eventUnknown(ctx, l.typ, c.GetNumber(), c, "", fmt.Sprintf("the rows of the list %q lack", l.name))
+	return l.app.eventUnknown(l.typ, c.GetNumber(), c, "", fmt.Sprintf("the rows of the list %q lack", l.name))
 }
 
 // known checks the rows that a command was decided on. It is called with every
@@ -242,32 +234,18 @@ func (a *App) openEvents(ctx context.Context, view *emissionView, decisions []*v
 }
 
 // eventProblem returns why a rolling update to this release would make commands on
-// the stream type fail, or nil. Releases of both sides run then. living are the
-// processes that run now.
-func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract, living []*v.Process) error {
+// the stream type fail, or nil. Releases of both sides run then.
+func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract) error {
 	if !emission.HasType(contract, s.typ) {
 		return nil
 	}
-	var early, lacks, ahead []string
-	behind := map[string]bool{}
+	var early, lacks []string
 	declared := s.declared().GetCases()
 	known := make([]int32, len(declared))
 	for i, c := range declared {
 		known[i] = c.GetNumber()
 		if emission.Case(contract, s.typ, c.GetNumber()) == nil && !c.GetIgnorable() && !s.only(c.GetNumber()) {
 			early = append(early, strconv.Quote(c.GetName()))
-		}
-		if k := emission.Case(contract, s.typ, c.GetNumber()); k == nil || k.GetIgnorable() || c.GetIgnorable() || s.only(c.GetNumber()) {
-			continue
-		}
-		waits := false
-		for _, p := range living {
-			if !knowsCase(p, s.typ, c.GetNumber(), true) {
-				behind[p.GetId()], waits = true, true
-			}
-		}
-		if waits {
-			ahead = append(ahead, strconv.Quote(c.GetName()))
 		}
 	}
 	for _, c := range emission.Unseen(contract, s.typ, known) {
@@ -282,17 +260,13 @@ func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract, living []*v.Pr
 		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the stored events %s of the stream type %q, and refuses commands on every stream that has one: "+
 			"keep them, and if no decision depends on them, declare that with urdr.Ignorable in the release before the one that drops them", strings.Join(lacks, ", "), s.typ))
 	}
-	if len(ahead) > 0 {
-		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release stores the events %s of the stream type %q, and %d running processes do not know them yet: they would refuse commands on every stream that has one. "+
-			"Finish the deployment of the release that only reads them first. A process that crashed counts for another minute", strings.Join(ahead, ", "), s.typ, len(behind)))
-	}
 	return errors.Join(problems...)
 }
 
-func (a *App) eventProblems(contract *v.EmissionContract, living []*v.Process) error {
+func (a *App) eventProblems(contract *v.EmissionContract) error {
 	var problems []error
 	for _, problem := range a.eventProblem {
-		problems = append(problems, problem(contract, living))
+		problems = append(problems, problem(contract))
 	}
 	if err := errors.Join(problems...); err != nil {
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error())
