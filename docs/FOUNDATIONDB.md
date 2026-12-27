@@ -26,8 +26,7 @@ retry limit of 20 on that handle. Reuse the client across requests.
 
 For [application startup](API.md#choosing-a-database-by-import), use
 `foundationdb.Open` or pass a configured `Driver.Open` method.
-Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
-`WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
+Set `Driver.Options` with `WithOutcomeRetention` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
 The App supports Actions, steps,
 timers and the admin service. The standalone console reads the Cell
@@ -402,9 +401,8 @@ Each subscriber has durable per-shard grants. Commit application effects
 before returning success and deduplicate on the full Delivery.Position.
 The grant lasts ten seconds with a 1 s clock skew allowance. While a slow
 handler runs, the client automatically renews its grant up to a maximum
-grant age of five minutes by default (configurable via
-`foundationdb.WithMaxGrantAge`; after that cap `RenewGrant` returns
-`Aborted` and the client cancels the batch context). Keep clocks
+grant age of five minutes. After that `RenewGrant` returns
+`Aborted` and the client cancels the batch context. Keep clocks
 synchronized and handlers bounded. When work fails or time runs short,
 the worker can acknowledge a completed prefix. The Cell checks that
 position against the granted log entries and counts intervening tombstones.

@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/celltest"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
@@ -15,7 +16,7 @@ import (
 
 // A wait must end when the query period does, although no subscriber passed.
 func TestAwaitEndsWithTheTokensQueryPeriod(t *testing.T) {
-	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{TokenLifetime: 200 * time.Millisecond})
+	c := celltest.ShortTokens(urdrtest.NewCluster(), 200*time.Millisecond)
 	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)

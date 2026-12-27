@@ -105,7 +105,7 @@ func epochOf(t *testing.T, position string) string {
 func TestEventIDsSurviveARestore(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	_, c, restart := openTestCell(t, 4, 0, 0)
+	_, c, restart := openTestCell(t, 4, 0)
 	before := observe(t, c, "list")
 	stop := run(t, before.app)
 	var old, tokens []string

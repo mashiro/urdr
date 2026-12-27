@@ -93,7 +93,7 @@ run_suite() {
         required+=(TestRecovery TestResendAfterARestore TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
             TestNative TestNativeClaims
-            TestMaxGrantAge TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
+            TestRenewGrantMaxAgeCap TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
             TestHaltedLaneKeepsItsGroup TestClearedLaneWaitsForItsGroup TestAuditLeavesARepairedLane
             TestClearedLaneForgetsItsFormerRange TestClearedLaneRetriesFailures TestDamagedStartHaltsTheLane
             TestRewrittenLaneIsDamaged TestAuditAcceptsEveryStart TestStartRecordOutlivesTheLanes

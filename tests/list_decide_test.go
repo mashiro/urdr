@@ -289,9 +289,17 @@ func TestDecidingOnTwoValues(t *testing.T) {
 		from := urdr.RowsBy(index, func(cmd *testv1.TransferRequest) string { return "email-" + cmd.GetFromId() })
 		to := urdr.RowsBy(index, func(cmd *testv1.TransferRequest) string { return "email-" + cmd.GetToId() })
 		var seen []string
-		transfer := urdr.NewCommand2With(r.accounts, (*testv1.TransferRequest).GetFromId, r.accounts, (*testv1.TransferRequest).GetToId, urdr.LoadBoth(from, to),
-			func(_ urdr.Both[Account, Account], _ context.Context, _ *testv1.TransferRequest, in urdr.Loaded[[]*accountRow, []*accountRow]) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
-				seen = append(seen, fmt.Sprint(len(in.A), len(in.B)))
+		type rows struct{ from, to []*accountRow }
+		load := func(ctx context.Context, cmd *testv1.TransferRequest) (in rows, err error) {
+			if in.from, err = from(ctx, cmd); err != nil {
+				return in, err
+			}
+			in.to, err = to(ctx, cmd)
+			return in, err
+		}
+		transfer := urdr.NewCommand2With(r.accounts, (*testv1.TransferRequest).GetFromId, r.accounts, (*testv1.TransferRequest).GetToId, load,
+			func(_ urdr.Both[Account, Account], _ context.Context, _ *testv1.TransferRequest, in rows) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
+				seen = append(seen, fmt.Sprint(len(in.from), len(in.to)))
 				event := testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()
 				return urdr.Events(event), urdr.Events(event), nil
 			})
@@ -597,9 +605,6 @@ func TestRowsByRefusesMistakes(t *testing.T) {
 	for want, wire := range map[string]func(*urdr.Stream[Account, *testv1.AccountEvent]){
 		"needs an index": func(accounts *urdr.Stream[Account, *testv1.AccountEvent]) {
 			urdr.RowsBy[*testv1.OpenRequest](emptyAccounts(accounts), nil)
-		},
-		"needs two functions": func(*urdr.Stream[Account, *testv1.AccountEvent]) {
-			urdr.LoadBoth[*testv1.OpenRequest, int, int](nil, nil)
 		},
 		"needs the former list": func(*urdr.Stream[Account, *testv1.AccountEvent]) {
 			urdr.WithFormerList[*accountRow](nil)

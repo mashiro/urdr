@@ -61,7 +61,6 @@ type database struct {
 	history   logposition.History
 	isolated  bool
 	approval  []byte
-	lifetime  time.Duration
 	shards    int
 	logs      [][]*v1.ClusterRecord
 	streams   map[store.StreamRef][]*v1.ClusterRecord
@@ -188,9 +187,6 @@ type ClusterOptions struct {
 	// OutcomeRetention retains explicit command IDs forever if nonpositive.
 	// Positive durations have a minimum of ten seconds.
 	OutcomeRetention time.Duration
-	// TokenLifetime is how long urdr.Passed answers about a command after its
-	// commit. It defaults to 24 hours and does not depend on OutcomeRetention.
-	TokenLifetime time.Duration
 }
 
 // NewClusterWithOptions creates a cluster with the given options.
@@ -203,14 +199,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		panic("urdrtest: invalid shard count")
 	}
 	d = retained(d)
-	lifetime := opts.TokenLifetime
-	if lifetime == 0 {
-		lifetime = commandtoken.DefaultLifetime
-	}
-	if lifetime < 0 {
-		panic("urdrtest: the token lifetime must be positive")
-	}
-	db := &database{retention: d, now: time.Now, lifetime: lifetime,
+	db := &database{retention: d, now: time.Now,
 		source:   "test-" + rand.Text()[:8],
 		keys:     numberKeys,
 		key:      []byte(rand.Text()),
@@ -706,7 +695,7 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	if err := checkSubscriber(ctx, req.GetSubscriber()); err != nil {
 		return nil, err
 	}
-	ranges, err := c.tokens.Verify(req.GetToken(), time.Now())
+	ranges, err := c.tokens.Verify(req.GetToken(), c.now())
 	if err != nil {
 		return nil, c.refuse(ctx, err)
 	}

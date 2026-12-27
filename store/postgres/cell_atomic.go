@@ -94,7 +94,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	}
 	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
 	out.Expires = storedTime(expires)
-	out.TokenExpires = commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)
+	out.TokenExpires = commandtoken.Expiry(c.db.recordedNow())
 	if f.HasEffect() {
 		event, err := c.eventKey(f.GetEffect().GetPosition())
 		if err != nil {

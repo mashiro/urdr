@@ -208,7 +208,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	for i, d := range ds {
 		written[i] = c.appendDecision(d)
 	}
-	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.Epoch(), commandtoken.Expiry(c.now(), c.lifetime), written...), Epoch: c.Epoch(), Rejection: slices.Clone(f.GetRejection())}.Build()
+	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.Epoch(), commandtoken.Expiry(c.now()), written...), Epoch: c.Epoch(), Rejection: slices.Clone(f.GetRejection())}.Build()
 	if f.GetPrepared() {
 		k := cellatomic.ProofKey(f, c.Epoch(), refs)
 		c.proofs[k] = cellatomic.Proof(k, versions, len(f.GetRejection()) > 0)

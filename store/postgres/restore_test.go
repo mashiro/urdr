@@ -108,12 +108,9 @@ func TestTrackedViewBranches(t *testing.T) {
 }
 
 func TestTokenExpiry(t *testing.T) {
-	const lifetime = 2 * time.Second
-	c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), postgres.WithTokenLifetime(lifetime))
-	if err != nil {
-		t.Fatal(err)
-	}
-	celltest.CheckTokenExpiry(t, c, lifetime)
+	celltest.CheckTokenExpiry(t, func(now func() time.Time) (urdr.Cell, error) {
+		return postgres.NewClockedCell(t.Context(), postgrestest.Pool(t), now)
+	})
 }
 
 func approval(r *recovery.Report) recovery.Approval {

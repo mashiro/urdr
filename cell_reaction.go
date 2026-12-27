@@ -90,11 +90,7 @@ func (r *reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	for _, f := range delivery.GetFailures() {
 		b.failures[f.GetPosition()] = f
 	}
-	budget := remoteGrantMaxDuration
-	if age := delivery.GetGrant().GetMaxAgeMillis(); age > 0 && age < budget.Milliseconds() {
-		budget = time.Duration(age) * time.Millisecond
-	}
-	start := time.Now()
+	budget, start := remoteGrantMaxDuration, time.Now()
 	b.halfway = start.Add(budget / 2)
 	b.cutoff = start.Add(budget - min(5*time.Second, budget/5))
 	active, err := b.active(delivery)

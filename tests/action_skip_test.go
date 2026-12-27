@@ -215,7 +215,7 @@ func TestDurableActionSkip(t *testing.T) {
 
 func TestAnUnconfirmedSkipStopsOnlyItsOwnerAfterRestore(t *testing.T) {
 	ctx := t.Context()
-	_, c, restart := openTestCell(t, 4, 0, 0)
+	_, c, restart := openTestCell(t, 4, 0)
 	f := newFixtureFor(nil, func() urdr.Cell { return c })
 	f.migrate(t)
 	out, err := f.deposit.Execute(ctx, depositReq("a", 1))
@@ -243,7 +243,7 @@ func TestAnUnconfirmedSkipStopsOnlyItsOwnerAfterRestore(t *testing.T) {
 }
 
 func TestAnotherSkipLedgerIsRefusedAfterARestore(t *testing.T) {
-	_, c, restart := openTestCell(t, 4, 0, 0)
+	_, c, restart := openTestCell(t, 4, 0)
 	path := t.TempDir()
 	migrate := func(c urdr.Cell, dir string) error {
 		f := newFixtureFor(nil, func() urdr.Cell { return c })

@@ -682,8 +682,8 @@ had its turn while a command waited, the command looks for the outcome once
 more. Waiting for other commands costs no second lookup. A
 command on two streams waits for one after the other, always in the same order.
 
-`urdr.WithMaxQueued(n)` limits how many commands may wait for one stream (128
-by default), besides the one that has its turn. One more fails at once with
+At most 128 commands may wait for one stream in a process, besides the one that
+has its turn. One more fails at once with
 `ResourceExhausted` and `ReasonOverloaded`, before `Load` runs. A command that
 was decided before still gets its outcome. When its context ends, a waiting
 command leaves the queue.
@@ -916,10 +916,9 @@ ship an order does not have to name the customer.
 - **At most 1000 rows** with 1 MiB in all. Beyond that the command fails with
   `ResourceExhausted` and is not decided. Let the list have only the streams that
   count, and return nil for the others.
-- **Two values**, or rows and something else: `urdr.LoadBoth(a, b)` gives the
-  handler a `urdr.Loaded` with the fields `A` and `B`. For more, or for names of
-  your own, write a `Load` that calls them and returns your struct. All rows that
-  it reads are checked, under at most 16 different values:
+- **Two values**, or rows and something else: write a `Load` that calls them and
+  returns your struct. All rows that it reads are checked, under at most 16
+  different values:
 
   ```go
   func(ctx context.Context, cmd *schoolv1.EnrollRequest) (in enrollment, err error) {
@@ -1867,7 +1866,6 @@ if err != nil {
 defer cell.Close()
 app := urdr.New(cell,
 	urdr.WithMaxAttempts(5),
-	urdr.WithMaxQueued(128),
 	urdr.WithStateCache(64<<20),
 )
 ```
@@ -1899,8 +1897,6 @@ app := urdr.New(cell,
     by default. Positive durations below ten seconds round up to ten seconds.
     Each outcome keeps the time that applied when it was recorded.
     Internal results expire after one hour or the shorter configured duration.
-  - `postgres.WithTokenLifetime(d)` (default 24 hours) sets the query period of
-    [command tokens](#command-tokens).
 
 ### Testing
 
@@ -1969,9 +1965,9 @@ need them — never in `urdr` or `store`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
 | `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
@@ -2702,8 +2698,7 @@ new events and a due retry takes turns between them. If the shard has no room
 for another parked stream, the worker acknowledges the events before the
 failed one and the shard waits there.
 If the event at the prefix boundary was deleted during the grant,
-the Cell returns `Aborted` and leaves the checkpoint unchanged. A shorter server renewal
-budget is advertised in `PullResponse.max_age_millis`. A single handler
+the Cell returns `Aborted` and leaves the checkpoint unchanged. A single handler
 (including an `ObserveBatch` callback) must finish within its grant.
 Handler errors, including `Aborted`, use retry backoff. Losing the grant
 before Ack can repeat every event in it, also one whose handler returned
@@ -2899,9 +2894,8 @@ to `urdr.New` to transfer ownership to the App.
   a former cluster member and a database of another schema version. No data
   conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
-  binds a domain synchronously. It accepts `WithOutcomeRetention`,
-  `WithTokenLifetime` and `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
-  file, domain, source and shards from a URL, and
+  binds a domain synchronously. It accepts `WithOutcomeRetention`.
+  `foundationdb.Open(ctx, url)` takes the cluster file, domain, source and shards from a URL, and
   `foundationdb.Driver{Options: ...}.Open` the options too. Both check the
   context before binding. Cancellation cannot interrupt the bind.
   Closing cancels queue watches and leaves the process-wide database handle
@@ -2915,8 +2909,7 @@ It must survive rollback of all the participating databases. The Cell stays
 closed until `Resume`. From then on every subscriber starts paused until
 `Resume` is called on it, also one with a new name.
 
-Both stores accept `WithOutcomeRetention` to set command outcome retention, and
-`WithTokenLifetime` for the query period of command tokens.
+Both stores accept `WithOutcomeRetention` to set command outcome retention.
 App options carry no storage policy.
 Both databases and the in-memory Cell raise positive values below 10s to
 10s and retain generated outcomes for at most an hour.
@@ -3295,8 +3288,7 @@ the token's query period. A command without events gets a token
 too. Repeating a command ID returns the same token for as long as the Cell keeps
 the outcome.
 
-A token has a query period, by default 24 hours from the commit. Set it with
-`WithTokenLifetime` of the `postgres` or `foundationdb` package. Afterwards the
+A token has a query period of 24 hours from the commit. Afterwards the
 Cell refuses the token, also when the subscriber handled the events, and a wait
 that has begun ends. Repeating the command returns the same token and does not
 extend the period. The period is independent of how long the Cell keeps the

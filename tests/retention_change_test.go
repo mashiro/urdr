@@ -24,7 +24,7 @@ func TestAChangeOfTheRetentionRefusesNoCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			db, former, reopen, _ := openDatabase(t, 4, retentions[0], 0)
+			db, former, reopen, _ := openDatabase(t, 4, retentions[0])
 			next, err := reopen(retentions[1])
 			if err != nil {
 				t.Fatal(err)

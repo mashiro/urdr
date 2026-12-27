@@ -239,7 +239,7 @@ func (m movedAttempt) VisitWork(ctx context.Context, visit func(recovery.ActionW
 // sender. The backup still has the pending marker and no decision.
 func TestConfirmActionWork(t *testing.T) {
 	ctx := awaitCtx(t)
-	_, cell, restart := openRecoveryCell(t, 4, 0, 0)
+	_, cell, restart := openRecoveryCell(t, 4, 0)
 	dst := newFixture(t)
 	dst.migrate(t)
 	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}

@@ -71,13 +71,13 @@ func NewIssuer(source, epoch string, key []byte) Issuer {
 // Epoch returns the current epoch, which a Cell records with each command.
 func (i Issuer) Epoch() string { return i.epoch }
 
-// DefaultLifetime is the query period of a token unless a Cell sets another.
-const DefaultLifetime = 24 * time.Hour
+// Lifetime is the query period of a token.
+const Lifetime = 24 * time.Hour
 
 // Expiry returns the end of the query period of a command that commits at now.
 // A Cell records it with the outcome, so that a replay does not extend it.
-func Expiry(now time.Time, lifetime time.Duration) time.Time {
-	return now.Add(lifetime).UTC().Truncate(time.Microsecond)
+func Expiry(now time.Time) time.Time {
+	return now.Add(Lifetime).UTC().Truncate(time.Microsecond)
 }
 
 // Issue returns the token of a command that committed in the epoch, for queries

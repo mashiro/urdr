@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/celltest"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
@@ -25,12 +26,7 @@ import (
 // and opens it again.
 func overRestores(t *testing.T, test func(t *testing.T, cell urdr.Cell, restore func() urdr.Cell)) {
 	t.Helper()
-	overRestoresWithin(t, 0, test)
-}
-
-func overRestoresWithin(t *testing.T, lifetime time.Duration, test func(t *testing.T, cell urdr.Cell, restore func() urdr.Cell)) {
-	t.Helper()
-	_, cell, restart := openTestCell(t, 4, 0, lifetime)
+	_, cell, restart := openTestCell(t, 4, 0)
 	if err := cell.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -414,8 +410,8 @@ func TestARestoreClosesACandidate(t *testing.T) {
 // The end of the query period hides no evidence and removes none.
 func TestTheQueryPeriodEndsBeforeTheAnswer(t *testing.T) {
 	t.Parallel()
-	const lifetime = 2 * time.Second
-	overRestoresWithin(t, lifetime, func(t *testing.T, cell urdr.Cell, _ func() urdr.Cell) {
+	overRestores(t, func(t *testing.T, cell urdr.Cell, _ func() urdr.Cell) {
+		cell = celltest.ShortTokens(cell, 2*time.Second)
 		ctx := awaitCtx(t)
 		b := newBooks(t)
 		db := &interrupted{b, func(string) {}}

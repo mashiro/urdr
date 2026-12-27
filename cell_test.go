@@ -71,10 +71,8 @@ func testCellRetention(t *testing.T, open func(t *testing.T, retention time.Dura
 func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("contract", func(t *testing.T) { celltest.Run(t, open) })
 	t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, open(t)) })
-	t.Run("resolved-prefix", func(t *testing.T) { cellResolvedPrefix(t, open(t)) })
 	t.Run("grant-control", func(t *testing.T) { grantControl(t, open(t)) })
 	t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, open(t), "failure") })
-	t.Run("short", func(t *testing.T) { cellShortGrant(t, open(t)) })
 	t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, open(t)) })
 	t.Run("pause-failure", func(t *testing.T) { cellPauseDuringFailure(t, open(t)) })
 	t.Run("deleted-prefix", func(t *testing.T) { cellDeletedPrefix(t, open(t)) })
