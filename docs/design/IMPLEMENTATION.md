@@ -20,8 +20,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   decisions on two streams and [Connect tests](../../tests/command_service_test.go)
   cover authorization and a change of destination. [Deletion](../../celltest/token.go)
   and the [decision proof](../../internal/cellatomic/proof.go) permit
-  reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
-  are reconciled under the original command ID, including after a restore.
+  reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/effect_test.go)
+  are looked up under the original command ID, including after a restore.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).

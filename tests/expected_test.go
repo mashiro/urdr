@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func expecting(req *testv1.WithdrawRequest, version uint64) *testv1.WithdrawRequest {
@@ -80,6 +82,51 @@ func TestAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T) {
 	}
 	if again.Version != first.Version || f.balance(t, "1") != 6 {
 		t.Errorf("sent again: version %d (first %d), balance %d; want the first outcome and 6", again.Version, first.Version, f.balance(t, "1"))
+	}
+}
+
+// An Action cannot read the stream again and choose another version, so its
+// command is rejected at a stale one. The rejection is recorded: a retry of the
+// event gets the same answer, although the stream has moved on.
+func TestASentCommandIsRejectedAtAStaleVersion(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	deposit := func(id string) error {
+		_, err := f.deposit.Execute(ctx, depositReq(id, 10))
+		return err
+	}
+	var answers []string // The worker calls the handler once at a time.
+	mail := urdr.NewAction(f.app, "mail")
+	urdr.On(mail, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
+		if a.ID != "source" {
+			return nil
+		}
+		_, rejected, err := f.withdraw.Send(ctx, a, "fee", expecting(withdrawReq("target", 4), 1))
+		if err != nil {
+			return err
+		}
+		if rejected.Code() != connect.CodeFailedPrecondition {
+			t.Errorf("rejected = %v, want FailedPrecondition", rejected)
+		}
+		if answers = append(answers, rejected.Error()); len(answers) > 1 {
+			return nil
+		}
+		return errors.Join(errors.New("again"), deposit("target"))
+	})
+	f.migrate(t)
+	for _, id := range []string{"target", "target", "source"} {
+		if err := deposit(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	urdrtest.Run(t, f.app)
+	urdrtest.Settle(t, f.app)
+	if len(answers) != 2 || answers[0] != answers[1] {
+		t.Errorf("answers = %q, want the same one twice", answers)
+	}
+	if got := f.balance(t, "target"); got != 30 {
+		t.Errorf("balance = %d, want 30", got)
 	}
 }
 
