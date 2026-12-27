@@ -449,6 +449,10 @@ func TestThePurgeKeepsTheOutcomeOfAnEffectThatWaits(t *testing.T) {
 	settle(2, false)
 	source("parked", "receipt")
 	settle(1, true)
+	// The retry is due after 100 ms. In a slow test it would come before the event that
+	// is not delivered yet, so it waits until the subscriber is resumed.
+	_, err = pool.Exec(ctx, `UPDATE urdr_grants SET retry_at = now() + interval '1 day' WHERE name = 'mail'`)
+	must(err)
 	source("not delivered", "receipt")
 	for name, at := range events {
 		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "sent", StreamId: name, Command: "send", CommandId: name,
