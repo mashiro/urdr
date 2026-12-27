@@ -56,6 +56,12 @@ task, report it.
   it. Compare it with adding nothing. If you cannot write the line, or the
   difference is small, do not build it. Losing or corrupting stored data is
   never small.
+- Add a feature or widen a specification only when several reviewers have
+  each looked at it and all agree. They judge whether it is pleasant to use,
+  what complexity it adds, whether it does more than the need, and whether
+  something that already exists would do. One objection is enough to leave it
+  out. Get the agreement before implementing, and record it in the pull
+  request.
 - When something breaks, first ask whether removing a feature fixes it, before
   adding a rule, setting or stored state.
 - Do not set goals the owner did not ask for, such as no failed request during
