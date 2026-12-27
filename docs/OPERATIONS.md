@@ -734,7 +734,7 @@ the updates described above.
 urdr cannot yet check the old tables against the log, use a part of them again
 or list the Views of all databases that a restore affects. Keep that list yourself, and record it under
 the question `read-models`. These steps cover tracked Views alone. An ordinary
-View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
+View has no such check in its database.
 
 By default, fix the handler without changing the contract or build a new
 generation. Only a generation registered with `ops.AllowOmissions` can use the

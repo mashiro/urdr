@@ -19,6 +19,8 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
+type accountDelivery = urdr.Delivery[*testv1.AccountEvent]
+
 // broker keeps what a View sends to it, unless refuse says not to: then it takes
 // none of the call's events.
 type broker struct {

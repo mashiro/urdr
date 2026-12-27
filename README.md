@@ -41,9 +41,7 @@ You can also pass a Cell directly to `urdr.New`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a View. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
-  `ApplyOnce` does this with receipts in the application's database, and
-  `receipts/postgres` implements them for PostgreSQL. See
-  [how to choose](docs/API.md#choosing-how-to-handle-repeats).
+  See [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
 - **[Tracked Views](docs/API.md#tracked-views)** commit each update together with
   evidence of it in the application's database. A query can wait for that
@@ -307,7 +305,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 
 - `store/` — storage values and the PostgreSQL and FoundationDB adapters.
 - `celltest/` — shared tests of the `urdr.Cell` contract.
-- `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
+- `receipts/` — evidence of tracked Views (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `urdrtest/` — test helpers for handlers, Views, Actions, and end-to-end runs.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
