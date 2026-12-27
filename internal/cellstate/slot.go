@@ -29,15 +29,8 @@ type Slot struct {
 // that have waited longest come first.
 func never(since time.Time) time.Time { return since.AddDate(7000, 0, 0) }
 
-// reservedGroup has the streams about which an operator decides. No event has this name,
-// so nobody retries them.
-const reservedGroup = "!"
-
 // slots returns the places of a parked stream.
 func (f Failure) slots() []Slot {
-	if f.Reserved() {
-		return []Slot{{Group: reservedGroup, At: f.Since.UTC().Truncate(time.Microsecond), Stream: f.Stream}}
-	}
 	at := f.RetryAt
 	if f.Stopped || at.IsZero() {
 		at = never(f.Since)

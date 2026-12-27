@@ -23,9 +23,9 @@ the text says otherwise.
 | The [proto annotations](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/proto/urdr/v1/options.proto#L17-L68) from [#278](https://github.com/mashiro/urdr/commit/de6531d6) and [#280](https://github.com/mashiro/urdr/commit/6a484d2a), and the [cart registration](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/examples/cart/cart.go#L118-L148) | Generated code checks identifiers and event selection. Connections, subscription names and the choice of owners stay in Go. The generator does not guess an undeclared View name or a deployment target. |
 | [The same ID on another cart](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/command_test.go#L225-L240), [transfers in opposite directions](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/command2_test.go#L67-L98) and [new IDs](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/newid_test.go) | The proposal withdraws the second edition's deduplication across targets. The first stream identifies a resend. The operation name and the second target are then checked against the record. Business constraints across targets are stated explicitly with [Unique](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/unique_test.go#L180-L228). |
 | [Answering at the recorded version](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/command.go#L339-L347) and [replay from a remote client](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/cluster_client.go#L460-L492) | The same decision is used. Users are told that later code may build the output again and differently. If a document must stay exactly the same, store it as business data. |
-| [StateQuery](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/query.go#L41-L75) and [ReactToWithState from #288](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/reactor.go#L321-L354) | Reading details alone does not wait for subscription progress. If a send needs the address at the time of the order, use the state at that version. If application to a list is a condition, declare the generation it depends on. If that generation must also be published, add a publication condition. |
+| [StateQuery](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/query.go#L41-L75) and [ReactToWithState from #288](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/reactor.go#L321-L354) | Reading details alone does not wait for subscription progress. If a send needs the address at the time of the order, use the state at that version. |
 | [#205](https://github.com/mashiro/urdr/commit/2e48d0b3) and [#206](https://github.com/mashiro/urdr/commit/a42831f1) moved read models to the application, and [#293](https://github.com/mashiro/urdr/commit/5e8a9ff6) added [ApplyOnce](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/apply_once.go#L10-L86) | A managed index does not return to the Cell. As in the [load test implementation](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/load/server.go#L64-L113) that combines additions, one external transaction claims the target events, updates the data and writes the receipts. |
-| At the baseline, both [FoundationDB](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/atomic.go#L26-L38) and [PostgreSQL](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/postgres/cell_atomic.go#L75-L79) return the end of the written block. There is also an [example where conversion changes the type](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/given_test.go#L75-L94) | The new token holds a version range for each stream. It is resolved only when application is requested, and events are selected by the same converted type as in delivery. Ordinary queries do not bear the cost of proving application. |
+| At the baseline, both [FoundationDB](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/atomic.go#L26-L38) and [PostgreSQL](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/postgres/cell_atomic.go#L75-L79) return the end of the written block. There is also an [example where conversion changes the type](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/given_test.go#L75-L94) | The new token holds a version range for each stream. |
 
 ### 1.2 What was withdrawn and what stays on FoundationDB
 
@@ -193,11 +193,9 @@ work could resume and which work must stay stopped.
 
 | Finding | Injected order | Condition the proposal must meet |
 | --- | --- | --- |
-| High 1. Late order registration | Stop the registration of A1. Try both winning orders of the skip and the update, and a lost response after the commit. Resume the old A1 after the cancellation in A2. | §4.3. One unique key has one terminal state. Before reconciliation, there are zero new deliveries and acknowledgements of A2. If the old transaction applied both at the same time, the records of both A1 and A2 remain. The order does not come back after A2. A prohibition is not evidence of application. |
-| High 3. Dependency that crosses a cutover | Race the old generation's limit of 100 against an old dependency at 101. Also try it before the Action has fetched the event. | §7.3. Either 101 becomes a new dependency, or the old version runs through 101 before the cutover. There is no permanent wait caused by stopping the old version. |
-| Medium 4. Delayed release | After the response to A's release is lost, set B's limit. Then resend the old release, abort and resume of A. | §5.2. B's limit, rights and publication target do not change in the Cell or in the application database. The same holds after A's result has been collected. |
+| Medium 4. Delayed release | After the response to A's release is lost, set B's limit. Then resend the old release, abort and resume of A. | §5.2. B's limit and rights do not change. The same holds after A's result has been collected. |
 | Medium 5. Old reservation | From the same owner, send a cancellation and then an old registration, and a firing and then an old registration. Also try a change from another stream. | §6.3. The last change remains after firing and cancellation. No reservation comes back. Another source is rejected. The end of an old firing does not remove a new reservation. |
-| Medium 6. Fire IDs after a restore | Name another Cell. Restore twice from the same backup and register a different reservation under the same name. | §6.3 and §8.1. A timer that fires directly into another Cell cannot be registered. Reconciling the outcome of the same reservation uses the original ID, and a different reservation uses a different ID. Unresolved reservations never fire again automatically. |
+| Medium 6. Fire IDs after a restore | Name another Cell. Restore twice from the same backup and register a different reservation under the same name. | §6.3 and §7.1. A timer that fires directly into another Cell cannot be registered. Reconciling the outcome of the same reservation uses the original ID, and a different reservation uses a different ID. Unresolved reservations never fire again automatically. |
 | Medium 7. Completion declared too early | Park A1, advance through B1 and delay only the recovery of A1. Separately, update the same cart repeatedly. | §4 and [section 4 of this document](#measurement). A matching sum of checkpoints does not end the run. Record completion after A1 is resolved. Versions 2 and later are also checked individually. |
 
 ### Conditions set by the review of the first edition
@@ -205,14 +203,9 @@ work could resume and which work must stay stopped.
 | Finding | Acceptance condition |
 | --- | --- |
 | High 1. Incompatible rollback | §5.3. Return to the old version while OrderPaid is not yet fetched, running or parked. Without an owner that can read the unprocessed events, they can be neither emitted nor passed. Check the boundary with slow writers included. |
-| High 2. Old receipt | §3.2 and §4.2. After the list is applied and before the acknowledgement, add an aggregate. The change within the same generation is rejected, and there are zero successes without the new aggregate. The targets also match after type conversion from an old format. |
-| High 3. Collection too early | §4.2–4.3. With zero parking slots, lose a partial acknowledgement after B1 is added and pass the query deadline. An expired token does not succeed, and the addition happens once even after redelivery. |
 | High 5. Deduplication at the destination | §6.1–6.2. Lose the response right after acceptance. Try a Split to another principal, a replaced target and a delayed arrival after the deadline. If the contract differs, there are zero automatic resends. Even when a resend is possible, business acceptance happens once. |
-| High 6. Rollback | §8.1. Restore to sequence number 10 twice and make 11 a different order each time. The old token is invalid. Also examine the acceptance of old events. Old aggregates and results are not used without matching history. |
+| High 6. Rollback | §7.1. Restore to sequence number 10 twice and make 11 a different order each time. The old token is invalid. Also examine the acceptance of old events. Old aggregates and results are not used without matching history. |
 | High 7. Shard order | §4.1. If A1 fails or has an unknown outcome, shard order sends B1 zero times. If stream order can isolate the failure, B1 advances. Record the receiver's observations separately. |
-| Medium 1. One execution slot | §7.2. Even if the Action runs first, it returns the slot, the View completes and the Action resumes. A dependency that is not yet fetched cannot be discarded. |
-| Medium 2. Passage and application | §3.2 and §4.3. For each combination of A1 included and A2 excluded, two targets, a lost acknowledgement and a skip, report application only when all evidence for the valid range exists. |
-| Medium 3. Verification at the same position | §7.3. Start from 100 and 130 and compare at a common position that both can reach. On a verification mismatch, resume the old version. If the publication committed and its response was lost, resume the new version. If neither is safe, stay closed. |
 | Medium 4. Scope of IDs | §3.1. **The pass condition of the second edition is changed.** The same ID on different first targets commits both. On the same first target, a different operation or a different second target is rejected, and matching content returns only the first decision. A business number in use competes separately through Unique. |
 | Measurement. Starting points and ID sequence | [Section 2](#2-how-measurements-shaped-the-design) and [section 4](#measurement) of this document. Record separate times for the schedule, the send, the start and completion of the handler, unique application and confirmation of the last acknowledgement. |
 
@@ -222,7 +215,7 @@ work could resume and which work must stay stopped.
 
 - **Successful ownership transfer.** Stop between pages of a Split while the
   destination rights stay the same. Unconsumed skip marks and parked streams are
-  not lost, and a dependency wait remains only on the side that needs it. An
+  not lost. An
   acknowledgement under an old grant fails, and so does a rewrite of a
   reservation on another shard, a Step or an effect. After the resume, there is
   always exactly one owner. Stop after a Step that cannot be reproduced has
@@ -237,27 +230,10 @@ work could resume and which work must stay stopped.
   handler, which is optional, fails, and a required handler comes later. No
   operator skip, automatic give-up or Split bypasses the required handler. If
   only the optional handler returns `urdr.Skip`, the later handlers are called.
-- **Dependencies added later.** A dependency cannot be set on a range that is
-  already `Omitted`. After a dependency is reserved, its target cannot be
-  skipped even if the optional Action has not fetched it. Insert a stop after
-  the publication of v1 is confirmed, and a lost acknowledgement. Publication of
-  v2 waits for as long as redelivery needs v1.
-- **Stronger dependencies just before a send.** An owner without a dependency
-  stops just before it sends and loses its rights. Adding a publication
-  condition to the old processing retroactively is rejected. Confirm that the
-  condition can apply only to newly emitted events and to targets confirmed as
-  never delivered under the old rights.
-- **Start position of a dependency.** Ask a View with Tail=100 for application
-  of position 99. Also add a publication dependency after the old generation has
-  retired. Both are rejected before a wait is created.
 - **Effect reservation and skip.** After the event is fetched again, insert an
   operator skip before the reservation of the first send. If the skip is first,
   the reservation, Step and timer changes under the old grant fail. If the
   reservation is first, a skip while it is unresolved fails.
-- **Queries before the base position.** Build from an aggregate as of 100 and
-  query a token at 90 with no Action dependency. If the evidence for the range
-  was verified, answer as usual. If it is outside the range, return out of range
-  without waiting.
 
 #### Sends, reservations and business decisions
 
@@ -305,8 +281,7 @@ work could resume and which work must stay stopped.
 
 - **Conversion and deployment.** Use the [example where the stored type and the
   handled type differ](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/reactor_looks_test.go#L115-L135) to race an old
-  writer against making a handler required, a change of destination, the closing
-  of dependencies and an operator skip. The event case before conversion cannot
+  writer against making a handler required, a change of destination and an operator skip. The event case before conversion cannot
   be used to bypass the closing.
 - **Conversion applied more than once.** Use an [Upcast that modifies its
   input](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/given_test.go#L96-L124) with a [state
@@ -342,24 +317,12 @@ work could resume and which work must stay stopped.
   deadline and an already isolated lane at the restored location, and do not
   resume on the return value of a full audit alone. Delayed resends from the old
   epoch make zero new commits.
-- **Loss of the old published View.** Restore from a point where a publication
-  dependency has not been fetched. Even without the database of the old View, if
-  it can be rebuilt alone from the same contract, history and reconciliation
-  material, one owner resumes after it is newly published. Do not publish it
-  unreconciled, and do not wait forever for the old generation.
 - **Lost branches and reservations.** After Y is accepted, roll back to before
   the branch or reservation commits. Recover the branch and the result of Y
   under the same key from external evidence. After the resume, there are zero
   duplicate acceptances of Y and zero issues of the mutually exclusive Z. If the
   branch is unknown or cannot be reconciled, isolate the work. Do not use an
   incomplete set even if the import of evidence stops partway.
-- **Restore both databases at the same time.** After the backup, set the
-  unprocessed A1 to `Omitted` and pass it in the Cell too, and then roll back
-  both databases. Keep normal delivery closed until the prohibition and the
-  necessary marks are rebuilt. Fetching A1 again applies it zero times in the
-  same generation. If the proof is lost while the ledger is still in
-  preparation, do not resume the old generation. If the update won, do not
-  create a record of application from the ledger alone either.
 - **Lost cancellations and give-ups.** After the backup, cancel or replace
   reservation A, and apply an operator skip or an automatic give-up to an
   optional Action. After the restore, neither the old reservation nor the
@@ -475,13 +438,12 @@ parallelism the default.
    epochs and emission conditions to Decisions, Domain and Stamps, and add
    ownership transfer, parking and partial acknowledgement to Grants and
    Parking. Keep the boundary between external writes and acknowledgement in
-   Checkpoint and Cells. Model cutover, skip and deletion across several
-   databases as separate committed transitions.
+   Checkpoint and Cells. Model a handover, a skip and a deletion as
+   separate committed transitions.
 2. **Remove the checks one at a time.** Read the control record in a snapshot,
    remove the write check for an old grant, put progress and parking in separate
-   transactions, release later events before the prohibition record is
-   confirmed, omit the check of limit D or of the operation number, or change
-   the namespace of the destination. If the corresponding counterexample does
+   transactions, omit the check of the operation number, or change the namespace
+   of the destination. If the corresponding counterexample does
    not make the model fail, the checks are insufficient. A small finite model is
    not treated as proof of performance, progress or the actual isolation of the
    database.
@@ -502,16 +464,13 @@ parallelism the default.
 
 ## 6. Design choices and research
 
-Four choices shape how the proposal handles retries and projections.
+Three choices shape how the proposal handles retries and projections.
 
 - Hold later events of a failed stream and retain its first unprocessed
   position. Reread the rest from the stream index.
 - Define order across redelivery and overtaking. Assignment to a worker
   alone cannot establish that order. A strict relay stops at the first
   unresolved event.
-- Build a replacement View generation alongside the current one. Check
-  its evidence in the application database and account for Actions that
-  might still retry against the old generation.
 - Reuse recorded step results. If a crash occurs before the result is
   recorded, reconcile acceptance with the destination independently.
 

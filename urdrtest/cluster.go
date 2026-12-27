@@ -160,16 +160,6 @@ type testLane struct {
 	index cellstate.Index
 	// shardTurn alternates the shard with its parked streams.
 	shardTurn bool
-	// limit is the last sequence to grant, or nil.
-	limit *uint64
-}
-
-// reach returns how far grants may go on a shard with this tail.
-func (l *testLane) reach(tail uint64) uint64 {
-	if l.limit != nil {
-		return min(tail, *l.limit)
-	}
-	return tail
 }
 
 var _ urdr.Cell = (*Cluster)(nil)
@@ -519,7 +509,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			l = c.newLane(sub)
 			c.lanes[lk] = l
 		}
-		if tail = l.reach(tail); l.paused || l.frozen || l.ack > tail {
+		if l.paused || l.frozen || l.ack > tail {
 			continue
 		}
 		l.Unmet(unmet, req.GetKnows())
@@ -980,7 +970,6 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
-	first := !c.started(sub)
 	before, accepted := c.deliveries.copy(), false
 	defer func() {
 		if !accepted {
@@ -1022,11 +1011,6 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			}
 			l.start = l.ack
 		}
-	}
-	if err := c.updateEmission(func(tx emission.Tx) error {
-		return emission.Accept(tx, r, first)
-	}); err != nil {
-		return nil, err
 	}
 	accepted = true
 	if r.GetHandlerVersion() > c.handlerVersion(sub) {

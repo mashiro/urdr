@@ -57,8 +57,7 @@ func WithEndedProcessing(subscriber, processingID, streamType string) EmissionCh
 // parked streams, and the handlers keep their work by processing ID. A handler
 // or an event case that the new group leaves out has to be ended with
 // WithEndedProcessing, unless it is required: then its events stay closed until
-// a release has the handler again. A tracked View changes by a new generation
-// instead.
+// a release has the handler again.
 func WithReplace[G *urdr.View | *urdr.Action](group G) EmissionChangeOption {
 	if group == nil {
 		panic("ops: WithReplace needs a View or an Action")

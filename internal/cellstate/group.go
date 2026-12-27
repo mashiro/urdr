@@ -44,19 +44,15 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		return invalid("a fixed group cannot copy progress or change its handler version")
 	case g.GetWorkLedger() != "" && (g.GetView() || !cellatomic.ValidName(g.GetWorkLedger())):
 		return invalid("invalid Action work ledger")
-	case g.GetSkipLedger() != "" && (g.GetView() && g.GetGeneration() == "" || !cellatomic.ValidName(g.GetSkipLedger())):
-		return invalid("only an Action or a tracked View has a skip ledger, with a valid identity")
+	case g.GetSkipLedger() != "" && (g.GetView() || !cellatomic.ValidName(g.GetSkipLedger())):
+		return invalid("only an Action has a skip ledger, with a valid identity")
 	case g.GetGiveUpAfterNanos() < 0 || g.GetGiveUpAfterNanos() > 0 && g.GetView():
 		return invalid("only an Action can give up after a positive duration")
 	case n == 0:
 		return invalid("register a handler before starting it")
 	case n > maxHandlers:
 		return invalid("%d handlers exceed the limit of %d", n, maxHandlers)
-	case g.GetGeneration() != "" && (!g.GetView() || !cellatomic.ValidName(g.GetGeneration())):
-		return invalid("only a View has a generation, with a valid name")
-	case g.GetGeneration() != "" && !tracked(name):
-		return invalid("the subscriber of a tracked View is named view@generation")
-	case g.GetBatch() && (!g.GetView() || n != 1 && g.GetGeneration() == ""):
+	case g.GetBatch() && (!g.GetView() || n != 1):
 		return invalid("a batch observer needs a View of its own")
 	}
 	seen := map[string]bool{}
@@ -66,12 +62,6 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		}
 		if slices.ContainsFunc(h.GetCases(), func(name string) bool { return !cellatomic.ValidName(name) }) {
 			return invalid("handler %d names an invalid event case", i+1)
-		}
-		if c := h.GetConversion(); c != "" && !cellatomic.ValidName(c) {
-			return invalid("handler %d names an invalid conversion", i+1)
-		}
-		if err := checkWaits(g, h); err != "" {
-			return invalid("handler %d %s", i+1, err)
 		}
 		id := h.GetProcessingId()
 		if g.GetView() {
@@ -100,42 +90,10 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	return c, nil
 }
 
-func tracked(subscriber string) bool {
-	_, _, ok := TrackedView(subscriber)
-	return ok
-}
-
-// checkWaits returns what is wrong with the Views that a handler waits for.
-func checkWaits(g *v.GroupContract, h *v.GroupHandler) string {
-	last := ""
-	for _, w := range h.GetWaits() {
-		switch {
-		case g.GetView():
-			return "waits for a View, which only an Action can"
-		case !cellatomic.ValidName(w.GetView()) || strings.ContainsAny(w.GetView(), "#@"):
-			return "waits for a View with an invalid name"
-		case w.GetView() <= last:
-			return "repeats a View it waits for, or does not sort them"
-		}
-		last = w.GetView()
-	}
-	return ""
-}
-
-// TrackedView splits the subscriber of a generation of a tracked View into the
-// name of the View and that of the generation. A contract with a generation has
-// a subscriber of this form.
-func TrackedView(subscriber string) (view, generation string, ok bool) {
-	view, generation, ok = strings.Cut(subscriber, "@")
-	return view, generation, ok && view != "" && generation != "" && !strings.Contains(generation, "@")
-}
-
 // newer reports a contract with fields that this release does not know.
 func newer(g *v.GroupContract) bool {
 	return len(g.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(g.GetHandlers(), func(h *v.GroupHandler) bool {
-		return len(h.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(h.GetWaits(), func(w *v.ViewWait) bool {
-			return len(w.ProtoReflect().GetUnknown()) > 0
-		})
+		return len(h.ProtoReflect().GetUnknown()) > 0
 	})
 }
 
@@ -175,16 +133,6 @@ func ContractID(g *v.GroupContract) string {
 	}
 	// What follows is there only when it is set. Each part begins with a number
 	// that no other one has, so that two contracts never give the same bytes.
-	if g.GetGeneration() != "" {
-		num(0)
-		text(g.GetGeneration())
-	}
-	for i, h := range g.GetHandlers() {
-		if h.GetConversion() != "" {
-			num(i + 1)
-			text(h.GetConversion())
-		}
-	}
 	for i, h := range g.GetHandlers() {
 		if h.GetOptionalProcessing() {
 			num(maxHandlers + 2)
@@ -202,23 +150,12 @@ func ContractID(g *v.GroupContract) string {
 			text(h.GetTimerOwner())
 		}
 	}
-	for i, h := range g.GetHandlers() {
-		if len(h.GetWaits()) > 0 {
-			num(maxHandlers + 5)
-			num(i)
-			num(len(h.GetWaits()))
-			for _, w := range h.GetWaits() {
-				text(w.GetView())
-				flag(w.GetPublic())
-			}
-		}
-	}
 	if g.GetSkipLedger() != "" {
-		num(maxHandlers + 6)
+		num(maxHandlers + 5)
 		text(g.GetSkipLedger())
 	}
 	if g.GetWorkLedger() != "" {
-		num(maxHandlers + 7)
+		num(maxHandlers + 6)
 		text(g.GetWorkLedger())
 	}
 	sum := sha256.Sum256(b)
@@ -456,7 +393,6 @@ func differences(old, now *v.GroupContract) []string {
 	diff("give up after (ns)", old.GetGiveUpAfterNanos(), now.GetGiveUpAfterNanos())
 	diff("Action work ledger", old.GetWorkLedger(), now.GetWorkLedger())
 	diff("skip ledger", old.GetSkipLedger(), now.GetSkipLedger())
-	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
 	for i := range min(len(old.GetHandlers()), len(now.GetHandlers())) {
 		a, b := old.GetHandlers()[i], now.GetHandlers()[i]
@@ -464,10 +400,8 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"stream type", a.GetStreamType(), b.GetStreamType())
 		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
-		diff(what+"conversion", a.GetConversion(), b.GetConversion())
 		diff(what+"owner of the timers", a.GetTimerOwner(), b.GetTimerOwner())
 		diff(what+"optional processing", a.GetOptionalProcessing(), b.GetOptionalProcessing())
-		diff(what+"Views to wait for", waits(a), waits(b))
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))
@@ -478,18 +412,6 @@ func differences(old, now *v.GroupContract) []string {
 	const most = 4
 	if len(out) > most {
 		out = append(out[:most], fmt.Sprintf("and %d more", len(out)-most))
-	}
-	return out
-}
-
-func waits(h *v.GroupHandler) []string {
-	var out []string
-	for _, w := range h.GetWaits() {
-		if w.GetPublic() {
-			out = append(out, w.GetView()+" in public")
-		} else {
-			out = append(out, w.GetView())
-		}
 	}
 	return out
 }
@@ -511,10 +433,6 @@ const incompatibleReason = "INCOMPATIBLE_CONTRACT"
 func incompatible(format string, args ...any) *connect.Error {
 	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), incompatibleReason)
 }
-
-// Refused returns an error that Incompatible reports, for a registration that
-// the application's database does not accept.
-func Refused(format string, args ...any) *connect.Error { return incompatible(format, args...) }
 
 // Incompatible reports whether err refuses a registration that will not succeed
 // later either, because a contract never changes. Other failures, such as a

@@ -27,7 +27,6 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/tests/viewtest"
 )
 
 // The version of the ahead cluster is far beyond the other one, so that a
@@ -215,10 +214,6 @@ func TestRestoredCollection(t *testing.T) {
 
 func TestRestore(t *testing.T) {
 	celltest.RunRestore(t, func(t *testing.T) celltest.Storage { return newFDBStorage(t, 4) })
-}
-
-func TestTrackedViewBranches(t *testing.T) {
-	viewtest.RunBranches(t, false, func(t *testing.T) celltest.Storage { return newFDBStorage(t, 4) })
 }
 
 func TestTokenExpiry(t *testing.T) {

@@ -31,7 +31,6 @@ type GroupContract struct {
 	xxx_hidden_Handlers         *[]*GroupHandler       `protobuf:"bytes,3,rep,name=handlers,proto3"`
 	xxx_hidden_ShardOrder       bool                   `protobuf:"varint,4,opt,name=shard_order,json=shardOrder,proto3"`
 	xxx_hidden_Batch            bool                   `protobuf:"varint,5,opt,name=batch,proto3"`
-	xxx_hidden_Generation       string                 `protobuf:"bytes,50,opt,name=generation,proto3"`
 	xxx_hidden_GiveUpAfterNanos int64                  `protobuf:"varint,63,opt,name=give_up_after_nanos,json=giveUpAfterNanos,proto3"`
 	xxx_hidden_WorkLedger       string                 `protobuf:"bytes,65,opt,name=work_ledger,json=workLedger,proto3"`
 	xxx_hidden_SkipLedger       string                 `protobuf:"bytes,110,opt,name=skip_ledger,json=skipLedger,proto3"`
@@ -101,13 +100,6 @@ func (x *GroupContract) GetBatch() bool {
 	return false
 }
 
-func (x *GroupContract) GetGeneration() string {
-	if x != nil {
-		return x.xxx_hidden_Generation
-	}
-	return ""
-}
-
 func (x *GroupContract) GetGiveUpAfterNanos() int64 {
 	if x != nil {
 		return x.xxx_hidden_GiveUpAfterNanos
@@ -149,10 +141,6 @@ func (x *GroupContract) SetBatch(v bool) {
 	x.xxx_hidden_Batch = v
 }
 
-func (x *GroupContract) SetGeneration(v string) {
-	x.xxx_hidden_Generation = v
-}
-
 func (x *GroupContract) SetGiveUpAfterNanos(v int64) {
 	x.xxx_hidden_GiveUpAfterNanos = v
 }
@@ -174,17 +162,12 @@ type GroupContract_builder struct {
 	// A shard-ordered group never parks a stream to deliver later events.
 	ShardOrder bool
 	Batch      bool
-	// Set for a tracked View. It identifies the one place in the application's
-	// database that holds the data and the evidence of this generation, so that
-	// the progress cannot continue over another place.
-	Generation string
 	// How long an Action retries before skipping an event with only optional handlers.
 	GiveUpAfterNanos int64
 	// Identity of the external ledger for Step results and tracked sends.
 	WorkLedger string
 	// Identity of the external ledger for skipped events. An Action records its
-	// operator and automatic skips there. A tracked View with durable evidence
-	// allows operator omissions only with such a ledger.
+	// operator and automatic skips there.
 	SkipLedger string
 }
 
@@ -197,7 +180,6 @@ func (b0 GroupContract_builder) Build() *GroupContract {
 	x.xxx_hidden_Handlers = &b.Handlers
 	x.xxx_hidden_ShardOrder = b.ShardOrder
 	x.xxx_hidden_Batch = b.Batch
-	x.xxx_hidden_Generation = b.Generation
 	x.xxx_hidden_GiveUpAfterNanos = b.GiveUpAfterNanos
 	x.xxx_hidden_WorkLedger = b.WorkLedger
 	x.xxx_hidden_SkipLedger = b.SkipLedger
@@ -210,10 +192,8 @@ type GroupHandler struct {
 	xxx_hidden_EventUnion         string                 `protobuf:"bytes,2,opt,name=event_union,json=eventUnion,proto3"`
 	xxx_hidden_Cases              []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
 	xxx_hidden_ProcessingId       string                 `protobuf:"bytes,4,opt,name=processing_id,json=processingId,proto3"`
-	xxx_hidden_Conversion         string                 `protobuf:"bytes,50,opt,name=conversion,proto3"`
 	xxx_hidden_TimerOwner         string                 `protobuf:"bytes,51,opt,name=timer_owner,json=timerOwner,proto3"`
 	xxx_hidden_OptionalProcessing bool                   `protobuf:"varint,62,opt,name=optional_processing,json=optionalProcessing,proto3"`
-	xxx_hidden_Waits              *[]*ViewWait           `protobuf:"bytes,70,rep,name=waits,proto3"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -271,13 +251,6 @@ func (x *GroupHandler) GetProcessingId() string {
 	return ""
 }
 
-func (x *GroupHandler) GetConversion() string {
-	if x != nil {
-		return x.xxx_hidden_Conversion
-	}
-	return ""
-}
-
 func (x *GroupHandler) GetTimerOwner() string {
 	if x != nil {
 		return x.xxx_hidden_TimerOwner
@@ -290,15 +263,6 @@ func (x *GroupHandler) GetOptionalProcessing() bool {
 		return x.xxx_hidden_OptionalProcessing
 	}
 	return false
-}
-
-func (x *GroupHandler) GetWaits() []*ViewWait {
-	if x != nil {
-		if x.xxx_hidden_Waits != nil {
-			return *x.xxx_hidden_Waits
-		}
-	}
-	return nil
 }
 
 func (x *GroupHandler) SetStreamType(v string) {
@@ -317,20 +281,12 @@ func (x *GroupHandler) SetProcessingId(v string) {
 	x.xxx_hidden_ProcessingId = v
 }
 
-func (x *GroupHandler) SetConversion(v string) {
-	x.xxx_hidden_Conversion = v
-}
-
 func (x *GroupHandler) SetTimerOwner(v string) {
 	x.xxx_hidden_TimerOwner = v
 }
 
 func (x *GroupHandler) SetOptionalProcessing(v bool) {
 	x.xxx_hidden_OptionalProcessing = v
-}
-
-func (x *GroupHandler) SetWaits(v []*ViewWait) {
-	x.xxx_hidden_Waits = &v
 }
 
 type GroupHandler_builder struct {
@@ -341,18 +297,12 @@ type GroupHandler_builder struct {
 	Cases      []string
 	// Required for Actions. Views have no effect identity.
 	ProcessingId string
-	// The rules that convert stored events before the cases are compared. Empty
-	// without any. The Cell compares it and does not interpret it.
-	Conversion string
 	// The handler of this group that owns the timers this one changes, by its
 	// processing ID. Empty for timers of its own. Handlers that share timers
 	// cannot move to different groups.
 	TimerOwner string
 	// The handler may decline its own work without skipping the event.
 	OptionalProcessing bool
-	// The tracked Views that must have applied an event before an Action gets
-	// it, sorted by name.
-	Waits []*ViewWait
 }
 
 func (b0 GroupHandler_builder) Build() *GroupHandler {
@@ -363,85 +313,8 @@ func (b0 GroupHandler_builder) Build() *GroupHandler {
 	x.xxx_hidden_EventUnion = b.EventUnion
 	x.xxx_hidden_Cases = b.Cases
 	x.xxx_hidden_ProcessingId = b.ProcessingId
-	x.xxx_hidden_Conversion = b.Conversion
 	x.xxx_hidden_TimerOwner = b.TimerOwner
 	x.xxx_hidden_OptionalProcessing = b.OptionalProcessing
-	x.xxx_hidden_Waits = &b.Waits
-	return m0
-}
-
-// ViewWait makes an Action wait until a tracked View has applied the event.
-type ViewWait struct {
-	state             protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_View   string                 `protobuf:"bytes,1,opt,name=view,proto3"`
-	xxx_hidden_Public bool                   `protobuf:"varint,2,opt,name=public,proto3"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *ViewWait) Reset() {
-	*x = ViewWait{}
-	mi := &file_urdr_v1_group_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ViewWait) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ViewWait) ProtoMessage() {}
-
-func (x *ViewWait) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_group_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-func (x *ViewWait) GetView() string {
-	if x != nil {
-		return x.xxx_hidden_View
-	}
-	return ""
-}
-
-func (x *ViewWait) GetPublic() bool {
-	if x != nil {
-		return x.xxx_hidden_Public
-	}
-	return false
-}
-
-func (x *ViewWait) SetView(v string) {
-	x.xxx_hidden_View = v
-}
-
-func (x *ViewWait) SetPublic(v bool) {
-	x.xxx_hidden_Public = v
-}
-
-type ViewWait_builder struct {
-	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
-
-	// The name of the View without a generation. The Action waits for the same
-	// event only, so the View must apply all of the handler's cases.
-	View string
-	// The generation that applied the event must also be public.
-	Public bool
-}
-
-func (b0 ViewWait_builder) Build() *ViewWait {
-	m0 := &ViewWait{}
-	b, x := &b0, m0
-	_, _ = b, x
-	x.xxx_hidden_View = b.View
-	x.xxx_hidden_Public = b.Public
 	return m0
 }
 
@@ -449,56 +322,44 @@ var File_urdr_v1_group_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_group_proto_rawDesc = "" +
 	"\n" +
-	"\x13urdr/v1/group.proto\x12\aurdr.v1\"\xba\x02\n" +
+	"\x13urdr/v1/group.proto\x12\aurdr.v1\"\x9a\x02\n" +
 	"\rGroupContract\x12\x12\n" +
 	"\x04view\x18\x01 \x01(\bR\x04view\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x121\n" +
 	"\bhandlers\x18\x03 \x03(\v2\x15.urdr.v1.GroupHandlerR\bhandlers\x12\x1f\n" +
 	"\vshard_order\x18\x04 \x01(\bR\n" +
 	"shardOrder\x12\x14\n" +
-	"\x05batch\x18\x05 \x01(\bR\x05batch\x12\x1e\n" +
-	"\n" +
-	"generation\x182 \x01(\tR\n" +
-	"generation\x12-\n" +
+	"\x05batch\x18\x05 \x01(\bR\x05batch\x12-\n" +
 	"\x13give_up_after_nanos\x18? \x01(\x03R\x10giveUpAfterNanos\x12\x1f\n" +
 	"\vwork_ledger\x18A \x01(\tR\n" +
 	"workLedger\x12\x1f\n" +
 	"\vskip_ledger\x18n \x01(\tR\n" +
-	"skipLedger\"\xa6\x02\n" +
+	"skipLedger\"\xdd\x01\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
 	"\vevent_union\x18\x02 \x01(\tR\n" +
 	"eventUnion\x12\x14\n" +
 	"\x05cases\x18\x03 \x03(\tR\x05cases\x12#\n" +
-	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\x12\x1e\n" +
-	"\n" +
-	"conversion\x182 \x01(\tR\n" +
-	"conversion\x12\x1f\n" +
+	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\x12\x1f\n" +
 	"\vtimer_owner\x183 \x01(\tR\n" +
 	"timerOwner\x12/\n" +
-	"\x13optional_processing\x18> \x01(\bR\x12optionalProcessing\x12'\n" +
-	"\x05waits\x18F \x03(\v2\x11.urdr.v1.ViewWaitR\x05waits\"6\n" +
-	"\bViewWait\x12\x12\n" +
-	"\x04view\x18\x01 \x01(\tR\x04view\x12\x16\n" +
-	"\x06public\x18\x02 \x01(\bR\x06publicB\x82\x01\n" +
+	"\x13optional_processing\x18> \x01(\bR\x12optionalProcessingB\x82\x01\n" +
 	"\vcom.urdr.v1B\n" +
 	"GroupProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_group_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_urdr_v1_group_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_urdr_v1_group_proto_goTypes = []any{
 	(*GroupContract)(nil), // 0: urdr.v1.GroupContract
 	(*GroupHandler)(nil),  // 1: urdr.v1.GroupHandler
-	(*ViewWait)(nil),      // 2: urdr.v1.ViewWait
 }
 var file_urdr_v1_group_proto_depIdxs = []int32{
 	1, // 0: urdr.v1.GroupContract.handlers:type_name -> urdr.v1.GroupHandler
-	2, // 1: urdr.v1.GroupHandler.waits:type_name -> urdr.v1.ViewWait
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	1, // [1:1] is the sub-list for method output_type
+	1, // [1:1] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_group_proto_init() }
@@ -512,7 +373,7 @@ func file_urdr_v1_group_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_group_proto_rawDesc), len(file_urdr_v1_group_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

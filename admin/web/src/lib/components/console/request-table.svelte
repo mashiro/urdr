@@ -8,8 +8,7 @@
 
 	const operations: Partial<Record<RequestKind, string>> = {
 		[RequestKind.EMISSION_CHANGE]: 'Emission change',
-		[RequestKind.GROUP_HANDOVER]: 'Handover',
-		[RequestKind.VIEW_SWITCH]: 'View switch'
+		[RequestKind.GROUP_HANDOVER]: 'Handover'
 	};
 
 	let { requests }: { requests: Request[] } = $props();
@@ -33,8 +32,8 @@
 				<Table.Row>
 					<Table.Cell class="ps-4 text-end font-mono tabular-nums">{count(r.id)}</Table.Cell>
 					<Table.Cell>
-						{#if r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.VIEW_APPLIED}
-							{r.kind === RequestKind.VIEW_APPLIED ? 'Recovered update' : 'Skip'} {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
+						{#if r.kind === RequestKind.SKIP_FAILED}
+							Skip {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
 						{:else if r.kind === RequestKind.PAUSE}
 							Pause
 						{:else if r.kind === RequestKind.RESUME}

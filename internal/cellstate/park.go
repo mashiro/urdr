@@ -94,9 +94,9 @@ func (p Parks) Each(visit func(ref store.StreamRef, next uint64) error) error {
 }
 
 // needs names the event that a worker has to know to handle this one, if it waits
-// for one. After a skip nothing does, and an operator decides about a reserved one.
+// for one. After a skip nothing does.
 func (f Failure) needs() string {
-	if f.skips(f.Position) || f.Reserved() {
+	if f.skips(f.Position) {
 		return ""
 	}
 	return f.Needs
@@ -209,9 +209,6 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 			return nil, err
 		}
 	}
-	if old.Reserved() {
-		return nil, reserved()
-	}
 	parked, blocked := s.Request.GetPark(), s.Request.GetBlocked()
 	var changes []*v.StateChange
 	for _, p := range parked {
@@ -272,10 +269,6 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		changes = append(changes, Put(Failing(s.Name), next, Any))
 	}
 	return changes, nil
-}
-
-func reserved() error {
-	return connect.NewError(connect.CodeAborted, "the operator reserved this failure")
 }
 
 // byOperator returns the ones that an operator skipped.
@@ -439,8 +432,6 @@ func (s Settlement) settleCatchUps() ([]*v.StateChange, error) {
 		key := ParkedKey(s.Name, c.Stream)
 		switch {
 		case old == nil:
-		case old.Reserved():
-			return nil, reserved()
 		case c.parked != nil:
 			f, err := s.failure(s.Read, *old, c.parked)
 			if err != nil {
@@ -500,8 +491,8 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	}
 	same := old.Position == f.Position && old.Generation == f.Generation
 	if p.GetWaiting() {
-		// This is no failure. The checks go on at a bounded interval, also when
-		// nobody tells about the View. A worker that knows the event asks for it.
+		// This is no failure. A worker that knows the event asks for it. The checks go
+		// on at a bounded interval if the Cell cannot tell what the event waits for.
 		f.Waits, f.Needs = 1, p.GetNeeds()
 		if same {
 			// The handler can have failed on what it does now, and does so again when it

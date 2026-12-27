@@ -191,6 +191,8 @@ func (e *emissionCell) want(what string, err error, is func(error) bool) {
 	}
 }
 
+var refused = code(connect.CodeFailedPrecondition)
+
 func code(want connect.Code) func(error) bool {
 	return func(err error) bool { return connect.CodeOf(err) == want }
 }

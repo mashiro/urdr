@@ -258,17 +258,6 @@ func (p *plan) shut(c *v.ClosedEvents) {
 	}
 }
 
-// shutHandler closes the events that a handler takes. Nobody has checked those
-// of a stream type that the contract does not have.
-func (p *plan) shutHandler(c *v.EmissionContract, h *v.GroupHandler) {
-	t := find(c, h.GetStreamType())
-	if t == nil {
-		p.shut(v.ClosedEvents_builder{StreamType: h.GetStreamType()}.Build())
-	} else if becomes(t, h.GetCases()) {
-		p.shut(closing(t, h.GetCases()))
-	}
-}
-
 // owns tells whether the obligations have the cases and the contract of r.
 func owns(held []*v.RequiredProcessing, r *v.RequiredProcessing) bool {
 	var cases []string

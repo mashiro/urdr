@@ -265,9 +265,6 @@ func (s *Stream[S, E]) ref(id string) store.StreamRef {
 	return store.StreamRef{Type: s.typ, ID: id}
 }
 
-// conversion names how the stream converts stored events: empty for not at all.
-func (s *Stream[S, E]) conversion() string { return s.rules.conversion }
-
 func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 	return engine.EncodeEvent(s.oneof, e)
 }

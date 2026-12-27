@@ -34,7 +34,7 @@ func RunDeletedReads(t *testing.T, open func(*testing.T) InterruptedCell) {
 	if err := c.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	first := &viewCell{emissionCell: &emissionCell{Cell: c, t: t}, contracts: map[string]string{}}
+	first := &emissionCell{Cell: c, t: t}
 	first.read()
 	first.extend(listed("1"))
 	if c.Fill != nil {
@@ -44,11 +44,11 @@ func RunDeletedReads(t *testing.T, open func(*testing.T) InterruptedCell) {
 	type command struct {
 		name string
 		// build returns a command that reads z.
-		build func(e *viewCell, a, z, email string) *v.CommitAtomicRequest
+		build func(e *emissionCell, a, z, email string) *v.CommitAtomicRequest
 		// lists says that it reads the row of z and not z itself.
 		lists bool
 	}
-	pair := func(e *viewCell, a, z string, numbers ...int32) *v.CommitAtomicRequest {
+	pair := func(e *emissionCell, a, z string, numbers ...int32) *v.CommitAtomicRequest {
 		x, y := e.order(orders(), a, 0, numbers...), e.order(orders(), z, 1)
 		y.SetCommandId(x.GetCommandId())
 		e.follows(listed("1"), x, y)
@@ -62,21 +62,21 @@ func RunDeletedReads(t *testing.T, open func(*testing.T) InterruptedCell) {
 	kept := pair(first, "a", "z", placed)
 	kept.GetDecisions()[1].SetSnapshot(v.StreamSnapshot_builder{StateVersion: "s", Version: 1, Data: []byte("state of z")}.Build())
 	first.want("a snapshot of a stream without an event", commitShaped(first, c, kept), code(connect.CodeInvalidArgument))
-	single := func(e *viewCell, z string, rejection []byte) *v.CommitAtomicRequest {
+	single := func(e *emissionCell, z string, rejection []byte) *v.CommitAtomicRequest {
 		d := e.order(orders(), z, 1)
 		e.follows(listed("1"), d)
 		d.SetRejection(rejection)
 		return v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{d}}.Build()
 	}
 	commands := []command{
-		{name: "a pair", build: func(e *viewCell, a, z, _ string) *v.CommitAtomicRequest { return pair(e, a, z, placed) }},
-		{name: "a pair without events", build: func(e *viewCell, a, z, _ string) *v.CommitAtomicRequest { return pair(e, a, z) }},
-		{name: "a decision without events", build: func(e *viewCell, _, z, _ string) *v.CommitAtomicRequest { return single(e, z, nil) }},
-		{name: "a rejection", build: func(e *viewCell, _, z, _ string) *v.CommitAtomicRequest { return single(e, z, []byte("full")) }},
-		{name: "a decision on a row", lists: true, build: func(e *viewCell, a, z, email string) *v.CommitAtomicRequest {
+		{name: "a pair", build: func(e *emissionCell, a, z, _ string) *v.CommitAtomicRequest { return pair(e, a, z, placed) }},
+		{name: "a pair without events", build: func(e *emissionCell, a, z, _ string) *v.CommitAtomicRequest { return pair(e, a, z) }},
+		{name: "a decision without events", build: func(e *emissionCell, _, z, _ string) *v.CommitAtomicRequest { return single(e, z, nil) }},
+		{name: "a rejection", build: func(e *emissionCell, _, z, _ string) *v.CommitAtomicRequest { return single(e, z, []byte("full")) }},
+		{name: "a decision on a row", lists: true, build: func(e *emissionCell, a, z, email string) *v.CommitAtomicRequest {
 			return e.decided("row-"+a, a, 0, orderRow(0, "", ""), readOf("1", email, z+"=z"))
 		}},
-		{name: "a rejection for a row", lists: true, build: func(e *viewCell, a, z, email string) *v.CommitAtomicRequest {
+		{name: "a rejection for a row", lists: true, build: func(e *emissionCell, a, z, email string) *v.CommitAtomicRequest {
 			return e.decided("row-"+a, a, 0, nil, readOf("1", email, z+"=z"))
 		}},
 	}
@@ -98,7 +98,7 @@ func RunDeletedReads(t *testing.T, open func(*testing.T) InterruptedCell) {
 		}
 		a, z, email := fmt.Sprint("b-", n), fmt.Sprint("y-", n), fmt.Sprint(n, "@z")
 		t.Run(command.name, func(t *testing.T) {
-			e := &viewCell{emissionCell: &emissionCell{Cell: c, t: t, epoch: first.epoch, state: first.state, commands: 100 * n}, contracts: map[string]string{}}
+			e := &emissionCell{Cell: c, t: t, epoch: first.epoch, state: first.state, commands: 100 * n}
 			e.must(e.put(z, 0, orderRow(0, email, "z")))
 			r := command.build(e, a, z, email)
 			err := c.Interrupt(t, func(c urdr.Cell) error { return commitShaped(e, c, r) }, func() { e.remove(z) })
@@ -114,7 +114,7 @@ func RunDeletedReads(t *testing.T, open func(*testing.T) InterruptedCell) {
 }
 
 // commitShaped sends a command on one stream as one that has no other part.
-func commitShaped(e *viewCell, c urdr.Cell, r *v.CommitAtomicRequest) error {
+func commitShaped(e *emissionCell, c urdr.Cell, r *v.CommitAtomicRequest) error {
 	if len(r.GetDecisions()) > 1 || len(r.GetReads()) > 0 {
 		_, err := c.CommitAtomic(e.t.Context(), r)
 		return err

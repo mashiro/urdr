@@ -38,17 +38,6 @@ func CopyEntry(e *v.StateEntry, from, to string) (*v.StateChange, error) {
 	return Put(key, f, Any), nil
 }
 
-// ReservedEntry tells whether an entry is a failure of the group that an
-// operator has begun to omit.
-func ReservedEntry(e *v.StateEntry, name string) (bool, error) {
-	if GroupKey(e.GetKey(), name, name) == "" {
-		return false, nil
-	}
-	var f Failure
-	err := Decode(e, &f)
-	return f.Reserved(), err
-}
-
 // Processes tells whether a group has the handler of a processing ID for the
 // events of a stream type.
 func Processes(g *v.GroupContract, id, streamType string) bool {
