@@ -3,12 +3,13 @@ package urdr_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
@@ -71,50 +72,20 @@ func TestStateQueryAnswersFromTheStreamsState(t *testing.T) {
 	wantCode(t, err, connect.CodeInternal)
 }
 
-// listLedger lists an account's movements, a page at a time.
+// listLedger lists an account's movements.
 func listLedger(db *pgxpool.Pool) urdr.Handler[*testv1.ListLedgerRequest, *testv1.ListLedgerResponse] {
 	return func(ctx context.Context, q *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
-		type movement struct {
-			version, amount int64
-		}
-		page, err := urdr.Paginate(ctx, q.GetPageToken(), q.GetPageSize(),
-			func(ctx context.Context, after *int64, limit int) ([]movement, error) {
-				var from int64
-				if after != nil {
-					from = *after
-				}
-				rows, err := db.Query(ctx, `
-					SELECT version, amount FROM ledger WHERE account_id = $1 AND version > $2
-					ORDER BY version LIMIT $3`, q.GetAccountId(), from, limit)
-				if err != nil {
-					return nil, err
-				}
-				defer rows.Close()
-				var out []movement
-				for rows.Next() {
-					var m movement
-					if err := rows.Scan(&m.version, &m.amount); err != nil {
-						return nil, err
-					}
-					out = append(out, m)
-				}
-				return out, rows.Err()
-			},
-			func(m movement) int64 { return m.version },
-			urdr.WithPageSize(2, 3))
+		rows, err := db.Query(ctx, `SELECT amount FROM ledger WHERE account_id = $1 ORDER BY version`, q.GetAccountId())
 		if err != nil {
 			return nil, err
 		}
-		resp := testv1.ListLedgerResponse_builder{NextPageToken: page.Next}.Build()
-		for _, m := range page.Items {
-			resp.SetAmounts(append(resp.GetAmounts(), m.amount))
-		}
-		return resp, nil
+		amounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		return testv1.ListLedgerResponse_builder{Amounts: amounts}.Build(), err
 	}
 }
 
-func listLedgerReq(id, after, token string, size int32) *testv1.ListLedgerRequest {
-	return testv1.ListLedgerRequest_builder{AccountId: id, After: after, PageToken: token, PageSize: size}.Build()
+func listLedgerReq(id, after string) *testv1.ListLedgerRequest {
+	return testv1.ListLedgerRequest_builder{AccountId: id, After: after}.Build()
 }
 
 func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
@@ -135,188 +106,20 @@ func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
 		}
 		last = r
 	}
-	// Pages of the default size, the first after the last deposit.
-	var got []int64
-	token := ""
-	for i := 0; ; i++ {
-		after := ""
-		if i == 0 {
-			after = last.Token
-		}
-		page, err := list(ctx, listLedgerReq("1", after, token, 0))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n := len(page.GetAmounts()); n > 2 || (n < 2 && page.GetNextPageToken() != "") {
-			t.Fatalf("page %d = %v, want 2 amounts and a token, or fewer and none", i, page)
-		}
-		got = append(got, page.GetAmounts()...)
-		token = page.GetNextPageToken()
-		if token == "" {
-			break
-		}
+	page, err := list(ctx, listLedgerReq("1", last.Token))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(got) != 5 || got[0] != 1 || got[4] != 5 {
+	if got := page.GetAmounts(); !slices.Equal(got, []int64{1, 2, 3, 4, 5}) {
 		t.Errorf("amounts = %v, want 1 to 5", got)
 	}
-	// A page size above the most is the most.
-	page, err := list(ctx, listLedgerReq("1", "", "", 100))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.GetAmounts()) != 3 || page.GetNextPageToken() == "" {
-		t.Errorf("page = %v, want 3 amounts and a token", page)
-	}
-
-	_, err = list(ctx, listLedgerReq("1", "", "", -1))
-	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = list(ctx, listLedgerReq("1", "", "not a token", 0))
-	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = list(ctx, listLedgerReq("1", "0:9999", "", 0))
+	_, err = list(ctx, listLedgerReq("1", "0:9999"))
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
-func TestPaginateRefusesAnotherKindOfToken(t *testing.T) {
+func TestWithPageSizeMisusedPanics(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	type key struct{ Name, ID string }
-	items := []key{{"a", "1"}, {"b", "2"}, {"c", "3"}}
-	fetch := func(_ context.Context, after *key, limit int) ([]key, error) {
-		var out []key
-		for _, k := range items {
-			if after == nil || k.Name > after.Name || (k.Name == after.Name && k.ID > after.ID) {
-				out = append(out, k)
-			}
-		}
-		return out[:min(limit, len(out))], nil
-	}
-	id := func(k key) key { return k }
-	first, err := urdr.Paginate(ctx, "", 2, fetch, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first.Items) != 2 || first.Next == "" {
-		t.Fatalf("first page = %+v, want 2 items and a token", first)
-	}
-	second, err := urdr.Paginate(ctx, first.Next, 2, fetch, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Items) != 1 || second.Items[0] != items[2] || second.Next != "" {
-		t.Errorf("second page = %+v, want the last item and no token", second)
-	}
-	// A token of a list keyed by something else.
-	other, err := urdr.Paginate(ctx, "", 1, func(context.Context, *int64, int) ([]int64, error) { return []int64{1, 2}, nil },
-		func(n int64) int64 { return n })
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = urdr.Paginate(ctx, other.Next, 2, fetch, id)
-	wantCode(t, err, connect.CodeInvalidArgument)
-}
-
-func TestPaginateKeysOfSeveralColumns(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	type key struct {
-		At time.Time
-		ID string
-	}
-	at := time.Date(2026, 11, 7, 12, 0, 0, 123456789, time.UTC)
-	items := []key{{at, "a"}, {at, "b"}, {at.Add(time.Second), "a"}}
-	fetch := func(_ context.Context, after *key, limit int) ([]key, error) {
-		var out []key
-		for _, k := range items {
-			if after == nil || k.At.After(after.At) || (k.At.Equal(after.At) && k.ID > after.ID) {
-				out = append(out, k)
-			}
-		}
-		// More than asked for: Paginate keeps the page's size.
-		return out, nil
-	}
-	var got []key
-	token := ""
-	for range len(items) + 1 {
-		page, err := urdr.Paginate(ctx, token, 1, fetch, func(k key) key { return k })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Items) > 1 {
-			t.Fatalf("page = %+v, want at most 1 item", page)
-		}
-		got = append(got, page.Items...)
-		if token = page.Next; token == "" {
-			break
-		}
-	}
-	if len(got) != 3 || got[1].ID != "b" || !got[2].At.Equal(at.Add(time.Second)) {
-		t.Errorf("items = %+v, want all three in order", got)
-	}
-}
-
-func TestPaginateEdges(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	none := func(context.Context, *string, int) ([]string, error) { return nil, nil }
-	id := func(s string) string { return s }
-	page, err := urdr.Paginate(ctx, "", 0, none, id)
-	if err != nil || len(page.Items) != 0 || page.Next != "" {
-		t.Errorf("empty list: %+v, %v, want an empty last page", page, err)
-	}
-	_, err = urdr.Paginate(ctx, "bnVsbA", 0, none, id) // null
-	wantCode(t, err, connect.CodeInvalidArgument)
-	var limit int
-	_, err = urdr.Paginate(ctx, "", 0, func(_ context.Context, _ *string, n int) ([]string, error) { limit = n; return nil, nil }, id,
-		urdr.WithPageSize(10, 20))
-	if err != nil || limit != 11 {
-		t.Errorf("limit = %d (%v), want 11: the default page and one more", limit, err)
-	}
-	_, err = urdr.Paginate(ctx, "", 0, func(context.Context, *string, int) ([]string, error) { return nil, context.Canceled }, id)
-	wantCode(t, err, connect.CodeCanceled)
-	_, err = urdr.Paginate(ctx, "", 0, func(context.Context, *string, int) ([]string, error) { return nil, errors.New("down") }, id)
-	wantCode(t, err, connect.CodeInternal)
-}
-
-func TestPaginateMisusedPanics(t *testing.T) {
-	t.Parallel()
-	type hidden struct{ name string }
-	_ = hidden{name: "a"}
-	type omitted struct {
-		Name string `json:"-"`
-	}
 	for name, call := range map[string]func(){
-		"an unexported field": func() {
-			_, _ = urdr.Paginate(t.Context(), "", 0, func(context.Context, *hidden, int) ([]hidden, error) { return nil, nil },
-				func(h hidden) hidden { return h })
-		},
-		"an omitted field": func() {
-			_, _ = urdr.Paginate(t.Context(), "", 0, func(context.Context, *omitted, int) ([]omitted, error) { return nil, nil },
-				func(o omitted) omitted { return o })
-		},
-		"a pointer": func() {
-			_, _ = urdr.Paginate(t.Context(), "", 0, func(context.Context, **int, int) ([]*int, error) { return nil, nil },
-				func(p *int) *int { return p })
-		},
-		"two fields of one JSON name": func() {
-			type twice struct {
-				A string `json:"x"`
-				B string `json:"X"`
-			}
-			_, _ = urdr.Paginate(t.Context(), "", 0, func(context.Context, *twice, int) ([]twice, error) { return nil, nil },
-				func(k twice) twice { return k })
-		},
-		"an embedded type encoding itself": func() {
-			type stamped struct {
-				time.Time
-				ID string
-			}
-			_, _ = urdr.Paginate(t.Context(), "", 0, func(context.Context, *stamped, int) ([]stamped, error) { return nil, nil },
-				func(k stamped) stamped { return k })
-		},
-		"a key encoding itself only": func() {
-			_, _ = urdr.Paginate(t.Context(), "", 0, func(context.Context, *textOnly, int) ([]textOnly, error) { return nil, nil },
-				func(k textOnly) textOnly { return k })
-		},
 		"no page":            func() { urdr.WithPageSize(0, 10) },
 		"a default too big":  func() { urdr.WithPageSize(20, 10) },
 		"the most of int32s": func() { urdr.WithPageSize(10, math.MaxInt32) },
@@ -359,54 +162,10 @@ func TestQueryErrors(t *testing.T) {
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(f.db))
 	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	_, err = list(short, listLedgerReq("1", deposited.Token, "", 0))
+	_, err = list(short, listLedgerReq("1", deposited.Token))
 	wantCode(t, err, connect.CodeDeadlineExceeded)
 	var ce *connect.Error
 	if !errors.As(err, &ce) {
 		t.Errorf("err = %T, want a *connect.Error", err)
 	}
-}
-
-// textOnly encodes itself as text, and does not decode itself.
-type textOnly struct{ s string }
-
-func (k textOnly) MarshalText() ([]byte, error) { return []byte(k.s), nil }
-
-// embedded is a key's part an embedding key's JSON flattens.
-type embedded struct {
-	ID string
-}
-
-func TestPaginateKeysEmbeddingStructs(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	type key struct {
-		embedded
-		Name string
-	}
-	items := []key{{embedded{"1"}, "a"}, {embedded{"2"}, "a"}}
-	fetch := func(_ context.Context, after *key, limit int) ([]key, error) {
-		if after == nil {
-			return items[:min(limit, 2)], nil
-		}
-		if after.ID != "1" || after.Name != "a" {
-			return nil, fmt.Errorf("after = %+v, want 1 a", *after)
-		}
-		return items[1:], nil
-	}
-	first, err := urdr.Paginate(ctx, "", 1, fetch, func(k key) key { return k })
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := urdr.Paginate(ctx, first.Next, 1, fetch, func(k key) key { return k })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Items) != 1 || second.Items[0].ID != "2" {
-		t.Errorf("second page = %+v, want the item 2", second)
-	}
-	// A string JSON would change.
-	_, err = urdr.Paginate(ctx, "", 1, func(context.Context, *string, int) ([]string, error) { return []string{"\xff", "b"}, nil },
-		func(s string) string { return s })
-	wantCode(t, err, connect.CodeInternal)
 }

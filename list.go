@@ -317,8 +317,9 @@ func By[R proto.Message, V ListValue](list *List[R], name string, value func(R) 
 	return &Index[R, V]{list: list, name: name, order: sort}
 }
 
-// Page reads a page of the whole list, in its order, with the page token and the
-// page size of a request as Paginate takes them. The page has all commands that
+// Page reads a page of the whole list, in its order. An empty token asks for the
+// first page, and a size of 0 for the default (WithPageSize). A negative size, or a
+// token that is not of a list, is InvalidArgument. The page has all commands that
 // have returned. It can have fewer rows than asked for when they are large, and
 // has then a next one. A page has at most 1000 rows.
 //
@@ -338,20 +339,14 @@ func (i *Index[R, V]) Page(ctx context.Context, value V, token string, size int3
 	return i.list.page(ctx, i.name, key, i.order.descending, token, size, opts)
 }
 
-// place is the last row of a page, in the token of the next one.
-type place struct{ Sort, ID string }
-
 func (l *List[R]) page(ctx context.Context, index, value string, descending bool, token string, size int32, opts []PageOption) (Page[R], error) {
-	after, limit, err := pageAfter[place](token, size, opts)
+	after, limit, err := pageAfter(token, size, opts)
 	if err != nil {
 		return Page[R]{}, err
 	}
 	req := v.ListRowsRequest_builder{List: l.name, Version: l.versionOf(), Index: index, Value: value,
 		Descending: descending, Limit: min(limit, cellatomic.MaxRowPage)}.Build()
 	if after != nil {
-		if after.ID == "" {
-			return Page[R]{}, connect.NewError(connect.CodeInvalidArgument, "invalid page token")
-		}
 		req.SetAfter(v.RowPlace_builder{Sort: after.Sort, StreamId: after.ID}.Build())
 	}
 	var rows []*v.ListedRow
@@ -372,7 +367,8 @@ func (l *List[R]) page(ctx context.Context, index, value string, descending bool
 	}
 	page := Page[R]{Items: items}
 	if next != nil {
-		if page.Next, err = encodeToken(place{next.GetSort(), next.GetStreamId()}); err != nil {
+		last := place{next.GetSort(), next.GetStreamId()}
+		if page.Next, err = last.token(); err != nil {
 			return Page[R]{}, engine.Failure(err)
 		}
 	}

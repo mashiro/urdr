@@ -648,14 +648,6 @@ func TestAFailedReadSaysWhy(t *testing.T) {
 		_, err := tx.Exec(ctx, `SELECT pg_sleep(30)`)
 		return err
 	}
-	paged := func(fetch read) read {
-		return func(ctx context.Context, tx pgx.Tx) error {
-			_, err := urdr.Paginate(ctx, "", 0, func(ctx context.Context, _ *string, _ int) ([]string, error) {
-				return nil, fetch(ctx, tx)
-			}, func(s string) string { return s })
-			return err
-		}
-	}
 	chosen := func(code connect.Code, inner read) read {
 		return func(ctx context.Context, tx pgx.Tx) error {
 			return fmt.Errorf("reading: %w", connect.NewError(code, "chosen").WithCause(inner(ctx, tx)))
@@ -666,16 +658,11 @@ func TestAFailedReadSaysWhy(t *testing.T) {
 		want connect.Code
 	}{
 		"the connection breaks":                 {lost, connect.CodeUnavailable},
-		"the connection breaks in a page":       {paged(lost), connect.CodeUnavailable},
 		"a mistake":                             {mistake, connect.CodeInternal},
-		"a mistake in a page":                   {paged(mistake), connect.CodeInternal},
 		"its own deadline":                      {late, connect.CodeDeadlineExceeded},
-		"its own deadline in a page":            {paged(late), connect.CodeDeadlineExceeded},
 		"a chosen code":                         {chosen(connect.CodeNotFound, mistake), connect.CodeNotFound},
 		"a chosen code without the connection":  {chosen(connect.CodeNotFound, lost), connect.CodeNotFound},
 		"a chosen Internal":                     {chosen(connect.CodeInternal, lost), connect.CodeInternal},
-		"a chosen Internal in a page":           {paged(chosen(connect.CodeInternal, lost)), connect.CodeInternal},
-		"a chosen Internal for a failed page":   {chosen(connect.CodeInternal, paged(lost)), connect.CodeInternal},
 		"a chosen Unavailable for its own rows": {chosen(connect.CodeUnavailable, mistake), connect.CodeUnavailable},
 	} {
 		query := urdr.AppliedQuery(p.view, (*testv1.ListLedgerRequest).GetAfter, func(ctx context.Context, tx pgx.Tx, _ *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {

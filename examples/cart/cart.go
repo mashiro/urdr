@@ -2,6 +2,7 @@
 package cart
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"maps"
@@ -175,32 +176,30 @@ func (idx *skuIndex) get(_ context.Context, req *cartv1.GetSkuTotalsRequest) (*c
 
 // ListCarts folds the small example history on demand to include recent writes.
 func (s *Server) ListCarts(ctx context.Context, req *cartv1.ListCartsRequest) (*cartv1.ListCartsResponse, error) {
-	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(), func(ctx context.Context, after *string, limit int) ([]*cartv1.CartSummary, error) {
-		states := map[string]Cart{}
-		err := s.carts.Replay(ctx, func(_ context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
-			if after == nil || d.ID > *after {
-				states[d.ID] = states[d.ID].Apply(d.Event)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	states := map[string]Cart{}
+	if err := s.carts.Replay(ctx, func(_ context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
+		if d.ID > req.GetPageToken() {
+			states[d.ID] = states[d.ID].Apply(d.Event)
 		}
-		var rows []*cartv1.CartSummary
-		for _, id := range slices.Sorted(maps.Keys(states)) {
-			if row := summarizeCart(id, states[id]); row != nil {
-				rows = append(rows, row)
-			}
-			if len(rows) == limit {
-				break
-			}
-		}
-		return rows, nil
-	}, (*cartv1.CartSummary).GetCartId)
-	if err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	return cartv1.ListCartsResponse_builder{Carts: page.Items, NextPageToken: page.Next}.Build(), nil
+	size := min(int(cmp.Or(req.GetPageSize(), 50)), 1000)
+	var next string
+	var rows []*cartv1.CartSummary
+	for _, id := range slices.Sorted(maps.Keys(states)) {
+		row := summarizeCart(id, states[id])
+		if row == nil {
+			continue
+		}
+		if len(rows) == size {
+			next = rows[size-1].GetCartId()
+			break
+		}
+		rows = append(rows, row)
+	}
+	return cartv1.ListCartsResponse_builder{Carts: rows, NextPageToken: next}.Build(), nil
 }
 
 // GetCarts returns summaries for the requested nonempty carts.

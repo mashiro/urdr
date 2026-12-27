@@ -846,7 +846,8 @@ hidden one.
   response and `(urdr.v1.by)` on the field of the request to look for,
   [`protoc-gen-urdr`](#generating-the-wiring-protoc-gen-urdr) makes a function
   that takes the list or the index, and fills in the page.
-- **Pages** work as in `Paginate`, with `urdr.WithPageSize`. A page has at most
+- **Pages.** Pass the page token and the page size of the request. Both can be
+  empty. A page then has 50 rows, or what `urdr.WithPageSize` says. It has at most
   1000 rows and about 1 MiB, and can have fewer rows than asked for. A row that
   moves between two reads can be on both pages or on none.
 - **Limits.** A row has at most 64 KiB and a value to look for 512 bytes. A
@@ -1042,9 +1043,6 @@ read the actor with `urdr.ActorFrom(ctx)`.
 - **Queries that need evidence**: `urdr.AppliedQuery` answers from a
   [tracked View](#tracked-views) once it has applied the command, and reads in
   the snapshot that proves it.
-- **Keyset pagination (`Paginate`)**: for custom SQL lists,
-  `urdr.Paginate(ctx, token, size, fetch, keyFn, urdr.WithPageSize(def, max))`
-  returns `urdr.Page[T]` with `Items` and `Next`.
 - **Stream history & deletion**:
   - `carts.History(ctx, id, afterVersion, limit)` (ascending)
   - `carts.HistoryBefore(ctx, id, beforeVersion, limit)` (descending)
@@ -1107,17 +1105,8 @@ urdr.On(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, "charge-order",
   version. `a.RecordedAt` is when the event was recorded, `a.Metadata` tells
   which command appended it and who acted, and `a.Position()` identifies the
   event.
-- **The stream's state.** `urdr.OnWithState` also passes the stream's state
+- **The stream's state.** `orders.StateAt(ctx, a.ID, a.Version)` returns the state
   after the event. Later events are left out, so a retry gets the same state.
-
-  ```go
-  urdr.OnWithState(checkout, orders, (*orderv1.OrderEvent).GetCancelled, "release-coupon",
-  	func(ctx context.Context, a urdr.ActionContext, o Order, _ *orderv1.Cancelled) error {
-  		return releaseCoupon.SendAccepted(ctx, a, "release", couponv1.ReleaseRequest_builder{
-  			Code: o.CouponCode, OrderId: a.ID,
-  		}.Build())
-  	})
-  ```
 
 A handler can run again for the same event, after an error or a crash. There
 are four ways to act from one. Each takes a name that is the same on every
@@ -1881,9 +1870,8 @@ app := urdr.New(cell,
   `urdrtest.WithIDs`, `urdrtest.Upcast`.
 - **Pure View and Action tests (no database)**:
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
-  `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`. For a handler that takes the
-  state, `urdrtest.WithHistory(events...)` gives the earlier events of the
-  stream.
+  `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`. A handler
+  that reads the state of a stream needs an App on `urdrtest.NewCluster()`.
 - **The other side of a command client**: `urdrtest.Destination(handle)` wraps
   a function as the RPC of an application that remembers its decisions, for
   tests of a `CommandClient` or `RemoteCommand` without that application. It
@@ -1939,7 +1927,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -3086,7 +3074,7 @@ error for every status that waiting cannot change, and
 
 A token that is not valid is `InvalidArgument`. An application's database that
 cannot be read is `Unavailable`, because no answer is not a loss. That includes a
-connection that breaks while the function reads, also inside `Paginate`. A token
+connection that breaks while the function reads. A token
 from before a restore keeps [its own reason](#command-tokens), also when the wait
 has begun. A Connect error that the function itself returns keeps its code. Every one of
 the command's events counts, on both streams, and not just the last. An empty

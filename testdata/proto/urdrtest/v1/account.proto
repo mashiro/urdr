@@ -88,17 +88,14 @@ message GetAccountResponse {
   int64 balance = 3;
 }
 
-// Lists an account's movements from the ledger, a page at a time.
+// Lists an account's movements from the ledger.
 message ListLedgerRequest {
   string after = 1 [(urdr.v1.after) = true];
   string account_id = 2;
-  string page_token = 3;
-  int32 page_size = 4;
 }
 
 message ListLedgerResponse {
   repeated int64 amounts = 1;
-  string next_page_token = 2;
 }
 
 // Lists the accounts with an email, a page at a time.

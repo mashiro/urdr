@@ -387,24 +387,6 @@ func (r *reactor) addHandler(typ string, takes func() []string, fn reactionHandl
 	r.handlers[typ] = append(r.handlers[typ], fn)
 }
 
-// stateAfter returns the state after the event reacted to. In a test without a
-// store it is built from the events the test gives.
-func (s *Stream[S, E]) stateAfter(ctx context.Context, a ActionContext) (S, error) {
-	if a.c.effects == nil {
-		state, _, err := s.StateAt(ctx, a.ID, a.Version)
-		return state, err
-	}
-	var state S
-	for _, data := range slices.Concat(a.c.effects.History(), [][]byte{a.c.eventRecord.Data}) {
-		e, err := s.decode(store.Record{Stream: s.ref(a.ID), Data: data})
-		if err != nil {
-			return state, err
-		}
-		state = state.Apply(e)
-	}
-	return state, nil
-}
-
 // returnsFor reports whether get returns a message for the event; ok is
 // false when it panics, as a function may that expects more of an event
 // than a case's empty message.

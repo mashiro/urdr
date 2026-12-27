@@ -136,7 +136,7 @@ func TestAwaitAnswersWithoutTheRelaysEvents(t *testing.T) {
 		func(context.Context, *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
 			return testv1.ListLedgerResponse_builder{}.Build(), nil
 		})
-	_, err := query(ctx, listLedgerReq("1", before.Token, "", 0))
+	_, err := query(ctx, listLedgerReq("1", before.Token))
 	wantCode(t, err, connect.CodeOutOfRange)
 
 	noop := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
