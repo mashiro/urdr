@@ -233,15 +233,6 @@ func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedS
 	}
 }
 
-// ListRunningErasures implements urdrv1connect.AdminServiceHandler.
-func (s *Service) ListRunningErasures(ctx context.Context, _ *urdrv1.ListRunningErasuresRequest) (*urdrv1.ListRunningErasuresResponse, error) {
-	all, err := s.cell.ListErasures(ctx, &urdrv1.ListErasuresRequest{})
-	if err != nil {
-		return nil, err
-	}
-	return urdrv1.ListRunningErasuresResponse_builder{Erasures: all.GetErasures(), RecordedOutside: all.GetRecordedOutside()}.Build(), nil
-}
-
 // reactor checks that the application has the group.
 func (s *Service) reactor(ctx context.Context, name string) error {
 	app, err := s.app.Application(ctx)
@@ -513,7 +504,6 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
 	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
 	cellstate.RequestViewSwitch:     urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
-	cellstate.RequestStreamErasure:  urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {

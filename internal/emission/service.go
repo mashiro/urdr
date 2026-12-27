@@ -14,7 +14,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/store"
 )
 
 // FirstVersion is the version of the empty contract of a new Cell.
@@ -86,7 +85,6 @@ type Tx interface {
 	// Differ compares rows with the stored ones, all at one moment.
 	Differ(streamType string, rows []*v.StreamRow) (Difference, error)
 	Lanes
-	Streams
 }
 
 // Difference is what a comparison of rows with the stored ones finds. A deleted
@@ -107,12 +105,6 @@ type Store interface {
 	Read(ctx context.Context, fn func(Get) error) error
 	// Update runs fn in one transaction, again if needed.
 	Update(ctx context.Context, fn func(Tx) error) error
-	// Exclude is Update for a transaction that decides about a stream from what
-	// commands, workers and registrations write all the time.
-	Exclude(ctx context.Context, fn func(Tx) error) error
-	// Sweep erases what the Cell has of an Erased stream. It can go on where an
-	// earlier call stopped.
-	Sweep(ctx context.Context, ref store.StreamRef) error
 	// DropClaims removes a page of the claims in a stored namespace.
 	DropClaims(ctx context.Context, namespace string) (more bool, err error)
 	// DropRows removes a page of a stored list.
@@ -555,12 +547,10 @@ func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionCha
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for _, key := range []string{switchKey, erasureKey} {
-		if other, err := tx.Get(key + id); err != nil {
-			return nil, nil, nil, err
-		} else if other != nil {
-			return nil, nil, nil, conflict("the operation %q did something else: use another ID", id)
-		}
+	if other, err := tx.Get(switchKey + id); err != nil {
+		return nil, nil, nil, err
+	} else if other != nil {
+		return nil, nil, nil, conflict("the operation %q did something else: use another ID", id)
 	}
 	number := state.GetOperationNumber() + 1
 	if found {

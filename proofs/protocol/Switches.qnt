@@ -33,8 +33,6 @@ module Switches {
     public: int,
     decided: int,
     decision: str,
-    // Whether something was erased since the freeze.
-    erased: bool,
     processes: int -> Process,
     // What the invariants remember.
     ends: int -> Set[str],
@@ -55,7 +53,7 @@ module Switches {
     log: List(), number: 0, stage: "ended", cut: 0, serving: 1, limit: -1,
     lanes: generations.mapBy(_ => { taken: 0, rows: 0 }),
     looked: false, handled: 0,
-    public: 1, decided: 0, decision: "none", erased: false,
+    public: 1, decided: 0, decision: "none",
     processes: processes.mapBy(_ => idle),
     ends: 0.to(operations).mapBy(_ => Set()), honest: true, drained: true, same: true
   }
@@ -119,14 +117,6 @@ module Switches {
     }
   }
 
-  // Whoever erases rows says so in the same transaction. An erasure at another
-  // time changes nothing for a switch.
-  action erase = all {
-    s.decision == "frozen",
-    not(s.erased),
-    s' = { ...s, erased: true, processes: changed }
-  }
-
   // The processes are the same, so the first one starts when both are idle.
   action join(p) = all {
     s.processes.get(p).phase == "idle",
@@ -160,7 +150,7 @@ module Switches {
     all {
       me.phase == "prepared",
       if (s.decided < me.number)
-        s' = { ...s, decided: me.number, decision: "frozen", erased: false, processes: at(p, "frozen") }
+        s' = { ...s, decided: me.number, decision: "frozen", processes: at(p, "frozen") }
       else if (s.decided == me.number) s' = { ...s, processes: at(p, s.decision) }
       else s' = { ...s, processes: s.processes.set(p, idle) }
     }
@@ -177,8 +167,8 @@ module Switches {
     val mine = s.decided == me.number or fault == "late"
     all {
       me.phase == "compared",
-      if (mine and s.decision == "frozen" and (not(s.erased) or fault == "erase"))
-        s' = { ...s, public: target(s.serving), decision: "published", erased: false, processes: at(p, "published"),
+      if (mine and s.decision == "frozen")
+        s' = { ...s, public: target(s.serving), decision: "published", processes: at(p, "published"),
           ends: s.ends.setBy(me.number, old => old.union(Set("published"))),
           // Also the events after the cut were stored for the former one.
           drained: s.drained and s.log.indices().forall(i => s.log[i] implies i < s.handled),
@@ -190,13 +180,13 @@ module Switches {
     }
   }
 
-  // An operator, a comparison that fails or an erasure.
+  // An operator, or a comparison that fails.
   action abort(p) = {
     val me = s.processes.get(p)
     all {
       me.phase.in(Set("joined", "prepared", "frozen", "compared", "failed")),
       s.decided < me.number or s.decided == me.number and (s.decision != "published" or fault == "forget"),
-      s' = { ...s, decided: me.number, decision: "aborted", erased: false, processes: at(p, "aborted"),
+      s' = { ...s, decided: me.number, decision: "aborted", processes: at(p, "aborted"),
         ends: s.ends.setBy(me.number, old => old.union(Set("aborted"))) }
     }
   }
@@ -237,7 +227,6 @@ module Switches {
       apply(g),
       look,
       handle,
-      erase,
       join(p),
       prepare(p),
       freeze(p),

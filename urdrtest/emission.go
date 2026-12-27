@@ -10,7 +10,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
-	"github.com/mashiro/urdr/store"
 )
 
 type emissionService = emission.Service
@@ -44,23 +43,12 @@ func (e emissions) Update(ctx context.Context, fn func(emission.Tx) error) error
 
 // updateEmission is one transaction. The caller holds the lock.
 func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
-	tx := &emissionTx{c: c, version: c.emission, records: map[string][]byte{}, marks: map[store.StreamRef]emission.Mark{}}
+	tx := &emissionTx{c: c, version: c.emission, records: map[string][]byte{}}
 	if err := fn(tx); err != nil {
 		if tx.before != nil {
 			c.deliveries = *tx.before
 		}
 		return err
-	}
-	for ref, m := range tx.marks {
-		delete(c.closed, ref)
-		switch m {
-		case emission.Closed:
-			c.closed[ref] = true
-		case emission.Erased:
-			c.deleted[ref] = true
-			maps.DeleteFunc(c.rows, func(k rowKey, _ madeRow) bool { return k.ref == ref })
-		case emission.Open:
-		}
 	}
 	for _, change := range tx.rows {
 		change()
@@ -68,17 +56,6 @@ func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
 	c.emission = tx.version
 	maps.Copy(c.emissionRecords, tx.records)
 	return nil
-}
-
-func (e emissions) Exclude(ctx context.Context, fn func(emission.Tx) error) error {
-	return e.Update(ctx, fn)
-}
-
-func (e emissions) Sweep(ctx context.Context, ref store.StreamRef) error {
-	return e.Update(ctx, func(emission.Tx) error {
-		e.c.sweep(ref)
-		return nil
-	})
 }
 
 func (e emissions) DropClaims(ctx context.Context, namespace string) (bool, error) {
@@ -101,7 +78,6 @@ type emissionTx struct {
 	c       *Cluster
 	version uint64
 	records map[string][]byte
-	marks   map[store.StreamRef]emission.Mark
 	// rows changes lists.
 	rows []func()
 	// before is what the subscribers had, if the transaction changed any.
@@ -114,64 +90,6 @@ func (tx *emissionTx) change() {
 		before := tx.c.deliveries.copy()
 		tx.before = &before
 	}
-}
-
-func (tx *emissionTx) Mark(ref store.StreamRef) (emission.Mark, error) {
-	if m, ok := tx.marks[ref]; ok {
-		return m, nil
-	}
-	return tx.c.mark(ref)
-}
-
-func (c *Cluster) mark(ref store.StreamRef) (emission.Mark, error) {
-	switch {
-	case c.deleted[ref]:
-		return emission.Erased, nil
-	case c.closed[ref]:
-		return emission.Closed, nil
-	}
-	return emission.Open, nil
-}
-
-func (tx *emissionTx) ForgetSends(ref store.StreamRef) (positions []string, err error) {
-	tx.change()
-	for k, l := range tx.c.lanes {
-		if k.shard == store.Shard(ref, tx.c.shards) {
-			var gone []string
-			l.Effects, gone = l.Effects.Forget(ref)
-			positions = append(positions, gone...)
-		}
-	}
-	return positions, nil
-}
-
-func (tx *emissionTx) Shards() int { return tx.c.shards }
-
-func (tx *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
-	tx.marks[ref] = m
-	return nil
-}
-
-func (tx *emissionTx) Followers(ref store.StreamRef) (names []string, err error) {
-	j := store.Shard(ref, tx.c.shards)
-	for k, l := range tx.c.lanes {
-		if k.shard == j && !l.unstarted {
-			names = append(names, k.subscriber)
-		}
-	}
-	return names, nil
-}
-
-func (tx *emissionTx) Drained(r *v.DeleteStreamRequest) error {
-	changes, err := tx.c.drained(r)
-	if err != nil {
-		return err
-	}
-	return tx.Change(store.Shard(cellatomic.Ref(r), tx.c.shards), changes...)
-}
-
-func (tx *emissionTx) Unpark(ref store.StreamRef) error {
-	return tx.Change(store.Shard(ref, tx.c.shards), tx.c.unpark(ref)...)
 }
 
 func (tx *emissionTx) Get(key string) ([]byte, error) {

@@ -49,7 +49,7 @@ func (c timerCaller) cancel(ctx context.Context, name, epoch, id string) (*v.Tim
 
 // timerWorker can run every command.
 func timerWorker(poller string, run func(store.Scheduled) bool) cellstate.TimerWorker {
-	return cellstate.TimerWorker{Poller: poller, Runs: func(string) bool { return true }, Targets: func(sc store.Scheduled) ([]store.StreamRef, error) { return sc.Targets, nil }, Run: func(sc store.Scheduled) cellstate.Ran {
+	return cellstate.TimerWorker{Poller: poller, Runs: func(string) bool { return true }, Check: func(store.Scheduled) error { return nil }, Run: func(sc store.Scheduled) cellstate.Ran {
 		if run(sc) {
 			return cellstate.RanDone
 		}

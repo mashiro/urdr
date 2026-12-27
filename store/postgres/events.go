@@ -175,9 +175,9 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 	}
 }
 
-// Event returns the stored event at key, unless its erasure is decided.
+// Event returns the stored event at key.
 func (s *database) Event(ctx context.Context, key eventKey) (event, error) {
-	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL+" AND NOT "+erasingEvent+" AND "+s.inEpoch(), key.shard, int64(key.seq)))
+	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL+" AND "+s.inEpoch(), key.shard, int64(key.seq)))
 }
 
 const eventByKeySQL = `
@@ -826,7 +826,7 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *
 			stream.Type, stream.ID)
 		batch.Queue(`
 			INSERT INTO urdr_deleted (shard, stream_type, stream_id, deleted_at)
-			VALUES ($1, $2, $3, now()) ON CONFLICT (shard, stream_type, stream_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at, state = EXCLUDED.state`,
+			VALUES ($1, $2, $3, now()) ON CONFLICT (shard, stream_type, stream_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at`,
 			shard, stream.Type, stream.ID)
 		br := tx.SendBatch(ctx, &batch)
 		for range batch.Len() {

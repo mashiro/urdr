@@ -271,7 +271,7 @@ func (a ViewAuthority) freeze(op *v.ViewSwitch) (ViewAuthority, error) {
 	if err := a.replaceable(op); err != nil {
 		return a, err
 	}
-	a.Switch = ViewSwitchRecord{Operation: op.GetId(), Number: op.GetNumber(), Stage: ViewFrozen, From: op.GetFromGeneration(), To: op.GetToGeneration(), Erasures: a.Erasures}
+	a.Switch = ViewSwitchRecord{Operation: op.GetId(), Number: op.GetNumber(), Stage: ViewFrozen, From: op.GetFromGeneration(), To: op.GetToGeneration()}
 	return a, nil
 }
 
@@ -302,9 +302,6 @@ func (a ViewAuthority) publish(op *v.ViewSwitch) (ViewAuthority, error) {
 	if err := a.replaceable(op); err != nil {
 		return a, err
 	}
-	if a.Erasures != a.Switch.Erasures {
-		return a, connect.Errorf(connect.CodeFailedPrecondition, "something was erased from the tables of the View while the switch %q compared them", op.GetId())
-	}
 	a.Public, a.Switch.Stage = op.GetToGeneration(), ViewPublished
 	if lost := op.GetFromGeneration(); op.GetRebuild() && lost != "" && !slices.Contains(a.Retired, lost) {
 		a.Retired = append(slices.Clone(a.Retired), lost)
@@ -321,7 +318,7 @@ func (a ViewAuthority) abort(op *v.ViewSwitch) (ViewAuthority, error) {
 	if known && a.Switch.Stage == ViewPublished {
 		return a, connect.Errorf(connect.CodeFailedPrecondition, "the switch %q has made %s public: call Complete", op.GetId(), op.GetTo())
 	}
-	a.Switch = ViewSwitchRecord{Operation: op.GetId(), Number: op.GetNumber(), Stage: ViewAborted, From: op.GetFromGeneration(), To: op.GetToGeneration(), Erasures: a.Erasures}
+	a.Switch = ViewSwitchRecord{Operation: op.GetId(), Number: op.GetNumber(), Stage: ViewAborted, From: op.GetFromGeneration(), To: op.GetToGeneration()}
 	return a, nil
 }
 

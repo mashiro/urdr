@@ -19,13 +19,6 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 	}
 	c := t.r.app.cell
 	last := make([]string, c.Shards())
-	var erasures uint64
-	if err := t.authority(ctx, func(a ViewAuthority) (ViewAuthority, bool) {
-		erasures = a.Erasures
-		return a, false
-	}); err != nil {
-		return nil, err
-	}
 	// Only a decision made before the restore can finish a reservation
 	// here. The original operator may still be running in the current epoch.
 	var state *v.ReadViewResponse
@@ -62,8 +55,7 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 		if !same && result == recovery.Applied {
 			return nil
 		}
-		// Do not hold a database connection while reading the Cell. The
-		// erasure counter below fences a deletion between these two reads.
+		// Do not hold a database connection while reading the Cell.
 		event, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: s.Position}.Build())
 		if connect.CodeOf(err) == connect.CodeNotFound {
 			return nil
@@ -74,7 +66,7 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 		if event.GetRecord().GetPosition() != s.Position {
 			return connect.NewError(connect.CodeDataLoss, "the event of a View omission changed")
 		}
-		restored, err := t.restoreResult(ctx, g, erasures, s, result)
+		restored, err := t.restoreResult(ctx, g, s, result)
 		if err != nil {
 			return err
 		}
@@ -110,16 +102,11 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 	return slices.DeleteFunc(last, func(p string) bool { return p == "" }), nil
 }
 
-// restoreResult returns what the generation has about the event from now on. An
-// erasure comes before every result of the ledger.
-func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, erasures uint64, s recovery.ViewSkip, result recovery.SkipResult) (restored ViewResult, err error) {
+// restoreResult returns what the generation has about the event from now on.
+func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, s recovery.ViewSkip, result recovery.SkipResult) (restored ViewResult, err error) {
 	err = t.db.Transact(ctx, func(tx Tx) error {
-		a, err := t.db.Lock(ctx, tx, t.name)
-		if err != nil {
+		if _, err := t.db.Lock(ctx, tx, t.name); err != nil {
 			return err
-		}
-		if a.Erasures != erasures {
-			return connect.NewError(connect.CodeAborted, "erasure during View recovery: retry registration")
 		}
 		e, err := t.db.Evidence(ctx, tx, g, []string{s.Position})
 		if err != nil {
@@ -129,9 +116,6 @@ func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, e
 			return connect.NewError(connect.CodeFailedPrecondition, "View generation changed during recovery")
 		}
 		restored = e.Results[s.Position]
-		if restored == ViewErased {
-			return nil
-		}
 		switch result {
 		case recovery.Applied:
 			if restored == ViewApplied {
@@ -147,7 +131,7 @@ func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, e
 					return err
 				}
 			}
-			if restored == ViewOmitted || restored == ViewErased {
+			if restored == ViewOmitted {
 				return nil
 			}
 		case recovery.Preparing:

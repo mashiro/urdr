@@ -214,9 +214,6 @@ func CheckTimer(r *v.ChangeTimerRequest) error {
 		if r.HasSettle() {
 			f = r.GetSettle()
 		}
-		if len(f.GetTargets()) > 2 || slices.ContainsFunc(f.GetTargets(), func(t *v.StreamName) bool { return !cellatomic.ValidStream(t.GetType(), t.GetId()) }) {
-			return invalid("streams of a firing")
-		}
 		if !IsOperation(f.GetOperationId()) || r.HasSettle() && f.GetVersion() == 0 || f.HasRetryAt() && f.GetRetryAt().CheckValid() != nil {
 			return invalid("firing")
 		}
@@ -245,16 +242,11 @@ type TimerCause struct {
 // timer. The caller commits the changes with what it checked about the grant.
 type TimerTx struct {
 	Source, Epoch string
-	Shard, Shards int
+	Shard         int
 	Now           time.Time
 	// Cause is set for a reaction.
 	Cause *TimerCause
 	Read  func(keys ...string) ([]*v.StateEntry, error)
-	// Mark reads what a stream allows. The transaction fails or starts over when
-	// another one changes that before it commits.
-	Mark func(store.StreamRef) (StreamMark, error)
-	// loaded keeps the state that the changes start from.
-	loaded *timerState
 	// notes collects what a change needs in the ledger. It is nil for a read.
 	notes *timerNotes
 }
@@ -306,9 +298,6 @@ func (tx TimerTx) load(n *v.TimerName, operation string) (s timerState, err erro
 	}
 	if err := s.booking.decode(entries[2]); err != nil {
 		return s, err
-	}
-	if tx.loaded != nil {
-		*tx.loaded = s
 	}
 	return s, nil
 }
@@ -423,6 +412,15 @@ func heldOperation() error {
 	return refused("the timer is from before the database was restored: an operator has to cancel or rebook it")
 }
 
+// Apply makes the change and passes on what to write.
+func (tx TimerTx) Apply(r *v.ChangeTimerRequest, write func(*v.ApplyStateRequest) error) (*v.ChangeTimerResponse, error) {
+	out, changes, err := tx.Change(r)
+	if err != nil || len(changes) == 0 {
+		return out, err
+	}
+	return out, write(v.ApplyStateRequest_builder{Shard: int32(tx.Shard), Changes: changes}.Build())
+}
+
 // Change returns the answer and what to write. Without an error and without
 // changes, an earlier call did the same.
 func (tx TimerTx) Change(r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, []*v.StateChange, error) {
@@ -499,16 +497,8 @@ func (tx TimerTx) react(n *v.TimerName, s *v.ScheduledRequest) (*v.ChangeTimerRe
 		schedule := stored(n, operation, s)
 		next.Due = schedule.Due
 		out.SetDue(timestamppb.New(next.Due))
-		runs, err := tx.admits(append(schedule.Targets, tx.Cause.Stream))
-		if err != nil {
-			return nil, nil, err
-		}
-		// A command on an erased stream could never run. The change counts, so
-		// that the event is handled.
-		if runs {
-			next.Schedule, next.Ledger = schedule, tx.notes.reserve(operation, pos.Epoch, tx.Cause.Position)
-			changes = append(changes, putDue(state.name.key, next))
-		}
+		next.Schedule, next.Ledger = schedule, tx.notes.reserve(operation, pos.Epoch, tx.Cause.Position)
+		changes = append(changes, putDue(state.name.key, next))
 	}
 	state.name.value = next
 	return out, append(changes, state.name.put()), nil
@@ -542,9 +532,6 @@ func (tx TimerTx) reserve(n *v.TimerName, r *v.TimerReservation) (*v.ChangeTimer
 	}
 	if state.name.value.Schedule != nil {
 		return nil, nil, connect.Errorf(connect.CodeAlreadyExists, "another reservation holds the name %q", n.GetId())
-	}
-	if err := tx.runs(schedule.Targets); err != nil {
-		return nil, nil, err
 	}
 	if err := state.next(n); err != nil {
 		return nil, nil, err
@@ -691,30 +678,8 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		state.firing.value.Schedule.Next = lease
 	}
 	state.firing.value.Attempt = f.GetAttemptId()
-	if err := tx.tries(state.firing.value.Schedule, f.GetTargets()); err != nil {
-		return nil, nil, err
-	}
 	changes = append(changes, state.firing.put(), putDue(state.firing.key, state.firing.value))
 	return v.ChangeTimerResponse_builder{FiringVersion: state.firing.written()}.Build(), changes, nil
-}
-
-// tries adds the streams of an attempt to the ones that wait for the command. A
-// stream that is erased already keeps nothing for the attempt to find.
-func (tx TimerTx) tries(s *store.Scheduled, targets []*v.StreamName) error {
-	for _, t := range targets {
-		ref := store.StreamRef{Type: t.GetType(), ID: t.GetId()}
-		if slices.Contains(s.Targets, ref) || slices.Contains(s.Tried, ref) {
-			continue
-		}
-		open, err := tx.admits([]store.StreamRef{ref})
-		if err != nil {
-			return err
-		}
-		if open {
-			s.Tried = append(slices.Clip(s.Tried), ref)
-		}
-	}
-	return nil
 }
 
 // settle ends an attempt that still holds its lease.
@@ -839,14 +804,11 @@ func (tx TimerTx) rebook(n *v.TimerName, state *timerState, operation string) ([
 			return nil, "", err
 		}
 	}
-	held := state.firing.value
-	if !state.firing.found() {
-		held = state.name.value
+	epoch := state.name.value.Epoch
+	if state.firing.found() {
+		epoch = state.firing.value.Epoch
 	}
-	if err := tx.runs(held.streams()); err != nil {
-		return nil, "", err
-	}
-	tx.notes.replace(operation, held.Epoch, origin, successor, tx.Epoch)
+	tx.notes.replace(operation, epoch, origin, successor, tx.Epoch)
 	var changes []change
 	booked := old.value
 	booked.Ledger = tx.notes.ledger
@@ -912,9 +874,6 @@ func (tx TimerTx) revive(n *v.TimerName, state *timerState, operation string, lo
 	}
 	schedule := stored(n, successor, lost.GetSchedule())
 	schedule.MadeUnder = operation
-	if err := tx.runs(schedule.Targets); err != nil {
-		return nil, "", err
-	}
 	if err := state.next(n); err != nil {
 		return nil, "", err
 	}
@@ -1077,10 +1036,9 @@ type TimerWorker struct {
 	// Runs reports whether the process has a command. It decides from the due
 	// index.
 	Runs func(command string) bool
-	// Targets returns the streams that the process runs the command on, or an
-	// error if it cannot run it. It has the last word before the firing is
-	// committed.
-	Targets func(store.Scheduled) ([]store.StreamRef, error)
+	// Check returns an error if the process cannot run the command. It has the
+	// last word before the firing is committed.
+	Check func(store.Scheduled) error
 	// Run reports whether the command was decided.
 	Run func(store.Scheduled) Ran
 	// Retries repeats what the Cell was unavailable for. Without it, the leases
@@ -1208,8 +1166,7 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	if timer.Schedule == nil || dueKey(timer.Epoch, key, timer.Schedule.Next) != due {
 		return false, nil
 	}
-	targets, err := w.Targets(*timer.Schedule)
-	if err != nil {
+	if w.Check(*timer.Schedule) != nil {
 		return true, nil // Another release can have a use for the request.
 	}
 	sc := *timer.Schedule
@@ -1219,9 +1176,6 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 		return c.ChangeTimer(ctx, r.Build())
 	}
 	f := v.TimerFiring_builder{OperationId: sc.Key, AttemptId: rand.Text()}
-	for _, ref := range targets {
-		f.Targets = append(f.Targets, v.StreamName_builder{Type: ref.Type, Id: ref.ID}.Build())
-	}
 	if strings.HasPrefix(key, timerFirings) {
 		f.Version = uint64(n)
 	}
@@ -1248,9 +1202,6 @@ func (w TimerWorker) fire(ctx context.Context, c Storage, j int, due string) (re
 	}
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return false, nil
-	}
-	if cellatomic.HasReason(err, cellatomic.ClosedReason) {
-		return true, nil // It waits until the erasure of the stream ends.
 	}
 	if err != nil {
 		return false, err

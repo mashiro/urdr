@@ -1,6 +1,6 @@
 // Package ops has the operations of whoever runs an urdr application: watching
 // its background work, pausing and skipping, handing work from one release to
-// the next, erasing streams, and keeping evidence for a restore.
+// the next, and keeping evidence for a restore.
 //
 // Handling commands, events and queries needs nothing from here. Call these
 // functions from a deployment job, a runbook tool or a test, on an App with the

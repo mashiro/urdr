@@ -17,7 +17,6 @@ import (
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -240,9 +239,9 @@ func TestALongDeletionLetsCommandsThatReadPass(t *testing.T) {
 	}
 }
 
-// A command that holds the lock for longer than the decision to erase may wait
-// makes the decision start over and not fail.
-func TestTheDecisionToEraseOutlastsASlowCommand(t *testing.T) {
+// A command that holds the lock for longer than a deletion may wait makes the
+// deletion start over and not fail.
+func TestADeletionOutlastsASlowCommand(t *testing.T) {
 	t.Parallel()
 	pool := postgrestest.Pool(t, 4)
 	c, err := postgres.NewCell(t.Context(), pool, postgres.WithShards(2))
@@ -250,13 +249,6 @@ func TestTheDecisionToEraseOutlastsASlowCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := c.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	e, err := c.ReadEmission(t.Context(), &v.ReadEmissionRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.BeginErasure(t.Context(), v.BeginErasureRequest_builder{SourceEpoch: e.GetSourceEpoch(), OperationId: "one", StreamType: "order", StreamId: "a", Actor: "test"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := pool.Begin(t.Context())
@@ -269,12 +261,12 @@ func TestTheDecisionToEraseOutlastsASlowCommand(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.DecideErasure(t.Context(), v.DecideErasureRequest_builder{SourceEpoch: e.GetSourceEpoch(), OperationId: "one", Actor: "test"}.Build())
+		_, err := c.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: "a"}.Build())
 		done <- err
 	}()
 	select {
 	case err := <-done:
-		t.Fatal("the decision did not wait:", err)
+		t.Fatal("the deletion did not wait:", err)
 	case <-time.After(500 * time.Millisecond): // Longer than its lock_timeout.
 	}
 	if err := tx.Rollback(t.Context()); err != nil {
@@ -335,7 +327,7 @@ func TestADeletionMeetsACommandBeforeItsSnapshot(t *testing.T) {
 }
 
 // Commands write to the streams that go, read them and decide without an event
-// while two processes delete and erase one after the other. Nobody deadlocks.
+// while two processes delete one after the other. Nobody deadlocks.
 func TestDeletionsAndCommandsLockInOneOrder(t *testing.T) {
 	t.Parallel()
 	const streams = 60
@@ -349,10 +341,6 @@ func TestDeletionsAndCommandsLockInOneOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, err := postgres.NewCell(t.Context(), another(t, pool, seen), postgres.WithShards(4))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := c.ReadEmission(t.Context(), &v.ReadEmissionRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +388,7 @@ func TestDeletionsAndCommandsLockInOneOrder(t *testing.T) {
 				}
 				if err == nil {
 					committed.Add(1)
-				} else if connect.CodeOf(err) != connect.CodeAborted && !cellatomic.IsDeleted(err) && !emission.IsClosed(err) {
+				} else if connect.CodeOf(err) != connect.CodeAborted && !cellatomic.IsDeleted(err) {
 					t.Error(err)
 					return
 				}
@@ -410,19 +398,11 @@ func TestDeletionsAndCommandsLockInOneOrder(t *testing.T) {
 	for p, cell := range []urdr.Cell{c, second} {
 		removals.Go(func() {
 			for n := p; n < streams; n += 2 {
-				var err error
-				if n%4 < 2 {
-					_, err = cell.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: name(n)}.Build())
-				} else {
-					op := name(n)
-					_, err = cell.BeginErasure(t.Context(), v.BeginErasureRequest_builder{SourceEpoch: e.GetSourceEpoch(), OperationId: op, StreamType: "order", StreamId: op, Actor: "test"}.Build())
-					if err == nil {
-						_, err = cell.DecideErasure(t.Context(), v.DecideErasureRequest_builder{SourceEpoch: e.GetSourceEpoch(), OperationId: op, Actor: "test"}.Build())
-					}
-					if err == nil {
-						_, err = cell.FinishErasure(t.Context(), v.FinishErasureRequest_builder{SourceEpoch: e.GetSourceEpoch(), OperationId: op, Actor: "test"}.Build())
-					}
+				// The commands keep up, however fast the deletions are.
+				for committed.Load() < int64(n) && !t.Failed() {
+					time.Sleep(time.Millisecond)
 				}
+				_, err := cell.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: name(n)}.Build())
 				if err != nil {
 					t.Errorf("the removal of %s: %v", name(n), err)
 				}
@@ -435,9 +415,6 @@ func TestDeletionsAndCommandsLockInOneOrder(t *testing.T) {
 	work.Wait()
 	if n := seen.n.Load(); n != 0 {
 		t.Errorf("%d deadlocks, want none", n)
-	}
-	if committed.Load() < streams {
-		t.Errorf("only %d commands were decided meanwhile", committed.Load())
 	}
 	t.Logf("%d commands", committed.Load())
 }

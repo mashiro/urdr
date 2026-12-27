@@ -13,13 +13,11 @@ type (
 	appAccess          = operator.Access[operator.App]
 	groupAccess        = operator.Access[operator.Group]
 	remoteAccess       = operator.Access[operator.Remote]
-	streamAccess       = operator.Access[operator.Stream[DeleteOption]]
 	viewAccess[Tx any] = operator.ViewAccess[Tx]
 
-	appOperator                                    struct{ *App }
-	remoteOperator[C, R proto.Message]             struct{ *RemoteCommand[C, R] }
-	streamOperator[S State[S, E], E proto.Message] struct{ *Stream[S, E] }
-	viewOperator[Tx any]                           struct{ *TrackedView[Tx] }
+	appOperator                        struct{ *App }
+	remoteOperator[C, R proto.Message] struct{ *RemoteCommand[C, R] }
+	viewOperator[Tx any]               struct{ *TrackedView[Tx] }
 )
 
 func (r *reactor) operated() groupAccess { return func() operator.Group { return r } }

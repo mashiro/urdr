@@ -9,7 +9,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -19,11 +18,13 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 	}
 	ref := cellatomic.Ref(r)
 	err := c.db.deleteStream(ctx, ref, c, func(tx pgx.Tx) error {
-		t := &emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx, reads: true}
-		if err := t.Drained(r); err != nil {
+		shard := c.db.shard(ref)
+		var last int64
+		err := tx.QueryRow(ctx, "SELECT coalesce(MAX(seq),0) FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3", shard, ref.Type, ref.ID).Scan(&last)
+		if err != nil || last == 0 {
 			return err
 		}
-		return emission.CheckDelete(t, ref)
+		return c.checkSubscribers(ctx, tx, r, shard, last)
 	})
 	if err != nil {
 		if errors.Is(err, errTablesInUse) {

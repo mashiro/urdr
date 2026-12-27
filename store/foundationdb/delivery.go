@@ -471,7 +471,6 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 	if (l.Checkpoint == 0) != (l.Position == "") {
 		return nil, gap()
 	}
-	erasing := g.erasing(tx, j)
 	records, err = g.stampedPage(tx, j, l.Position, int(end-l.Checkpoint), false)
 	if err != nil {
 		return nil, err
@@ -485,10 +484,6 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 	if err != nil {
 		return nil, err
 	}
-	erased, err := erasing()
-	if err != nil {
-		return nil, err
-	}
 	var parks cellstate.Parks
 	if l.Parked > 0 {
 		if parks, err = g.parks(tx.Snapshot(), j, name, cellstate.PageStreams(records)); err != nil {
@@ -496,7 +491,7 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 		}
 	}
 	records = slices.DeleteFunc(records, func(rec *v.ClusterRecord) bool {
-		return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone || erased[streamRef(rec)] || parks.Holds(rec)
+		return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone || parks.Holds(rec)
 	})
 	if len(records) == 0 {
 		l.Position = stop
@@ -823,12 +818,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 		}
 		rng.End = append(g.key(j, "log", endStamp), 0)
 		iter := tx.GetRange(rng, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeLarge}).Iterator()
-		erasing := g.erasing(tx, j)
 		pending, err := g.pendingDelete(tx, j)
-		if err != nil {
-			return nil, err
-		}
-		erased, err := erasing()
 		if err != nil {
 			return nil, err
 		}
@@ -856,7 +846,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 			rec.SetPosition(pos)
 			lastStamp, lastPos = s, pos
 			scanned++
-			if rec.HasEvent() && (pending == nil || pending.Ref != streamRef(rec)) && !erased[streamRef(rec)] && (typ == "" || rec.GetStreamType() == typ) {
+			if rec.HasEvent() && (pending == nil || pending.Ref != streamRef(rec)) && (typ == "" || rec.GetStreamType() == typ) {
 				records = append(records, rec)
 			}
 		}

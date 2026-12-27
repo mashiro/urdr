@@ -54,7 +54,7 @@ const (
 	// EventKnownNowhereReason comes before EventUnknownReason if no running process
 	// knows the event.
 	EventKnownNowhereReason = "EVENT_KNOWN_NOWHERE"
-	// ClosedReason: an operation keeps the stream or the event closed for now.
+	// ClosedReason: an operation keeps the event closed for now.
 	ClosedReason = "EMISSION_CLOSED"
 )
 

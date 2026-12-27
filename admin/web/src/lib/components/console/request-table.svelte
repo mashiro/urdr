@@ -9,8 +9,7 @@
 	const operations: Partial<Record<RequestKind, string>> = {
 		[RequestKind.EMISSION_CHANGE]: 'Emission change',
 		[RequestKind.GROUP_HANDOVER]: 'Handover',
-		[RequestKind.VIEW_SWITCH]: 'View switch',
-		[RequestKind.STREAM_ERASURE]: 'Erasure'
+		[RequestKind.VIEW_SWITCH]: 'View switch'
 	};
 
 	let { requests }: { requests: Request[] } = $props();

@@ -8,9 +8,8 @@
 // the next place. A process decides only on its own stream. It moves the command
 // away from the stream of the other release first.
 //
-// The outcomes of a stream go when it is deleted. An attempt first adds the
-// stream that it chooses to the ones of the timer, which are not deleted before
-// the command has ended.
+// The outcomes of a stream go when it is deleted, which can happen at any time.
+// A command that has moved there ends then.
 //
 // Assume that the Cell never forgets the outcome of a firing, commits an outcome
 // only where there is none, and lets either release commit a move on any stream.
@@ -23,7 +22,7 @@ module MovedCommand {
   type Place = { stream: str, outcome: str }
   type Worker = { step: str, at: int }
   type State = { places: List[Place], workers: str -> Worker, ended: bool, runs: int, astray: bool,
-    listed: Set[str], gone: Set[str], excused: bool }
+    gone: Set[str] }
   var s: State
 
   pure val releases = Set("old", "new")
@@ -32,7 +31,7 @@ module MovedCommand {
   action init = s' = {
     places: [{ stream: "a", outcome: "none" }],
     workers: releases.mapBy(_ => { step: "idle", at: 0 }), ended: false, runs: 0, astray: false,
-    listed: Set("a"), gone: Set(), excused: false
+    gone: Set()
   }
 
   def goes(r: str, step: str, at: int): str -> Worker = s.workers.set(r, { step: step, at: at })
@@ -40,14 +39,12 @@ module MovedCommand {
   // Every attempt starts at the first place, which the schedule names.
   action start(r: str): bool = all {
     not(s.ended),
-    s' = { ...s, workers: goes(r, "look", if (fault == "unfenced" and r == "new") -1 else 0),
-      listed: if (s.gone.contains(chooses(r)) or fault == "unlisted") s.listed else s.listed.union(Set(chooses(r))),
-      excused: s.excused or s.gone.contains(chooses(r)) }
+    s' = { ...s, workers: goes(r, "look", if (fault == "unfenced" and r == "new") -1 else 0) }
   }
 
-  // Someone deletes a stream. An erasure waits for the commands on it.
+  // Someone deletes a stream.
   action delete(stream: str): bool = all {
-    not(s.gone.contains(stream)), s.ended or not(s.listed.contains(stream)),
+    not(s.gone.contains(stream)),
     s' = { ...s, gone: s.gone.union(Set(stream)) }
   }
 
@@ -122,9 +119,9 @@ module MovedCommand {
   val once = s.runs <= 1
   // A release decides only on the stream that it chooses.
   val own = not(s.astray)
-  // The firing ends with the decision, or because the stream that a release
-  // chooses was deleted before it took the command.
-  val ended = s.ended implies (s.runs > 0 or s.excused)
+  // The firing ends with the decision, or because a stream that the command was
+  // on is deleted.
+  val ended = s.ended implies (s.runs > 0 or s.places.indices().exists(i => s.gone.contains(s.places[i].stream)))
   // Until then there is a place to decide it, and it is the last one. So either
   // release can go on alone.
   val open = s.runs == 0 implies s.places[s.places.length() - 1].outcome == "none"

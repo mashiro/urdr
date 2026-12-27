@@ -238,7 +238,6 @@ func TestAppliedTellsWhatBecameOfACommand(t *testing.T) {
 		ctx := awaitCtx(t)
 		b := newBooks(t)
 		p := process(b, cell, "v1", nil).migrated(t)
-		urdr.OnErase(p.view, p.accounts, eraseFrom)
 		noop := urdr.NewCommand(p.accounts, (*testv1.NoopRequest).GetAccountId,
 			func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil })
 		transfer := newTransfer(p.fixture)
@@ -294,13 +293,7 @@ func TestAppliedTellsWhatBecameOfACommand(t *testing.T) {
 		p.wantStatus(t, more, urdr.AppliedAll)
 
 		urdrtest.Settle(t, p.app)
-		// Deleting it in the Cell alone would leave it in the ledger.
-		wantCode(t, p.accounts.Delete(ctx, "2"), connect.CodeFailedPrecondition)
-		op, err := ops.BeginErasure(ctx, p.accounts, "2", "forget")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := op.Complete(ctx); err != nil {
+		if err := p.accounts.Delete(ctx, "2"); err != nil {
 			t.Fatal(err)
 		}
 		p.wantRefused(t, moved.Token, urdr.AppliedDeleted, connect.CodeFailedPrecondition)

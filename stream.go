@@ -18,7 +18,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/operator"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -36,7 +35,6 @@ func Events[E proto.Message](events ...E) []E {
 // Stream is a stream type: its streams are named "<type>-<id>", their state
 // is S and their events are E.
 type Stream[S State[S, E], E proto.Message] struct {
-	streamAccess
 	app             *App
 	typ             string
 	oneof           protoreflect.OneofDescriptor
@@ -68,7 +66,6 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	oneof := unionOf(descriptorOf[E]())
 	app.streams[typ] = oneof
 	s := &Stream[S, E]{app: app, typ: typ, oneof: oneof}
-	s.streamAccess = func() operator.Stream[DeleteOption] { return streamOperator[S, E]{s} }
 	app.readables = append(app.readables, s)
 	app.emits = append(app.emits, s.declared)
 	app.eventProblem = append(app.eventProblem, s.eventProblem)
@@ -510,18 +507,14 @@ func WithIgnoredSubscribers(names ...string) DeleteOption {
 // steps once every started subscriber in the Cell and every group registered
 // in this App has passed its last event, subject to WithIgnoredSubscribers.
 //
-// It erases in the Cell alone. It fails with FailedPrecondition while a scheduled
-// command targets the stream or was scheduled by one of its events, for a stream
-// that a tracked View applies, and when erasures are recorded in a ledger
-// (WithErasureLedger). Use ops.BeginErasure then. A restore of the Cell from an
-// earlier backup brings a deleted stream back.
+// It deletes in the Cell alone. Delete what the application keeps elsewhere, such
+// as the tables of its Views, in the application. A scheduled command on the
+// stream ends without a decision when it is due. A restore of the Cell from an
+// earlier backup brings a deleted stream back, so delete it again then.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOption) error {
 	var o deleteOptions
 	for _, opt := range opts {
 		opt(&o)
-	}
-	if s.app.ledger != nil {
-		return connect.NewError(connect.CodeFailedPrecondition, "this App records its erasures in a ledger, which a deletion would get around: use ops.BeginErasure")
 	}
 	var followers []string
 	for _, r := range s.app.reactors {

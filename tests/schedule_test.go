@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
@@ -305,5 +306,43 @@ func TestAReservationIsNoCommandID(t *testing.T) {
 	eventually(t, "the schedule is cleared", func() bool { return scheduled(t, f) == 0 })
 	if got := f.balance(t, "1"); got != 15 {
 		t.Errorf("balance = %d, want 15", got)
+	}
+}
+
+// Whether the stream goes before or after a command is scheduled on it, the
+// command ends when it is due and holds nothing back.
+func TestACommandScheduledOnADeletedStreamEnds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	move := newTransfer(f)
+	f.migrate(t)
+	for _, id := range []string{"gone", "kept"} {
+		if _, err := f.deposit.Execute(ctx, depositReq(id, 5)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := scheduleNew(ctx, f.deposit, "before", time.Now(), depositReq("gone", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.accounts.Delete(ctx, "gone"); err != nil {
+		t.Fatal("a scheduled command holds the deletion back:", err)
+	}
+	if _, err := scheduleNew(ctx, f.deposit, "after", time.Now(), depositReq("gone", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scheduleNew(ctx, move, "both", time.Now(), transferReq("kept", "gone", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scheduleNew(ctx, f.deposit, "other", time.Now(), depositReq("kept", 2)); err != nil {
+		t.Fatal(err)
+	}
+	run(t, f.app)
+	eventually(t, "every command ends", func() bool { return scheduled(t, f) == 0 })
+	if got := f.balance(t, "kept"); got != 7 {
+		t.Errorf("the balance is %d, want 7", got)
+	}
+	if _, err := f.deposit.Execute(ctx, depositReq("gone", 1)); !cellatomic.IsDeleted(err) {
+		t.Errorf("a command on the deleted stream: %v", err)
 	}
 }

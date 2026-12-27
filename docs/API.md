@@ -1079,11 +1079,13 @@ read the actor with `urdr.ActorFrom(ctx)`.
     deletion. It leaves their progress and all other streams protected as
     before. The Cell HTTP API takes the same names in
     `DeleteStreamRequest.ignored_subscribers`.
-  - `Delete` erases in the Cell alone. It fails with `FailedPrecondition` for a
-    stream that a tracked View applies, and when erasures are recorded in a
-    ledger. Use [`ops.BeginErasure`](#erasing-a-stream) for these. It also fails
-    while a [scheduled command](#timers-and-reservations) targets the stream or was
-    scheduled by one of its events. Let it run or cancel it first.
+  - `Delete` works in the Cell alone. Delete what the application keeps
+    elsewhere, such as rows in the tables of a View, in the application, for
+    example when a View gets an event that says so. A
+    [scheduled command](#timers-and-reservations) on a deleted stream ends
+    without a decision when it is due.
+  - A restore of an earlier backup brings the stream back. Keep a record of what
+    you deleted and [delete it again](OPERATIONS.md#restoring-an-earlier-state).
 
 ## 6. Reacting to events
 
@@ -1965,7 +1967,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, `BeginErasure`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
@@ -2038,9 +2040,9 @@ subscriber grants and inspection. The operational methods use the generated
   page leaves out an event, because keys have gaps.
 - After a stream is deleted, execution and ordinary outcome reads return
   `STREAM_DELETED`. For a matching prepared request, `Command.Lookup` can
-  still reconcile a prepared decision after either target is erased, even
+  still reconcile a prepared decision after either target is deleted, even
   after ordinary outcome retention. Keep the exact request with its original
-  deadline. An erased target with no matching record cannot prove that the
+  deadline. A deleted target with no matching record cannot prove that the
   request failed. The Cell adds
   an `ErasedDecision` detail with only the epoch, versions and whether it
   rejected the request. Neither the token nor the rejection body is returned.
@@ -3285,8 +3287,7 @@ on this View are closed meanwhile. A command that would store one gets
 
 An error of the function aborts the switch for good, and the former generation
 goes on. The function decides what must be equal. Leave out what the new
-generation changes on purpose. An erasure in the View's tables while they are
-compared aborts the switch too.
+generation changes on purpose.
 
 The operation ID names one switch forever. Every step can be repeated with it
 from any process, also after a crash or a lost answer. The Cell runs one operation
@@ -3388,107 +3389,8 @@ means the update committed first. `urdr.ViewOmitted` means that generation
 can never apply the event. In both cases a worker still has to advance
 progress. Neither result tells you that a later event has been applied.
 
-The optional `urdr.ViewErasureStore` extends `ViewStore` with `Erase`, which
-[an erasure](#erasing-a-stream) needs. To remove other data from the tables of a
-View, call `Lock` in the transaction that does it, add one to `Erasures` and
-`Save`. A switch that has compared the tables before is then aborted.
-
 The evidence takes one record per event and generation. Keep it as long as the
 generation's tables.
-
-#### Erasing a stream
-
-`ops.BeginErasure` erases a stream from the Cell and from the tables of every
-tracked View that applies it. Say once per View and stream type how the View does
-that:
-
-```go
-urdr.OnErase(ledger, accounts, func(ctx context.Context, tx pgx.Tx, generation, id string) error {
-	_, err := tx.Exec(ctx, `DELETE FROM `+tables[generation]+` WHERE account_id = $1`, id)
-	return err
-})
-
-op, err := ops.BeginErasure(ctx, accounts, "42", "forget-42") // The ID is yours.
-if err != nil {
-	return err
-}
-return op.Complete(ctx)
-```
-
-The function gets each generation that the database holds, also those that this
-release no longer has. It must remove what the generation has of the stream, only
-through `tx`. The evidence of the events changes in the same transaction, and
-`Applied` returns `AppliedDeleted`.
-
-- `ops.BeginErasure` closes the stream. Its commands return `Unavailable`, reads go
-  on, and other streams are not affected. Switches of these Views wait, and
-  so does a new subscriber that would get events of this stream type. It fails
-  when a View of this App has no `OnErase` or a subscriber has not started yet.
-- `Complete` waits until every subscriber has handled the stream. It
-  first runs each function in a transaction that it rolls back, so one that
-  cannot work fails while the operation can still be aborted. Then it decides,
-  erases and returns `nil` when the stream is gone everywhere. A View in another
-  App is erased when that App calls `Complete` for the same operation.
-- From the decision on, `Stream.Replay`, `EventService` and the console's event
-  log leave the events out, although the Cell still has them for the Views. A
-  cursor or position of such an event stays valid. A read of the stream itself
-  can find the events until `Complete` returns.
-- `Abort` opens the stream again. It fails once the operation is decided
-  (`Decided`).
-
-A subscriber can still have an event whose handling sends a command to the same
-stream, for example an `Action` that writes back to it. The command waits for the
-end of the operation, and `Complete` waits for the subscriber. Neither goes on.
-Call `Abort`, let the subscriber finish and begin again with a new ID, or begin
-with `WithIgnoredSubscribers`. Better let the event that asks for the erasure be
-the last one that such an `Action` acts on.
-
-The operation also waits for every scheduled command that targets the stream or
-that one of its events scheduled. While the stream is closed, `Schedule` for it
-returns `Unavailable`. An event of the stream itself can still schedule one, which
-the operation then waits for. A command that comes due meanwhile does not run on
-the closed stream. The operation also waits for a command that another release
-has tried to run on this stream. If a release only then chooses the stream for a
-command, the command ends without running once the stream is erased. Cancel it,
-give up on a committed firing, or `Abort`. Once the stream is erased, `Schedule`
-returns `FailedPrecondition`, and a handler of an event of another stream goes on
-without scheduling anything on it.
-
-An operation outlives its process. `ops.ListErasures` returns the ones that run, and
-`ops.FindErasure(ctx, app, id)` finds one by its ID, also after its end. Repeating any
-call is safe.
-
-If totals or other rows include the stream and cannot be corrected, pass
-`urdr.WithRebuildAfterErase()` and empty the tables. The View then has no public
-generation until [a rebuild](#switching-the-public-generation) publishes a new one. Before the
-decision, the operation holds back the events of the Actions that need the public
-generation and waits until they have handled the earlier ones. Several erasures
-can share one rebuild: the ones after the first hold back no events and wait only
-for what the Actions still have of their own streams. Start the rebuild when none
-of them runs. A release that
-adds or removes the option cannot complete an operation that another one has
-decided. Complete it from the release that decided it.
-
-A backup from before an erasure still has the stream. An App with
-`urdr.WithErasureLedger` records every erasure in a `recovery.ErasureLedger`
-outside all backups, and [a restore](OPERATIONS.md#erasures-after-a-restore)
-erases again what it says:
-
-```go
-app := urdr.New(cell, urdr.WithErasureLedger(recovery.ErasureDirectory("/mnt/recovery/shop-erasures")))
-```
-
-With the ledger, `Migrate` fails with `FailedPrecondition` on a Cell that was
-restored to before an erasure and not reconciled, and `Run` starts no worker
-there. Give it to every App on the Cell.
-
-Without a ledger, a restored backup brings erased streams back. Decide before the
-first erasure. Once one is recorded, the Cell refuses `Delete` and erasures
-without a ledger.
-
-Handlers without a tracked View have to erase what they keep themselves, for
-example when they observe an event that says so. urdr cannot retract what
-somebody has read or what was sent.
 
 ### Command tokens
 

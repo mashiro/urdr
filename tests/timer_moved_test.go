@@ -251,18 +251,20 @@ func TestARolledBackReleaseLeavesTheCommandToTheFormerOne(t *testing.T) {
 	}
 }
 
-// While a release takes a command to its stream, that stream cannot be deleted.
-// Otherwise the release before it would find neither a decision nor a place for
-// one.
-func TestAStreamWithAMovedCommandIsNotDeleted(t *testing.T) {
+// A release takes a command to its stream, and that stream is deleted before the
+// decision. The command ends without one, whichever release goes on, since
+// nobody can tell any more whether it was decided there.
+func TestAMovedCommandEndsWithTheStreamItMovedTo(t *testing.T) {
 	t.Parallel()
 	former, next := twoReleases(t, nil)
 	c := limitedDeposit(former, "1", (*testv1.LimitedDepositRequest).GetAccountId)
 	var loads atomic.Int32
 	failingElsewhere(next, &loads)
 	next.migrate(t)
-	if _, err := next.deposit.Execute(t.Context(), depositReq("other", 1)); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"a", "other"} {
+		if _, err := next.deposit.Execute(t.Context(), depositReq(id, 1)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := scheduleNew(t.Context(), c, "due", time.Now(), limitedReq("a", 5)); err != nil {
 		t.Fatal(err)
@@ -270,13 +272,12 @@ func TestAStreamWithAMovedCommandIsNotDeleted(t *testing.T) {
 	stop := run(t, next.app)
 	eventually(t, "the next release tries it", func() bool { return loads.Load() > 0 })
 	stop()
-	wantCode(t, next.accounts.Delete(t.Context(), "other"), connect.CodeFailedPrecondition)
+	if err := next.accounts.Delete(t.Context(), "other"); err != nil {
+		t.Fatal("a moved command holds the deletion back:", err)
+	}
 	run(t, former.app)
 	settled(t, former)
-	balances(t, former, map[string]int64{"a": 5, "other": 1})
-	if err := next.accounts.Delete(t.Context(), "other"); err != nil {
-		t.Errorf("deleting the stream after the command ended: %v", err)
-	}
+	balances(t, former, map[string]int64{"a": 1})
 }
 
 // A new release that makes the ID of a stream makes a new one, and does not take

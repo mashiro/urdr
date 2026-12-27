@@ -17,7 +17,6 @@ import (
 	ucli "github.com/urfave/cli/v3"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
@@ -98,17 +97,13 @@ func (c *cli) operations(running []*urdrv1.RunningOperation) error {
 	if _, err := fmt.Fprintln(c.stdout); err != nil {
 		return err
 	}
-	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "GROUPS", "STREAM", "BEGUN_AT")
+	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "GROUPS", "BEGUN_AT")
 	for _, op := range running {
 		var number any = ""
 		if op.GetNumber() > 0 {
 			number = op.GetNumber()
 		}
-		stream := ""
-		if op.GetStreamType() != "" {
-			stream = store.StreamRef{Type: op.GetStreamType(), ID: op.GetStreamId()}.String()
-		}
-		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), strings.Join(op.GetGroups(), ","), stream, timeText(op.GetBegunAt()))
+		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), strings.Join(op.GetGroups(), ","), timeText(op.GetBegunAt()))
 	}
 	return w.Flush()
 }
@@ -173,34 +168,6 @@ func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 			failures = "waiting"
 		}
 		row(w, p.GetStreamType(), p.GetStreamId(), p.GetVersion(), p.GetPosition(), failures, timeText(p.GetSince()), timeText(p.GetRetryAt()), p.GetError())
-	}
-	return w.Flush()
-}
-
-func (c *cli) erasures(ctx context.Context, _ *ucli.Command) error {
-	res, err := c.admin().ListRunningErasures(ctx, &urdrv1.ListRunningErasuresRequest{})
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	w := c.table("OPERATION", "TYPE", "ID", "STAGE", "ERASES_FROM", "LEDGER")
-	for _, e := range res.GetErasures() {
-		from := []string{"cell"}
-		for _, p := range e.GetParticipants() {
-			view := p.GetView()
-			if p.GetState() == urdrv1.ErasureParticipant_STATE_ERASED {
-				view += " (done)"
-			}
-			from = append(from, view)
-		}
-		stage := strings.ToLower(strings.TrimPrefix(e.GetStage().String(), "STAGE_"))
-		ledger := "no"
-		if e.GetRecordedOutside() {
-			ledger = "yes"
-		}
-		row(w, e.GetOperationId(), e.GetStreamType(), e.GetStreamId(), stage, strings.Join(from, ", "), ledger)
 	}
 	return w.Flush()
 }

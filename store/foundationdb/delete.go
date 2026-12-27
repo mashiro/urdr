@@ -15,7 +15,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -23,51 +22,13 @@ import (
 // Its original head keeps the remaining directory verifiable until cleanup.
 const deletedHead = "deleted"
 
-// A stream that an erasure has closed, and one that it has decided to erase,
-// keep their head in front of one of these marks. A head ends with a count of
-// decisions or events, which never reaches these letters, or with a word. A mark
-// can be added without a read of the head, so a stream that gets commands all the
-// time cannot hold it back.
-const (
-	closedMark  = " closing"
-	erasingMark = " erasing"
-)
-
-// markOf returns the mark of a head and the head without it. A stream without
-// a decision has none.
-func markOf(raw []byte) (emission.Mark, []byte) {
-	m := emission.Open
-	if head, ok := bytes.CutSuffix(raw, []byte(closedMark)); ok {
-		m, raw = emission.Closed, head
-	} else if head, ok := bytes.CutSuffix(raw, []byte(erasingMark)); ok {
-		m, raw = emission.Erased, head
-	}
-	if string(raw) == deletedHead {
-		m = emission.Erased
-	}
-	if m != emission.Open && len(raw) == 0 {
-		raw = nil
-	}
-	return m, raw[:len(raw):len(raw)]
-}
-
 // gone tells whether the stream is deleted. Its events can still be there.
-func gone(raw []byte) bool {
-	m, _ := markOf(raw)
-	return m == emission.Erased
-}
+func gone(raw []byte) bool { return string(raw) == deletedHead }
 
-// refusal tells why a stream takes no command.
-func refusal(ref store.StreamRef, raw []byte) error {
-	switch m, _ := markOf(raw); m {
-	case emission.Closed:
-		return cellatomic.Closing(ref)
-	case emission.Erased:
-		return cellatomic.Deleted()
-	case emission.Open:
-	}
-	return nil
-}
+// goneKey has no value. The deletion of the stream writes it, and a transaction
+// that relies on the stream being there and not on its events reads it: commands
+// change the head all the time.
+func (g *gateway) goneKey(ref store.StreamRef) fdb.Key { return g.streamKey("gone", ref) }
 
 type deletion struct {
 	Ref       store.StreamRef
@@ -108,37 +69,6 @@ func (g *gateway) deletingRef(tx fdb.ReadTransaction, j int, counter []byte) (st
 	return d.Ref, nil
 }
 
-// erasingKey is there from the decision of an erasure until the deletion of the
-// events begins. The keys of a shard are together, so that a grant finds the
-// streams to leave out with one read, which is almost always empty. A reader of the
-// log does the same.
-func (g *gateway) erasingKey(ref store.StreamRef) fdb.Key {
-	return g.key(g.shard(ref), "erasing", ref.Type, ref.ID)
-}
-
-// erasing starts to read these streams. A grant in the same transaction conflicts
-// with a decision that it has not seen.
-func (g *gateway) erasing(tx fdb.ReadTransaction, j int) func() (map[store.StreamRef]bool, error) {
-	prefix := g.key(j, "erasing")
-	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
-	return func() (map[store.StreamRef]bool, error) {
-		out := map[store.StreamRef]bool{}
-		for _, row := range rows.GetSliceOrPanic() {
-			fields, err := tuple.Unpack(row.Key[len(prefix):])
-			if err != nil || len(fields) != 2 {
-				return nil, gap()
-			}
-			typ, ok := fields[0].(string)
-			id, valid := fields[1].(string)
-			if !ok || !valid {
-				return nil, gap()
-			}
-			out[store.StreamRef{Type: typ, ID: id}] = true
-		}
-		return out, nil
-	}
-}
-
 // DeleteStream marks the head and releases ownership in the transaction
 // that checks the last acknowledged position. Retries and later deletions
 // on the same shard finish an interrupted sweep before starting another.
@@ -154,11 +84,18 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 
 func (g *gateway) checkDelete(r *v.DeleteStreamRequest) func(fdb.Transaction) error {
 	return func(tx fdb.Transaction) error {
-		t := &emissionTx{g: g, tx: tx}
-		if err := emission.CheckDelete(t, cellatomic.Ref(r)); err != nil {
+		ref := cellatomic.Ref(r)
+		j := g.shard(ref)
+		raw := tx.Get(g.streamKey("head", ref))
+		lanes := tx.Snapshot().GetRange(g.laneRange(j), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+		head, _, err := g.splitHead(raw.MustGet())
+		if err != nil {
 			return err
 		}
-		return t.Drained(r)
+		if n, err := g.headNumber(raw.MustGet()); err != nil || n == 0 {
+			return err
+		}
+		return g.checkSubscribers(tx, r, j, decodeStamp(head), lanes)
 	}
 }
 
@@ -216,8 +153,8 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		if d, err := g.pendingDelete(tx, j); err != nil || d != nil {
 			return d, err
 		}
-		_, raw := markOf(stored.MustGet())
-		if string(raw) == deletedHead {
+		raw := stored.MustGet()
+		if gone(raw) {
 			return nil, nil
 		}
 		if err := check(tx); err != nil {
@@ -233,11 +170,10 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		if err := g.clearRows(tx, ref, rows.GetSliceOrPanic()); err != nil {
 			return nil, err
 		}
-		if err := tx.AddWriteConflictKey(g.markChanged(ref)); err != nil {
+		if err := tx.AddWriteConflictKey(g.goneKey(ref)); err != nil {
 			return nil, err
 		}
 		tx.Set(head, []byte(deletedHead))
-		tx.Clear(g.erasingKey(ref))
 		snaps := tupleChildren(g.streamKey("snap", ref))
 		tx.ClearRange(snaps)
 		if n == 0 {
@@ -527,7 +463,7 @@ func (g *gateway) stepEvents(tx fdb.ReadTransaction, j int, r *v.ApplyStateReque
 // auditHead verifies live rows against the frozen directory even between
 // cleanup transactions. A remaining live row after cleanup is corruption.
 func (g *gateway) auditHead(tx fdb.ReadTransaction, ref store.StreamRef, raw []byte) ([]byte, error) {
-	if _, raw = markOf(raw); string(raw) != deletedHead {
+	if !gone(raw) {
 		return raw, nil
 	}
 	d, err := g.pendingDelete(tx, g.shard(ref))

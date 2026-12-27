@@ -144,10 +144,10 @@ func TestRequestPagesReadLittle(t *testing.T) {
 	}
 }
 
-func TestLongErasureTargetFitsTheRequestIndex(t *testing.T) {
+func TestLongTargetFitsTheRequestIndex(t *testing.T) {
 	name := strings.Repeat("%25", 512) + "-" + strings.Repeat("/", 512)
 	prefix := (RequestFilter{Name: name}).prefix()
-	r := Request{ID: 42, Name: name, Kind: RequestStreamErasure}
+	r := Request{ID: 42, Name: name, Kind: RequestSkipFailed}
 	key := r.records()[1].GetKey()
 	if !strings.HasPrefix(key, prefix) || len(key) > 2048 {
 		t.Fatalf("target index key has %d bytes, matches query: %v", len(key), strings.HasPrefix(key, prefix))

@@ -6,7 +6,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -23,12 +22,11 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 	}
 	defer c.mu.Unlock()
 	ref := cellatomic.Ref(r)
-	if err := c.updateEmission(func(tx emission.Tx) error {
-		if err := emission.CheckDelete(tx, ref); err != nil {
-			return err
-		}
-		return tx.Drained(r)
-	}); err != nil {
+	changes, err := c.drained(r)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.applyState(v.ApplyStateRequest_builder{Shard: int32(store.Shard(ref, c.shards)), Changes: changes}.Build()); err != nil {
 		return nil, err
 	}
 	c.sweep(ref)

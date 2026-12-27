@@ -20,7 +20,7 @@ func (s *database) Activity(ctx context.Context, since time.Time, bucket time.Du
 	rows, err := s.pool.Query(ctx, `
 		SELECT stream_type, event_case, recorded_at
 		FROM urdr_events e
-		WHERE recorded_at >= $1 AND NOT `+erasingEvent+` AND `+s.inEpoch()+`
+		WHERE recorded_at >= $1 AND `+s.inEpoch()+`
 		ORDER BY recorded_at DESC
 		LIMIT $2`,
 		since.UTC(), limit+1,

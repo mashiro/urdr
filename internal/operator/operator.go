@@ -36,9 +36,6 @@ type App interface {
 	CheckEmission(ctx context.Context) error
 	BeginEmissionChange(ctx context.Context, operationID string, r EmissionRequest) (EmissionChange, error)
 	AbortEmissionChange(ctx context.Context, operationID string) error
-	Erasure(ctx context.Context, operationID string) (Erasure, error)
-	Erasures(ctx context.Context) ([]Erasure, error)
-	ReapplyErasures(ctx context.Context) error
 	PrepareLists(ctx context.Context) error
 	CheckLists(ctx context.Context) error
 	RetireLists(ctx context.Context) error
@@ -71,21 +68,6 @@ type Group interface {
 	SetHandlerVersion(ctx context.Context, n int) error
 	RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error
 	RecordWork(ctx context.Context, ledger recovery.WorkLedger) error
-}
-
-// Stream has the operations of a Stream. O is urdr.DeleteOption.
-type Stream[O any] interface {
-	BeginErasure(ctx context.Context, id, operationID string, opts ...O) (Erasure, error)
-}
-
-// Erasure is an erasure of a stream that has begun.
-type Erasure interface {
-	OperationID() string
-	StreamType() string
-	StreamID() string
-	Decided() bool
-	Complete(ctx context.Context) error
-	Abort(ctx context.Context) error
 }
 
 // Remote has the operations of a RemoteCommand.

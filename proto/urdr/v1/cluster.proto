@@ -380,8 +380,7 @@ message ReadReplayRequest {
   uint32 limit = 6;
 }
 // ReadReplayResponse has events in the order of the shard, after the position
-// that the request goes on from and not beyond its end. It leaves out the events
-// of a stream whose erasure is decided. A client fails if they
+// that the request goes on from and not beyond its end. A client fails if they
 // are out of place, or if next_position is not a step ahead.
 message ReadReplayResponse {
   repeated ClusterRecord records = 1;
@@ -783,15 +782,12 @@ message TimerFiring {
   uint64 version = 2;
   // For settle: try again then. Absent once the command was decided.
   google.protobuf.Timestamp retry_at = 3;
-  // For claim: the streams that the process runs the command on. They are not
-  // deleted before the command has ended, like the ones of the schedule.
-  repeated StreamName targets = 4;
   // For claim: a random ID of this attempt. A claim that is repeated with it
   // within the lease gets the same attempt.
-  string attempt_id = 5;
+  string attempt_id = 4;
   // For settle with retry_at: the process was of a release that cannot decide the
   // command. That does not count as an attempt.
-  bool later_release = 6;
+  bool later_release = 5;
 }
 
 // TimerDecision is what an operator decides about one operation.

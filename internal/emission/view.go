@@ -67,27 +67,11 @@ func switching(state *v.ViewState) error {
 // asks it, and one that rules out an update asks switching. Each of them changes
 // the state of the View. So two of them cannot miss each other.
 func viewBusy(state *v.ViewState) error {
-	if err := viewMoves(state); err != nil {
-		return err
-	}
-	return erasing(state)
-}
-
-// viewMoves says what keeps an erasure out. Other erasures do not.
-func viewMoves(state *v.ViewState) error {
 	if err := switching(state); err != nil {
 		return err
 	}
 	if ids := state.GetOmissions(); len(ids) > 0 {
 		return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, "the operation %q omits an update of the View %q: end it first", ids[0], state.GetView()), closedReason)
-	}
-	return nil
-}
-
-// erasing says which erasure keeps other changes of a View out.
-func erasing(state *v.ViewState) error {
-	if ids := state.GetErasures(); len(ids) > 0 {
-		return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, "the operation %q erases a stream in the View %q: end it first", ids[0], state.GetView()), closedReason)
 	}
 	return nil
 }
@@ -100,11 +84,6 @@ func Accept(tx Tx, r *v.StartSubscriberRequest, first bool) error {
 	name, g, restored := r.GetSubscriber(), r.GetContract(), r.GetRestoredOmissions()
 	if len(restored) > 0 && (g.GetGeneration() == "" || g.GetSkipLedger() == "") {
 		return invalid("only a tracked View with omissions can restore exclusions")
-	}
-	if first && !r.GetFromNow() {
-		if err := acceptDuring(tx, name, g); err != nil {
-			return err
-		}
 	}
 	if g.GetGeneration() != "" {
 		return acceptGeneration(tx, name, g, restored, first)
@@ -400,12 +379,10 @@ func (s *Service) begunSwitch(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwit
 		}
 		return true, nil
 	}
-	for _, key := range []string{operationKey, erasureKey} {
-		if other, err := tx.Get(key + r.GetOperationId()); err != nil {
-			return false, err
-		} else if other != nil {
-			return false, conflict("the operation %q did something else: use another ID", r.GetOperationId())
-		}
+	if other, err := tx.Get(operationKey + r.GetOperationId()); err != nil {
+		return false, err
+	} else if other != nil {
+		return false, conflict("the operation %q did something else: use another ID", r.GetOperationId())
 	}
 	return false, nil
 }
@@ -430,12 +407,6 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	}
 	if slices.Contains(view.GetRetired(), r.GetTo()) {
 		return conflict("%q is retired: use a new generation", r.GetTo())
-	}
-	if slices.Contains(view.GetVoid(), r.GetTo()) {
-		return conflict("an erasure made %q useless: use a new generation", r.GetTo())
-	}
-	if !r.GetRebuild() && slices.Contains(view.GetVoid(), r.GetFrom()) {
-		return conflict("an erasure made %q useless: use ops.BeginRebuild", r.GetFrom())
 	}
 	if err := viewBusy(view); err != nil {
 		return err
@@ -757,8 +728,6 @@ func (s *Service) endSwitch(ctx context.Context, at *v.EmissionStage, last v.Vie
 				open = open[1:] // Its evidence is lost, so it never goes on.
 			}
 		}
-		// The switch did not stop these, so its end does not let them go on.
-		open = slices.DeleteFunc(open, func(name string) bool { return slices.Contains(view.GetVoid(), name) })
 		view.SetOperationId("")
 		if err := tx.Open(open); err != nil {
 			return err
@@ -834,7 +803,7 @@ func (s *Service) ReserveOmission(ctx context.Context, r *v.ReserveOmissionReque
 		if stored != nil {
 			return nil // Also after its end. The caller reads the stage.
 		}
-		if err := cmp.Or(switching(view), erasing(view)); err != nil {
+		if err := switching(view); err != nil {
 			return err
 		}
 		if view.GetServing() != want.GetSubscriber() {
@@ -1031,6 +1000,30 @@ func (s *Service) omission(ctx context.Context, epoch string, want *v.ViewOmissi
 	})
 	if err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// shutDependents closes the events of the Actions that need the public
+// generation of a View, and returns these Actions.
+func shutDependents(tx Tx, contract *v.EmissionContract, view *v.ViewState, closed *plan) ([]string, error) {
+	var out []string
+	for _, name := range view.GetDependents() {
+		g, err := tx.Group(name)
+		if err != nil {
+			return nil, err
+		}
+		if g == nil {
+			return nil, conflict("%q depends on the View %q but has no position on some shard: run Migrate first", name, view.GetView())
+		}
+		handlers := needsPublic(g, view.GetView())
+		if len(handlers) == 0 {
+			continue // The evidence of any generation is enough.
+		}
+		out = append(out, name)
+		for _, h := range handlers {
+			closed.shutHandler(contract, h)
+		}
 	}
 	return out, nil
 }

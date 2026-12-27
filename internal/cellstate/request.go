@@ -42,7 +42,6 @@ const (
 	RequestEmissionChange RequestKind = "emission_change"
 	RequestGroupHandover  RequestKind = "group_handover"
 	RequestViewSwitch     RequestKind = "view_switch"
-	RequestStreamErasure  RequestKind = "stream_erasure"
 )
 
 // Request is what an operator did, as recorded when it was done.
@@ -97,7 +96,7 @@ const (
 	requestByOpPrefix = "request-op/" // and the operation
 )
 
-// targetPrefix keeps the index key bounded even when an erasure names two
+// targetPrefix keeps the index key bounded even when a target has
 // long, escaped components. The page filter still checks the complete name.
 func targetPrefix(name string) string {
 	part := Component(name)

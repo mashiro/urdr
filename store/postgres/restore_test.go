@@ -630,7 +630,3 @@ func TestInspectChecksContracts(t *testing.T) {
 		})
 	}
 }
-
-func TestTrackedViewErasures(t *testing.T) {
-	viewtest.RunErasures(t, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
-}

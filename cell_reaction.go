@@ -381,7 +381,7 @@ func (a *App) runCellTimers(ctx context.Context) {
 	cell := a.cell
 	retries := new(cellstate.Retries)
 	defer retries.Wait()
-	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Targets: a.engine.Targets, Run: func(sc store.Scheduled) cellstate.Ran {
+	work := cellstate.TimerWorker{Retries: retries, Poller: NewID(), Group: a.engine.Commands(), Runs: a.engine.Runs, Check: a.engine.Check, Run: func(sc store.Scheduled) cellstate.Ran {
 		return a.engine.RunScheduled(a.ownWork().in(ctx), sc)
 	}}
 	observed, sweeps := make([]int, cell.Shards()), make([]cellstate.DueSweep, cell.Shards())

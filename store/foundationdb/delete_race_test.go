@@ -15,7 +15,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/recovery"
@@ -531,20 +530,14 @@ func TestDeletionMeetsAGrantOfItsStream(t *testing.T) {
 	}
 }
 
-// An Action begins to send for an event of the stream, or is given the event,
-// while its erasure is decided.
-func TestErasuresMeetSends(t *testing.T) {
-	const op = "forget"
-	// action starts "index" and closes the stream.
+// An Action begins to send for an event of the stream while the stream is deleted.
+func TestDeletionMeetsASend(t *testing.T) {
 	action := func(t *testing.T) (c *raceCell, pull func() *v.PullDeliveryResponse) {
 		c = newRaceCell(t)
 		group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
 			v.GroupHandler_builder{ProcessingId: "index", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build(),
 		}}.Build()
 		if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index", Contract: group}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.BeginErasure(t.Context(), v.BeginErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op, StreamType: "cart", StreamId: "gone", IgnoredSubscribers: []string{"mail", "index"}}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		return c, func() *v.PullDeliveryResponse {
@@ -562,76 +555,20 @@ func TestErasuresMeetSends(t *testing.T) {
 		_, err := g.RecordEffect(c.t.Context(), v.RecordEffectRequest_builder{Subscriber: "index", GrantId: d.GetGrant().GetGrantId(), SourceEpoch: c.log.Epoch(), Send: s}.Build())
 		return err
 	}
-	decide := func(c *raceCell, g *gateway) error {
-		_, err := g.DecideErasure(c.t.Context(), v.DecideErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build())
-		return err
+	c, pull := action(t)
+	d, g, other := pull(), c.other(), c.other()
+	sent := false
+	db := &rival{Transactor: g.db, action: func(int) error {
+		if sent {
+			return nil
+		}
+		sent = true
+		return send(c, other, d)
+	}}
+	g.db = db
+	if _, err := g.DeleteStream(t.Context(), goneRequest()); connect.CodeOf(err) != connect.CodeFailedPrecondition || db.committed != 0 || db.attempts != 2 {
+		t.Fatalf("want a send that is under way, got %v after %d attempts", err, db.attempts)
 	}
-	// during runs action once, in the given attempt of the transactions of g.
-	during := func(g *gateway, attempt int, action func() error) *rival {
-		db := &rival{Transactor: g.db, action: func(n int) error {
-			if n != attempt {
-				return nil
-			}
-			return action()
-		}}
-		g.db = db
-		return db
-	}
-	t.Run("sent before the decision", func(t *testing.T) {
-		c, pull := action(t)
-		d, g, other := pull(), c.other(), c.other()
-		// The first transaction only notes how far the events are closed.
-		db := during(g, 2, func() error { return send(c, other, d) })
-		if err := decide(c, g); !emission.IsDraining(err) || db.committed != 1 || db.attempts != 3 {
-			t.Fatalf("want a send that is under way, got %v after %d attempts", err, db.attempts)
-		}
-	})
-	t.Run("sent before a deletion", func(t *testing.T) {
-		c, pull := action(t)
-		d, g, other := pull(), c.other(), c.other()
-		if _, err := c.AbortErasure(t.Context(), v.AbortErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.ReleaseErasure(t.Context(), v.ReleaseErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		sent := false
-		db := &rival{Transactor: g.db, action: func(int) error {
-			if sent {
-				return nil
-			}
-			sent = true
-			return send(c, other, d)
-		}}
-		g.db = db
-		if _, err := g.DeleteStream(t.Context(), goneRequest()); connect.CodeOf(err) != connect.CodeFailedPrecondition || db.committed != 0 || db.attempts != 2 {
-			t.Fatalf("want a send that is under way, got %v after %d attempts", err, db.attempts)
-		}
-	})
-	t.Run("sent after the decision", func(t *testing.T) {
-		c, pull := action(t)
-		d, g, other := pull(), c.other(), c.other()
-		during(g, 1, func() error { return decide(c, other) })
-		if err := send(c, g, d); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Fatal("want a refused send, got", err)
-		}
-	})
-	t.Run("granted after the decision", func(t *testing.T) {
-		c, pull := action(t)
-		g, raw := c.other(), c.db
-		db := during(c.gateway, 1, func() error { return decide(c, g) })
-		d := pull()
-		c.db = raw
-		if len(d.GetGrant().GetRecords()) != 0 || db.attempts < 2 {
-			t.Fatalf("granted %v after %d attempts", d, db.attempts)
-		}
-		if _, err := c.FinishErasure(t.Context(), v.FinishErasureRequest_builder{SourceEpoch: c.log.Epoch(), OperationId: op}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Audit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	})
 }
 
 // Each transaction of a deletion can commit without its reply, and the process
