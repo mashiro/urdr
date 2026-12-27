@@ -31,22 +31,21 @@ import (
 type recoveryStorage struct {
 	file, domain, source string
 	shards               int
-	epochs               recovery.EpochRegistry
 }
 
 // OpenRecovery opens a restored domain for recovery, with the URL that Open
 // takes. It works while Open refuses the domain.
-func OpenRecovery(ctx context.Context, raw string, epochs recovery.EpochRegistry) (recovery.Storage, error) {
+func OpenRecovery(ctx context.Context, raw string) (recovery.Storage, error) {
 	u, err := parseURL(raw)
 	if err != nil {
 		return nil, err
 	}
-	return OpenDomainRecovery(ctx, u.file, u.domain, u.source, u.shards, epochs)
+	return OpenDomainRecovery(ctx, u.file, u.domain, u.source, u.shards)
 }
 
 // OpenDomainRecovery is OpenRecovery with the arguments of OpenDomain.
-func OpenDomainRecovery(ctx context.Context, clusterFile, domain, source string, shards int, epochs recovery.EpochRegistry) (recovery.Storage, error) {
-	r := recoveryStorage{clusterFile, domain, source, shards, epochs}
+func OpenDomainRecovery(ctx context.Context, clusterFile, domain, source string, shards int) (recovery.Storage, error) {
+	r := recoveryStorage{clusterFile, domain, source, shards}
 	if _, _, err := r.bind(ctx); err != nil {
 		return nil, fmt.Errorf("foundationdb: recover domain %q: %w", domain, err)
 	}
@@ -98,11 +97,7 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 	if err != nil {
 		return err
 	}
-	fresh, err := restore.Reserve(ctx, r.epochs, epoch)
-	if err != nil {
-		return err
-	}
-	done, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch, fresh) })
+	done, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch) })
 	if err != nil || *done {
 		return err
 	}
@@ -147,7 +142,7 @@ func (g *gateway) isolating(ctx context.Context, epoch string, step func(fdb.Tra
 		if b.id.state == domainFenced && b.id.epoch == epoch {
 			return new(bool), step(tx, b)
 		}
-		done, err := restore.Begin(b.history, b.id.state != domainOpen, epoch, true)
+		done, err := restore.Begin(b.history, b.id.state != domainOpen, epoch)
 		if err == nil && !done {
 			err = cellatomic.Restored()
 		}
@@ -165,7 +160,7 @@ func interrupted(epoch string) error {
 
 // startEpoch refuses every process of the previous epoch from its commit on. It
 // reports whether an earlier call finished the isolation.
-func (g *gateway) startEpoch(tx fdb.Transaction, epoch string, fresh bool) (*bool, error) {
+func (g *gateway) startEpoch(tx fdb.Transaction, epoch string) (*bool, error) {
 	b, err := g.identity(tx)
 	if err != nil {
 		return nil, err
@@ -177,7 +172,7 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string, fresh bool) (*boo
 		}
 		return &done, nil
 	}
-	if begun, err := restore.Begin(b.history, b.id.state != domainOpen, epoch, fresh); begun || err != nil {
+	if begun, err := restore.Begin(b.history, b.id.state != domainOpen, epoch); begun || err != nil {
 		return &done, err
 	}
 	tx.Set(identityKey(g.domain), identity{epoch: epoch, state: domainFenced, previous: b.id.epoch}.pack())
@@ -686,9 +681,6 @@ func (r recoveryStorage) Resume(ctx context.Context, epoch string) error {
 		return err
 	}
 	if err := restore.Sound(report); err != nil {
-		return err
-	}
-	if err := restore.Activate(ctx, r.epochs, epoch); err != nil {
 		return err
 	}
 	_, err = mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {

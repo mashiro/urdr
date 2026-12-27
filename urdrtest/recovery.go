@@ -93,14 +93,11 @@ func (d *database) copy() *database {
 }
 
 // Recovery isolates, inspects and resumes the contents after a restore.
-func (c *Cluster) Recovery(epochs recovery.EpochRegistry) recovery.Storage {
-	return memoryRecovery{c.database, epochs}
+func (c *Cluster) Recovery() recovery.Storage {
+	return memoryRecovery{c.database}
 }
 
-type memoryRecovery struct {
-	*database
-	epochs recovery.EpochRegistry
-}
+type memoryRecovery struct{ *database }
 
 func (memoryRecovery) Close() error { return nil }
 
@@ -108,13 +105,9 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	fresh, err := restore.Reserve(ctx, d.epochs, epoch)
-	if err != nil {
-		return err
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if begun, err := restore.Begin(d.history, d.isolated, epoch, fresh); begun || err != nil {
+	if begun, err := restore.Begin(d.history, d.isolated, epoch); begun || err != nil {
 		return err
 	}
 	ends := make([]string, d.shards)
@@ -139,7 +132,7 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 			l.Lane = l.Restart(time.Now())
 		}
 	}
-	_, err = c.applyState(restore.Pause(subs...))
+	_, err := c.applyState(restore.Pause(subs...))
 	return err
 }
 
@@ -208,9 +201,6 @@ func (d memoryRecovery) Resume(ctx context.Context, epoch string) error {
 		return err
 	}
 	if err := restore.Sound(r); err != nil {
-		return err
-	}
-	if err := restore.Activate(ctx, d.epochs, epoch); err != nil {
 		return err
 	}
 	d.isolated = false

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
@@ -14,14 +13,7 @@ import (
 // Resume by itself, after you know what happened after the backup.
 func Example() {
 	ctx := context.Background()
-	// This example uses a temporary directory. In production, keep one
-	// durable directory across every restore of this source.
-	dir, err := os.MkdirTemp("", "epochs")
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	storage := urdrtest.NewCluster().Recovery(recovery.EpochDirectory(dir))
+	storage := urdrtest.NewCluster().Recovery()
 
 	// Keep the epoch in the record of the recovery, to repeat a failed call.
 	epoch := recovery.NewEpoch()

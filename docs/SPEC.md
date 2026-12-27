@@ -853,18 +853,15 @@ them using replay and receipts.
 Restoring an event database is a separate operation with the
 [`recovery`](../recovery/recovery.go) package. It fences every process from
 before the restore, reads included, starts a new epoch, revokes grants, tokens
-and cursors. Kept events keep their positions. The database
-opens only after an inspection without problems and an operator's answers about
-what the backup cannot show. No subscriber gets an event or sends anything until
+and cursors. Kept events keep their positions. The database opens only after an
+inspection without problems. No subscriber gets an event or sends anything until
 an operator resumes it by name. This holds for every later registration too,
 whether the name is in the backup, new, renamed or a copy.
 
-An external epoch registry reserves each new name once and allows one opening
-attempt, even across restores of an isolated copy. All operators must use
-the same durable registry. Loss of the registry or using an independent copy
-breaks this guarantee. urdr cannot tell that a database was restored before
-the operator says so or that an answer is wrong. Streams
-that were deleted after the backup come back. See
+Every restore needs an epoch that was never used before. A storage refuses one
+of its own history. urdr cannot tell that another copy used an epoch, or that a
+database was restored before the operator says so. Streams that were deleted
+after the backup come back. See
 [OPERATIONS.md](OPERATIONS.md#restoring-an-earlier-state).
 
 ## Not in scope

@@ -206,7 +206,7 @@ func TestARestoreConflictsWithEveryChange(t *testing.T) {
 func (c *emissionCell) isolate() {
 	c.t.Helper()
 	ctx := c.t.Context()
-	storage, err := OpenDomainRecovery(ctx, baseCluster, c.domain, c.source, c.shards, recovery.EpochDirectory(c.t.TempDir()))
+	storage, err := OpenDomainRecovery(ctx, baseCluster, c.domain, c.source, c.shards)
 	c.must(err)
 	defer func() { c.must(storage.Close()) }()
 	c.must(storage.Isolate(ctx, recovery.NewEpoch()))
