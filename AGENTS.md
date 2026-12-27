@@ -45,6 +45,25 @@ requirements and scope, [API.md](docs/API.md) describes the developer API,
 and [OPERATIONS.md](docs/OPERATIONS.md) covers failures and recovery.
 Keep the code and these documents in agreement.
 
+## Only what is needed
+
+**A feature nobody needs is a bug, and the fix is to delete it.** Behaving as
+specified does not make it correct. Passing tests, proofs and the work already
+spent are not reasons to add, approve or keep it.
+
+- Before designing anything, write one line: who is stuck, and when, without
+  it. Compare it with adding nothing. If you cannot write the line, or the
+  difference is small, do not build it.
+- When something breaks, first ask whether removing a feature fixes it. Do not
+  cover one more case with another rule, setting or stored state.
+- Do not set goals the owner did not ask for, such as no failed request during
+  a rolling update. Ordinary backward compatibility and a retry are enough.
+- Leave the past alone. What was decided stays decided, and a changed rule
+  applies only to later decisions. How an application changes its own rules is
+  not urdr's concern.
+- Rare, urgent work, such as erasing personal data, may stop the application.
+  Do not make normal operation carry guarantees for it.
+
 ## Design decisions
 
 - **Design for FoundationDB.** Each App uses one `urdr.Cell` for its event
@@ -116,7 +135,9 @@ Keep the code and these documents in agreement.
   depends on it. Extend shared tests so final integration covers the
   matrix. Avoid custom runners, repeated load tests and broad mutation
   sweeps unless the task requires them.
-- Reviewers and integrators focus on new risks and interactions. Do not
+- Reviewers first check that the change [is needed](#only-what-is-needed), and
+  reject it if it is not, however correct it is. Then reviewers and
+  integrators focus on new risks and interactions. Do not
   repeat a worker's checks simply because a commit was merged. Continue
   independent work while a check runs.
 - When changing GitHub Actions workflows, run `arbitre` from the repository
@@ -185,7 +206,8 @@ Never edit generated files. Change the source and run the task:
   Do this before the Quint model, which checks the protocol and not whether the
   API is easy to use.
 - Keep protocol state and recovery out of the API for handlers. Operations for
-  whoever runs the application go in package `ops`.
+  whoever runs the application go in the admin console and the `urdr` command,
+  not in an API the application calls.
 - Applications pass typed functions and messages, never `reflect` values
   or a bare `proto.Message` or `any`.
 - Name messages by pointer type (`*cartv1.AddItemRequest`) and fields by
