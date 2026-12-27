@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/mashiro/urdr"
@@ -22,9 +23,9 @@ import (
 )
 
 // Auth is how an admin server authenticates the requests it serves,
-// Standalone's (WithAuth) or an application's (Authenticate): BasicAuth,
-// OIDCAuth or AuthFunc. The zero Auth authenticates nothing, and WithAuth
-// and Authenticate panic on it.
+// Standalone's (WithAuth) or an application's (Authenticate): BasicAuth or
+// AuthFunc. The zero Auth authenticates nothing, and WithAuth and
+// Authenticate panic on it.
 type Auth struct {
 	// authenticate returns who a request comes from, or answers the
 	// request itself and returns false.
@@ -59,6 +60,34 @@ func AuthFunc(authenticate func(w http.ResponseWriter, r *http.Request) (User, b
 	}}
 }
 
+// rpcErrors writes an error in the protocol of the RPC it answers.
+var rpcErrors = connecthttp.NewErrorWriter()
+
+// isRPC reports whether the request is an RPC, in a protocol rpcErrors
+// writes: a GET is a page unless it is a Connect GET, which has an
+// encoding.
+func isRPC(r *http.Request) bool {
+	return rpcErrors.IsSupported(r) && (r.Method != http.MethodGet || r.URL.Query().Has("encoding"))
+}
+
+// refuse answers the request with the error, in the RPC's protocol or as
+// plain text.
+func refuse(w http.ResponseWriter, r *http.Request, err error) {
+	if isRPC(r) {
+		_ = rpcErrors.Write(w, r, err)
+		return
+	}
+	status := http.StatusUnauthorized
+	if connect.CodeOf(err) == connect.CodePermissionDenied {
+		status = http.StatusForbidden
+	}
+	msg := err.Error()
+	if ce := new(connect.Error); errors.As(err, &ce) {
+		msg = ce.Message()
+	}
+	http.Error(w, msg, status)
+}
+
 type userKey struct{}
 
 // userFrom returns who the request whose context it is comes from, when
@@ -82,7 +111,7 @@ func userFrom(ctx context.Context) (User, bool) {
 // It panics on the zero Auth.
 func Authenticate(a Auth) urdr.AdminOption {
 	if a.authenticate == nil {
-		panic("admin: Authenticate given the zero Auth: make it with BasicAuth, OIDCAuth or AuthFunc")
+		panic("admin: Authenticate given the zero Auth: make it with BasicAuth or AuthFunc")
 	}
 	return urdr.Middleware(func(next http.Handler) http.Handler { return authenticated(next, a) })
 }

@@ -58,7 +58,7 @@ func WithActor(name string) Option {
 // Standalone panics when WithActor is given too.
 func WithAuth(a Auth) Option {
 	if a.authenticate == nil {
-		panic("admin: WithAuth given the zero Auth: make it with BasicAuth, OIDCAuth or AuthFunc")
+		panic("admin: WithAuth given the zero Auth: make it with BasicAuth or AuthFunc")
 	}
 	return func(c *config) { c.auth = a }
 }
