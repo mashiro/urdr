@@ -40,7 +40,8 @@ func (r *deployment) wantNotes(t *testing.T, want ...string) {
 // the other direction, and only the release with the handler of required work
 // can write its events.
 func TestReplaceAction(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		first := func(r *deployment) *urdr.Action {
 			g := urdr.NewAction(r.app, "accounts")
@@ -98,7 +99,8 @@ func TestReplaceAction(t *testing.T) {
 // A group splits while one of its streams is parked. Every answer to the
 // operation gets lost once, and both halves handle the parked event.
 func TestSplitAction(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		old, next := open(nil), open(func(c urdr.Cell) urdr.Cell { return &forgetfulCell{Cell: c} })
 		failing := func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
 			if a.ID == "bad" {
@@ -146,7 +148,8 @@ func TestSplitAction(t *testing.T) {
 // A handler goes to another Action while the rest of its work fails. Its send
 // was decided, and the new owner neither repeats nor loses it.
 func TestASplitKeepsSends(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		dst := newFixture(t)
 		dst.migrate(t)
 		calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
@@ -191,7 +194,8 @@ func TestASplitKeepsSends(t *testing.T) {
 // A worker of the former release is still in its handler. The change waits for
 // it, says so, and either goes on or gives the group back.
 func TestReplaceWaitsForTheWorker(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, next := open(nil), open(nil)
 		started, release := make(chan string), make(chan struct{})
@@ -260,7 +264,8 @@ func TestReplaceWaitsForTheWorker(t *testing.T) {
 
 // The rest of the options that no operation can carry out.
 func TestReplaceRefusals(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, next := open(nil), open(nil)
 		g := urdr.NewAction(old.app, "accounts")
@@ -297,7 +302,8 @@ func TestReplaceRefusals(t *testing.T) {
 // Another release takes the name of the Action that splits off after the
 // operation began. No time helps then, so Complete gives the group back.
 func TestSplitMeetsATakenName(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, next, other := open(nil), open(nil), open(nil)
 		whole := urdr.NewAction(old.app, "accounts")
@@ -329,7 +335,8 @@ func TestSplitMeetsATakenName(t *testing.T) {
 // A View keeps its data, so its batches go on after the last event that the
 // former release has applied.
 func TestReplaceView(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		old, next := open(nil), open(nil)
 		amounts := func(r *deployment, opts ...urdr.GroupOption) *urdr.View {
 			g := urdr.NewView(r.app, "amounts", opts...)
@@ -383,7 +390,8 @@ func (c *keepingCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*
 // The steps of an Action belong to its processing ID. Whichever release gets the
 // group removes those that the former owner has left, without a restart.
 func TestReplaceCollectsSteps(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		release := func(version int) (*deployment, *keepingCell, *urdr.Action) {
 			c := new(keepingCell)
 			c.keep.Store(true)

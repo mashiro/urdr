@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -607,62 +605,6 @@ func TestARequestIsPreparedByTheCellAndNotFromMemory(t *testing.T) {
 		}
 		wantEvents(t, base, 1, "the refusal")
 	})
-}
-
-// TestAnotherSourceStopsTheApp puts the log of another application behind the
-// address of the Cell. The App must not move to it.
-func TestAnotherSourceStopsTheApp(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	_, one := testStore(t)
-	_, two := testStore(t)
-	right, wrong := one(), two()
-	for _, c := range []urdr.Cell{right, wrong} {
-		if err := c.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var behind atomic.Pointer[http.Handler]
-	connectTo := func(c urdr.Cell) {
-		h := cluster.Handler(c)
-		behind.Store(&h)
-	}
-	connectTo(right)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*behind.Load()).ServeHTTP(w, r) }))
-	t.Cleanup(srv.Close)
-	remote, err := urdr.Connect(ctx, srv.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := accountFixture(nil, nil, urdr.New(remote))
-	if _, err := f.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.app.Check(ctx); err != nil {
-		t.Fatal(err)
-	}
-	connectTo(wrong)
-	for range 2 {
-		_, err = f.deposit.Execute(ctx, depositReq("a", 1))
-		wantReason(t, err, urdr.ReasonSourceMismatch)
-		_, err = f.open.Prepare(ctx, openReq("b", "b@example.com"))
-		wantReason(t, err, urdr.ReasonSourceMismatch)
-	}
-	if err := f.app.Check(ctx); urdr.ReasonOf(err) != urdr.ReasonSourceMismatch {
-		t.Errorf("Check = %v, want the reason", err)
-	}
-	if n := countEvents(t, wrong); n != 0 {
-		t.Errorf("the other application's log has %d events", n)
-	}
-	// The process recovers when the address is right again. One that is meant
-	// for the other application needs a restart.
-	connectTo(right)
-	if err := f.app.Check(ctx); err != nil {
-		t.Errorf("Check on the first source = %v", err)
-	}
-	if _, err := f.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-		t.Error(err)
-	}
 }
 
 // boundServer serves the generated account commands and handles deposits itself.

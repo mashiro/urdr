@@ -297,7 +297,7 @@ cannot prove the update for A1.
 
 - The immutable ID of an event is `(source, epoch at recording, shard,
   ordering key)`. Callers receive it as one opaque `Delivery.Position`.
-  Shared code and HTTP clients compare the keys byte by byte. One limit for the
+  Shared code compares the keys byte by byte. One limit for the
   length of a key and one for the number of shards hold for every store.
   Within them, both belong to the adapter, which alone knows the bytes of a key
   and refuses keys it could not have issued. Compare positions only within
@@ -366,8 +366,7 @@ an executor that lacks that version reads it again. If the valid contract
 responsible for each required processing and its type mapping are not unique,
 the whole decision that contains a target event is rejected. A temporary stop
 of the responsible process does not remove its contract. An old client that
-cannot interpret the definition refuses to write. Over HTTP the server checks
-too.
+cannot interpret the definition refuses to write.
 
 Each write transaction verifies the control record once for each shard of the
 streams it touches. On FoundationDB, issue an ordinary conflicting read in

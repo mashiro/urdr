@@ -7,22 +7,18 @@ import (
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
 // Storage exposes the state of one cell and its immutable log geometry.
 type Storage interface {
-	urdrv1connect.CellStateServiceClient
+	GetState(context.Context, *v.GetStateRequest) (*v.GetStateResponse, error)
+	ScanState(context.Context, *v.ScanStateRequest) (*v.ScanStateResponse, error)
+	ApplyState(context.Context, *v.ApplyStateRequest) (*v.ApplyStateResponse, error)
+	ChangeTimer(context.Context, *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error)
 	Shards() int
 	Epoch() string
 	ShardOf(string) (int, error)
 	ComparePositions(string, string) (int, bool)
-}
-
-// Cell adds the calls about deliveries to the state of a Cell.
-type Cell interface {
-	Storage
-	urdrv1connect.CellSubscribersServiceClient
 }
 
 // Any permits an unconditional write.

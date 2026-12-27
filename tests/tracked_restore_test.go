@@ -2,8 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
@@ -25,44 +22,19 @@ import (
 // the rows of a View belong to the events that the Cell still has.
 
 // overRestores runs a test with a Cell and a function that restores its storage
-// and opens it again: in the process, behind a server for each epoch, and behind
-// one server that opens the storage again while its clients go on.
+// and opens it again.
 func overRestores(t *testing.T, test func(t *testing.T, cell urdr.Cell, restore func() urdr.Cell)) {
+	t.Helper()
 	overRestoresWithin(t, 0, test)
 }
 
 func overRestoresWithin(t *testing.T, lifetime time.Duration, test func(t *testing.T, cell urdr.Cell, restore func() urdr.Cell)) {
-	for _, over := range []string{"direct", "http", "reopened"} {
-		t.Run(over, func(t *testing.T) {
-			t.Parallel()
-			_, cell, restart := openTestCell(t, 4, 0, lifetime)
-			if err := cell.Migrate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if over == "direct" {
-				test(t, cell, func() urdr.Cell { return restart(nil) })
-				return
-			}
-			var handler *atomic.Pointer[http.Handler]
-			var srv *httptest.Server
-			connected := func(c urdr.Cell) urdr.Cell {
-				h := http.Handler(cluster.Handler(c))
-				if handler == nil || over == "http" {
-					current := new(atomic.Pointer[http.Handler])
-					handler = current
-					srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*current.Load()).ServeHTTP(w, r) }))
-					t.Cleanup(srv.Close)
-				}
-				handler.Store(&h)
-				remote, err := urdr.Connect(context.Background(), srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return remote
-			}
-			test(t, connected(cell), func() urdr.Cell { return connected(restart(nil)) })
-		})
+	t.Helper()
+	_, cell, restart := openTestCell(t, 4, 0, lifetime)
+	if err := cell.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
 	}
+	test(t, cell, func() urdr.Cell { return restart(nil) })
 }
 
 // interrupted calls before in front of each step on the application's database.

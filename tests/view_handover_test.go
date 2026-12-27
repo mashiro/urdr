@@ -17,7 +17,7 @@ import (
 // while an event waits. The View then moves too, and still waits for that event.
 func TestSplitMovesTheWaitForAView(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		b, sent := newBooks(t), &notices{keys: map[string]int{}}
 		old := releaseOn(t, b, b, cell, sent, "v1", "v2")

@@ -44,7 +44,8 @@ func wantMissed(t *testing.T, err error) {
 
 // A command decides only on a state with every event of its streams.
 func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		former := newFormerRelease(open(nil).cell)
 		transfer := urdr.NewCommand2(former.accounts, (*testv1.TransferRequest).GetFromId, former.accounts, (*testv1.TransferRequest).GetToId,
@@ -123,7 +124,8 @@ func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
 func TestAnUpcasterDoesNotGetAnUnknownEvent(t *testing.T) {
 	for name, ignorable := range map[string]bool{"used": false, "ignorable": true} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				testUpcasterOfUnknownEvents(t, func() *deployment {
 					now := open(nil)
 					now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
@@ -196,7 +198,8 @@ func (c *slowCommit) CommitDecision(ctx context.Context, r *v.CommitDecisionRequ
 // A command that may have been decided is not refused as one that was not. With a
 // command ID, the caller can send it again in any case.
 func TestAnUncertainCommandIsNotSentToAnotherRelease(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		for _, id := range []string{"", "k"} {
 			slow := &slowCommit{}
@@ -238,7 +241,8 @@ func TestAnUncertainCommandIsNotSentToAnotherRelease(t *testing.T) {
 // A release does not hand on a state that misses an event, whether that matters
 // to its own decisions or not.
 func TestNoSnapshotMissesAnEvent(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		every := func(s *oldStream) { s.SnapshotEvery(2, "1") }
 		former := newFormerRelease(open(nil).cell, every)
@@ -283,7 +287,8 @@ func oldLimiter(r *formerRelease) *urdr.Command[oldAccount, *testv1.OpenRequest]
 
 // The same for the former release, whose command commits on its own rows.
 func TestAnEventBetweenADecisionAndItsCommit(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		meddling := &meddler{}
 		former := newFormerRelease(open(func(c urdr.Cell) urdr.Cell { meddling.Cell = c; return meddling }).cell)
@@ -326,7 +331,8 @@ func (c *historyReads) ReadHistory(ctx context.Context, r *v.ReadHistoryRequest)
 // A release that has dropped an ignorable event keeps snapshots of its own. Neither
 // release uses the ones of the other.
 func TestSnapshotsWithoutAnIgnorableEvent(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		now := open(nil)
 		now.accounts.SnapshotEvery(2, "1")
@@ -376,11 +382,12 @@ func TestRowsNeedEveryEventOfTheirStreams(t *testing.T) {
 
 // Both releases have the same version of the state.
 func testRowsOfUnknownEvents(t *testing.T, every uint64) {
+	t.Parallel()
 	rowsOf := func(a *accountStream) *urdr.Index[*accountRow, string] {
 		a.SnapshotEvery(every, "1")
 		return emptyAccounts(a)
 	}
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
 			t.Helper()
@@ -434,7 +441,8 @@ func testRowsOfUnknownEvents(t *testing.T, every uint64) {
 
 // The release says that the event does not matter to one that does not know it.
 func TestAnIgnorableEventHoldsNobodyUp(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		former := newFormerRelease(open(nil).cell)
 		openOld := oldLimiter(former)
@@ -459,7 +467,8 @@ func TestAnIgnorableEventHoldsNobodyUp(t *testing.T) {
 
 // A release that only reads the event is released first.
 func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		former := newFormerRelease(open(nil).cell)
 		former.start(t)
@@ -750,7 +759,8 @@ func TestAClientDoesNotLookForAReleaseThatDoesNotRun(t *testing.T) {
 // An Action of the former release cannot send a command on such a stream. The
 // event goes to a process that can.
 func TestASendGoesToTheReleaseThatKnowsTheEvent(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		const events = 5
 		var refused atomic.Int64

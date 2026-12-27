@@ -56,8 +56,8 @@ type Log struct {
 // the history from its data calls Validate before it uses the log.
 func New(source string, shards int, history History) Log { return Log{source, shards, history} }
 
-// Parse validates a remote description. A server that claims more shards than a
-// log can have is refused before anything visits or allocates them.
+// Parse validates a description. One with more shards than a log can have is
+// refused before anything visits or allocates them.
 func Parse(info *v.PositionInfo) (Log, error) {
 	invalid := connect.NewError(connect.CodeDataLoss, "invalid cell position configuration")
 	src, n := info.GetSource(), info.GetShards()
@@ -113,7 +113,7 @@ func (l Log) Validate() error {
 	return nil
 }
 
-// PositionInfo returns a detached description for HTTP clients.
+// PositionInfo returns a detached description.
 func (l Log) PositionInfo() *v.PositionInfo {
 	b := v.PositionInfo_builder{Source: l.source, Shards: uint32(l.shards), Epoch: l.Epoch()}
 	for _, e := range l.past() {

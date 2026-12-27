@@ -139,7 +139,8 @@ func TestWorkGoesOnBesideAReleaseWithANewEvent(t *testing.T) {
 }
 
 func testWorkBesideANewEvent(t *testing.T, releases func(former urdr.Cell, now *deployment, trail *auditTrail) *formerRelease) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		const accounts = 100 // On 4 shards, where 16 streams each may fail.
 		trail := &auditTrail{versions: map[string][]uint64{}, changed: make(chan struct{})}
@@ -220,7 +221,8 @@ func (c retriedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest)
 func TestAViewWaitsForAnIgnorableEvent(t *testing.T) {
 	for name, converts := range map[string]bool{"every case": false, "an upcaster": true} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				retried := retriedCell{mu: new(sync.Mutex), again: map[string]int{}}
 				cell := open(func(c urdr.Cell) urdr.Cell { retried.Cell = c; return retried }).cell
 				now := open(nil)

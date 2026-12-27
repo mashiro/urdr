@@ -297,7 +297,7 @@ func (t *TrackedView[Tx]) passed(ctx context.Context, token string) (*v1.PassedR
 // reports false when the Cell does not have all of them.
 func (t *TrackedView[Tx]) resolve(ctx context.Context, q *question, written []*v1.WrittenRange) (bool, error) {
 	if len(written) == 0 {
-		return false, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server: it does not say which events a command wrote")
+		return false, connect.NewError(connect.CodeFailedPrecondition, "the Cell does not say which events the command wrote")
 	}
 	var positions []string
 	for _, w := range written {

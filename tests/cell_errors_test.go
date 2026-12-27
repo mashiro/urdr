@@ -13,7 +13,6 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
@@ -79,64 +78,51 @@ func (s cellErrorServer) Open(ctx context.Context, r *testv1.OpenRequest) (*test
 }
 
 func TestCellCommandErrors(t *testing.T) {
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			ctx := t.Context()
-			_, open := testStore(t)
-			var cell urdr.Cell = detailedCell{open()}
-			if err := cell.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if over == "http" {
-				srv := httptest.NewServer(cluster.Handler(cell))
-				defer srv.Close()
-				c, err := urdr.Connect(ctx, srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				cell = c
-			}
-			pairExpectedRace(t, cell)
-			app := urdr.New(cell)
-			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-			emails := urdr.NewUnique(app, "email")
-			urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
-				if o := e.Event.GetOpened(); o != nil {
-					tx.Claim(o.GetEmail())
-				}
-			})
-			impl := cellErrorServer{open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount)}
-			front := httptest.NewServer(app.Handler(urdr.Service(urdrtestv1connect.RegisterAccountServiceHandler, urdrtestv1connect.AccountServiceHandler(impl)), urdr.WithoutValidation()))
-			defer front.Close()
-			client := urdrtestv1connect.NewAccountServiceClient(connect.NewClient(connecthttp.NewTransport(front.Client(), front.URL)))
-			openReq := func(id, email, key string) *testv1.OpenRequest {
-				r := testv1.OpenRequest_builder{AccountId: id, Email: email}.Build()
-				r.SetCommandId(key)
-				return r
-			}
-			call := func(name string, want connect.Code, r *testv1.OpenRequest) {
-				_, err := client.Open(ctx, r)
-				if connect.CodeOf(err) != want && (want != 0 || err != nil) {
-					t.Errorf("%s: got %v (%v), want %v", name, connect.CodeOf(err), err, want)
-				}
-			}
-			_, err := client.Open(ctx, openReq("detail", "a@x", "k"))
-			var verdict *connect.Error
-			if !errors.As(err, &verdict) || verdict.Code() != connect.CodePermissionDenied || verdict.Message() != "restricted" || len(verdict.Details()) != 1 {
-				t.Errorf("lost verdict: %v", err)
-			} else if got, e := connectproto.UnmarshalErrorDetail(verdict.Details()[0]); e != nil || !proto.Equal(got, getAccountReq("detail")) {
-				t.Errorf("detail: %v %v", got, e)
-			}
-			call("open", 0, openReq("1", "a@x", "k1"))
-			call("decision rejected", connect.CodeFailedPrecondition, openReq("1", "a@x", "k2"))
-			call("id reused", connect.CodeInvalidArgument, openReq("1", "b@x", "k1"))
-			call("unique taken", connect.CodeAlreadyExists, openReq("2", "a@x", "k3"))
-			if err := accounts.Delete(ctx, "1"); err != nil {
-				t.Fatal(err)
-			}
-			call("deleted stream", connect.CodeFailedPrecondition, openReq("1", "c@x", "k4"))
-		})
+	ctx := t.Context()
+	_, open := testStore(t)
+	var cell urdr.Cell = detailedCell{open()}
+	if err := cell.Migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
+	pairExpectedRace(t, cell)
+	app := urdr.New(cell)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	emails := urdr.NewUnique(app, "email")
+	urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
+		if o := e.Event.GetOpened(); o != nil {
+			tx.Claim(o.GetEmail())
+		}
+	})
+	impl := cellErrorServer{open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount)}
+	front := httptest.NewServer(app.Handler(urdr.Service(urdrtestv1connect.RegisterAccountServiceHandler, urdrtestv1connect.AccountServiceHandler(impl)), urdr.WithoutValidation()))
+	defer front.Close()
+	client := urdrtestv1connect.NewAccountServiceClient(connect.NewClient(connecthttp.NewTransport(front.Client(), front.URL)))
+	openReq := func(id, email, key string) *testv1.OpenRequest {
+		r := testv1.OpenRequest_builder{AccountId: id, Email: email}.Build()
+		r.SetCommandId(key)
+		return r
+	}
+	call := func(name string, want connect.Code, r *testv1.OpenRequest) {
+		_, err := client.Open(ctx, r)
+		if connect.CodeOf(err) != want && (want != 0 || err != nil) {
+			t.Errorf("%s: got %v (%v), want %v", name, connect.CodeOf(err), err, want)
+		}
+	}
+	_, err := client.Open(ctx, openReq("detail", "a@x", "k"))
+	var verdict *connect.Error
+	if !errors.As(err, &verdict) || verdict.Code() != connect.CodePermissionDenied || verdict.Message() != "restricted" || len(verdict.Details()) != 1 {
+		t.Errorf("lost verdict: %v", err)
+	} else if got, e := connectproto.UnmarshalErrorDetail(verdict.Details()[0]); e != nil || !proto.Equal(got, getAccountReq("detail")) {
+		t.Errorf("detail: %v %v", got, e)
+	}
+	call("open", 0, openReq("1", "a@x", "k1"))
+	call("decision rejected", connect.CodeFailedPrecondition, openReq("1", "a@x", "k2"))
+	call("id reused", connect.CodeInvalidArgument, openReq("1", "b@x", "k1"))
+	call("unique taken", connect.CodeAlreadyExists, openReq("2", "a@x", "k3"))
+	if err := accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	call("deleted stream", connect.CodeFailedPrecondition, openReq("1", "c@x", "k4"))
 }
 
 type detailedCell struct{ urdr.Cell }

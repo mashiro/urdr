@@ -77,14 +77,11 @@ See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
 cross-stream sagas with Actions, broker outbox
 relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `ops.ReadStatus`,
-`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP,
-[mount `cluster.Handler(client)`](API.md#independent-storage-service)
-after migration. A client of that server needs no FoundationDB binding.
+`urdrtest.Settle`, and `foundationdb.Audit`.
 `Open` verifies the domain before serving. Closing the Cell keeps the
 shared database handle alive.
 
-The returned `urdr.Cell` implements all
-`ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
+The returned `urdr.Cell` implements all storage operations (`ReadHistory`, `ReadStreamPage`,
 `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`, `PassedEvent`,
 `CaptureReplay`, and `ReadReplay`) as well as `SubscriberProgress` (enabling
 `ops.ReadStatus`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
@@ -290,8 +287,7 @@ wakeups, even though an idle poll with a live watch needs no transaction.
 
 Obtain `inspector, ok := cell.(foundationdb.Inspector)`
 from a Cell opened by `foundationdb.Open` or `OpenDomain`. Check `ok` when
-the Cell may come from another source. The HTTP client does not expose these
-diagnostics.
+the Cell may come from another source.
 
 - `Audit(ctx)` verifies the log and subscriber lanes.
 - `Progress(subscriber)` reads total events and acknowledged events across
@@ -479,8 +475,7 @@ cover fixed ownership, typed routing, cursor isolation and stamp ordering.
 ## Why a transaction failed
 
 A call that got no result from FoundationDB returns `Unavailable` with the text
-`storage outcome unresolved`. The process that runs the direct adapter, which is
-the Cell server behind HTTP, logs the cause with the FoundationDB error `code`,
+`storage outcome unresolved`. The process logs the cause with the FoundationDB error `code`,
 at most once a second for each code. `unlogged` counts the failures in between. For
 example, 1031 says that a transaction took longer than five seconds, which
 points to a database that is stalled or recovering.

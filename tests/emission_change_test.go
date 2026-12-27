@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,7 +15,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/emission"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -81,7 +79,8 @@ func TestDeletingAStreamBetweenPagesOfClaims(t *testing.T) {
 	} {
 		for _, how := range []string{"one process", "another process", "lost answers"} {
 			t.Run(c.name+"/"+how, func(t *testing.T) {
-				onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+				t.Parallel()
+				onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 					ctx := awaitCtx(t)
 					old := open(nil)
 					old.migrate(t)
@@ -172,7 +171,8 @@ func (r *deployment) wantOpen(t *testing.T, id string) {
 // A release cannot rebuild the claims of a stream type that it does not
 // register. It learns that before anything closes.
 func TestRebuildNeedsEveryStreamTypeOfTheNamespace(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		others := func(r *deployment, u *urdr.Unique, opts ...urdr.ClaimOption) *deployment {
 			urdr.ClaimUnique(u, urdr.NewStream[Account, *testv1.AccountEvent](r.app, "other"), claimParts, opts...)
@@ -233,7 +233,8 @@ func extendAccountEvents(t *testing.T, cell urdr.Cell, ignorable bool) *v.Emissi
 // A release that went back does not know a case that a later one has stored. It
 // cannot tell which values that case claims, and closes nothing.
 func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		old.migrate(t)
@@ -256,7 +257,8 @@ func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
 // Events that a client stored without the contract can have a case that nobody
 // has declared. The rebuild finds it, and the change ends without effect.
 func TestRebuildFindsAnUnknownStoredCase(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		next := open(nil)
 		next.emails()
@@ -330,7 +332,8 @@ func (c *endingRead) ReadEmission(ctx context.Context, r *v.ReadEmissionRequest)
 // changes cannot finish while they are closed. The change says so. Aborting it
 // lets the handler go on, and then another operation succeeds.
 func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		ending, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -458,58 +461,45 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 		}, connect.CodeDeadlineExceeded, context.DeadlineExceeded, []string{contention, noAnswer}, []string{"receipts", waits}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, over := range []string{"direct", "http"} {
-				t.Run(over, func(t *testing.T) {
-					t.Parallel()
-					ctx := awaitCtx(t)
-					db, another := testStore(t)
-					open := func(cell urdr.Cell) *deployment {
-						if over == "http" {
-							srv := httptest.NewServer(cluster.Handler(cell))
-							t.Cleanup(srv.Close)
-							c, err := urdr.Connect(ctx, srv.URL, srv.Client())
-							if err != nil {
-								t.Fatal(err)
-							}
-							cell = c
-						}
-						return &deployment{fixture: newFixtureFor(db, func() urdr.Cell { return cell })}
-					}
-					old := open(another())
-					old.onMoney()
-					old.migrate(t)
-					if err := old.moneyIn()(ctx, "a"); err != nil {
-						t.Fatal(err)
-					}
-					next := open(&answering{Cell: another(), answer: test.answer, rebuild: connect.NewError(connect.CodeUnavailable, former)})
-					next.onMoney()
-					next.accounts.Upcast("v1", centsInPlace)
-					next.emails() // Its claims are rebuilt before the wait.
-					change, err := ops.BeginEmissionChange(ctx, next.app, "v1")
-					if err != nil {
-						t.Fatal(err)
-					}
-					err = change.Complete(ctx)
-					if connect.CodeOf(err) != test.code || !errors.Is(err, test.is) {
-						t.Errorf("%v has the code %v", err, connect.CodeOf(err))
-					}
-					for _, what := range test.says {
-						if !strings.Contains(err.Error(), what) {
-							t.Errorf("%q does not say %q", err, what)
-						}
-					}
-					for _, what := range test.saysNoneOf {
-						if strings.Contains(err.Error(), what) {
-							t.Errorf("%q says %q", err, what)
-						}
-					}
-					if strings.Contains(err.Error(), former) {
-						t.Errorf("%q says why a step waited that is done", err)
-					}
-					if err := ops.AbortEmissionChange(ctx, old.app, "v1"); err != nil {
-						t.Error("the change has ended:", err)
-					}
-				})
+			t.Parallel()
+			ctx := awaitCtx(t)
+			db, another := testStore(t)
+			open := func(cell urdr.Cell) *deployment {
+				return &deployment{fixture: newFixtureFor(db, func() urdr.Cell { return cell })}
+			}
+			old := open(another())
+			old.onMoney()
+			old.migrate(t)
+			if err := old.moneyIn()(ctx, "a"); err != nil {
+				t.Fatal(err)
+			}
+			next := open(&answering{Cell: another(), answer: test.answer, rebuild: connect.NewError(connect.CodeUnavailable, former)})
+			next.onMoney()
+			next.accounts.Upcast("v1", centsInPlace)
+			next.emails() // Its claims are rebuilt before the wait.
+			change, err := ops.BeginEmissionChange(ctx, next.app, "v1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = change.Complete(ctx)
+			if connect.CodeOf(err) != test.code || !errors.Is(err, test.is) {
+				t.Errorf("%v has the code %v", err, connect.CodeOf(err))
+			}
+			for _, what := range test.says {
+				if !strings.Contains(err.Error(), what) {
+					t.Errorf("%q does not say %q", err, what)
+				}
+			}
+			for _, what := range test.saysNoneOf {
+				if strings.Contains(err.Error(), what) {
+					t.Errorf("%q says %q", err, what)
+				}
+			}
+			if strings.Contains(err.Error(), former) {
+				t.Errorf("%q says why a step waited that is done", err)
+			}
+			if err := ops.AbortEmissionChange(ctx, old.app, "v1"); err != nil {
+				t.Error("the change has ended:", err)
 			}
 		})
 	}

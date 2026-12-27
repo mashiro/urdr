@@ -16,7 +16,6 @@ import (
 	"github.com/mashiro/urdr/celltest"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/ops"
 	pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 	"github.com/mashiro/urdr/recovery"
@@ -31,9 +30,8 @@ import (
 // place in the log. A View of one Cell must never answer for the other.
 func RunBranches(t *testing.T, sameKeys bool, open func(*testing.T) celltest.Storage) {
 	t.Helper()
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) { runBranches(t, open(t), over == "http", sameKeys) })
-	}
+	runBranches(t, open(t), sameKeys)
+
 }
 
 type account struct{}
@@ -137,14 +135,11 @@ func (p *process) run(t *testing.T) {
 	urdrtest.Run(t, p.app)
 }
 
-func runBranches(t *testing.T, s celltest.Storage, http, sameKeys bool) {
+func runBranches(t *testing.T, s celltest.Storage, sameKeys bool) {
 	ctx := t.Context()
 	opened := func(s celltest.Storage) urdr.Cell {
 		t.Helper()
 		c, err := s.Open(ctx)
-		if err == nil && http {
-			c, err = remotetest.Cell(t, c)
-		}
 		if err != nil {
 			t.Fatal(err)
 		}

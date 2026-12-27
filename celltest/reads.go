@@ -50,8 +50,7 @@ func reason(want string) func(error) bool {
 	}
 }
 
-// checkPreparedRowReads is checkRowReads for prepared requests, which a client
-// of an HTTP Cell sends in another form.
+// checkPreparedRowReads is checkRowReads for prepared requests.
 func checkPreparedRowReads(t *testing.T, e *emissionCell) {
 	e.prepared = true
 	checkRowReads(t, e)

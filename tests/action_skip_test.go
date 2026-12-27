@@ -69,7 +69,8 @@ func TestActionChecksLedgerAtStartup(t *testing.T) {
 }
 
 func TestStandbyCannotSkip(t *testing.T) {
-	overBoth(t, func(t *testing.T, c urdr.Cell) {
+	t.Parallel()
+	onCell(t, func(t *testing.T, c urdr.Cell) {
 		ctx := awaitCtx(t)
 		gate := &staleSkip{Cell: c}
 		owner := func(dir recovery.SkipDirectory) (*fixture, *urdr.Action) {

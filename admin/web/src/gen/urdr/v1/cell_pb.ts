@@ -2,27 +2,25 @@
 // @generated from file urdr/v1/cell.proto (package urdr.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
-import type { Progress } from "./admin_pb";
-import { file_urdr_v1_admin } from "./admin_pb";
+import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file urdr/v1/cell.proto.
  */
 export const file_urdr_v1_cell: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiZgoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SDQoFZXBvY2gYKCABKAkSJwoLcGFzdF9lcG9jaHMYKSADKAsyEi51cmRyLnYxLlBhc3RFcG9jaCIoCglQYXN0RXBvY2gSDQoFZXBvY2gYASABKAkSDAoEZW5kcxgCIAMoDCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0In4KFERlc2NyaWJlQ2VsbFJlc3BvbnNlEigKCXBvc2l0aW9ucxgBIAEoCzIVLnVyZHIudjEuUG9zaXRpb25JbmZvEhsKE3N1cHBvcnRzX2Fja19wcmVmaXgYAiABKAgSHwoXc3VwcG9ydHNfcGFya2VkX3N0cmVhbXMYAyABKAgiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzczLJAQoPQ2VsbEluZm9TZXJ2aWNlEksKDERlc2NyaWJlQ2VsbBIcLnVyZHIudjEuRGVzY3JpYmVDZWxsUmVxdWVzdBodLnVyZHIudjEuRGVzY3JpYmVDZWxsUmVzcG9uc2USaQoWUmVhZFN1YnNjcmliZXJQcm9ncmVzcxImLnVyZHIudjEuUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QaJy51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_urdr_v1_admin]);
+  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiZgoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SDQoFZXBvY2gYKCABKAkSJwoLcGFzdF9lcG9jaHMYKSADKAsyEi51cmRyLnYxLlBhc3RFcG9jaCIoCglQYXN0RXBvY2gSDQoFZXBvY2gYASABKAkSDAoEZW5kcxgCIAMoDEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw");
 
 /**
- * PositionInfo is all that a client needs to check, compare and resume from the
- * event positions of a Cell without another call. A position has the source, the
+ * PositionInfo is all that is needed to check, compare and resume from the event
+ * positions of a Cell without another call. A position has the source, the
  * epoch in which the event was committed, the shard and a key. The events of one
  * shard are in the order of their keys, compared byte by byte. The key means
- * nothing to a client: keys can have different lengths, and the keys of two
+ * nothing to a reader: keys can have different lengths, and the keys of two
  * successive events tell nothing about the distance. A source has up to 512
  * bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
- * client refuses a Cell that claims more.
+ * description that claims more is refused.
  *
  * @generated from message urdr.v1.PositionInfo
  */
@@ -84,134 +82,4 @@ export type PastEpoch = Message<"urdr.v1.PastEpoch"> & {
  */
 export const PastEpochSchema: GenMessage<PastEpoch> = /*@__PURE__*/
   messageDesc(file_urdr_v1_cell, 1);
-
-/**
- * @generated from message urdr.v1.DescribeCellRequest
- */
-export type DescribeCellRequest = Message<"urdr.v1.DescribeCellRequest"> & {
-};
-
-/**
- * Describes the message urdr.v1.DescribeCellRequest.
- * Use `create(DescribeCellRequestSchema)` to create a new message.
- */
-export const DescribeCellRequestSchema: GenMessage<DescribeCellRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 2);
-
-/**
- * @generated from message urdr.v1.DescribeCellResponse
- */
-export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
-  /**
-   * @generated from field: urdr.v1.PositionInfo positions = 1;
-   */
-  positions?: PositionInfo | undefined;
-
-  /**
-   * @generated from field: bool supports_ack_prefix = 2;
-   */
-  supportsAckPrefix: boolean;
-
-  /**
-   * The server understands park and blocked of AckRequest, and has the calls
-   * for failures and skipped events.
-   *
-   * @generated from field: bool supports_parked_streams = 3;
-   */
-  supportsParkedStreams: boolean;
-};
-
-/**
- * Describes the message urdr.v1.DescribeCellResponse.
- * Use `create(DescribeCellResponseSchema)` to create a new message.
- */
-export const DescribeCellResponseSchema: GenMessage<DescribeCellResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 3);
-
-/**
- * @generated from message urdr.v1.ReadSubscriberProgressRequest
- */
-export type ReadSubscriberProgressRequest = Message<"urdr.v1.ReadSubscriberProgressRequest"> & {
-  /**
-   * @generated from field: repeated string subscribers = 1;
-   */
-  subscribers: string[];
-};
-
-/**
- * Describes the message urdr.v1.ReadSubscriberProgressRequest.
- * Use `create(ReadSubscriberProgressRequestSchema)` to create a new message.
- */
-export const ReadSubscriberProgressRequestSchema: GenMessage<ReadSubscriberProgressRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 4);
-
-/**
- * @generated from message urdr.v1.SubscriberProgress
- */
-export type SubscriberProgress = Message<"urdr.v1.SubscriberProgress"> & {
-  /**
-   * @generated from field: string source = 1;
-   */
-  source: string;
-
-  /**
-   * @generated from field: urdr.v1.Progress progress = 2;
-   */
-  progress?: Progress | undefined;
-
-  /**
-   * @generated from field: uint32 error_code = 3;
-   */
-  errorCode: number;
-};
-
-/**
- * Describes the message urdr.v1.SubscriberProgress.
- * Use `create(SubscriberProgressSchema)` to create a new message.
- */
-export const SubscriberProgressSchema: GenMessage<SubscriberProgress> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 5);
-
-/**
- * @generated from message urdr.v1.ReadSubscriberProgressResponse
- */
-export type ReadSubscriberProgressResponse = Message<"urdr.v1.ReadSubscriberProgressResponse"> & {
-  /**
-   * @generated from field: repeated urdr.v1.SubscriberProgress subscribers = 1;
-   */
-  subscribers: SubscriberProgress[];
-};
-
-/**
- * Describes the message urdr.v1.ReadSubscriberProgressResponse.
- * Use `create(ReadSubscriberProgressResponseSchema)` to create a new message.
- */
-export const ReadSubscriberProgressResponseSchema: GenMessage<ReadSubscriberProgressResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 6);
-
-/**
- * CellInfoService exposes read-only configuration and delivery progress.
- * Only the storage process may migrate the database.
- *
- * @generated from service urdr.v1.CellInfoService
- */
-export const CellInfoService: GenService<{
-  /**
-   * @generated from rpc urdr.v1.CellInfoService.DescribeCell
-   */
-  describeCell: {
-    methodKind: "unary";
-    input: typeof DescribeCellRequestSchema;
-    output: typeof DescribeCellResponseSchema;
-  },
-  /**
-   * @generated from rpc urdr.v1.CellInfoService.ReadSubscriberProgress
-   */
-  readSubscriberProgress: {
-    methodKind: "unary";
-    input: typeof ReadSubscriberProgressRequestSchema;
-    output: typeof ReadSubscriberProgressResponseSchema;
-  },
-}> = /*@__PURE__*/
-  serviceDesc(file_urdr_v1_cell, 0);
 

@@ -11,30 +11,6 @@ import "urdr/v1/group.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
-// Storage protocol for an application with independently deployed business types.
-service ClusterService {
-  // Identity names the log that this Cell owns. The source never changes. A
-  // restore of the database starts a new epoch.
-  rpc Identity(IdentityRequest) returns (IdentityResponse);
-  rpc ReadHistory(ReadHistoryRequest) returns (ReadHistoryResponse);
-  rpc ReadStreamPage(ReadStreamPageRequest) returns (ReadStreamPageResponse);
-  rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
-  rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
-  rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
-  // Return a grant without advancing or counting a failed event.
-  rpc ReleaseGrant(ReleaseGrantRequest) returns (ReleaseGrantResponse);
-  rpc Ack(AckRequest) returns (AckResponse);
-  // Passed tells how far a subscriber is with everything one command wrote.
-  // It refuses a token that this database did not issue, that names a deleted
-  // stream or that is from before the database was restored.
-  rpc Passed(PassedRequest) returns (PassedResponse);
-  // PassedEvent tells whether a subscriber is done with one event, or whether
-  // the event was deleted before its checkpoint.
-  rpc PassedEvent(PassedEventRequest) returns (PassedEventResponse);
-  rpc CaptureReplay(CaptureReplayRequest) returns (CaptureReplayResponse);
-  rpc ReadReplay(ReadReplayRequest) returns (ReadReplayResponse);
-}
-
 message IdentityRequest {}
 message IdentityResponse {
   string source = 1;
@@ -196,11 +172,6 @@ message CommitDecisionRequest {
   // keeps the outcome until then at least.
   bool prepared = 18;
   google.protobuf.Timestamp decide_before = 19;
-  // The command_id of a prepared request or an effect on the way to a Cell
-  // server, which has command_id empty then. A server that would ignore
-  // prepared, decide_before or effect finds no command ID and refuses the
-  // request.
-  string guarded_command_id = 20;
   // Set for the command of a committed firing. It can run again for as long as
   // the firing is there, so the Cell never forgets the outcome.
   bool firing = 21;
@@ -276,10 +247,6 @@ message AckRequest {
   // Last completed position, inclusive. Empty acknowledges the entire grant.
   // The next grant starts after the acknowledged prefix.
   string through_position = 3;
-  // urdr.Connect sends the grant ID here instead of grant_id unless the whole
-  // grant was handled. A server that ignores through_position, park or blocked
-  // then has no grant to acknowledge.
-  string prefix_grant_id = 4;
   string subscriber = 1;
   string grant_id = 2;
   // Park the streams of these events, which must be in the acknowledged part.
@@ -388,29 +355,6 @@ message ReadReplayResponse {
   // the end position of the request when done.
   string next_position = 2;
   bool done = 3;
-}
-
-// CellSubscribersService controls durable delivery across all workers.
-service CellSubscribersService {
-  // PullDelivery reads worker state in the transaction issuing the grant.
-  rpc PullDelivery(PullDeliveryRequest) returns (PullDeliveryResponse);
-  rpc StartSubscriber(StartSubscriberRequest) returns (StartSubscriberResponse);
-  rpc PauseSubscriber(PauseSubscriberRequest) returns (PauseSubscriberResponse);
-  // SetHandlerVersion moves a subscriber to any handler version, including
-  // an older one after a rollback. StartSubscriber only raises it.
-  rpc SetHandlerVersion(SetHandlerVersionRequest) returns (SetHandlerVersionResponse);
-  // ReadFailure returns an event the subscriber fails on, for the status.
-  rpc ReadFailure(ReadFailureRequest) returns (ReadFailureResponse);
-  // ListParked pages through the parked streams of every shard.
-  rpc ListParked(ListParkedRequest) returns (ListParkedResponse);
-  // SkipFailure gives up on a failed event, for an operator or for a worker
-  // that has retried it long enough. In one transaction it marks the event,
-  // records the request and makes the shard or the parked stream due. The next
-  // grant that holds the event lists it as skipped. The call also succeeds,
-  // without another record, when someone else skips the event at the same
-  // time. FailedPrecondition when the subscriber is paused or does not fail on
-  // the event.
-  rpc SkipFailure(SkipFailureRequest) returns (SkipFailureResponse);
 }
 
 // DeliveryFailure is an event whose handler keeps failing. It stops its shard
@@ -568,17 +512,6 @@ message SetHandlerVersionRequest {
 }
 message SetHandlerVersionResponse {}
 
-// CellInspectService is for operators. External event consumers use audited replay.
-service CellInspectService {
-  rpc ReadEvent(ReadEventRequest) returns (ReadEventResponse);
-  rpc ReadLatest(ReadLatestRequest) returns (ReadLatestResponse);
-  rpc ListStreams(Inspection.ListStreamsRequest) returns (Inspection.ListStreamsResponse);
-  rpc ReadActivity(ReadActivityRequest) returns (ReadActivityResponse);
-  // ReadAudit also answers while the audit is missing, has expired or stopped
-  // the Cell.
-  rpc ReadAudit(ReadAuditRequest) returns (ReadAuditResponse);
-}
-
 message ReadAuditRequest {}
 message ReadAuditResponse {
   AuditStatus audit = 1;
@@ -630,27 +563,6 @@ message ReadActivityResponse {
   uint64 total_events = 1;
   repeated ActivityCount counts = 2;
   bool partial = 3;
-}
-
-// CellStateService stores urdr's versioned worker state, one shard per call.
-service CellStateService {
-  rpc GetState(GetStateRequest) returns (GetStateResponse);
-  rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
-  rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
-  // ApplyDelivery changes the steps of an event that a Reactor handles, in the
-  // transaction that checks its grant. FailedPrecondition once the grant is not
-  // valid any more, and Aborted when an entry has another version, as for
-  // ApplyState. RecordEffect records the steps of an Action.
-  rpc ApplyDelivery(ApplyDeliveryRequest) returns (ApplyDeliveryResponse);
-  // Order a tracked send and its outcome against revocation of the grant.
-  rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
-  // Record what the destination decided about an unresolved send of a paused
-  // subscriber. It starts no attempt, acknowledges nothing and replaces no
-  // decision.
-  rpc ReconcileEffect(ReconcileEffectRequest) returns (ReconcileEffectResponse);
-  // Change one timer, its due index and the record of the change together.
-  // ApplyState refuses these entries.
-  rpc ChangeTimer(ChangeTimerRequest) returns (ChangeTimerResponse);
 }
 
 // TimerName identifies a timer in a Cell. It does not depend on a group, a
@@ -1004,20 +916,6 @@ message ApplyDeliveryRequest {
   repeated StateChange changes = 5;
 }
 message ApplyDeliveryResponse {}
-
-// CellAtomicService records one command on one or two streams. The first
-// stream owns the outcome, including the versions of both streams.
-service CellAtomicService {
-  rpc DeleteStream(DeleteStreamRequest) returns (DeleteStreamResponse);
-  rpc CommitAtomic(CommitAtomicRequest) returns (CommitAtomicResponse);
-  rpc LookupAtomic(LookupAtomicRequest) returns (LookupAtomicResponse);
-  rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
-  // SweepUnique removes at most one page of invalidated claims.
-  rpc SweepUnique(SweepUniqueRequest) returns (SweepUniqueResponse);
-  // ListRows returns a page of a list in the order of their sort values and stream
-  // IDs. It has every command that returned before the call.
-  rpc ListRows(ListRowsRequest) returns (ListRowsResponse);
-}
 
 message CommitAtomicRequest {
   repeated CommitDecisionRequest decisions = 1;

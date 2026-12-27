@@ -8032,32 +8032,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\bposition\x18\x05 \x01(\tR\bposition\x12\x1c\n" +
 	"\tcompleted\x18\x06 \x01(\bR\tcompleted\"L\n" +
 	"\x17ReleaseOmissionResponse\x121\n" +
-	"\bomission\x18\x01 \x01(\v2\x15.urdr.v1.ViewOmissionR\bomission2\x84\x0e\n" +
-	"\x13CellEmissionService\x12K\n" +
-	"\fReadEmission\x12\x1c.urdr.v1.ReadEmissionRequest\x1a\x1d.urdr.v1.ReadEmissionResponse\x12Q\n" +
-	"\x0eExtendEmission\x12\x1e.urdr.v1.ExtendEmissionRequest\x1a\x1f.urdr.v1.ExtendEmissionResponse\x12`\n" +
-	"\x13BeginEmissionChange\x12#.urdr.v1.BeginEmissionChangeRequest\x1a$.urdr.v1.BeginEmissionChangeResponse\x12N\n" +
-	"\rRebuildClaims\x12\x1d.urdr.v1.RebuildClaimsRequest\x1a\x1e.urdr.v1.RebuildClaimsResponse\x12B\n" +
-	"\tStoreRows\x12\x19.urdr.v1.StoreRowsRequest\x1a\x1a.urdr.v1.StoreRowsResponse\x12B\n" +
-	"\tCheckRows\x12\x19.urdr.v1.CheckRowsRequest\x1a\x1a.urdr.v1.CheckRowsResponse\x12H\n" +
-	"\vRetireLists\x12\x1b.urdr.v1.RetireListsRequest\x1a\x1c.urdr.v1.RetireListsResponse\x12N\n" +
-	"\rRecordProcess\x12\x1d.urdr.v1.RecordProcessRequest\x1a\x1e.urdr.v1.RecordProcessResponse\x12N\n" +
-	"\rListProcesses\x12\x1d.urdr.v1.ListProcessesRequest\x1a\x1e.urdr.v1.ListProcessesResponse\x12K\n" +
-	"\fFreezeGroups\x12\x1c.urdr.v1.FreezeGroupsRequest\x1a\x1d.urdr.v1.FreezeGroupsResponse\x12E\n" +
-	"\n" +
-	"MoveGroups\x12\x1a.urdr.v1.MoveGroupsRequest\x1a\x1b.urdr.v1.MoveGroupsResponse\x12W\n" +
-	"\x10ActivateEmission\x12 .urdr.v1.ActivateEmissionRequest\x1a!.urdr.v1.ActivateEmissionResponse\x12N\n" +
-	"\rAbortEmission\x12\x1d.urdr.v1.AbortEmissionRequest\x1a\x1e.urdr.v1.AbortEmissionResponse\x12?\n" +
-	"\bReadView\x12\x18.urdr.v1.ReadViewRequest\x1a\x19.urdr.v1.ReadViewResponse\x12T\n" +
-	"\x0fBeginViewSwitch\x12\x1f.urdr.v1.BeginViewSwitchRequest\x1a .urdr.v1.BeginViewSwitchResponse\x12Z\n" +
-	"\x11PrepareViewSwitch\x12!.urdr.v1.PrepareViewSwitchRequest\x1a\".urdr.v1.PrepareViewSwitchResponse\x12]\n" +
-	"\x12ActivateViewSwitch\x12\".urdr.v1.ActivateViewSwitchRequest\x1a#.urdr.v1.ActivateViewSwitchResponse\x12T\n" +
-	"\x0fAbortViewSwitch\x12\x1f.urdr.v1.AbortViewSwitchRequest\x1a .urdr.v1.AbortViewSwitchResponse\x12E\n" +
-	"\n" +
-	"RetireView\x12\x1a.urdr.v1.RetireViewRequest\x1a\x1b.urdr.v1.RetireViewResponse\x12Q\n" +
-	"\x0eReadOperations\x12\x1e.urdr.v1.ReadOperationsRequest\x1a\x1f.urdr.v1.ReadOperationsResponse\x12T\n" +
-	"\x0fReserveOmission\x12\x1f.urdr.v1.ReserveOmissionRequest\x1a .urdr.v1.ReserveOmissionResponse\x12T\n" +
-	"\x0fReleaseOmission\x12\x1f.urdr.v1.ReleaseOmissionRequest\x1a .urdr.v1.ReleaseOmissionResponseB\x85\x01\n" +
+	"\bomission\x18\x01 \x01(\v2\x15.urdr.v1.ViewOmissionR\bomissionB\x85\x01\n" +
 	"\vcom.urdr.v1B\rEmissionProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_emission_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
@@ -8149,134 +8124,90 @@ var file_urdr_v1_emission_proto_goTypes = []any{
 	(*durationpb.Duration)(nil),         // 83: google.protobuf.Duration
 }
 var file_urdr_v1_emission_proto_depIdxs = []int32{
-	6,   // 0: urdr.v1.EmissionContract.types:type_name -> urdr.v1.EmissionType
-	11,  // 1: urdr.v1.EmissionContract.required:type_name -> urdr.v1.RequiredProcessing
-	10,  // 2: urdr.v1.EmissionContract.generations:type_name -> urdr.v1.ClaimGeneration
-	5,   // 3: urdr.v1.EmissionContract.lists:type_name -> urdr.v1.ListVersion
-	7,   // 4: urdr.v1.EmissionType.cases:type_name -> urdr.v1.EmissionCase
-	9,   // 5: urdr.v1.EmissionType.claims:type_name -> urdr.v1.ClaimRule
-	0,   // 6: urdr.v1.EmissionOperation.stage:type_name -> urdr.v1.EmissionOperation.Stage
-	12,  // 7: urdr.v1.EmissionOperation.closed:type_name -> urdr.v1.ClosedEvents
-	13,  // 8: urdr.v1.EmissionOperation.cut:type_name -> urdr.v1.EmissionCut
-	17,  // 9: urdr.v1.EmissionOperation.groups:type_name -> urdr.v1.GroupMove
-	81,  // 10: urdr.v1.EmissionOperation.begun_at:type_name -> google.protobuf.Timestamp
-	82,  // 11: urdr.v1.GroupChange.contract:type_name -> urdr.v1.GroupContract
-	16,  // 12: urdr.v1.GroupChange.split:type_name -> urdr.v1.NewGroup
-	82,  // 13: urdr.v1.NewGroup.contract:type_name -> urdr.v1.GroupContract
-	15,  // 14: urdr.v1.GroupMove.change:type_name -> urdr.v1.GroupChange
-	12,  // 15: urdr.v1.EmissionState.closed:type_name -> urdr.v1.ClosedEvents
-	18,  // 16: urdr.v1.ReadEmissionResponse.state:type_name -> urdr.v1.EmissionState
-	4,   // 17: urdr.v1.ReadEmissionResponse.contract:type_name -> urdr.v1.EmissionContract
-	14,  // 18: urdr.v1.ReadEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
-	4,   // 19: urdr.v1.ExtendEmissionRequest.declared:type_name -> urdr.v1.EmissionContract
-	8,   // 20: urdr.v1.ExtendEmissionRequest.stored:type_name -> urdr.v1.StoredCases
-	18,  // 21: urdr.v1.ExtendEmissionResponse.state:type_name -> urdr.v1.EmissionState
-	4,   // 22: urdr.v1.ExtendEmissionResponse.contract:type_name -> urdr.v1.EmissionContract
-	4,   // 23: urdr.v1.BeginEmissionChangeRequest.declared:type_name -> urdr.v1.EmissionContract
-	24,  // 24: urdr.v1.BeginEmissionChangeRequest.ended:type_name -> urdr.v1.EndedProcessing
-	15,  // 25: urdr.v1.BeginEmissionChangeRequest.groups:type_name -> urdr.v1.GroupChange
-	14,  // 26: urdr.v1.BeginEmissionChangeResponse.operation:type_name -> urdr.v1.EmissionOperation
-	26,  // 27: urdr.v1.RebuildClaimsRequest.stage:type_name -> urdr.v1.EmissionStage
-	27,  // 28: urdr.v1.RebuildClaimsRequest.claims:type_name -> urdr.v1.StreamClaims
-	30,  // 29: urdr.v1.RowChange.keys:type_name -> urdr.v1.RowKey
-	29,  // 30: urdr.v1.StreamRow.row:type_name -> urdr.v1.RowChange
-	31,  // 31: urdr.v1.StoreRowsRequest.rows:type_name -> urdr.v1.StreamRow
-	33,  // 32: urdr.v1.StoreRowsRequest.fill:type_name -> urdr.v1.RowFill
-	81,  // 33: urdr.v1.RowCheck.checked_at:type_name -> google.protobuf.Timestamp
-	31,  // 34: urdr.v1.CheckRowsRequest.rows:type_name -> urdr.v1.StreamRow
-	33,  // 35: urdr.v1.CheckRowsRequest.page:type_name -> urdr.v1.RowFill
-	35,  // 36: urdr.v1.CheckRowsResponse.check:type_name -> urdr.v1.RowCheck
-	4,   // 37: urdr.v1.RetireListsRequest.declared:type_name -> urdr.v1.EmissionContract
-	83,  // 38: urdr.v1.RetireListsRequest.unused_for:type_name -> google.protobuf.Duration
-	79,  // 39: urdr.v1.ListUses.used_at:type_name -> urdr.v1.ListUses.UsedAtEntry
-	80,  // 40: urdr.v1.ListUses.decided_at:type_name -> urdr.v1.ListUses.DecidedAtEntry
-	44,  // 41: urdr.v1.RecordProcessRequest.process:type_name -> urdr.v1.Process
-	44,  // 42: urdr.v1.ListProcessesResponse.processes:type_name -> urdr.v1.Process
-	45,  // 43: urdr.v1.Process.knows:type_name -> urdr.v1.KnownCases
-	81,  // 44: urdr.v1.Process.seen_at:type_name -> google.protobuf.Timestamp
-	14,  // 45: urdr.v1.RebuildClaimsResponse.operation:type_name -> urdr.v1.EmissionOperation
-	26,  // 46: urdr.v1.FreezeGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
-	14,  // 47: urdr.v1.FreezeGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
-	26,  // 48: urdr.v1.MoveGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
-	14,  // 49: urdr.v1.MoveGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
-	26,  // 50: urdr.v1.ActivateEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
-	14,  // 51: urdr.v1.ActivateEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
-	26,  // 52: urdr.v1.AbortEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
-	14,  // 53: urdr.v1.AbortEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
-	57,  // 54: urdr.v1.ViewState.omitted:type_name -> urdr.v1.ViewOmissions
-	13,  // 55: urdr.v1.ViewOmissions.last:type_name -> urdr.v1.EmissionCut
-	1,   // 56: urdr.v1.ViewSwitch.stage:type_name -> urdr.v1.ViewSwitch.Stage
-	12,  // 57: urdr.v1.ViewSwitch.closed:type_name -> urdr.v1.ClosedEvents
-	13,  // 58: urdr.v1.ViewSwitch.last_dependent:type_name -> urdr.v1.EmissionCut
-	13,  // 59: urdr.v1.ViewSwitch.cut:type_name -> urdr.v1.EmissionCut
-	81,  // 60: urdr.v1.ViewSwitch.begun_at:type_name -> google.protobuf.Timestamp
-	56,  // 61: urdr.v1.ReadViewResponse.state:type_name -> urdr.v1.ViewState
-	58,  // 62: urdr.v1.ReadViewResponse.operation:type_name -> urdr.v1.ViewSwitch
-	58,  // 63: urdr.v1.BeginViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	26,  // 64: urdr.v1.PrepareViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
-	58,  // 65: urdr.v1.PrepareViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	26,  // 66: urdr.v1.ActivateViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
-	58,  // 67: urdr.v1.ActivateViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	26,  // 68: urdr.v1.AbortViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
-	58,  // 69: urdr.v1.AbortViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
-	2,   // 70: urdr.v1.ViewOmission.stage:type_name -> urdr.v1.ViewOmission.Stage
-	81,  // 71: urdr.v1.ViewOmission.begun_at:type_name -> google.protobuf.Timestamp
-	14,  // 72: urdr.v1.ReadOperationsResponse.change:type_name -> urdr.v1.EmissionOperation
-	58,  // 73: urdr.v1.ReadOperationsResponse.view_switch:type_name -> urdr.v1.ViewSwitch
-	71,  // 74: urdr.v1.ReadOperationsResponse.omissions:type_name -> urdr.v1.ViewOmission
-	71,  // 75: urdr.v1.ReserveOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
-	71,  // 76: urdr.v1.ReleaseOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
-	81,  // 77: urdr.v1.ListUses.UsedAtEntry.value:type_name -> google.protobuf.Timestamp
-	81,  // 78: urdr.v1.ListUses.DecidedAtEntry.value:type_name -> google.protobuf.Timestamp
-	19,  // 79: urdr.v1.CellEmissionService.ReadEmission:input_type -> urdr.v1.ReadEmissionRequest
-	21,  // 80: urdr.v1.CellEmissionService.ExtendEmission:input_type -> urdr.v1.ExtendEmissionRequest
-	23,  // 81: urdr.v1.CellEmissionService.BeginEmissionChange:input_type -> urdr.v1.BeginEmissionChangeRequest
-	28,  // 82: urdr.v1.CellEmissionService.RebuildClaims:input_type -> urdr.v1.RebuildClaimsRequest
-	32,  // 83: urdr.v1.CellEmissionService.StoreRows:input_type -> urdr.v1.StoreRowsRequest
-	36,  // 84: urdr.v1.CellEmissionService.CheckRows:input_type -> urdr.v1.CheckRowsRequest
-	38,  // 85: urdr.v1.CellEmissionService.RetireLists:input_type -> urdr.v1.RetireListsRequest
-	40,  // 86: urdr.v1.CellEmissionService.RecordProcess:input_type -> urdr.v1.RecordProcessRequest
-	42,  // 87: urdr.v1.CellEmissionService.ListProcesses:input_type -> urdr.v1.ListProcessesRequest
-	48,  // 88: urdr.v1.CellEmissionService.FreezeGroups:input_type -> urdr.v1.FreezeGroupsRequest
-	50,  // 89: urdr.v1.CellEmissionService.MoveGroups:input_type -> urdr.v1.MoveGroupsRequest
-	52,  // 90: urdr.v1.CellEmissionService.ActivateEmission:input_type -> urdr.v1.ActivateEmissionRequest
-	54,  // 91: urdr.v1.CellEmissionService.AbortEmission:input_type -> urdr.v1.AbortEmissionRequest
-	59,  // 92: urdr.v1.CellEmissionService.ReadView:input_type -> urdr.v1.ReadViewRequest
-	61,  // 93: urdr.v1.CellEmissionService.BeginViewSwitch:input_type -> urdr.v1.BeginViewSwitchRequest
-	63,  // 94: urdr.v1.CellEmissionService.PrepareViewSwitch:input_type -> urdr.v1.PrepareViewSwitchRequest
-	65,  // 95: urdr.v1.CellEmissionService.ActivateViewSwitch:input_type -> urdr.v1.ActivateViewSwitchRequest
-	67,  // 96: urdr.v1.CellEmissionService.AbortViewSwitch:input_type -> urdr.v1.AbortViewSwitchRequest
-	69,  // 97: urdr.v1.CellEmissionService.RetireView:input_type -> urdr.v1.RetireViewRequest
-	73,  // 98: urdr.v1.CellEmissionService.ReadOperations:input_type -> urdr.v1.ReadOperationsRequest
-	75,  // 99: urdr.v1.CellEmissionService.ReserveOmission:input_type -> urdr.v1.ReserveOmissionRequest
-	77,  // 100: urdr.v1.CellEmissionService.ReleaseOmission:input_type -> urdr.v1.ReleaseOmissionRequest
-	20,  // 101: urdr.v1.CellEmissionService.ReadEmission:output_type -> urdr.v1.ReadEmissionResponse
-	22,  // 102: urdr.v1.CellEmissionService.ExtendEmission:output_type -> urdr.v1.ExtendEmissionResponse
-	25,  // 103: urdr.v1.CellEmissionService.BeginEmissionChange:output_type -> urdr.v1.BeginEmissionChangeResponse
-	47,  // 104: urdr.v1.CellEmissionService.RebuildClaims:output_type -> urdr.v1.RebuildClaimsResponse
-	34,  // 105: urdr.v1.CellEmissionService.StoreRows:output_type -> urdr.v1.StoreRowsResponse
-	37,  // 106: urdr.v1.CellEmissionService.CheckRows:output_type -> urdr.v1.CheckRowsResponse
-	46,  // 107: urdr.v1.CellEmissionService.RetireLists:output_type -> urdr.v1.RetireListsResponse
-	41,  // 108: urdr.v1.CellEmissionService.RecordProcess:output_type -> urdr.v1.RecordProcessResponse
-	43,  // 109: urdr.v1.CellEmissionService.ListProcesses:output_type -> urdr.v1.ListProcessesResponse
-	49,  // 110: urdr.v1.CellEmissionService.FreezeGroups:output_type -> urdr.v1.FreezeGroupsResponse
-	51,  // 111: urdr.v1.CellEmissionService.MoveGroups:output_type -> urdr.v1.MoveGroupsResponse
-	53,  // 112: urdr.v1.CellEmissionService.ActivateEmission:output_type -> urdr.v1.ActivateEmissionResponse
-	55,  // 113: urdr.v1.CellEmissionService.AbortEmission:output_type -> urdr.v1.AbortEmissionResponse
-	60,  // 114: urdr.v1.CellEmissionService.ReadView:output_type -> urdr.v1.ReadViewResponse
-	62,  // 115: urdr.v1.CellEmissionService.BeginViewSwitch:output_type -> urdr.v1.BeginViewSwitchResponse
-	64,  // 116: urdr.v1.CellEmissionService.PrepareViewSwitch:output_type -> urdr.v1.PrepareViewSwitchResponse
-	66,  // 117: urdr.v1.CellEmissionService.ActivateViewSwitch:output_type -> urdr.v1.ActivateViewSwitchResponse
-	68,  // 118: urdr.v1.CellEmissionService.AbortViewSwitch:output_type -> urdr.v1.AbortViewSwitchResponse
-	70,  // 119: urdr.v1.CellEmissionService.RetireView:output_type -> urdr.v1.RetireViewResponse
-	74,  // 120: urdr.v1.CellEmissionService.ReadOperations:output_type -> urdr.v1.ReadOperationsResponse
-	76,  // 121: urdr.v1.CellEmissionService.ReserveOmission:output_type -> urdr.v1.ReserveOmissionResponse
-	78,  // 122: urdr.v1.CellEmissionService.ReleaseOmission:output_type -> urdr.v1.ReleaseOmissionResponse
-	101, // [101:123] is the sub-list for method output_type
-	79,  // [79:101] is the sub-list for method input_type
-	79,  // [79:79] is the sub-list for extension type_name
-	79,  // [79:79] is the sub-list for extension extendee
-	0,   // [0:79] is the sub-list for field type_name
+	6,  // 0: urdr.v1.EmissionContract.types:type_name -> urdr.v1.EmissionType
+	11, // 1: urdr.v1.EmissionContract.required:type_name -> urdr.v1.RequiredProcessing
+	10, // 2: urdr.v1.EmissionContract.generations:type_name -> urdr.v1.ClaimGeneration
+	5,  // 3: urdr.v1.EmissionContract.lists:type_name -> urdr.v1.ListVersion
+	7,  // 4: urdr.v1.EmissionType.cases:type_name -> urdr.v1.EmissionCase
+	9,  // 5: urdr.v1.EmissionType.claims:type_name -> urdr.v1.ClaimRule
+	0,  // 6: urdr.v1.EmissionOperation.stage:type_name -> urdr.v1.EmissionOperation.Stage
+	12, // 7: urdr.v1.EmissionOperation.closed:type_name -> urdr.v1.ClosedEvents
+	13, // 8: urdr.v1.EmissionOperation.cut:type_name -> urdr.v1.EmissionCut
+	17, // 9: urdr.v1.EmissionOperation.groups:type_name -> urdr.v1.GroupMove
+	81, // 10: urdr.v1.EmissionOperation.begun_at:type_name -> google.protobuf.Timestamp
+	82, // 11: urdr.v1.GroupChange.contract:type_name -> urdr.v1.GroupContract
+	16, // 12: urdr.v1.GroupChange.split:type_name -> urdr.v1.NewGroup
+	82, // 13: urdr.v1.NewGroup.contract:type_name -> urdr.v1.GroupContract
+	15, // 14: urdr.v1.GroupMove.change:type_name -> urdr.v1.GroupChange
+	12, // 15: urdr.v1.EmissionState.closed:type_name -> urdr.v1.ClosedEvents
+	18, // 16: urdr.v1.ReadEmissionResponse.state:type_name -> urdr.v1.EmissionState
+	4,  // 17: urdr.v1.ReadEmissionResponse.contract:type_name -> urdr.v1.EmissionContract
+	14, // 18: urdr.v1.ReadEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
+	4,  // 19: urdr.v1.ExtendEmissionRequest.declared:type_name -> urdr.v1.EmissionContract
+	8,  // 20: urdr.v1.ExtendEmissionRequest.stored:type_name -> urdr.v1.StoredCases
+	18, // 21: urdr.v1.ExtendEmissionResponse.state:type_name -> urdr.v1.EmissionState
+	4,  // 22: urdr.v1.ExtendEmissionResponse.contract:type_name -> urdr.v1.EmissionContract
+	4,  // 23: urdr.v1.BeginEmissionChangeRequest.declared:type_name -> urdr.v1.EmissionContract
+	24, // 24: urdr.v1.BeginEmissionChangeRequest.ended:type_name -> urdr.v1.EndedProcessing
+	15, // 25: urdr.v1.BeginEmissionChangeRequest.groups:type_name -> urdr.v1.GroupChange
+	14, // 26: urdr.v1.BeginEmissionChangeResponse.operation:type_name -> urdr.v1.EmissionOperation
+	26, // 27: urdr.v1.RebuildClaimsRequest.stage:type_name -> urdr.v1.EmissionStage
+	27, // 28: urdr.v1.RebuildClaimsRequest.claims:type_name -> urdr.v1.StreamClaims
+	30, // 29: urdr.v1.RowChange.keys:type_name -> urdr.v1.RowKey
+	29, // 30: urdr.v1.StreamRow.row:type_name -> urdr.v1.RowChange
+	31, // 31: urdr.v1.StoreRowsRequest.rows:type_name -> urdr.v1.StreamRow
+	33, // 32: urdr.v1.StoreRowsRequest.fill:type_name -> urdr.v1.RowFill
+	81, // 33: urdr.v1.RowCheck.checked_at:type_name -> google.protobuf.Timestamp
+	31, // 34: urdr.v1.CheckRowsRequest.rows:type_name -> urdr.v1.StreamRow
+	33, // 35: urdr.v1.CheckRowsRequest.page:type_name -> urdr.v1.RowFill
+	35, // 36: urdr.v1.CheckRowsResponse.check:type_name -> urdr.v1.RowCheck
+	4,  // 37: urdr.v1.RetireListsRequest.declared:type_name -> urdr.v1.EmissionContract
+	83, // 38: urdr.v1.RetireListsRequest.unused_for:type_name -> google.protobuf.Duration
+	79, // 39: urdr.v1.ListUses.used_at:type_name -> urdr.v1.ListUses.UsedAtEntry
+	80, // 40: urdr.v1.ListUses.decided_at:type_name -> urdr.v1.ListUses.DecidedAtEntry
+	44, // 41: urdr.v1.RecordProcessRequest.process:type_name -> urdr.v1.Process
+	44, // 42: urdr.v1.ListProcessesResponse.processes:type_name -> urdr.v1.Process
+	45, // 43: urdr.v1.Process.knows:type_name -> urdr.v1.KnownCases
+	81, // 44: urdr.v1.Process.seen_at:type_name -> google.protobuf.Timestamp
+	14, // 45: urdr.v1.RebuildClaimsResponse.operation:type_name -> urdr.v1.EmissionOperation
+	26, // 46: urdr.v1.FreezeGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
+	14, // 47: urdr.v1.FreezeGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
+	26, // 48: urdr.v1.MoveGroupsRequest.stage:type_name -> urdr.v1.EmissionStage
+	14, // 49: urdr.v1.MoveGroupsResponse.operation:type_name -> urdr.v1.EmissionOperation
+	26, // 50: urdr.v1.ActivateEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
+	14, // 51: urdr.v1.ActivateEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
+	26, // 52: urdr.v1.AbortEmissionRequest.stage:type_name -> urdr.v1.EmissionStage
+	14, // 53: urdr.v1.AbortEmissionResponse.operation:type_name -> urdr.v1.EmissionOperation
+	57, // 54: urdr.v1.ViewState.omitted:type_name -> urdr.v1.ViewOmissions
+	13, // 55: urdr.v1.ViewOmissions.last:type_name -> urdr.v1.EmissionCut
+	1,  // 56: urdr.v1.ViewSwitch.stage:type_name -> urdr.v1.ViewSwitch.Stage
+	12, // 57: urdr.v1.ViewSwitch.closed:type_name -> urdr.v1.ClosedEvents
+	13, // 58: urdr.v1.ViewSwitch.last_dependent:type_name -> urdr.v1.EmissionCut
+	13, // 59: urdr.v1.ViewSwitch.cut:type_name -> urdr.v1.EmissionCut
+	81, // 60: urdr.v1.ViewSwitch.begun_at:type_name -> google.protobuf.Timestamp
+	56, // 61: urdr.v1.ReadViewResponse.state:type_name -> urdr.v1.ViewState
+	58, // 62: urdr.v1.ReadViewResponse.operation:type_name -> urdr.v1.ViewSwitch
+	58, // 63: urdr.v1.BeginViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	26, // 64: urdr.v1.PrepareViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
+	58, // 65: urdr.v1.PrepareViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	26, // 66: urdr.v1.ActivateViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
+	58, // 67: urdr.v1.ActivateViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	26, // 68: urdr.v1.AbortViewSwitchRequest.stage:type_name -> urdr.v1.EmissionStage
+	58, // 69: urdr.v1.AbortViewSwitchResponse.operation:type_name -> urdr.v1.ViewSwitch
+	2,  // 70: urdr.v1.ViewOmission.stage:type_name -> urdr.v1.ViewOmission.Stage
+	81, // 71: urdr.v1.ViewOmission.begun_at:type_name -> google.protobuf.Timestamp
+	14, // 72: urdr.v1.ReadOperationsResponse.change:type_name -> urdr.v1.EmissionOperation
+	58, // 73: urdr.v1.ReadOperationsResponse.view_switch:type_name -> urdr.v1.ViewSwitch
+	71, // 74: urdr.v1.ReadOperationsResponse.omissions:type_name -> urdr.v1.ViewOmission
+	71, // 75: urdr.v1.ReserveOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
+	71, // 76: urdr.v1.ReleaseOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
+	81, // 77: urdr.v1.ListUses.UsedAtEntry.value:type_name -> google.protobuf.Timestamp
+	81, // 78: urdr.v1.ListUses.DecidedAtEntry.value:type_name -> google.protobuf.Timestamp
+	79, // [79:79] is the sub-list for method output_type
+	79, // [79:79] is the sub-list for method input_type
+	79, // [79:79] is the sub-list for extension type_name
+	79, // [79:79] is the sub-list for extension extendee
+	0,  // [0:79] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_emission_proto_init() }
@@ -8293,7 +8224,7 @@ func file_urdr_v1_emission_proto_init() {
 			NumEnums:      3,
 			NumMessages:   78,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_emission_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_emission_proto_depIdxs,

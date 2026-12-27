@@ -4,9 +4,9 @@ package urdr_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,13 +18,15 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -33,7 +35,7 @@ import (
 // guarantees are at stake, then check what the database holds and what
 // the application does when it runs again.
 
-// Variables a child process reads: the point it stops at, its Cell endpoint, and the file its mailer writes to.
+// Variables a child process reads: the point it stops at, its database, and the file its mailer writes to.
 const (
 	envCrashAt    = "URDR_CRASH_AT"
 	envCrashDB    = "URDR_CRASH_DB"
@@ -189,8 +191,8 @@ func mails(t *testing.T, path string) []string {
 	return strings.Fields(string(data))
 }
 
-// crashCell kills the HTTP client at a protocol boundary. The parent
-// continues serving the same Cell across process restarts.
+// crashCell kills the child process at a protocol boundary. The database stays,
+// and the test goes on with it.
 type crashCell struct {
 	urdr.Cell
 	crash func(string)
@@ -238,7 +240,7 @@ func runCrashChild(at string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	s, err := urdr.Connect(ctx, os.Getenv(envCrashDB), nil)
+	s, err := openCrashed(ctx, os.Getenv(envCrashDB))
 	if err != nil {
 		fail(err)
 	}
@@ -284,6 +286,15 @@ func fail(err error) {
 	os.Exit(2)
 }
 
+// openCrashed opens the database of a crash test, in the test and in its child
+// process. dsn names a domain on FoundationDB.
+func openCrashed(ctx context.Context, dsn string) (urdr.Cell, error) {
+	if os.Getenv("URDR_TEST_CELL") == "foundationdb" {
+		return foundationdb.OpenDomain(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), dsn, dsn, 4)
+	}
+	return postgres.Driver{Options: []postgres.Option{postgres.WithShards(4)}}.Open(ctx, dsn)
+}
+
 // crashed is a database the crash tests share with a child process.
 type crashed struct {
 	cell  urdr.Cell
@@ -293,11 +304,25 @@ type crashed struct {
 
 func newCrashed(t *testing.T) *crashed {
 	t.Helper()
-	_, open := testStore(t)
-	cell := open()
-	srv := httptest.NewServer(cluster.Handler(cell))
-	t.Cleanup(srv.Close)
-	c := &crashed{cell: cell, dsn: srv.URL,
+	var dsn string
+	switch os.Getenv("URDR_TEST_CELL") {
+	case "memory":
+		t.Skip("a Cell in memory ends with its process")
+	case "foundationdb":
+		dsn = "test-" + rand.Text()
+	default:
+		dsn = postgrestest.Pool(t).Config().ConnString()
+	}
+	cell, err := openCrashed(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := cell.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	c := &crashed{cell: cell, dsn: dsn,
 		mails: filepath.Join(t.TempDir(), "mails"),
 	}
 	// The child process finds the tables made.

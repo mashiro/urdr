@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -10,7 +9,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
@@ -60,9 +58,7 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 	page := v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build()
 	for _, fill := range []bool{false, true} {
 		s := &lookupHistory{Cell: urdrtest.NewCluster(), page: page, started: make(chan struct{}), resume: make(chan struct{})}
-		srv := httptest.NewServer(cluster.Handler(s))
-		defer srv.Close()
-		app := connectedApp(t, srv)
+		app := urdr.New(s)
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 		ctx, cancel := context.WithCancel(t.Context())

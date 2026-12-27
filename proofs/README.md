@@ -176,17 +176,15 @@ model does not say that old tables stay unchanged before the database has the ne
 epoch, because they do not. The reason in an error and the lost connection to a
 Cell are only in the Go tests.
 None of the five covers an `Isolate` that stops between two subscribers,
-a marker that is damaged and not lost, polls that answer from memory, revoked grants, the epoch in HTTP
-requests, the query period of tokens, held schedules, the version of a
-FoundationDB cluster, the order in which PostgreSQL transactions lock tables, a
+a marker that is damaged and not lost, polls that answer from memory, revoked grants, the
+query period of tokens, held schedules, the version of a FoundationDB cluster, the order in which PostgreSQL transactions lock tables, a
 restore between two attempts of a deletion or the checks that compare a database
 with its recorded ends when it opens. Only Go tests cover those:
 `TestInterruptedIsolate`, `TestWritersLockInOneOrder`,
 `TestARestoreRefusesARetriedDeletion`, `TestARestoreWaitsForALockedDeletion`,
 `TestIsolateWithDamagedControl`, `TestIsolateWithADamagedMarker`,
 `TestRestoreWakesPolls`, `TestStalePollOfALeasedShard`, `TestStaleSweep`,
-`TestRestore`, `TestRequestsWithoutAnEpoch`, `TestRequestsWithSeveralEpochs`,
-`TestTokenExpiry`, `TestRestoreToAnOlderCluster` and
+`TestRestore`, `TestTokenExpiry`, `TestRestoreToAnOlderCluster` and
 `TestOpenRefusesAMixedRestore`.
 [protocol/Halts](protocol/Halts.qnt) checks ownership during audit, lane
 repair and loss of a registration. It also checks that a change of the

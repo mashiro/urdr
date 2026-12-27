@@ -2,9 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,44 +10,53 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-func connectedApp(t *testing.T, srv *httptest.Server) *urdr.App {
-	t.Helper()
-	c, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return urdr.New(c)
+// lostAnswerCell loses the answer of the first commit, and then one read.
+type lostAnswerCell struct {
+	urdr.Cell
+	lost, interrupted atomic.Bool
 }
 
-func TestRemoteRoundTrip(t *testing.T) {
+func (c *lostAnswerCell) CommitDecision(ctx context.Context, r *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
+	out, err := c.Cell.CommitDecision(ctx, r)
+	if err == nil && c.lost.CompareAndSwap(false, true) {
+		return nil, connect.NewError(connect.CodeUnavailable, "lost answer")
+	}
+	return out, err
+}
+
+func (c *lostAnswerCell) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
+	if c.lost.Load() && c.interrupted.CompareAndSwap(false, true) {
+		return nil, connect.NewError(connect.CodeUnavailable, "lost read")
+	}
+	return c.Cell.ReadHistory(ctx, r)
+}
+
+// tailReads counts the reads of a stream's history.
+type tailReads struct {
+	urdr.Cell
+	reads atomic.Int32
+	down  atomic.Bool
+}
+
+func (c *tailReads) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
+	c.reads.Add(1)
+	if c.down.Load() {
+		return nil, connect.NewError(connect.CodeUnavailable, "down")
+	}
+	return c.Cell.ReadHistory(ctx, r)
+}
+
+func TestACommandOutlivesALostAnswer(t *testing.T) {
 	t.Parallel()
 	_, open := testStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	handler := cluster.Handler(open())
-	var lost, interrupted atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if lost.Load() && strings.HasSuffix(r.URL.Path, "/ReadHistory") && interrupted.CompareAndSwap(false, true) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/CommitDecision") && lost.CompareAndSwap(false, true) {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, r)
-			if response.Code != 200 {
-				t.Errorf("commit returned %d", response.Code)
-			}
-			panic(http.ErrAbortHandler)
-		}
-		handler.ServeHTTP(w, r)
-	}))
-	defer srv.Close()
-	app := connectedApp(t, srv)
+	cell := &lostAnswerCell{Cell: open()}
+	app := urdr.New(cell)
 	if err := app.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +67,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !lost.Load() || !interrupted.Load() || old.Version != 1 || old.State.Balance != 7 {
+	if !cell.lost.Load() || !cell.interrupted.Load() || old.Version != 1 || old.State.Balance != 7 {
 		t.Fatal("lost response was not recovered")
 	}
 	next, err := cmd.Execute(ctx, withID(depositReq("11", 5), "two"))
@@ -92,11 +98,11 @@ func TestRemoteRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRemoteHistoryTail(t *testing.T) {
+func TestStateReadsOnlyTheTail(t *testing.T) {
 	t.Parallel()
 	_, open := testStore(t)
 	ctx := t.Context()
-	service := open()
+	service := &tailReads{Cell: open()}
 	seed, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -113,11 +119,7 @@ func TestRemoteHistoryTail(t *testing.T) {
 	}
 	commit(0, "initial", events[:256])
 	commit(256, "tail", events[256:])
-	var reads atomic.Int32
-	h := cluster.Handler(service)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); h.ServeHTTP(w, r) }))
-	defer srv.Close()
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](connectedApp(t, srv), "account")
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(service), "account")
 	accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		d := e.GetDeposited()
 		d.SetAmount(d.GetAmount() + 1)
@@ -130,29 +132,27 @@ func TestRemoteHistoryTail(t *testing.T) {
 		}
 	}
 	check(0, 257)
-	reads.Store(0)
+	service.reads.Store(0)
 	commit(257, "peer", events[:1])
 	check(0, 258)
 	check(0, 258)
-	if n := reads.Load(); n != 2 {
-		t.Errorf("want one validated tail request per read, got %d", n)
+	if n := service.reads.Load(); n != 2 {
+		t.Errorf("want one read of the tail each, got %d", n)
 	}
 	check(1, 1)
-	srv.Close()
+	service.down.Store(true)
 	if _, _, err := accounts.StateAt(ctx, "11", 0); err == nil {
-		t.Fatal("served cached state without a live owner")
+		t.Fatal("served cached state without the Cell")
 	}
 }
 
-func TestRemoteMetadataPropagation(t *testing.T) {
+func TestMetadataReachesAnotherApp(t *testing.T) {
 	t.Parallel()
 	_, open := testStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	srv := httptest.NewServer(cluster.Handler(open()))
-	defer srv.Close()
-
-	app := connectedApp(t, srv)
+	cell := open()
+	app := urdr.New(cell)
 	if err := app.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestRemoteMetadataPropagation(t *testing.T) {
 
 	assertDelivery := func(subName string) string {
 		t.Helper()
-		client := connectedApp(t, srv)
+		client := urdr.New(cell)
 		stream := urdr.NewStream[Account, *testv1.AccountEvent](client, "account")
 		r := urdr.NewView(client, subName)
 		gotCh := make(chan urdr.Delivery[*testv1.AccountEvent], 1)
