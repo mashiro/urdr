@@ -40,8 +40,7 @@ Opening an App does not move data or change ownership.
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
-  functions; `httpjson` answers them over plain HTTP with JSON as a
-  Connect server would.
+  functions.
 - **Commands, events and queries are types defined in `.proto`.**
 - **Storage sits behind the Cell contract**. The direct adapters are
   `store/foundationdb` and `store/postgres`. An in-memory implementation for
@@ -856,7 +855,7 @@ upcaster changes.
 
 ## 8. Telemetry and Operations
 
-- OpenTelemetry spans and metrics via the `otel` extension (trace context
+- OpenTelemetry spans and metrics through the application's SDK (trace context
   propagates from commands into Actions and timers).
 - The in-app and standalone consoles use the Cell registry for stream
   types, event unions, groups and commands. The registry and

@@ -3,22 +3,18 @@ package urdr
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	connectcors "connectrpc.com/cors"
 	"connectrpc.com/grpcreflect/v2"
 	"connectrpc.com/validate"
-	"github.com/rs/cors"
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
@@ -29,7 +25,7 @@ import (
 const shutdownGrace = 10 * time.Second
 
 // ServeOption is an option of Serve and Handler: a HandlerOption,
-// AdminServer, CORS or RunWith.
+// AdminServer or RunWith.
 type ServeOption interface{ applyServe(*serveConfig) }
 
 // AdminOption is an option of AdminServer and AdminHandler: a
@@ -65,8 +61,6 @@ type serveConfig struct {
 	// readyz is whether the server answers GET /readyz (the application's,
 	// not the admin server).
 	readyz bool
-	// origins are CORS's.
-	origins []string
 	// admin is AdminServer's.
 	admin *adminServer
 	// streams are AdminStreams', and hosts AllowHosts'.
@@ -220,9 +214,8 @@ func HTTP(pattern string, h http.Handler) HandlerOption {
 }
 
 // Middleware wraps what the server serves (its services and plain HTTP
-// handlers; not urdr's /readyz and CORS preflights) in the middleware, the
-// first given outermost: e.g.
-// authentication that sends a browser to sign in, as admin.Authenticate
+// handlers; not urdr's /readyz) in the middleware, the first given outermost:
+// e.g. authentication that sends a browser to sign in, as admin.Authenticate
 // does. On the admin server it runs after the host check (AllowHosts). It
 // panics on a nil middleware.
 func Middleware(m func(http.Handler) http.Handler) HandlerOption {
@@ -231,105 +224,6 @@ func Middleware(m func(http.Handler) http.Handler) HandlerOption {
 	}
 	return func(c *serveConfig) { c.middleware = append(c.middleware, m) }
 }
-
-// CORS lets web pages from the origins call the services from a browser
-// (e.g. with connect-web), answering their preflight requests and adding
-// the CORS headers to the responses: the methods and headers the Connect
-// and gRPC-Web protocols use, Authorization, and the trace context
-// (traceparent, tracestate, baggage). An origin is an http or https
-// scheme, a host and a port other than the scheme's default, as a browser
-// sends it, e.g. "https://app.example.com" or "http://localhost:5173";
-// "*" as the host's first label allows its subdomains
-// ("https://*.example.com"). The pages may send cookies (credentials).
-// "*" alone allows every origin, without cookies. CORS given again adds
-// its origins. It answers before Middleware, so that a preflight request
-// needs no authentication. An application that needs other headers serves
-// its own CORS handler instead, as Middleware. It panics when no origin is
-// given, on an origin of another form (with a path, "null"), and on "*"
-// among other origins (when the server is made).
-func CORS(origins ...string) ServeOption {
-	if len(origins) == 0 {
-		panic("urdr: CORS requires an origin")
-	}
-	for _, o := range origins {
-		if o == "*" {
-			continue
-		}
-		if err := checkOrigin(o); err != nil {
-			panic(fmt.Sprintf("urdr: CORS given %q: %v", o, err))
-		}
-	}
-	return serveOnly(func(c *serveConfig) { c.origins = append(c.origins, origins...) })
-}
-
-// mixesEvery reports whether origins has "*" and another origin.
-func mixesEvery(origins []string) bool {
-	return slices.Contains(origins, "*") && slices.ContainsFunc(origins, func(o string) bool { return o != "*" })
-}
-
-// newCORS returns the CORS handler for the origins, or nil for none.
-func newCORS(origins []string) *cors.Cors {
-	if len(origins) == 0 {
-		return nil
-	}
-	every := slices.Contains(origins, "*")
-	if mixesEvery(origins) {
-		panic("urdr: CORS given \"*\" among other origins; \"*\" alone allows every origin")
-	}
-	return cors.New(cors.Options{
-		AllowedOrigins:   origins,
-		AllowedMethods:   connectcors.AllowedMethods(),
-		AllowedHeaders:   append(connectcors.AllowedHeaders(), "Authorization", "Traceparent", "Tracestate", "Baggage"),
-		ExposedHeaders:   connectcors.ExposedHeaders(),
-		AllowCredentials: !every,
-		// How long a browser may keep a preflight's answer: two hours,
-		// what Chromium allows at most.
-		MaxAge: int((2 * time.Hour).Seconds()),
-	})
-}
-
-// checkOrigin returns why o is not an origin as a browser sends it, which
-// CORS takes: an http or https scheme, a host whose first label may be
-// "*", and a port other than the scheme's default.
-func checkOrigin(o string) error {
-	scheme, rest, ok := strings.Cut(o, "://")
-	if !ok || (scheme != "http" && scheme != "https") {
-		return errors.New("an origin starts with http:// or https://")
-	}
-	var port string
-	var hasPort bool
-	if strings.HasPrefix(rest, "[") {
-		end := strings.Index(rest, "]")
-		if end < 0 || net.ParseIP(rest[1:end]) == nil {
-			return errors.New("the IPv6 address is not one")
-		}
-		if after := rest[end+1:]; after != "" {
-			if port, hasPort = strings.CutPrefix(after, ":"); !hasPort {
-				return errors.New(originForm)
-			}
-		}
-	} else {
-		var host string
-		host, port, hasPort = strings.Cut(rest, ":")
-		host = strings.TrimPrefix(host, "*.")
-		if host == "" || strings.ContainsAny(host, "*/?#@[] ") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
-			return errors.New(originForm)
-		}
-	}
-	if hasPort {
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 || strconv.FormatUint(n, 10) != port {
-			return errors.New("the port is not one a browser sends")
-		}
-		if (scheme == "http" && n == 80) || (scheme == "https" && n == 443) {
-			return errors.New("browsers leave out the scheme's default port; leave it out")
-		}
-	}
-	return nil
-}
-
-// originForm says what checkOrigin takes.
-const originForm = "an origin is a scheme, a host and an optional port, with no path; \"*\" may only be the host's first label"
 
 // RunWith chooses what Serve's Run runs (Only, Except): everything, by
 // default. Handler ignores it.
@@ -442,9 +336,6 @@ func (a *App) handler(c serveConfig) http.Handler {
 	}
 	if c.readyz && !slices.ContainsFunc(c.routes, servesReadyz) {
 		h = a.readyz(h)
-	}
-	if cors := newCORS(c.origins); cors != nil {
-		h = cors.Handler(h)
 	}
 	return h
 }

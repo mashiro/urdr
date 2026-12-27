@@ -11,10 +11,8 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/connect/v2/connectinprocess"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/httpjson"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 )
@@ -44,35 +42,7 @@ func openPaths(t *testing.T, f *fixture, handle openHandler) map[string]openHand
 		"without a command service":  overHTTP(f.app.Handler(urdrtestv1connect.ServeAccountService(server))),
 		"a server of its own":        overHTTP(own(urdr.NewCommandService(server.rpcs...).Interceptor())),
 		"without the interceptor":    overHTTP(own()),
-		"plain JSON":                 openJSON(t, handle),
 		"the command service's path": testv1.NewAccountServiceOpenClient(path(t, "http", f, server).commands).Execute,
-	}
-}
-
-// openJSON serves the handler with httpjson.
-func openJSON(t *testing.T, handle openHandler) openHandler {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, handle) }))
-	t.Cleanup(srv.Close)
-	return func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
-		body, err := protojson.Marshal(r)
-		if err != nil {
-			return nil, err
-		}
-		q, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(string(body)))
-		if err != nil {
-			return nil, err
-		}
-		q.Header.Set("Content-Type", "application/json")
-		res, err := srv.Client().Do(q)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = res.Body.Close() }()
-		if res.StatusCode != http.StatusOK {
-			return nil, connect.Errorf(connect.CodeInvalidArgument, "status %d", res.StatusCode)
-		}
-		return &testv1.OpenResponse{}, nil
 	}
 }
 

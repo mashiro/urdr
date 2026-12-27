@@ -8,7 +8,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
-	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -16,6 +15,6 @@ func main() {
 	urdr.Run(urdr.Config{
 		Open:      postgres.Driver{Tracer: otelpgx.NewTracer()}.Open,
 		App:       cart.New,
-		Telemetry: otel.Startup("urdr-example-cart"),
+		Telemetry: telemetry,
 	})
 }

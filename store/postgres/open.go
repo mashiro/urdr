@@ -20,7 +20,7 @@ type Driver struct {
 	// without either (0 or less) pgxpool's default applies.
 	MaxConns int32
 	// Tracer instruments the queries, e.g. otelpgx.NewTracer(). Without one
-	// they are not traced, even with otel.Startup.
+	// they are not traced, even with urdr.Config.Telemetry.
 	Tracer pgx.QueryTracer
 	// Options are the store's, e.g. WithShards.
 	Options []Option

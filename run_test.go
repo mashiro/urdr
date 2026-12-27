@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,13 +12,11 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// cleanEnv keeps the developer's own settings from Run: it moves the test to
-// a directory without .env files and empties the optional variables. Call it
-// before setting any.
+// cleanEnv keeps the developer's own settings from Run: it empties the optional
+// variables. Call it before setting any.
 func cleanEnv(t *testing.T) {
 	t.Helper()
-	t.Chdir(t.TempDir())
-	for _, key := range []string{"APP_ENV", "ADDR", "ADMIN_ADDR", "CORS_ORIGINS"} {
+	for _, key := range []string{"ADDR", "ADMIN_ADDR"} {
 		t.Setenv(key, "")
 	}
 }
@@ -28,10 +25,9 @@ func TestRunReportsConfigurationErrorsTogether(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("ADDR", "broken")
 	t.Setenv("ADMIN_ADDR", "127.0.0.1:99999")
-	t.Setenv("CORS_ORIGINS", "*,https://example.com")
 	t.Setenv("DATABASE_URL", "postgres://user:secret@localhost/db")
 	err := urdr.RunContext(t.Context(), urdr.Config{})
-	for _, want := range []string{"ADDR: address broken", "ADMIN_ADDR:", "CORS_ORIGINS", "Open", "App"} {
+	for _, want := range []string{"ADDR: address broken", "ADMIN_ADDR:", "Open", "App"} {
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("want %s without secrets, got %v", want, err)
 		}
@@ -131,56 +127,6 @@ func TestStartupFailures(t *testing.T) {
 	}
 }
 
-func TestRunRefusesEveryOriginBesideTheAppsOwn(t *testing.T) {
-	cleanEnv(t)
-	t.Setenv("DATABASE_URL", "test://db")
-	t.Setenv("CORS_ORIGINS", "*")
-	p := &probe{Cell: urdrtest.NewCluster()}
-	err := urdr.RunContext(t.Context(), urdr.Config{
-		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
-		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
-			return urdr.New(cell, opts...), urdr.Server{Services: []urdr.ServeOption{urdr.CORS("https://shop.example")}}
-		},
-	})
-	if err == nil || !strings.Contains(err.Error(), "CORS_ORIGINS") || slices.Contains(p.calls, "migrate") {
-		t.Fatal(p.calls, err)
-	}
-}
-
-func TestRunAllowsEveryOriginTwice(t *testing.T) {
-	cleanEnv(t)
-	t.Setenv("DATABASE_URL", "test://db")
-	t.Setenv("CORS_ORIGINS", "*")
-	p := &probe{Cell: urdrtest.NewCluster(), fail: "migrate"}
-	err := urdr.RunContext(t.Context(), urdr.Config{
-		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
-		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
-			return urdr.New(cell, opts...), urdr.Server{Services: []urdr.ServeOption{urdr.CORS("*")}}
-		},
-	})
-	if !errors.Is(err, errStartup) {
-		t.Fatalf("did not reach migration: %v", err)
-	}
-}
-
-func TestRunPanicsOnTheAppsOriginsBeforeMigrating(t *testing.T) {
-	cleanEnv(t)
-	t.Setenv("DATABASE_URL", "test://db")
-	t.Setenv("CORS_ORIGINS", "https://b.example")
-	p := &probe{Cell: urdrtest.NewCluster()}
-	defer func() {
-		if r := recover(); r == nil || slices.Contains(p.calls, "migrate") {
-			t.Fatal(p.calls, r)
-		}
-	}()
-	_ = urdr.RunContext(t.Context(), urdr.Config{
-		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
-		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
-			return urdr.New(cell, opts...), urdr.Server{Services: []urdr.ServeOption{urdr.CORS("*", "https://a.example")}}
-		},
-	})
-}
-
 func TestRunPanicsOnASecondAdminServerBeforeMigrating(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("DATABASE_URL", "test://db")
@@ -230,47 +176,5 @@ func TestRunPassesDatabaseURLToOpen(t *testing.T) {
 		if !errors.Is(err, errStartup) {
 			t.Fatal(err)
 		}
-	}
-}
-
-// unsetenv unsets key until the test ends.
-func unsetenv(t *testing.T, key string) {
-	t.Helper()
-	t.Setenv(key, "")
-	if err := os.Unsetenv(key); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRunReadsDotEnvBeforeTelemetryAndOpen(t *testing.T) {
-	cleanEnv(t)
-	if err := os.WriteFile(".env", []byte("DATABASE_URL=test://file\nADDR=127.0.0.1:0\nURDR_TEST_DOTENV=file\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	unsetenv(t, "DATABASE_URL")
-	unsetenv(t, "URDR_TEST_DOTENV")
-	t.Setenv("ADDR", "127.0.0.1:1")
-	started := false
-	err := urdr.RunContext(t.Context(), urdr.Config{
-		Telemetry: func(context.Context) (urdr.Option, func(context.Context) error, error) {
-			started = true
-			if got := os.Getenv("URDR_TEST_DOTENV"); got != "file" {
-				t.Errorf("telemetry sees %q, want the value in .env", got)
-			}
-			return nil, nil, nil
-		},
-		Open: func(_ context.Context, raw string) (urdr.Cell, error) {
-			if raw != "test://file" {
-				t.Errorf("URL = %q, want the one in .env", raw)
-			}
-			return nil, errStartup
-		},
-		App: func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) { panic("unexpected app") },
-	})
-	if !errors.Is(err, errStartup) || !started {
-		t.Fatal(started, err)
-	}
-	if got := os.Getenv("ADDR"); got != "127.0.0.1:1" {
-		t.Errorf("ADDR = %q; .env replaced the environment's", got)
 	}
 }

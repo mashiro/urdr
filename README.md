@@ -60,9 +60,9 @@ You can also pass a Cell directly to `urdr.New`.
 - **[Emission contract](docs/API.md#emission-contract)**: the Cell checks in
   the command transaction that a writer agrees with the other releases on
   event cases, upcaster versions, claim rules and required processing.
-- **Any web framework**: commands and queries are plain Go functions;
-  `httpjson` answers them over plain HTTP with JSON from Echo, Gin, chi or
-  `net/http`.
+- **Any web framework**: commands and queries are plain Go functions that a
+  handler of Echo, Gin, chi or `net/http` can call. The Connect server also
+  answers plain JSON.
 - **Events for other services**: a View can
   [send them to Kafka or Redis](docs/API.md#sending-events-to-kafka-or-redis).
 - **Failed deliveries**: an event that keeps failing holds back its own
@@ -71,7 +71,7 @@ You can also pass a Cell directly to `urdr.New`.
 - **Operations**: pausing and resuming Views and Actions, per-shard lag metrics, an admin service with
   a web console (embedded or standalone against a Cell), the `urdr`
   CLI, gRPC reflection, snapshots, stream history and deletion, and
-  OpenTelemetry via the `otel` extension.
+  OpenTelemetry traces and metrics.
 - **Shared delivery progress**. Workers pull shard batches and acknowledge
   each grant after handling it. A worker that loses its grant can cause
   redelivery.
@@ -153,7 +153,7 @@ go run github.com/mashiro/urdr/cmd/urdr@latest new myapp
 
 The [starter](examples/starter/cmd/server/main.go) names its PostgreSQL
 opener, its application and its telemetry in `urdr.Config` and calls
-`urdr.Run`. Its database URL and listener are in `.env`, which `Run` reads
+`urdr.Run`. Its database URL and listener are in `.env`, which it loads
 when it starts, after your own settings in `.env.local`. It has no authentication.
 [Add authentication](docs/API.md#adding-authentication) before exposing it
 publicly.
@@ -309,8 +309,6 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `celltest/` — shared tests of the `urdr.Cell` contract.
 - `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
-- `otel/` — OpenTelemetry SDK extension.
-- `httpjson/` — plain HTTP/JSON handler adapter.
 - `urdrtest/` — test helpers for handlers, Views, Actions, and end-to-end runs.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
 - `tests/load/` — standalone k6 server and workloads.
