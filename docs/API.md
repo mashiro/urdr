@@ -1688,7 +1688,7 @@ the console offer the common ones without code.
   ```
   `urdr.AdminStreams(app.Streams()...)` lets it read every stream type of
   the application.
-  Or serve from a migrated Cell via `admin.Serve(ctx, addr, cell, opts...)` / `admin.Standalone(cell, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
+  Or serve from a migrated Cell via `admin.Serve(ctx, addr, cell, opts...)` / `admin.Standalone(cell, opts...)` with `admin.BasicAuth` or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <relay> <version>`,
@@ -1977,7 +1977,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/urdrtest` | Unit and integration testing helpers |
 | `github.com/mashiro/urdr/httpjson` | Plain HTTP+JSON adapter for external web frameworks |
 | `github.com/mashiro/urdr/subscriber` | Go client for `EventService` with opaque shard cursors |
-| `github.com/mashiro/urdr/admin` | Embedded web console, `Standalone`, `Serve`, Basic/OIDC auth |
+| `github.com/mashiro/urdr/admin` | Embedded web console, `Standalone`, `Serve`, `BasicAuth`, `AuthFunc` |
 | `github.com/mashiro/urdr/otel` | OpenTelemetry SDK extension |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | Code generator for command/query wiring and event unions |
 | `github.com/mashiro/urdr/cmd/urdr` | Operations CLI, `urdr proto` and `urdr new` |
