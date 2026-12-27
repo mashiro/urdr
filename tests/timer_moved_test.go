@@ -460,6 +460,7 @@ func TestAnEventSetsItsTimerAgainInAnotherRelease(t *testing.T) {
 // A command that was only moved before the backup has not run. Rebooking must
 // not take the record of the move for its decision and end it.
 func TestAMovedCommandIsNotTakenForDecidedAfterARestore(t *testing.T) {
+	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := t.Context()
 		open := func() urdr.Cell { return r.cell }

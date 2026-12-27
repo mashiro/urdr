@@ -89,10 +89,10 @@ run_suite() {
     local required=(TestHandlerDecidesOnTheStreamsState TestInterruptedOmissionRelease TestAnActionWaitingForAnUpdatePreventsOmission TestAViewSwitchesWhileItsStreamsGoOn TestActionFindsTheDecisionAfterRestart TestActionUsesFirstStepResult TestActionRetriesALostStartBeforeAcknowledging)
     if [[ $1 == foundationdb ]]; then
         start_fdb
-        args=(./tests ./store/foundationdb . ./cluster ./tools/fleet/fdbload)
+        args=(./tests ./store/foundationdb . ./tools/fleet/fdbload)
         required+=(TestRecovery TestResendAfterARestore TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
-            TestServerCell TestServerFoundationDB TestNative TestNativeClaims
+            TestNative TestNativeClaims
             TestMaxGrantAge TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
             TestHaltedLaneKeepsItsGroup TestClearedLaneWaitsForItsGroup TestAuditLeavesARepairedLane
             TestClearedLaneForgetsItsFormerRange TestClearedLaneRetriesFailures TestDamagedStartHaltsTheLane
@@ -121,11 +121,18 @@ run_suite() {
             TestChangeNamesTheEventCounter TestPausingAfterARepairAlignsTheLanes
             FuzzFoundationDBCell)
     fi
-    echo "Testing $1"
     # The crash load loop has its own task.
+    local skip=TestCrashesUnderLoad
+    if [[ $1 == memory ]]; then
+        # A Cell in memory ends with its process.
+        skip+='|TestACommandCommittedBeforeACrashIsReplayed|TestACrashInsideACommandLeavesNothingOfIt'
+        skip+='|TestRestartForgetsStepsAfterConfirmedAck|TestAReactionCutShortByACrashIsReactedToAgain'
+        skip+='|TestABatchPublishedBeforeACrashIsPublishedAgain|TestATimersCommandCommittedBeforeACrashRunsOnce'
+    fi
+    echo "Testing $1"
     go test -count=1 -timeout=30m -parallel=4 -p 2 -v \
         -coverpkg=./... -coverprofile="/coverage/$1.out" \
-        -skip '^TestCrashesUnderLoad$' "${args[@]}" | tee /tmp/results
+        -skip "^($skip)\$" "${args[@]}" | tee /tmp/results
     if grep -E '^[[:space:]]*--- SKIP:' /tmp/results; then
         echo "Unexpected skipped test" >&2
         exit 1

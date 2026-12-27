@@ -264,7 +264,6 @@ func checkViewCut(t *testing.T, e *viewCell) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	granted := map[string][]string{}
-	// The pace keeps a Cell over HTTP from using up the ports of the machine.
 	const pace = 5 * time.Millisecond
 	for i := range 2 {
 		wg.Go(func() {

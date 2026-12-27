@@ -79,17 +79,13 @@ func TestContractIDCoversEveryField(t *testing.T) {
 	}
 }
 
-func TestRegistrationRefusesAContractFromANewerRelease(t *testing.T) {
+func TestRegisterRefusesAContractFromANewerRelease(t *testing.T) {
 	for _, change := range []func(*v.GroupContract) proto.Message{
 		func(g *v.GroupContract) proto.Message { return g },
 		func(g *v.GroupContract) proto.Message { return g.GetHandlers()[0] },
 	} {
 		g := testContract()
 		change(g).ProtoReflect().SetUnknown([]byte{0x98, 0x06, 0x01})
-		_, err := Registration(v.StartSubscriberRequest_builder{Subscriber: "notices", Contract: g}.Build())
-		if !Incompatible(err) || !strings.Contains(err.Error(), "upgrade the server") {
-			t.Errorf("an unknown field registers: %v", err)
-		}
 		// After a rollback, the fields this release knows can still match.
 		data, err := proto.Marshal(g)
 		if err != nil {
@@ -185,18 +181,6 @@ func TestContractMismatchIsBrief(t *testing.T) {
 	text := strings.Join(differences(old, now), "; ")
 	if len(text) > 3000 || strings.Contains(text, "\n") || !strings.Contains(text, "36 more") {
 		t.Errorf("%d bytes: %s", len(text), text)
-	}
-}
-
-func TestRegisteredTellsAnOlderServer(t *testing.T) {
-	c := Contract{ID: "known", name: "notices"}
-	if err := c.Registered("known"); err != nil {
-		t.Fatal(err)
-	}
-	for id, want := range map[string]string{"": "does not support Views and Actions", "other": "same urdr version"} {
-		if err := c.Registered(id); !Incompatible(err) || !strings.Contains(err.Error(), want) {
-			t.Errorf("Registered(%q) = %v", id, err)
-		}
 	}
 }
 

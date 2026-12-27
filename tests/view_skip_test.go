@@ -149,7 +149,7 @@ func (b *lostUpdate) Transact(ctx context.Context, fn func(pgx.Tx) error) error 
 
 func TestOperatorRecoversAnAppliedUpdate(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, c urdr.Cell) {
+	onCell(t, func(t *testing.T, c urdr.Cell) {
 		ctx := awaitCtx(t)
 		b := &lostUpdate{books: newBooks(t)}
 		p := processOn(b.books, b, c, "ledger", "v1", func(ctx context.Context, tx pgx.Tx, events []accountEnvelope) error {
@@ -208,7 +208,8 @@ func (c *heldViewRetry) PullDelivery(ctx context.Context, r *v.PullDeliveryReque
 }
 
 func TestAnOmissionRevokesTheOutstandingRetry(t *testing.T) {
-	overBoth(t, func(t *testing.T, c urdr.Cell) {
+	t.Parallel()
+	onCell(t, func(t *testing.T, c urdr.Cell) {
 		ctx := awaitCtx(t)
 		b := newBooks(t)
 		held := &heldViewRetry{c, make(chan *v.PullDeliveryResponse, 1), make(chan struct{})}
@@ -329,7 +330,8 @@ func checkOmissions(t *testing.T, c urdr.Cell, op string, omitted bool) {
 }
 
 func TestAnActionWaitingForAnUpdatePreventsOmission(t *testing.T) {
-	overBoth(t, func(t *testing.T, c urdr.Cell) {
+	t.Parallel()
+	onCell(t, func(t *testing.T, c urdr.Cell) {
 		ctx := awaitCtx(t)
 		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error {
 			return errors.New("poison")
@@ -373,7 +375,8 @@ func (c *interruptedRelease) ReleaseOmission(ctx context.Context, r *v.ReleaseOm
 }
 
 func TestInterruptedOmissionRelease(t *testing.T) {
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	t.Parallel()
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		c := &interruptedRelease{Cell: cell}
 		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error { return errors.New("poison") }, urdr.WithMaxRetries(0))

@@ -3,7 +3,6 @@ package urdr_test
 import (
 	"context"
 	"fmt"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
@@ -79,75 +77,62 @@ func (c *lostClaimCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest
 // when it asks again. It does not wait until the lease is over.
 func TestALostAnswerLeavesNoLease(t *testing.T) {
 	const most = 5 * time.Second
-	for _, over := range []string{"direct", "http"} {
-		setup := func(t *testing.T, between func(urdr.Cell) urdr.Cell) *fixture {
-			db, open := testCellStore(t, 4, 0)
-			c := between(open())
-			if over == "http" {
-				if err := c.Migrate(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				srv := httptest.NewServer(cluster.Handler(c))
-				t.Cleanup(srv.Close)
-				var err error
-				if c, err = urdr.Connect(t.Context(), srv.URL, srv.Client()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			return newFixtureFor(db, func() urdr.Cell { return c })
-		}
-		t.Run("events/"+over, func(t *testing.T) {
-			t.Parallel()
-			cell := new(lostTakeCell)
-			f := setup(t, func(c urdr.Cell) urdr.Cell { cell.Cell = c; return cell })
-			var handled atomic.Int32
-			urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
-				handled.Add(1)
-				return nil
-			}, urdr.WithOptionalProcessing())
-			f.migrate(t)
-			var tokens []string
-			for i := range 8 {
-				tokens = append(tokens, deposit(t, f, fmt.Sprint(i), 1).Token)
-			}
-			since := time.Now()
-			run(t, f.app)
-			for _, token := range tokens {
-				eventually(t, "every event is acknowledged", func() bool { return passed(t, f.cell, "notes", token) })
-			}
-			if took := time.Since(since); took > most {
-				t.Errorf("the events waited for %v", took)
-			}
-			if n := handled.Load(); n != 8 {
-				t.Errorf("handled %d times, want 8", n)
-			}
-			if n := cell.taken.Load(); n < 3 {
-				t.Errorf("the Cell gave work %d times", n)
-			}
-		})
-		t.Run("timer/"+over, func(t *testing.T) {
-			t.Parallel()
-			cell := new(lostClaimCell)
-			f := setup(t, func(c urdr.Cell) urdr.Cell { cell.Cell = c; return cell })
-			urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetOpened, "note", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
-				return f.deposit.Schedule(ctx, a, "fill", time.Now(), depositReq(a.ID, 7))
-			}, urdr.WithOptionalProcessing())
-			f.migrate(t)
-			if _, err := f.open.Execute(t.Context(), openReq("a", "a@example.com")); err != nil {
-				t.Fatal(err)
-			}
-			since := time.Now()
-			run(t, f.app)
-			done := func() bool { return f.balance(t, "a") == 7 }
-			eventually(t, "the command runs", func() bool { return done() || time.Since(since) > most })
-			if !done() {
-				t.Errorf("the command has not run within %v", most)
-			}
-			if n := cell.taken.Load(); n < 3 {
-				t.Errorf("the Cell gave the attempt %d times", n)
-			}
-		})
+	setup := func(t *testing.T, between func(urdr.Cell) urdr.Cell) *fixture {
+		db, open := testCellStore(t, 4, 0)
+		c := between(open())
+		return newFixtureFor(db, func() urdr.Cell { return c })
 	}
+	t.Run("events", func(t *testing.T) {
+		t.Parallel()
+		cell := new(lostTakeCell)
+		f := setup(t, func(c urdr.Cell) urdr.Cell { cell.Cell = c; return cell })
+		var handled atomic.Int32
+		urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+			handled.Add(1)
+			return nil
+		}, urdr.WithOptionalProcessing())
+		f.migrate(t)
+		var tokens []string
+		for i := range 8 {
+			tokens = append(tokens, deposit(t, f, fmt.Sprint(i), 1).Token)
+		}
+		since := time.Now()
+		run(t, f.app)
+		for _, token := range tokens {
+			eventually(t, "every event is acknowledged", func() bool { return passed(t, f.cell, "notes", token) })
+		}
+		if took := time.Since(since); took > most {
+			t.Errorf("the events waited for %v", took)
+		}
+		if n := handled.Load(); n != 8 {
+			t.Errorf("handled %d times, want 8", n)
+		}
+		if n := cell.taken.Load(); n < 3 {
+			t.Errorf("the Cell gave work %d times", n)
+		}
+	})
+	t.Run("timer", func(t *testing.T) {
+		t.Parallel()
+		cell := new(lostClaimCell)
+		f := setup(t, func(c urdr.Cell) urdr.Cell { cell.Cell = c; return cell })
+		urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetOpened, "note", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Opened) error {
+			return f.deposit.Schedule(ctx, a, "fill", time.Now(), depositReq(a.ID, 7))
+		}, urdr.WithOptionalProcessing())
+		f.migrate(t)
+		if _, err := f.open.Execute(t.Context(), openReq("a", "a@example.com")); err != nil {
+			t.Fatal(err)
+		}
+		since := time.Now()
+		run(t, f.app)
+		done := func() bool { return f.balance(t, "a") == 7 }
+		eventually(t, "the command runs", func() bool { return done() || time.Since(since) > most })
+		if !done() {
+			t.Errorf("the command has not run within %v", most)
+		}
+		if n := cell.taken.Load(); n < 3 {
+			t.Errorf("the Cell gave the attempt %d times", n)
+		}
+	})
 }
 
 func (c *restartingCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
@@ -168,108 +153,94 @@ func (c *restartingCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerReques
 	return restarting(c, ctx, r, c.Cell.ChangeTimer)
 }
 
-// A Cell server that restarts while a process ends its work does not leave a
+// A database that is away while a process ends its work does not leave a
 // lease that keeps the work from every process until it is over.
-func TestARestartingCellServerLeavesNoLease(t *testing.T) {
+func TestAnOutageLeavesNoLease(t *testing.T) {
 	const most = 5 * time.Second // A lease lasts for 10 s, and that of a timer for a minute.
-	for _, over := range []string{"direct", "http"} {
-		for _, lost := range []bool{false, true} {
-			name := over
-			if lost {
-				name += " with a lost answer"
+	for _, lost := range []bool{false, true} {
+		name := "outage"
+		if lost {
+			name = "lost answer"
+		}
+		setup := func(t *testing.T) (f, other *fixture, cell *restartingCell) {
+			db, another := testCellStore(t, 1, 0)
+			cell = &restartingCell{Cell: another(), lost: lost}
+			return newFixtureFor(db, func() urdr.Cell { return cell }), newFixtureFor(db, another), cell
+		}
+		soon := func(t *testing.T, what string, done func() bool) {
+			t.Helper()
+			since := time.Now()
+			eventually(t, what, func() bool { return done() || time.Since(since) > most })
+			if !done() {
+				t.Errorf("not within %v: %s", most, what)
 			}
-			setup := func(t *testing.T) (f, other *fixture, cell *restartingCell) {
-				db, another := testCellStore(t, 1, 0)
-				cell = &restartingCell{Cell: another(), lost: lost}
-				var c urdr.Cell = cell
-				if over == "http" {
-					if err := c.Migrate(t.Context()); err != nil {
-						t.Fatal(err)
+		}
+		t.Run("ack/"+name, func(t *testing.T) {
+			t.Parallel()
+			f, other, cell := setup(t)
+			var handled atomic.Int32
+			urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+				handled.Add(1)
+				return nil
+			}, urdr.WithOptionalProcessing())
+			f.migrate(t)
+			token := deposit(t, f, "a", 1).Token
+			run(t, f.app)
+			soon(t, "the event is acknowledged", func() bool { return passed(t, other.cell, "notes", token) })
+			token = deposit(t, f, "a", 1).Token
+			soon(t, "the next event is acknowledged", func() bool { return passed(t, other.cell, "notes", token) })
+			if n := handled.Load(); n != 2 {
+				t.Errorf("handled %d times, want 2", n)
+			}
+			if n := cell.calls.Load(); n < 4 {
+				t.Errorf("%d calls", n)
+			}
+		})
+		t.Run("release/"+name, func(t *testing.T) {
+			t.Parallel()
+			f, other, cell := setup(t)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			for _, fx := range []*fixture{f, other} {
+				urdr.On(urdr.NewAction(fx.app, "notes"), fx.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(ctx context.Context, _ urdr.ActionContext, _ *testv1.Deposited) error {
+					if fx == f {
+						stop()
+						return ctx.Err()
 					}
-					srv := httptest.NewServer(cluster.Handler(cell))
-					t.Cleanup(srv.Close)
-					var err error
-					if c, err = urdr.Connect(t.Context(), srv.URL, srv.Client()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				return newFixtureFor(db, func() urdr.Cell { return c }), newFixtureFor(db, another), cell
-			}
-			soon := func(t *testing.T, what string, done func() bool) {
-				t.Helper()
-				since := time.Now()
-				eventually(t, what, func() bool { return done() || time.Since(since) > most })
-				if !done() {
-					t.Errorf("not within %v: %s", most, what)
-				}
-			}
-			t.Run("ack/"+name, func(t *testing.T) {
-				t.Parallel()
-				f, other, cell := setup(t)
-				var handled atomic.Int32
-				urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
-					handled.Add(1)
 					return nil
 				}, urdr.WithOptionalProcessing())
-				f.migrate(t)
-				token := deposit(t, f, "a", 1).Token
-				run(t, f.app)
-				soon(t, "the event is acknowledged", func() bool { return passed(t, other.cell, "notes", token) })
-				token = deposit(t, f, "a", 1).Token
-				soon(t, "the next event is acknowledged", func() bool { return passed(t, other.cell, "notes", token) })
-				if n := handled.Load(); n != 2 {
-					t.Errorf("handled %d times, want 2", n)
+			}
+			f.migrate(t)
+			token := deposit(t, other, "a", 1).Token
+			wait := runContext(ctx, t, f.app)
+			<-ctx.Done()
+			wait()
+			if n := cell.calls.Load(); n < 4 {
+				t.Errorf("%d calls", n)
+			}
+			run(t, other.app)
+			soon(t, "another process handles the event", func() bool { return passed(t, other.cell, "notes", token) })
+		})
+		t.Run("timer/"+name, func(t *testing.T) {
+			t.Parallel()
+			f, _, cell := setup(t)
+			purses := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "purse")
+			var tries atomic.Int32
+			fill := urdr.NewCommand(purses, (*testv1.LimitedDepositRequest).GetAccountId, func(_ Account, _ context.Context, r *testv1.LimitedDepositRequest) ([]*testv1.AccountEvent, error) {
+				if tries.Add(1) == 1 {
+					return nil, connect.NewError(connect.CodeUnavailable, "not yet")
 				}
-				if n := cell.calls.Load(); n < 4 {
-					t.Errorf("%d calls", n)
-				}
+				return urdr.Events(testv1.Deposited_builder{Amount: r.GetAmount()}.AccountEvent()), nil
 			})
-			t.Run("release/"+name, func(t *testing.T) {
-				t.Parallel()
-				f, other, cell := setup(t)
-				ctx, stop := context.WithCancel(t.Context())
-				defer stop()
-				for _, fx := range []*fixture{f, other} {
-					urdr.On(urdr.NewAction(fx.app, "notes"), fx.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(ctx context.Context, _ urdr.ActionContext, _ *testv1.Deposited) error {
-						if fx == f {
-							stop()
-							return ctx.Err()
-						}
-						return nil
-					}, urdr.WithOptionalProcessing())
-				}
-				f.migrate(t)
-				token := deposit(t, other, "a", 1).Token
-				wait := runContext(ctx, t, f.app)
-				<-ctx.Done()
-				wait()
-				if n := cell.calls.Load(); n < 4 {
-					t.Errorf("%d calls", n)
-				}
-				run(t, other.app)
-				soon(t, "another process handles the event", func() bool { return passed(t, other.cell, "notes", token) })
-			})
-			t.Run("timer/"+name, func(t *testing.T) {
-				t.Parallel()
-				f, _, cell := setup(t)
-				purses := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "purse")
-				var tries atomic.Int32
-				fill := urdr.NewCommand(purses, (*testv1.LimitedDepositRequest).GetAccountId, func(_ Account, _ context.Context, r *testv1.LimitedDepositRequest) ([]*testv1.AccountEvent, error) {
-					if tries.Add(1) == 1 {
-						return nil, connect.NewError(connect.CodeUnavailable, "not yet")
-					}
-					return urdr.Events(testv1.Deposited_builder{Amount: r.GetAmount()}.AccountEvent()), nil
-				})
-				urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
-					return fill.Schedule(ctx, a, "fill", time.Now(), limitedReq("a", 1))
-				}, urdr.WithOptionalProcessing())
-				cell.timers = true
-				f.migrate(t)
-				deposit(t, f, "a", 1)
-				run(t, f.app)
-				soon(t, "the command runs again", func() bool { return tries.Load() > 1 })
-			})
-		}
+			urdr.On(urdr.NewAction(f.app, "notes"), f.accounts, (*testv1.AccountEvent).GetDeposited, "note", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
+				return fill.Schedule(ctx, a, "fill", time.Now(), limitedReq("a", 1))
+			}, urdr.WithOptionalProcessing())
+			cell.timers = true
+			f.migrate(t)
+			deposit(t, f, "a", 1)
+			run(t, f.app)
+			soon(t, "the command runs again", func() bool { return tries.Load() > 1 })
+		})
 	}
 }
 

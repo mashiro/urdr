@@ -35,7 +35,7 @@ func parked(t *testing.T, c urdr.Cell, name string) []*urdrv1.DeliveryFailure {
 // Action that waits must leave both to the View. Otherwise neither goes on.
 func TestAWaitingActionLeavesTheOnlySlotToTheView(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		pool := postgrestest.Pool(t, 1)
 		b := &books{pgreceipts.NewViews(pool), pool}
 		b.exec(t, pgreceipts.ViewSchema+ledgerTables)
@@ -110,7 +110,7 @@ func TestAWaitingActionLeavesTheOnlySlotToTheView(t *testing.T) {
 // A stream that waits holds back itself alone.
 func TestAWaitingStreamHoldsBackNoOther(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		f := newFixtureFor(nil, func() urdr.Cell { return cell })
 		blocked := errors.New("this account cannot be applied yet")
@@ -161,7 +161,7 @@ func TestAWaitingStreamHoldsBackNoOther(t *testing.T) {
 // update has been applied, and only that of the public one otherwise.
 func TestAnActionWaitsForTheGenerationItNames(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		f := newFixtureFor(nil, func() urdr.Cell { return cell })
 		var views []*urdr.TrackedView[pgx.Tx]
@@ -224,7 +224,7 @@ func TestAnActionFailsWithoutTheEvidence(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+			onCell(t, func(t *testing.T, cell urdr.Cell) {
 				r := newLedger(t, cell, "v1")
 				if err := ops.Pause(t.Context(), r.notices); err != nil {
 					t.Fatal(err)

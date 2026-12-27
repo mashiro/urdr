@@ -224,6 +224,7 @@ func TestAReservationOutlivesALostAnswer(t *testing.T) {
 // An operator decides about the schedules of a restored backup. None of them
 // runs before that.
 func TestAnOperatorRebooksWhatARestoreHeld(t *testing.T) {
+	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := t.Context()
 		// open has a stream ID that urdr made when it was scheduled.
@@ -306,6 +307,7 @@ func TestAnOperatorRebooksWhatARestoreHeld(t *testing.T) {
 // the backup has it, closes the firing. Otherwise the operator can only give up
 // on it.
 func TestAnOperatorClosesAFiringFromBeforeARestore(t *testing.T) {
+	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := t.Context()
 		// The process stops after the decision, or before it, with both firings

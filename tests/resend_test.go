@@ -798,7 +798,7 @@ func TestALateDeadlineIsNoRejection(t *testing.T) {
 	}
 }
 
-var _ urdrv1connect.ClusterServiceClient = (*restoredCell)(nil)
+var _ urdr.Cell = (*restoredCell)(nil)
 
 // TestARequestWithAResendNeedsNamedRules binds commands that choose their
 // streams with a function of the application.

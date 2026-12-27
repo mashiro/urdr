@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,7 +13,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
@@ -39,33 +37,20 @@ type deployment struct {
 	handled []string
 }
 
-// onEveryTransport runs a test on the Cell and through its server.
-func onEveryTransport(t *testing.T, test func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment)) {
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			t.Parallel()
-			db, another := testStore(t)
-			test(t, func(wrap func(urdr.Cell) urdr.Cell) *deployment {
-				cell := another()
-				if err := cell.Migrate(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				if over == "http" {
-					srv := httptest.NewServer(cluster.Handler(cell))
-					t.Cleanup(srv.Close)
-					c, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-					if err != nil {
-						t.Fatal(err)
-					}
-					cell = c
-				}
-				if wrap != nil {
-					cell = wrap(cell)
-				}
-				return &deployment{fixture: newFixtureFor(db, func() urdr.Cell { return cell })}
-			})
-		})
-	}
+// onDeployments runs a test that opens several deployments of one Cell.
+func onDeployments(t *testing.T, test func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment)) {
+	t.Helper()
+	db, another := testStore(t)
+	test(t, func(wrap func(urdr.Cell) urdr.Cell) *deployment {
+		cell := another()
+		if err := cell.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if wrap != nil {
+			cell = wrap(cell)
+		}
+		return &deployment{fixture: newFixtureFor(db, func() urdr.Cell { return cell })}
+	})
 }
 
 func (r *deployment) note(what string) {
@@ -113,7 +98,8 @@ func (r *deployment) moneyIn() func(ctx context.Context, id string) error {
 // A release with another upcaster neither writes nor takes work until an
 // operation makes the Cell follow it. Then the former release does not.
 func TestUpcasterVersion(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		observed := func(r *deployment) {
 			urdr.Observe(urdr.NewView(r.app, "amounts"), r.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
@@ -172,7 +158,8 @@ func TestUpcasterVersion(t *testing.T) {
 // An event with required processing is not stored before its handler is part of
 // the contract, and the handler gets every event from then on.
 func TestRequiredProcessing(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		oldMoney := old.moneyIn()
@@ -242,7 +229,8 @@ func TestRequiredProcessingOfANewStreamType(t *testing.T) {
 // A unique namespace that is new for a stream type with events first claims for
 // the stored ones, in pages, and also when the answers of the Cell get lost.
 func TestClaimsForStoredEvents(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		old.migrate(t)
@@ -325,7 +313,8 @@ func (c *forgetfulCell) ActivateEmission(ctx context.Context, r *v.ActivateEmiss
 
 // Stored events can contradict a new rule. The change then ends without effect.
 func TestConflictingClaimsAbortTheChange(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		old.migrate(t)
@@ -357,7 +346,8 @@ func TestConflictingClaimsAbortTheChange(t *testing.T) {
 // Writers of both releases go on during a change of the claim rules. Whatever
 // they are told is stored has its claim, and no value has two owners.
 func TestClaimRulesChangeUnderWrites(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, next := open(nil), open(nil)
 		old.emails()
@@ -443,7 +433,8 @@ func TestClaimRulesChangeUnderWrites(t *testing.T) {
 // Work that is required under the former upcaster holds the change until its
 // workers have done it.
 func TestChangeWaitsForRequiredProcessing(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		old.onMoney()

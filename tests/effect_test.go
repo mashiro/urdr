@@ -492,6 +492,7 @@ func TestReconcilingAnUndecidedSendLeavesItOpen(t *testing.T) {
 }
 
 func TestAnOperatorReconcilesASendFromBeforeARestore(t *testing.T) {
+	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := awaitCtx(t)
 		dst := newFixture(t)

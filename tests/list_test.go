@@ -67,7 +67,8 @@ func with[V any](read func(context.Context, V, string, int32, ...urdr.PageOption
 }
 
 func TestAListHasEveryCommandThatReturned(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		f := open(nil)
 		list, byEmail := newAccountList(f.fixture)
@@ -141,7 +142,8 @@ func TestAListHasEveryCommandThatReturned(t *testing.T) {
 // A new list, another index and another version get the rows of the stored
 // events while every release goes on.
 func TestAListOfStoredEvents(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
 			t.Helper()
@@ -215,7 +217,8 @@ func TestAListOfStoredEvents(t *testing.T) {
 // A running App makes the rows that nobody asks for, also when they are too many
 // for a page.
 func TestARunningAppMakesTheRows(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, r := open(nil), open(nil)
 		list, _ := newAccountList(r.fixture)
@@ -299,7 +302,8 @@ func (c fillPart) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.Stor
 // Another process goes on where one has stopped between the parts of a page. It
 // does so while commands change the streams.
 func TestAnInterruptedListIsWhole(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		const n = 150
@@ -366,7 +370,8 @@ func TestAnInterruptedListIsWhole(t *testing.T) {
 // A page is there however many rows another release has left behind, and while
 // it goes on.
 func TestAPageBehindManyCommands(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, r := open(nil), open(nil)
 		list, _ := newAccountList(r.fixture)
@@ -414,7 +419,8 @@ func TestAPageBehindManyCommands(t *testing.T) {
 
 // The commands of the reader's own release change the rows that it makes.
 func TestAPageBesideItsOwnRelease(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, r := open(nil), open(nil)
 		list, _ := newAccountList(r.fixture)
@@ -484,7 +490,8 @@ func (c retires) RetireLists(ctx context.Context, r *v.RetireListsRequest) (*v.R
 // The rows of a list go to the end, also when it was the last one and the
 // process that began has stopped.
 func TestRemovingTheLastListGoesOn(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		list, _ := newAccountList(old.fixture)
@@ -515,7 +522,8 @@ func TestRemovingTheLastListGoesOn(t *testing.T) {
 // A row that comes out differently without another version is found, however
 // many others there are.
 func TestAListOfOtherCode(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		newAccountList(old.fixture)
@@ -557,7 +565,8 @@ func TestAListOfOtherCode(t *testing.T) {
 
 // The panic of a row ends neither the process nor its start.
 func TestARowThatPanics(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		old, r := open(nil), open(nil)
 		urdrtest.Given(t, old.app, testv1.AccountStreamType, "a", testv1.Opened_builder{Email: "x@a"}.AccountEvent())
@@ -589,7 +598,8 @@ func (c slowRepair) StoreRows(ctx context.Context, r *v.StoreRowsRequest) (*v.St
 }
 
 func TestAPageDoesNotWaitForTheNextReader(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		asked := make(chan struct{}, 1)
 		old, r := open(nil), open(func(c urdr.Cell) urdr.Cell { return slowRepair{c, asked} })
@@ -613,7 +623,8 @@ func TestAPageDoesNotWaitForTheNextReader(t *testing.T) {
 // Before Migrate a stream type with required processing has no owner, and its
 // list is not in the contract.
 func TestPreparingAListBeforeItsStreamType(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		r := open(nil)
 		r.onMoney()

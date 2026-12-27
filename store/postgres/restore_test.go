@@ -16,7 +16,6 @@ import (
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
@@ -101,7 +100,7 @@ func TestRestoredCollection(t *testing.T) {
 }
 
 func TestRestore(t *testing.T) {
-	remotetest.RunRestore(t, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
+	celltest.RunRestore(t, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
 }
 
 func TestTrackedViewBranches(t *testing.T) {
@@ -110,9 +109,11 @@ func TestTrackedViewBranches(t *testing.T) {
 
 func TestTokenExpiry(t *testing.T) {
 	const lifetime = 2 * time.Second
-	remotetest.CheckTokenExpiry(t, lifetime, func(t *testing.T) (urdr.Cell, error) {
-		return postgres.NewCell(t.Context(), postgrestest.Pool(t), postgres.WithTokenLifetime(lifetime))
-	})
+	c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), postgres.WithTokenLifetime(lifetime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	celltest.CheckTokenExpiry(t, c, lifetime)
 }
 
 func approval(r *recovery.Report) recovery.Approval {
@@ -514,7 +515,7 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 
 func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 
-func TestLostCopies(t *testing.T) { remotetest.CheckLostCopies(t, openLoss) }
+func TestLostCopies(t *testing.T) { celltest.CheckLostCopies(t, openLoss) }
 
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	s := newPGStorage(t, postgrestest.Pool(t))

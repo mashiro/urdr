@@ -150,7 +150,7 @@ func newLedger(t *testing.T, cell urdr.Cell, generations ...string) *ledgerRelea
 
 func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := urdr.WithActor(awaitCtx(t), "user:42")
 		r := newLedger(t, cell, "v1", "v2")
 		run(t, r.app)
@@ -237,7 +237,7 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 
 func TestASwitchToAnotherResultIsAborted(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		r := newLedger(t, cell, "v1", "v2")
 		run(t, r.app)
@@ -320,7 +320,7 @@ func TestASwitchGoesOnAfterEveryInterruption(t *testing.T) {
 	for _, then := range []string{"complete", "abort", "retry"} {
 		t.Run(then, func(t *testing.T) {
 			t.Parallel()
-			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+			onCell(t, func(t *testing.T, cell urdr.Cell) {
 				r := newLedger(t, cell, "v1", "v2")
 				run(t, r.app)
 				serving, other := "v1", "v2"
@@ -419,7 +419,7 @@ func TestWhatHappensDuringTheComparison(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+			onCell(t, func(t *testing.T, cell urdr.Cell) {
 				r := newLedger(t, cell, "v1", "v2")
 				run(t, r.app)
 				r.awaitNotice(t, r.put(t, "1", 7))
@@ -608,7 +608,7 @@ func TestASwitchSaysWhatItWaitsFor(t *testing.T) {
 // under their old effect keys.
 func TestARebuildReplacesALostLedger(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		old := newLedger(t, cell, "v1")
 		stop := run(t, old.app)
@@ -670,7 +670,7 @@ func TestARebuildReplacesALostLedger(t *testing.T) {
 // notices that it can no longer confirm go on after a rebuild.
 func TestARebuildFollowsAnUpcaster(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		old := newLedger(t, cell, "v1")
 		stop := run(t, old.app)

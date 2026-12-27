@@ -598,9 +598,7 @@ nothing. It says whether the command was accepted or rejected and at which
 versions. It also finds the decision of a command whose stream was deleted
 since. When it returns nil, an earlier attempt may still be on its way and be
 decided later. Nil always comes from a server that confirmed it for this
-request. An empty or foreign answer is the error `Unknown`. When the server's Cell
-is reached over HTTP and does not know prepared requests yet, the error is
-`Unavailable`.
+request. An empty or foreign answer is the error `Unknown`.
 
 #### When the server forgets outcomes
 
@@ -1984,7 +1982,6 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/otel` | OpenTelemetry SDK extension |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | Code generator for command/query wiring and event unions |
 | `github.com/mashiro/urdr/cmd/urdr` | Operations CLI, `urdr proto` and `urdr new` |
-| `github.com/mashiro/urdr/cluster` | HTTP storage handler for `urdr.Connect` |
 | `github.com/mashiro/urdr/proto` | Embedded `.proto` files (`urdr/v1` and `buf/validate`) |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated Go protobuf and Connect bindings |
 | `github.com/mashiro/urdr/examples/cart` | Shopping-cart example application |
@@ -2075,12 +2072,6 @@ subscriber grants and inspection. The operational methods use the generated
 - Each subscriber can hold one current grant per shard. Ack advances
   through the whole grant by default. Set `through_position` to the last
   completed event to acknowledge only a prefix and release the suffix.
-  Upgrade HTTP Cell servers before workers. `urdr.Connect` and HTTP
-  `Migrate` require `DescribeCellResponse.supports_parked_streams` and return
-  `FailedPrecondition` if it is missing or false. For a prefix or a
-  failure, the HTTP client sends the grant ID in `prefix_grant_id` and
-  leaves `grant_id` empty. A server that ignores the new fields cannot
-  acknowledge the grant. Callers of `Cell.Ack` always use `grant_id`.
   `park` names the failed events whose streams wait, and `blocked` the one
   that stops the shard.
   If a worker disappears, another can pull the work after
@@ -2091,8 +2082,8 @@ subscriber grants and inspection. The operational methods use the generated
   ordering stream IDs across pages. Replay captures each shard's end and
   reads through those positions without advancing a live subscriber.
 
-See [Independent storage service](#independent-storage-service) for the
-configuration handshake, position functions and RPC behavior.
+See [The Cell contract](#the-cell-contract) for the position functions and the
+calls.
 
 ## Views and Actions
 
@@ -2618,85 +2609,12 @@ code, [keep the stored name](#renaming-a-handler-or-an-effect).
 In `urdrtest.React`, pass a fake command service to the remote constructor.
 Remote calls are not intercepted by `urdrtest.Sent`.
 
-### Independent storage service
+### The Cell contract
 
-Mount `cluster.Handler` in your own server. This local example opens a
-PostgreSQL Cell. Set `DATABASE_URL` before starting it.
-
-```go
-package main
-
-import (
-    "context"
-    "log"
-    "net/http"
-    "os"
-    "os/signal"
-    "syscall"
-    "time"
-
-    "github.com/mashiro/urdr/cluster"
-    "github.com/mashiro/urdr/store/postgres"
-)
-
-func main() {
-    ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-    defer stop()
-    cell, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer cell.Close()
-    if err := cell.Migrate(ctx); err != nil {
-        log.Print(err)
-        return
-    }
-    srv := &http.Server{
-        Addr: "127.0.0.1:8080", Handler: cluster.Handler(cell),
-        ReadHeaderTimeout: 10 * time.Second,
-    }
-    done := make(chan error, 1)
-    go func() { done <- srv.ListenAndServe() }()
-    select {
-    case err := <-done:
-        log.Print(err)
-    case <-ctx.Done():
-        if err := srv.Shutdown(context.Background()); err != nil {
-            log.Print(err)
-        }
-    }
-}
-```
-
-To serve a FoundationDB domain, import `store/foundationdb`, use
-`foundationdb.Open` and supply its [URL](#choosing-a-database-by-import).
-Allow only trusted clients. On interrupt or SIGTERM the server waits for
-active requests to finish before closing the Cell.
-
-The handler exposes the
-[storage RPCs](../proto/urdr/v1/cluster.proto), a read-only
-[configuration and progress service](../proto/urdr/v1/cell.proto),
-and a readiness probe (`GET /readyz`) that calls `cell.Check`.
-
-```go
-cell, err := urdr.Connect(ctx, endpoint, httpClient)
-if err != nil {
-    return err
-}
-defer cell.Close()
-app := urdr.New(cell, opts...)
-```
-
-A nil HTTP client selects the default client. Connect fetches the log
-configuration once and returns an error if that fails. Register the
-streams your App uses, their generated commands, state queries
-and observers on the App, then use `app.Run(ctx)`. Call `app.Check(ctx)` for
-readiness. Over HTTP, `Migrate` checks the original configuration and
-readiness. Schema changes run only on the server.
-
-`urdr.Cell` embeds `urdrv1connect.ClusterServiceClient`, `io.Closer`, `CellSetup`,
-`CellSubscribers`, `CellInspect`, `CellState` and `CellAtomic`. It also exposes
-`Check` and `SubscriberProgress`.
+`urdr.Cell` embeds `io.Closer`, `CellSetup`, `CellSubscribers`, `CellInspect`,
+`CellState`, `CellAtomic` and `CellEmission`, and adds the calls for decisions,
+grants and replay. Their messages are in
+[`proto/urdr/v1`](../proto/urdr/v1/cluster.proto).
 `CommitAtomic` accepts one or two decisions with a common command identity
 and optional unique changes. `LookupAtomic` recovers the versions, token
 or rejection before an App reloads external inputs or repeats a decision.
@@ -2727,10 +2645,8 @@ event at the same time.
 `Shards()` returns the log width. `ShardOf(position)` checks that a position
 is undamaged, of this source and on a shard of this log, and returns the
 shard. `ComparePositions(a, b)` returns -1, 0 or 1 and true for positions on
-the same shard, or false for invalid or unrelated positions. An HTTP client
-answers both locally from `PositionInfo()`, the source and the number of
-shards that it fetched when it connected. The client needs no database driver
-to compare positions. These methods perform no I/O. They do not
+the same shard, or false for invalid or unrelated positions. These methods
+perform no I/O. They do not
 tell whether the event exists or whether the storage issued the key. The Cell
 checks that when it uses the position. Keep event positions opaque in
 applications.
@@ -2775,8 +2691,7 @@ activity, pause and resume, and the streams named by `AdminStreams`.
 `ListStreams` follows storage order. Pass `next_id` as `after_id` for the
 next page. `WatchEvents` starts at the captured ends of all shards and can
 send the latest events first. `ServeEvents` uses audited replay to deliver
-events to external consumers. Restrict the storage endpoint to trusted
-clients. Operator reads can access the log during a delivery audit halt.
+events to external consumers. Operator reads can access the log during a delivery audit halt.
 
 An App runs one `PullDelivery` loop per View, Action or relay by default.
 This subscriber RPC returns the grant, its control generation, any recorded
@@ -2834,10 +2749,7 @@ preparing it, or for an earlier `decide_before`, the Cell first stores the later
 time and answers after that. It never makes the time earlier. A
 lookup with `prepared` that finds no outcome is answered with the command ID in
 `undecided_command_id`, which says that all of this was checked. The App
-takes an answer without it as `Unavailable`. A client that
-reaches a Cell over HTTP puts the command ID of a prepared request or an effect
-into `guarded_command_id` and leaves `command_id` empty, so that a Cell server
-from before these rules refuses it. The
+takes an answer without it as `Unavailable`. The
 request fingerprint excludes the ID. A commit carries the source and epoch that
 the App read from `Identity`, and a lookup the epoch of the request's first
 attempt.
@@ -2989,8 +2901,7 @@ and supply the production FoundationDB URL when running it.
 Open a Cell with a store package and pass it to `urdr.New(cell)`.
 Defer `cell.Close()` first, then `app.Close()` so the App stops its
 workers before storage closes. Alternatively, pass `urdr.WithCloser(cell)`
-to `urdr.New` to transfer ownership to the App. An HTTP cell leaves the
-caller's HTTP client open.
+to `urdr.New` to transfer ownership to the App.
 
 - `store/postgres.Open(ctx, url)` opens a dedicated pool. Set options, a
   pool limit or a tracer with `postgres.Driver{...}.Open(ctx, url)`. The URL
@@ -3031,8 +2942,7 @@ Both databases support single-stream commands
 (`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,
 `Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
-services, as [Independent storage service](#independent-storage-service)
-lists. A Cell also runs Actions with `Command.Send`, `Step` and
+services, as [The Cell contract](#the-cell-contract) lists. A Cell also runs Actions with `Command.Send`, `Step` and
 `StepResult`. Timers, `WithGiveUpAfter` and skipping are
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
@@ -3048,8 +2958,7 @@ deduplicate by `Delivery.Position`.
 `Delivery.Position` is the permanent ID of an event. It names the database's
 source, the epoch in which the event was committed, the shard and the place in
 the shard. Every way to see the event gives the same position: delivery, replay,
-subscriptions, relays, the admin API and `caused_by`. It is the same through a
-direct Cell and over HTTP. A restore of the database starts another epoch, and
+subscriptions, relays, the admin API and `caused_by`. A restore of the database starts another epoch, and
 only events committed afterwards have it. Treat positions as opaque, including
 failure positions. Compare them with `Cell.ComparePositions`, which orders two
 events of one shard. Never order epochs. Positions and cursors have a checksum,

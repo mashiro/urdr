@@ -105,20 +105,3 @@ func (s Standing) Describe(p *v.Progress) {
 		}
 	}
 }
-
-// StandingOf reads what Describe wrote.
-func StandingOf(p *v.Progress) Standing {
-	at := func(t *timestamppb.Timestamp) time.Time {
-		if t == nil {
-			return time.Time{}
-		}
-		return t.AsTime()
-	}
-	return Standing{
-		Oldest: p.GetOldest(), OldestAt: at(p.GetOldestAt()),
-		FullShards: int(p.GetFullShards()), FullSince: at(p.GetFullSince()),
-		Waiting: int(p.GetWaiting()), WaitingSince: at(p.GetWaitingSince()),
-		UnknownSends: p.GetUnknownSends(), UnknownSince: at(p.GetUnknownSince()),
-		OperatorSkips: p.GetOperatorSkips(), Frozen: p.GetFrozen(),
-	}
-}

@@ -15,6 +15,7 @@ import (
 )
 
 func TestRecoverViewOmissions(t *testing.T) {
+	t.Parallel()
 	overRestores(t, func(t *testing.T, c urdr.Cell, restore func() urdr.Cell) {
 		ctx := awaitCtx(t)
 		before := newFixtureFor(nil, func() urdr.Cell { return c })
@@ -150,6 +151,7 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 // A backup after reservation but before release must not pin a rebuild
 // forever when the decision is known outside that backup.
 func TestRecoverReservedOmission(t *testing.T) {
+	t.Parallel()
 	overRestores(t, func(t *testing.T, c urdr.Cell, restore func() urdr.Cell) {
 		ctx := awaitCtx(t)
 		ledger := recovery.SkipDirectory(t.TempDir())
@@ -195,6 +197,7 @@ func TestRecoverReservedOmission(t *testing.T) {
 }
 
 func TestAnotherSkipLedgerIsRefusedForANewGeneration(t *testing.T) {
+	t.Parallel()
 	overRestores(t, func(t *testing.T, c urdr.Cell, restore func() urdr.Cell) {
 		b := newBooks(t)
 		path := t.TempDir()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/ops"
@@ -208,33 +206,20 @@ func (p *trackedProcess) wantRefused(t *testing.T, token string, want urdr.Appli
 	}
 }
 
-// overBoth runs a test on a Cell in the process and on one behind HTTP.
-func overBoth(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			t.Parallel()
-			_, open := testStore(t)
-			cell := open()
-			if err := cell.Migrate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if over == "http" {
-				srv := httptest.NewServer(cluster.Handler(cell))
-				t.Cleanup(srv.Close)
-				remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				cell = remote
-			}
-			test(t, cell)
-		})
+// onCell runs a test on a migrated Cell.
+func onCell(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
+	t.Helper()
+	_, open := testStore(t)
+	cell := open()
+	if err := cell.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
 	}
+	test(t, cell)
 }
 
 func TestAppliedTellsWhatBecameOfACommand(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		b := newBooks(t)
 		p := process(b, cell, "v1", nil).migrated(t)
@@ -320,7 +305,7 @@ func (c *shortPages) ReadStreamPage(ctx context.Context, r *urdrv1.ReadStreamPag
 
 func TestAppliedNeedsEveryEventOfTheRange(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		pages := &shortPages{Cell: cell}
 		p := process(b, pages, "v1", nil).migrated(t)
@@ -513,7 +498,7 @@ func TestRedeliveryAppliesOnce(t *testing.T) {
 	for _, forward := range []bool{false, true} {
 		t.Run(fmt.Sprint("acknowledged=", forward), func(t *testing.T) {
 			t.Parallel()
-			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+			onCell(t, func(t *testing.T, cell urdr.Cell) {
 				ctx := awaitCtx(t)
 				b := newBooks(t)
 				lossy := &lostAcks{Cell: cell, forward: forward}
@@ -821,7 +806,7 @@ func (p *trackedProcess) rebuild(t *testing.T) {
 // restart of an old release does not take the place of the rebuilt one.
 func TestARebuiltGenerationReplacesALostOne(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		p := process(b, cell, "v1", nil).migrated(t)
 		stop := run(t, p.app)
@@ -1100,7 +1085,7 @@ func TestATrackedViewCannotOwnRequiredProcessing(t *testing.T) {
 // conversion does not, because no process can compare it.
 func TestAGenerationKeepsItsConversion(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		release := func(generation, version string, convert func(*testv1.AccountEvent) *testv1.AccountEvent) *trackedProcess {
 			p := process(b, cell, generation, nil)
@@ -1155,7 +1140,7 @@ func (b *books) publish(t *testing.T, generation string) {
 
 func TestAppliedQueryFollowsThePublicGeneration(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		ctx := awaitCtx(t)
 		b := newBooks(t)
 		old := process(b, cell, "v1", nil).migrated(t)
@@ -1233,7 +1218,7 @@ func TestACandidatesTroubleStaysItsOwn(t *testing.T) {
 	for _, code := range []connect.Code{connect.CodeDataLoss, connect.CodeUnavailable} {
 		t.Run(code.String(), func(t *testing.T) {
 			t.Parallel()
-			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+			onCell(t, func(t *testing.T, cell urdr.Cell) {
 				ctx := awaitCtx(t)
 				b := newBooks(t)
 				old := process(b, cell, "v1", nil).migrated(t)
@@ -1304,7 +1289,7 @@ func storeNewerCase(t *testing.T, cell urdr.Cell, id string, permit *urdrv1.Emis
 
 func TestANewerCaseIsNoTargetOfOtherCases(t *testing.T) {
 	t.Parallel()
-	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+	onCell(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
 		p := process(b, cell, "v1", nil).migrated(t)
 		permit := extendAccountEvents(t, cell, true)

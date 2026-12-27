@@ -95,10 +95,6 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 			return invalid("handler %d uses the timers of %q, which is no processing ID of the group", i+1, owner)
 		}
 	}
-	// A server must not register what it cannot compare.
-	if newer(g) {
-		return Contract{}, incompatible("%s %q uses a contract that this Cell server does not know: upgrade the server", kind(g), name)
-	}
 	slices.Sort(c.Processors)
 	c.ID = ContractID(g)
 	return c, nil
@@ -524,17 +520,6 @@ func Refused(format string, args ...any) *connect.Error { return incompatible(fo
 // later either, because a contract never changes. Other failures, such as a
 // source that has not started, can pass.
 func Incompatible(err error) bool { return cellatomic.HasReason(err, incompatibleReason) }
-
-// Registered checks the server's answer to a registration.
-func (c Contract) Registered(id string) error {
-	switch id {
-	case c.ID:
-		return nil
-	case "":
-		return incompatible("the Cell server does not support Views and Actions: upgrade it before starting %q", c.name)
-	}
-	return incompatible("the Cell server identifies the contract of %q differently: run the same urdr version on both", c.name)
-}
 
 // AlreadyOwned rejects moving an Action by registering it under a new name.
 func AlreadyOwned(id, name, owner string) error {

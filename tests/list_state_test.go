@@ -53,7 +53,8 @@ func overlooks(a Account, id string) *accountRow {
 // A release changes the state, and the rows stay the same. The one after it says
 // nothing about the former state any more.
 func TestDecidingWhileTheStateChanges(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		var outdated atomic.Int64
 		start := func(list listOf) *limiter {
@@ -106,7 +107,8 @@ func TestDecidingWhileTheStateChanges(t *testing.T) {
 func TestTheRowsAreNotTheSame(t *testing.T) {
 	for name, states := range map[string][2]string{"declared": {"1", "2"}, "first snapshots": {"", "1"}, "no more snapshots": {"1", ""}} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				var sameAs []string
 				if name == "declared" {
@@ -172,7 +174,8 @@ func TestTheRowsDifferLater(t *testing.T) {
 }
 
 func testDifferentLater(t *testing.T, first, second, corrected listOf) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		one, two := newLimiter(open(nil).cell, first), newLimiter(open(nil).cell, second)
 		for _, l := range []*limiter{one, two} {
@@ -237,7 +240,8 @@ func (c unchecked) CheckRows(ctx context.Context, r *v.CheckRowsRequest) (*v.Che
 }
 
 func testDifferentNextStart(t *testing.T, first, second, corrected listOf) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		one := newLimiter(open(nil).cell, first)
 		if err := ops.PrepareLists(ctx, one.app); err != nil {
@@ -279,7 +283,8 @@ func testDifferentNextStart(t *testing.T, first, second, corrected listOf) {
 // Nobody has said anything about a list that no command decides on. Its old rows
 // do not keep a release with snapshots from starting.
 func TestFirstSnapshotsOfAListWithoutARule(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		start := func(list listOf) *urdr.App {
 			app := urdr.New(open(nil).cell)
@@ -305,7 +310,8 @@ func TestFirstSnapshotsOfAListWithoutARule(t *testing.T) {
 
 // A release that says nothing does not start beside the former one, which goes on.
 func TestAnotherStateWithoutAWord(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		one := newLimiter(open(nil).cell, withState("1", Account.Empty))
 		if err := ops.PrepareLists(ctx, one.app); err != nil {
@@ -359,7 +365,8 @@ func (p *pages) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRows
 // Commands go on while the rows are compared, also those of a process that has not
 // compared them. It leaves the rows of the former release outdated.
 func TestCommandsWhileTheRowsAreCompared(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
 			t.Helper()
@@ -418,7 +425,8 @@ func (h *histories) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageReque
 // A new kind of event costs a longer read only for the streams that have it. Two
 // processes take turns, so that the snapshots tell it, too.
 func TestAnEventThatTheFormerReleaseMisses(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		must := func(_ any, err error) {
 			t.Helper()
@@ -470,7 +478,8 @@ func TestAnEventThatTheFormerReleaseMisses(t *testing.T) {
 
 // The former release comes back and retires the version of the one that runs.
 func TestAReturnedReleaseRetiresTheList(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		with := func(a *accountStream) *urdr.Index[*accountRow, string] {
 			former := urdr.NewList(a, "empty", Account.emptyBefore)
@@ -507,7 +516,8 @@ func (unused) RetireLists(context.Context, *v.RetireListsRequest) (*v.RetireList
 // A process that only sends commands gets a rule. The Cell learns it, so that
 // another release does not start beside it.
 func TestACommandRecordsItsRule(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		app := urdr.New(open(nil).cell)
 		firstRelease(urdr.NewStream[Account, *testv1.AccountEvent](app, "account"))
@@ -586,7 +596,8 @@ func TestEachReleaseHasAnEventOfItsOwn(t *testing.T) {
 	// Without snapshots the state has no version. With them both have the same.
 	for name, every := range map[string]uint64{"events": 0, "snapshots": 2} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				release := func(opts ...urdr.ListOption[*accountRow]) listOf {
 					return func(a *accountStream) *urdr.Index[*accountRow, string] {
@@ -667,7 +678,8 @@ func (f *faulty) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRow
 }
 
 func TestABusyCellWhileTheStateChanges(t *testing.T) {
-	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
 		second := withState("2", Account.Empty, "1")
 		for _, l := range []listOf{withState("1", Account.Empty), second} {
@@ -697,7 +709,8 @@ func TestABusyCellWhileTheStateChanges(t *testing.T) {
 func TestTheRowsOfTheNewStatePanic(t *testing.T) {
 	for _, later := range []bool{false, true} {
 		t.Run(fmt.Sprint("later=", later), func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				one := newLimiter(open(nil).cell, withState("1", Account.Empty))
 				if err := ops.PrepareLists(ctx, one.app); err != nil {
@@ -762,7 +775,8 @@ func TestTheFirstCommandBesideANewRelease(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+			t.Parallel()
+			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 				ctx := awaitCtx(t)
 				one := newLimiter(open(nil).cell, withState("1", Account.Empty))
 				run := command(one)

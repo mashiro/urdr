@@ -2,8 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,7 +10,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -88,41 +85,22 @@ type restore struct {
 	reopen func() *fixture
 }
 
-// onRestore runs a test on a Cell in the process, and on one behind a server
-// that starts again after the restore while its client stays connected.
+// onRestore runs a test on a Cell that is restored while its App runs.
 func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
-	for _, over := range []string{"direct", "http"} {
-		t.Run(over, func(t *testing.T) {
-			t.Parallel()
-			_, c, restart := openTestCell(t, 4, 0, 0)
-			var server atomic.Pointer[http.Handler]
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*server.Load()).ServeHTTP(w, r) }))
-			t.Cleanup(srv.Close)
-			ledger := recovery.TimerDirectory(t.TempDir())
-			connected := func(c urdr.Cell) urdr.Cell {
-				if over == "direct" {
-					return ops.RecordTimers(c, ledger)
-				}
-				h := cluster.Handler(c)
-				server.Store(&h)
-				remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return ops.RecordTimers(remote, ledger)
-			}
-			if err := ops.RecordTimers(c, ledger).Migrate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			r := &restore{conn: &restoredWorkCell{Cell: connected(c)}}
-			r.fixture = newFixtureFor(nil, func() urdr.Cell { return r.conn })
-			r.reopen = sync.OnceValue(func() *fixture {
-				after := connected(restart(ledger))
-				return newFixtureFor(nil, func() urdr.Cell { return after })
-			})
-			test(t, r)
-		})
+	t.Helper()
+	_, c, restart := openTestCell(t, 4, 0, 0)
+	ledger := recovery.TimerDirectory(t.TempDir())
+	before := ops.RecordTimers(c, ledger)
+	if err := before.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
 	}
+	r := &restore{conn: &restoredWorkCell{Cell: before}}
+	r.fixture = newFixtureFor(nil, func() urdr.Cell { return r.conn })
+	r.reopen = sync.OnceValue(func() *fixture {
+		after := ops.RecordTimers(restart(ledger), ledger)
+		return newFixtureFor(nil, func() urdr.Cell { return after })
+	})
+	test(t, r)
 }
 
 // wantFormer checks that a restore ended the call. That is no decision, so a
@@ -270,6 +248,7 @@ func TestRestoreDuringACommand(t *testing.T) {
 	} {
 		for name, bind := range restoreCommands {
 			t.Run(how+"/"+name, func(t *testing.T) {
+				t.Parallel()
 				onRestore(t, func(t *testing.T, r *restore) {
 					deposit(t, r.fixture, "a", 1)
 					deposit(t, r.fixture, "a", 2)
@@ -423,6 +402,7 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 		})},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			onRestore(t, func(t *testing.T, r *restore) {
 				w := &work{restore: r, ended: make(chan error, 1)}
 				var err error
@@ -474,6 +454,7 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 // A release goes on with its change of the emission contract after a restore, or
 // ends it. The process that began it cannot do either.
 func TestRestoreDuringAnEmissionChange(t *testing.T) {
+	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := awaitCtx(t)
 		release := func(f *fixture, version string) (*deployment, *urdr.Unique) {

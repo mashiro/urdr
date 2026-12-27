@@ -2,8 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -12,18 +10,14 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/urdrtest"
-	"google.golang.org/protobuf/proto"
 )
 
 func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Context, urdr.Delivery[*load.CartEvent]) error) (*urdr.View, []string) {
@@ -396,85 +390,6 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	parked, err := c.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "prefix"}.Build())
 	if err != nil || slices.ContainsFunc(parked.GetStreams(), func(f *v.DeliveryFailure) bool { return f.GetPosition() == tokens.End(t, written[0]) }) {
 		t.Fatal("acknowledged failure still listed", parked, err)
-	}
-}
-
-// oldCellServer knows neither prepared requests nor effects.
-type oldCellServer struct {
-	urdrv1connect.UnimplementedCellInfoServiceHandler
-	urdr.Cell
-}
-
-func (s oldCellServer) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
-	return v.DescribeCellResponse_builder{Positions: s.PositionInfo()}.Build(), nil
-}
-
-func (s oldCellServer) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	req = proto.CloneOf(req)
-	req.ClearEffect()
-	req.SetGuardedCommandId("")
-	return s.Cell.CommitDecision(ctx, req)
-}
-
-// Ack emulates a server that knows only subscriber and grant_id.
-func (s oldCellServer) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
-	return s.Cell.Ack(ctx, v.AckRequest_builder{Subscriber: req.GetSubscriber(), GrantId: req.GetGrantId()}.Build())
-}
-
-func cellOldServer(t *testing.T, c urdr.Cell) {
-	ctx := t.Context()
-	if err := c.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	old := oldCellServer{Cell: c}
-	s := connect.NewServer()
-	urdrv1connect.RegisterCellInfoServiceHandler(s, old)
-	urdrv1connect.RegisterClusterServiceHandler(s, old)
-	legacy := http.NewServeMux()
-	connecthttp.Mount(legacy, s)
-	current := cluster.Handler(c)
-	var downgraded atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if downgraded.Load() {
-			legacy.ServeHTTP(w, req)
-			return
-		}
-		current.ServeHTTP(w, req)
-	}))
-	defer srv.Close()
-	client, err := urdr.Connect(ctx, srv.URL, srv.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, second := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2)
-	g, err := pullGrant(ctx, client, "old")
-	if err != nil || len(g.GetRecords()) != 2 {
-		t.Fatal(g, err)
-	}
-	// The server can change between discovery and Ack.
-	downgraded.Store(true)
-	if _, err := client.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: g.GetGrantId(), ThroughPosition: first}.Build()); err == nil {
-		t.Error("old server accepted prefix")
-	}
-	// It would decide the effect again on another stream.
-	if out, err := client.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "sent", Command: "add", CommandId: "reaction/one", Effect: v.EffectSource_builder{Position: first, ProcessingId: "sender"}.Build(), Rejection: []byte("no")}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Errorf("the old server decided an effect: %v, %v", out, err)
-	}
-	failed := v.ParkedEvent_builder{Position: first, Error: "broken"}.Build()
-	for _, ack := range []v.AckRequest_builder{{Park: []*v.ParkedEvent{failed}}, {Blocked: failed}} {
-		ack.Subscriber, ack.GrantId = "old", g.GetGrantId()
-		if _, err := client.Ack(ctx, ack.Build()); err == nil {
-			t.Error("old server accepted a failure as handled")
-		}
-	}
-	if p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "old", Position: second}.Build()); err != nil || p.GetPassed() {
-		t.Errorf("unfinished event passed: %v, %v", p, err)
-	}
-	if err := client.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Errorf("migrate after downgrade: %v", err)
-	}
-	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatal("accepted server without parked streams", err)
 	}
 }
 
