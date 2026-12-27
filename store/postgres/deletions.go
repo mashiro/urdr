@@ -44,8 +44,8 @@ var errNoDeletionRow = connect.NewError(connect.CodeDataLoss, "a shard has no de
 
 // markDeletion waits for the commands that hold checkDeletions and fails those
 // that check later on an older snapshot. It runs in the transaction that deletes
-// or closes a stream, after the lock on the row of that stream, because a command
-// can write to the stream and also check for deletions. It holds up every command
+// a stream, after the lock on the row of that stream, because a command can write
+// to the stream and also check for deletions. It holds up every command
 // that only reads until the transaction ends, so whatever takes long comes before
 // it.
 //
