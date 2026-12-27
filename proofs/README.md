@@ -120,8 +120,7 @@ directly with a string using `==` or `!=` so the runner can check that
 of Stamps sets `single` to true and checks the same invariants.
 
 [protocol/Applied](protocol/Applied.qnt) follows one command and one
-generation that keeps its Cell and its epoch. It has no query period, which
-`TestTheQueryPeriodEndsBeforeTheAnswer` covers. A transaction can rule out an
+generation that keeps its Cell and its epoch. A transaction can rule out an
 update only in the public generation and only before the update commits.
 The model covers the race in the application database. It assumes permission
 to omit, which [protocol/Reservations](protocol/Reservations.qnt) covers. Another
@@ -163,7 +162,7 @@ epoch, because they do not. The reason in an error and the lost connection to a
 Cell are only in the Go tests.
 None of the five covers an `Isolate` that stops between two subscribers,
 a marker that is damaged and not lost, polls that answer from memory, revoked grants, the epoch in HTTP
-requests, the query period of tokens, the version of a
+requests, the version of a
 FoundationDB cluster, the order in which PostgreSQL transactions lock tables, a
 restore between two attempts of a deletion or the checks that compare a database
 with its recorded ends when it opens. Only Go tests cover those:
@@ -172,7 +171,7 @@ with its recorded ends when it opens. Only Go tests cover those:
 `TestIsolateWithDamagedControl`, `TestIsolateWithADamagedMarker`,
 `TestRestoreWakesSweeps`, `TestStaleSweep`,
 `TestRestore`, `TestRequestsWithoutAnEpoch`, `TestRequestsWithSeveralEpochs`,
-`TestTokenExpiry`, `TestRestoreToAnOlderCluster` and
+`TestRestoreToAnOlderCluster` and
 `TestOpenRefusesAMixedRestore`.
 [protocol/Registrations](protocol/Registrations.qnt) checks ownership when a
 lane or a registration is lost, and that a lost lane stays lost. It also checks

@@ -145,9 +145,9 @@ func (t *TrackedView[Tx]) Applied(ctx context.Context, token string) (AppliedSta
 }
 
 // settled asks the Cell again before an answer that ends the question. The
-// token can expire, the stream can be deleted and the Cell can be restored
-// while the application's database is read. Evidence from before a restore says
-// nothing about the Cell after it. Without a token only the restore counts.
+// stream can be deleted and the Cell can be restored while the application's
+// database is read. Evidence from before a restore says nothing about the Cell
+// after it. Without a token only the restore counts.
 func (t *TrackedView[Tx]) settled(ctx context.Context, token string, status AppliedStatus) (AppliedStatus, error) {
 	if status == AppliedWaiting {
 		return status, nil

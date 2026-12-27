@@ -14,11 +14,9 @@ import (
 	"github.com/mashiro/urdr/internal/logposition"
 )
 
-// identity is what a domain is beside its layout. No client may learn the key,
-// which signs the command tokens.
+// identity is what a domain is beside its layout.
 type identity struct {
 	epoch string
-	key   []byte
 	// state is domainOpen, or how far a restore is.
 	state string
 	// previous is the epoch that the latest restore ended.
@@ -34,20 +32,19 @@ const (
 
 func identityKey(domain string) fdb.Key { return tuple.Tuple{"dense", "identity", domain}.Pack() }
 
-func (i identity) pack() []byte { return tuple.Tuple{i.epoch, i.key, i.state, i.previous}.Pack() }
+func (i identity) pack() []byte { return tuple.Tuple{i.epoch, i.state, i.previous}.Pack() }
 
 func decodeIdentity(raw []byte) (identity, error) {
 	fields, err := tuple.Unpack(raw)
-	if err != nil || len(fields) != 4 {
+	if err != nil || len(fields) != 3 {
 		return identity{}, gap()
 	}
 	var i identity
-	var ok [4]bool
+	var ok [3]bool
 	i.epoch, ok[0] = fields[0].(string)
-	i.key, ok[1] = fields[1].([]byte)
-	i.state, ok[2] = fields[2].(string)
-	i.previous, ok[3] = fields[3].(string)
-	if ok != [4]bool{true, true, true, true} || i.epoch == "" || len(i.key) < 16 {
+	i.state, ok[1] = fields[1].(string)
+	i.previous, ok[2] = fields[2].(string)
+	if ok != [3]bool{true, true, true} || i.epoch == "" {
 		return identity{}, gap()
 	}
 	return i, nil

@@ -61,7 +61,7 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 	for _, over := range []string{"direct", "http"} {
 		t.Run(over, func(t *testing.T) {
 			t.Parallel()
-			_, c, restart := openTestCell(t, 4, 0, 0)
+			_, c, restart := openTestCell(t, 4, 0)
 			var server atomic.Pointer[http.Handler]
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*server.Load()).ServeHTTP(w, r) }))
 			t.Cleanup(srv.Close)

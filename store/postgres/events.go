@@ -67,9 +67,9 @@ type outcome struct {
 	// Epoch is the epoch of the database at the commit.
 	Epoch     string
 	Rejection []byte
-	// TokenExpires is the end of the query period of the command's token. A
-	// replay does not move it.
-	TokenExpires time.Time
+	// RecordedAt tells the decision from a later one under the same key. The
+	// database sets it.
+	RecordedAt   time.Time
 	Expires      time.Time
 	DecideBefore time.Time
 	// Source is set for an effect. The purge asks whether the handler has passed
@@ -511,15 +511,15 @@ const (
 const otherSeq = `COALESCE(NULLIF(current_setting('urdr.seq', true), ''), '0')::int8`
 
 // replaceOutcome completes the row that outcomeClaimSQL reserved.
-const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, token_expires = EXCLUDED.token_expires, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at, event_shard = EXCLUDED.event_shard, event_seq = EXCLUDED.event_seq, processing_id = EXCLUDED.processing_id`
+const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at, event_shard = EXCLUDED.event_shard, event_seq = EXCLUDED.event_seq, processing_id = EXCLUDED.processing_id`
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome and
-// the last sequence of each stream. $34 is whether s is of the second stream.
+// the last sequence of each stream. $33 is whether s is of the second stream.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id, last_seq, second_seq, recorded_at)
- SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::timestamptz, $31::int2, $32::int8, $33::text,
-  CASE WHEN $34::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $34 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
+  version, second_ver, events, second_events, command, epoch, rejection, request_hash, expires_at, event_shard, event_seq, processing_id, last_seq, second_seq, recorded_at)
+ SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29::timestamptz, $30::int2, $31::int8, $32::text,
+  CASE WHEN $33::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $33 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
 ` + replaceOutcome + `
 )`
 
@@ -854,14 +854,14 @@ func (s *database) Outcome(ctx context.Context, key string) (outcome, bool, erro
 const outcomeSQL = `SELECT ` + outcomeColumns + ` FROM urdr_commands WHERE key = $1`
 
 const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, expires_at, request_hash, token_expires`
+ version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, expires_at, request_hash, recorded_at`
 
 // scanOutcome reads a row of outcomeColumns.
 func scanOutcome(row pgx.Row) (o outcome, err error) {
 	var a, b streamVersion
 	var expires *time.Time
 	if err := row.Scan(&o.Key, &a.Stream.Type, &a.Stream.ID, &b.Stream.Type, &b.Stream.ID,
-		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &expires, &o.RequestHash, &o.TokenExpires); err != nil {
+		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &expires, &o.RequestHash, &o.RecordedAt); err != nil {
 		return outcome{}, err
 	}
 	if expires != nil {
@@ -965,7 +965,7 @@ func timeOrNull(t time.Time) *time.Time {
 
 // outcomeArgs returns o's columns without its sequences and time: key, the two
 // streams, their versions and numbers of events, command, epoch, rejection,
-// request hash, the two ends and the source of an effect.
+// request hash, its end and the source of an effect.
 func outcomeArgs(o outcome) []any {
 	var s [2]streamVersion
 	copy(s[:], o.Streams)
@@ -976,21 +976,21 @@ func outcomeArgs(o outcome) []any {
 		shard, seq, handler = &e.Event.shard, new(int64(e.Event.seq)), &e.ProcessingID
 	}
 	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
-		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires, timeOrNull(o.Expires), shard, seq, handler}
+		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), timeOrNull(o.Expires), shard, seq, handler}
 }
 
 // insertOutcomeSQL begins a statement with the columns of outcomeArgs and the time.
 const insertOutcomeSQL = `INSERT INTO urdr_commands (` + commandColumns + `, recorded_at)`
 
 const commandColumns = `key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, event_shard, event_seq, processing_id`
+ version, second_ver, events, second_events, command, epoch, rejection, request_hash, expires_at, event_shard, event_seq, processing_id`
 
 // queueOutcome queues the record of the outcome o of a command without
 // events at the transaction's time. It records nothing for a refused
 // command.
 func queueOutcome(batch *pgx.Batch, o outcome) {
 	batch.Queue(insertOutcomeSQL+`
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::int2, $17::int8, $18::text, now() WHERE `+appendGate+replaceOutcome,
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::timestamptz, $15::int2, $16::int8, $17::text, now() WHERE `+appendGate+replaceOutcome,
 		outcomeArgs(o)...,
 	)
 }

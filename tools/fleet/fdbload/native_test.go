@@ -230,9 +230,9 @@ type stalledWarmupClient struct{ rpc.LoadServiceClient }
 
 func (stalledWarmupClient) AddItem(_ context.Context, r *load.AddItemRequest) (*load.AddItemResponse, error) {
 	time.Sleep(3 * time.Second)
-	issuer := commandtoken.NewIssuer(source, "epoch", make([]byte, 16))
+	issuer := commandtoken.NewIssuer(source, "epoch")
 	event := commandtoken.Appended(store.StreamRef{Type: "cart", ID: r.GetCartId()}, 1, 1, store.Position{Source: source, Epoch: "epoch", Key: "key"}.String())
-	return load.AddItemResponse_builder{Version: 1, Token: issuer.Issue(issuer.Epoch(), time.Now().Add(time.Hour), event)}.Build(), nil
+	return load.AddItemResponse_builder{Version: 1, Token: issuer.Issue(issuer.Epoch(), event)}.Build(), nil
 }
 
 func TestWarmupExcludesUnsentCommands(t *testing.T) {

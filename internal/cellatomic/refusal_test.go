@@ -18,7 +18,6 @@ func TestRefusalAsksTheStorageOnlyAboutEpochs(t *testing.T) {
 	}{
 		"another epoch":        {cellatomic.OtherEpoch(), true},
 		"a token of another":   {cellatomic.TokenRestored(), true},
-		"an expired token":     {cellatomic.TokenExpired(), true},
 		"a malformed position": {connect.NewError(connect.CodeInvalidArgument, "invalid position for cell"), false},
 		"a deleted stream":     {cellatomic.Deleted(), false},
 	} {

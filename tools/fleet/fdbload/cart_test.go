@@ -71,8 +71,8 @@ func (c *cartClient) AddItem(_ context.Context, r *load.AddItemRequest) (*load.A
 	c.n++
 	c.pos = store.Position{Source: source, Epoch: "epoch", Key: string(rune('a' + c.n))}.String()
 	rg := commandtoken.Appended(store.StreamRef{Type: "cart", ID: r.GetCartId()}, c.n, 1, c.pos)
-	issuer := commandtoken.NewIssuer(source, "epoch", make([]byte, 16))
-	return load.AddItemResponse_builder{Version: c.n, Token: issuer.Issue("epoch", time.Now().Add(time.Hour), rg)}.Build(), nil
+	issuer := commandtoken.NewIssuer(source, "epoch")
+	return load.AddItemResponse_builder{Version: c.n, Token: issuer.Issue("epoch", rg)}.Build(), nil
 }
 func TestRepeatedCart(t *testing.T) {
 	client := new(cartClient)

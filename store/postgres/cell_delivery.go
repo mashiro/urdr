@@ -17,6 +17,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/restore"
 )
@@ -399,7 +400,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 	if !validName(name) {
 		return nil, invalidCellRequest()
 	}
-	ranges, err := c.tokens.Verify(r.GetToken(), c.db.recordedNow())
+	ranges, err := c.tokens.Ranges(r.GetToken())
 	if err != nil {
 		return nil, c.refuse(ctx, err)
 	}
@@ -444,7 +445,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 			return nil, cellatomic.Deleted()
 		}
 		if seq == 0 || e.Position != c.at(shards[n], seq) {
-			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
+			return nil, commandtoken.Unknown()
 		}
 		// One statement gives the events of a range consecutive sequences.
 		first := seq - (e.Last - e.First)

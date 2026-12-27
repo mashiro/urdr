@@ -174,14 +174,6 @@ func TestTrackedViewBranches(t *testing.T) {
 	viewtest.RunBranches(t, false, func(t *testing.T) celltest.Storage { return newFDBStorage(t, 4) })
 }
 
-func TestTokenExpiry(t *testing.T) {
-	const lifetime = 2 * time.Second
-	remotetest.CheckTokenExpiry(t, lifetime, func(t *testing.T) (urdr.Cell, error) {
-		s := newFDBStorage(t, 2)
-		return OpenDomain(s.file, s.domain, s.domain, s.shards, WithTokenLifetime(lifetime))
-	})
-}
-
 // A backup of a cluster that is ahead has stamps that the other cluster would
 // give to later events.
 func TestRestoreToAnOlderCluster(t *testing.T) {
@@ -730,14 +722,14 @@ func TestInspectFindsDamage(t *testing.T) {
 			}
 		},
 		"outcomes beyond the stream": func(tx fdb.Transaction) {
-			raw, err := g.encodeOutcome("add", []byte("x"), [2]uint16{}, v.CommitDecisionResponse_builder{Version: 9}.Build(), 0, time.Now())
+			raw, err := g.encodeOutcome("add", []byte("x"), [2]uint16{}, v.CommitDecisionResponse_builder{Version: 9}.Build(), 0)
 			if err != nil {
 				panic(err)
 			}
 			tx.Set(g.streamKey("outcome", ref, "one"), append(make([]byte, 12), raw...))
 		},
 		"outcomes of an effect beyond the stream": func(tx fdb.Transaction) {
-			raw, err := g.encodeEffect(sentDecision(g, "e", "effect", 0, 0), [2]uint16{}, []uint64{9}, 0, time.Now(), []store.StreamRef{{Type: "cart", ID: "e"}})
+			raw, err := g.encodeEffect(sentDecision(g, "e", "effect", 0, 0), [2]uint16{}, []uint64{9}, 0, []store.StreamRef{{Type: "cart", ID: "e"}})
 			if err != nil {
 				panic(err)
 			}
@@ -863,7 +855,7 @@ func TestInspectChecksBothStreams(t *testing.T) {
 		}
 	}
 	second := func(typ, id string) func(pair, fdb.Transaction) {
-		return rewrite(func(f tuple.Tuple) tuple.Tuple { f[8], f[9] = typ, id; return f })
+		return rewrite(func(f tuple.Tuple) tuple.Tuple { f[7], f[8] = typ, id; return f })
 	}
 	remove := func(finish bool) func(pair, fdb.Transaction) {
 		return func(p pair, _ fdb.Transaction) {
@@ -898,7 +890,7 @@ func TestInspectChecksBothStreams(t *testing.T) {
 		}, events: []events{both, other}, want: "another event"},
 		{name: "a stream that never was", damage: second("cart", "nobody"), events: []events{one, none}, want: "at version 0"},
 		{name: "no stream", damage: second("cart", ""), events: []events{both, none}, want: "inconsistent"},
-		{name: "no reference", damage: rewrite(func(f tuple.Tuple) tuple.Tuple { return f[:8] }), events: []events{both, none}, want: "inconsistent"},
+		{name: "no reference", damage: rewrite(func(f tuple.Tuple) tuple.Tuple { return f[:7] }), events: []events{both, none}, want: "inconsistent"},
 		{name: "another epoch", damage: func(p pair, tx fdb.Transaction) {
 			rewrite(func(f tuple.Tuple) tuple.Tuple { f[2] = p.epoch; return f })(p, tx)
 		}, events: []events{both, one, other}, want: "an event of another"},
@@ -989,7 +981,7 @@ func TestReplayNeedsBothStreams(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fields[8], fields[9] = c.typ, c.id
+			fields[7], fields[8] = c.typ, c.id
 			s.edit(t, func(tx fdb.Transaction) { tx.Set(key, append(raw[:12:12], fields.Pack()...)) })
 			sent, sendErr := g.CommitAtomic(ctx, send)
 			found, lookErr := g.LookupAtomic(ctx, look)

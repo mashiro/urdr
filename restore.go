@@ -9,11 +9,6 @@ import (
 	"github.com/mashiro/urdr/internal/emission"
 )
 
-// TokenExpired reports whether err, also from an RPC, refuses a command token
-// because its query period is over. The command stays committed. Read without
-// waiting, or ask about one event by its position.
-func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
-
 // BeforeRestore reports whether err, also from an RPC, refuses something from
 // before the database was restored from a backup:
 //

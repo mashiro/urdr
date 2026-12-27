@@ -3,7 +3,6 @@ package urdrtest_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
@@ -44,12 +43,5 @@ func TestRestore(t *testing.T) {
 func TestTrackedViewBranches(t *testing.T) {
 	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage {
 		return memoryStorage{urdrtest.NewCluster(), recovery.EpochDirectory(t.TempDir())}
-	})
-}
-
-func TestTokenExpiry(t *testing.T) {
-	const lifetime = 500 * time.Millisecond
-	remotetest.CheckTokenExpiry(t, lifetime, func(*testing.T) (urdr.Cell, error) {
-		return urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{TokenLifetime: lifetime}), nil
 	})
 }

@@ -3,7 +3,6 @@ package foundationdb
 import (
 	"context"
 	"crypto/sha256"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -154,10 +153,8 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	home := cellatomic.Home(f, refs[0])
 	key := g.streamKey("outcome", home, f.GetCommandId())
 	var future fdb.FutureKey
-	var expires time.Time
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
 		future = nil
-		expires = g.tokenExpiry()
 		admission := g.admit(tx, refs...)
 		old := tx.Get(key)
 		var heads [2]fdb.FutureByteSlice
@@ -225,7 +222,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		head := g.streamKey("head", refs[0])
 		if len(ds) == 1 {
-			one, err := g.stageStamped(tx, g.shard(refs[0]), f, head, key, heads[0].MustGet(), 0, expires)
+			one, err := g.stageStamped(tx, g.shard(refs[0]), f, head, key, heads[0].MustGet(), 0)
 			return cellatomic.Single(one), err
 		}
 		var base uint16
@@ -236,7 +233,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			if i > 0 {
 				head = g.streamKey("head", refs[i])
 			}
-			if _, err := g.stageStamped(tx, g.shard(refs[i]), d, head, nil, heads[i].MustGet(), base, expires); err != nil {
+			if _, err := g.stageStamped(tx, g.shard(refs[i]), d, head, nil, heads[i].MustGet(), base); err != nil {
 				return nil, err
 			}
 			base += counts[i]
@@ -248,9 +245,9 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		var raw []byte
 		if f.HasEffect() {
-			raw, err = g.encodeEffect(f, counts, versions, expiry, expires, refs)
+			raw, err = g.encodeEffect(f, counts, versions, expiry, refs)
 		} else {
-			raw, err = g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])
+			raw, err = g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, refs[1])
 		}
 		if err != nil {
 			return nil, err
@@ -262,7 +259,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		if base == 0 {
 			tx.Set(key, append(make([]byte, 12), raw...))
-			result.SetToken(g.tokens.Issue(g.log.Epoch(), expires))
+			result.SetToken(g.tokens.Issue(g.log.Epoch()))
 		} else {
 			stampedValue(tx, key, base-1, raw)
 		}
@@ -284,6 +281,6 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		end += counts[i]
 		written[i] = g.written(ref, out.GetVersions()[i], counts[i], stamp, end-1)
 	}
-	out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, written...))
+	out.SetToken(g.tokens.Issue(g.log.Epoch(), written...))
 	return out, nil
 }

@@ -180,7 +180,7 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string, fresh bool) (*boo
 	if begun, err := restore.Begin(b.history, b.id.state != domainOpen, epoch, fresh); begun || err != nil {
 		return &done, err
 	}
-	tx.Set(identityKey(g.domain), identity{epoch: epoch, key: b.id.key, state: domainFenced, previous: b.id.epoch}.pack())
+	tx.Set(identityKey(g.domain), identity{epoch: epoch, state: domainFenced, previous: b.id.epoch}.pack())
 	tx.Set(g.domainEpochKey(), []byte(epoch))
 	g.restartControls(tx, epoch)
 	// Wake the sweeps that sleep. They answer without a read until then.

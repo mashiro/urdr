@@ -74,13 +74,6 @@ func TestTrackedViewBranches(t *testing.T) {
 	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
 }
 
-func TestTokenExpiry(t *testing.T) {
-	const lifetime = 2 * time.Second
-	remotetest.CheckTokenExpiry(t, lifetime, func(t *testing.T) (urdr.Cell, error) {
-		return postgres.NewCell(t.Context(), postgrestest.Pool(t), postgres.WithTokenLifetime(lifetime))
-	})
-}
-
 func approval(r *recovery.Report) recovery.Approval {
 	a := recovery.Approval{Epoch: r.Epoch, Digest: r.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
 	for _, q := range r.Questions {

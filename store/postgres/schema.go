@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "54"
+const schemaVersion = "55"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -107,8 +107,6 @@ var schemaDDL = []string{
 		command     TEXT        NOT NULL DEFAULT '',
 		epoch       TEXT        NOT NULL DEFAULT '',
 		rejection   BYTEA,
-		-- The end of the query period of the command's token.
-		token_expires TIMESTAMPTZ NOT NULL DEFAULT now(),
 		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		PRIMARY KEY (key)
 	)`,
@@ -275,7 +273,7 @@ func newBinding(meta map[string]string, shards int) (*binding, error) {
 	b := &binding{
 		Log:    logposition.New(meta["source_id"], shards, history),
 		source: meta["source_id"],
-		tokens: commandtoken.NewIssuer(meta["source_id"], meta["epoch"], []byte(meta["token_key"])),
+		tokens: commandtoken.NewIssuer(meta["source_id"], meta["epoch"]),
 	}
 	return b, b.Validate()
 }
@@ -286,7 +284,7 @@ type querier interface {
 
 func readMeta(ctx context.Context, db querier) (map[string]string, error) {
 	// The rows carry an error of the query.
-	rows, _ := db.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'epoch', 'epochs', 'isolated', 'token_key', 'partition_endpoint', 'partition_cell')`, once)
+	rows, _ := db.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'epoch', 'epochs', 'isolated', 'partition_endpoint', 'partition_cell')`, once)
 	meta := map[string]string{}
 	var key, value string
 	_, err := pgx.ForEachRow(rows, []any{&key, &value}, func() error {
@@ -320,8 +318,6 @@ func (s *database) startStatements() []string {
 		`INSERT INTO urdr_meta (key, value) VALUES ('epoch', '` + store.NewEpoch() + `') ON CONFLICT (key) DO NOTHING`,
 		// The earlier epochs and where a restore ended each of them.
 		`INSERT INTO urdr_meta (key, value) VALUES ('epochs', '[]') ON CONFLICT (key) DO NOTHING`,
-		// The key signs command tokens. No client may learn it.
-		`INSERT INTO urdr_meta (key, value) VALUES ('token_key', gen_random_uuid()::TEXT || gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_shards (shard, seq) SELECT n, 0 FROM generate_series(0, ` + strconv.Itoa(s.shards-1) + `) AS n WHERE ` + mine + `
 			ON CONFLICT (shard) DO NOTHING`,
 		`INSERT INTO urdr_emission (shard, version) SELECT shard, ` + strconv.Itoa(emission.FirstVersion) + `

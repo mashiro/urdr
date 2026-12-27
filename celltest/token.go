@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -211,7 +210,8 @@ func checkTokenRanges(t *testing.T, c urdr.Cell) {
 	}
 }
 
-// checkTokenForged passes tokens that the Cell did not issue.
+// checkTokenForged passes tokens that the Cell did not issue. A caller can change
+// a token, so an event that it names is unknown and not lost.
 func checkTokenForged(t *testing.T, c, other urdr.Cell) {
 	w := newWriter(t, c)
 	a, b, _ := w.streams()
@@ -221,30 +221,32 @@ func checkTokenForged(t *testing.T, c, other urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signature := token[strings.LastIndexByte(token, '.'):]
-	forger := commandtoken.NewIssuer(parsed.Source, parsed.Epoch, []byte("not the key of the Cell"))
-	forge := func(expires time.Time, ranges ...commandtoken.Range) string {
-		return forger.Issue(parsed.Epoch, expires, ranges...)
+	forge := func(ranges ...commandtoken.Range) string {
+		return commandtoken.NewIssuer(parsed.Source, parsed.Epoch).Issue(parsed.Epoch, ranges...)
 	}
-	part := parsed.Ranges[0]
-	part.First++
+	changed := func(change func(*commandtoken.Range)) string {
+		r := parsed.Ranges[0]
+		change(&r)
+		return forge(r)
+	}
 	for name, bad := range map[string]string{
-		"empty":           "",
-		"position":        parsed.Ranges[0].Position,
-		"without a side":  forge(parsed.Expires, parsed.Ranges[0]),
-		"without a write": forge(parsed.Expires),
-		"shorter":         forge(parsed.Expires, part, parsed.Ranges[1]),
-		"longer":          forge(parsed.Expires.Add(time.Hour), parsed.Ranges...),
-		"another key":     forge(parsed.Expires, parsed.Ranges...),
-		"another Cell":    newWriter(t, other).commit(writes{a, 2}, writes{b, 1}),
+		"empty":             "",
+		"position":          parsed.Ranges[0].Position,
+		"a later version":   changed(func(r *commandtoken.Range) { r.Last++ }),
+		"an unknown stream": changed(func(r *commandtoken.Range) { r.Stream.ID = "unknown" }),
+		"a zero byte":       changed(func(r *commandtoken.Range) { r.Stream.ID = "a\x00" }),
+		"no text":           changed(func(r *commandtoken.Range) { r.Stream.Type = "\xff" }),
+		"a long name":       changed(func(r *commandtoken.Range) { r.Stream.ID = strings.Repeat("a", 1<<14) }),
+		"another position":  changed(func(r *commandtoken.Range) { r.Position = parsed.Ranges[1].Position }),
+		"three streams":     forge(append(parsed.Ranges, parsed.Ranges[0])...),
+		"another Cell":      newWriter(t, other).commit(writes{a, 2}, writes{b, 1}),
 	} {
-		t.Run(name, func(t *testing.T) {
-			refuseToken(t, c, bad, connect.CodeInvalidArgument)
-			if i := strings.LastIndexByte(bad, '.'); strings.HasPrefix(bad, "c3.") && bad[:i]+signature != token {
-				refuseToken(t, c, bad[:i]+signature, connect.CodeInvalidArgument)
-			}
-		})
+		t.Run(name, func(t *testing.T) { refuseToken(t, c, bad, connect.CodeInvalidArgument) })
 	}
+	// A changed token answers for the events that it names.
+	wantPassed(t, c, "sub", forge(parsed.Ranges[0]), waiting)
+	wantPassed(t, c, "sub", changed(func(r *commandtoken.Range) { r.First++ }), waiting)
+	wantPassed(t, c, "sub", forge(), noWrites)
 	// A token does not take the place of a position either.
 	single := w.commit(writes{a, 1})
 	if _, err := c.PassedEvent(t.Context(), v.PassedEventRequest_builder{Subscriber: "sub", Position: single}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {

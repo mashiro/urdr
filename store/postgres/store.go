@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/commandtoken"
 )
 
 const (
@@ -34,7 +33,6 @@ type Option func(*options)
 type options struct {
 	shards           int
 	outcomeRetention time.Duration
-	tokenLifetime    time.Duration
 }
 
 // WithShards sets the number of logical shards in the event log (default 64).
@@ -58,26 +56,13 @@ func WithOutcomeRetention(d time.Duration) Option {
 	}
 }
 
-// WithTokenLifetime sets how long after its commit the token of a command
-// answers whether a subscriber passed it (default 24 hours). Later the token is
-// refused, also when the subscriber passed. This does not change how long the
-// outcome is kept (WithOutcomeRetention), and a command sent again returns its
-// first token without extending it. It panics unless d is positive.
-func WithTokenLifetime(d time.Duration) Option {
-	if d <= 0 {
-		panic("postgres: the token lifetime must be positive")
-	}
-	return func(o *options) { o.tokenLifetime = d }
-}
-
 type database struct {
 	// bound is the identity that Migrate read. Every transaction that writes
 	// checks that the database still has its epoch.
-	bound         atomic.Pointer[binding]
-	pool          *pgxpool.Pool
-	shards        int
-	retention     time.Duration
-	tokenLifetime time.Duration
+	bound     atomic.Pointer[binding]
+	pool      *pgxpool.Pool
+	shards    int
+	retention time.Duration
 
 	// shardTurns holds a value for each shard an append of this process is
 	// being sent to (inTurn).
@@ -94,8 +79,7 @@ type database struct {
 // newOptions applies opts to the defaults and panics if they are invalid.
 func newOptions(opts []Option) options {
 	o := options{
-		shards:        64,
-		tokenLifetime: commandtoken.DefaultLifetime,
+		shards: 64,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -108,13 +92,12 @@ func newOptions(opts []Option) options {
 
 func newStore(pool *pgxpool.Pool, o options) *database {
 	s := &database{
-		now:           time.Now,
-		pool:          pool,
-		shards:        o.shards,
-		retention:     o.outcomeRetention,
-		tokenLifetime: o.tokenLifetime,
-		shardTurns:    make([]chan struct{}, o.shards),
-		deletionTurn:  make(chan struct{}, 1),
+		now:          time.Now,
+		pool:         pool,
+		shards:       o.shards,
+		retention:    o.outcomeRetention,
+		shardTurns:   make([]chan struct{}, o.shards),
+		deletionTurn: make(chan struct{}, 1),
 	}
 	for i := range s.shardTurns {
 		s.shardTurns[i] = make(chan struct{}, 1)

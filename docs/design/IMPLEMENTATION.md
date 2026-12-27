@@ -22,10 +22,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   and the [decision proof](../../internal/cellatomic/proof.go) permit
   reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/effect_test.go)
   are looked up under the original command ID, including after a restore.
-- [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
+- [x] §3.2. Name the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
-  [Cell tests](../../celltest/token.go) include tampering and deletion.
+  [Cell tests](../../celltest/token.go) include changed tokens and deletion.
 - [x] §3.2. Keep position keys opaque to the [shared code](../../internal/logposition/log.go).
   The [adapter contract tests](../../celltest/celltest.go) check that the
   Cell validates keys, including those on shards outside a subscription.
