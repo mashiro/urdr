@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Kills the application again and again while it runs commands, reactions and timers on the PostgreSQL that db:up starts, then checks that nothing was lost or done twice; test and check do not run it"
+#MISE description="Kills the application again and again while it runs commands and reactions on the PostgreSQL that db:up starts, then checks that nothing was lost or done twice; test and check do not run it"
 #MISE depends=["db:up"]
 #USAGE arg "[rounds]" help="how many times to kill it" default="50"
 set -euo pipefail

@@ -58,7 +58,7 @@ type gateway struct {
 	maxGrantAge        time.Duration
 	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
-	polls              sync.Map // queueKey -> *queuePoll
+	sweep              sweepPoll
 	// inspecting reports a damaged log or lane instead of halting it.
 	inspecting bool
 }

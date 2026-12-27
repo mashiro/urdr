@@ -97,8 +97,7 @@ used to evaluate the performance of that built-in version.
 | [#258](https://github.com/mashiro/urdr/commit/4f7e8752), [#259](https://github.com/mashiro/urdr/commit/06d26622), [#287](https://github.com/mashiro/urdr/commit/ece58ac5) and the [copy of parked streams](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/internal/cellstate/park.go#L114-L132) | Protect the unread events of another App and handle a partial acknowledgement after Pause. Revocation, parking and deletion run concurrently. [Deletion on FoundationDB](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/docs/FOUNDATIONDB.md#L183-L204) advances at most 32 rows at a time and leaves tombstones that can be told apart from missing data. |
 | [#141](https://github.com/mashiro/urdr/commit/8c61fbf1), [#149](https://github.com/mashiro/urdr/commit/696bef2e) and the [remote send tests](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/remote_test.go#L285-L405) | In the example of that time, 6,198 of 12,477 Steps stored responses that were deleted right away. Keep Step writes at zero on the ordinary path that can be resent safely. This optimization does not apply to an API without proof of acceptance. |
 | [Removal of Retry](https://github.com/mashiro/urdr/commit/09712257), [keeping the response when recording a skip fails](https://github.com/mashiro/urdr/commit/4449b52e) and [collecting marks after passage](https://github.com/mashiro/urdr/commit/d29a237b) | The operation history, the marks of work in progress and the application's protection against reinsertion have different retention periods. Normal delivery does not read the history of all skips. The history is paged, and the amount stored permanently is tracked separately. |
-| [ApplyState at the baseline](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/proto/urdr/v1/cluster.proto#L445-L453) and [its handling](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/cell_reaction.go#L33-L87) | Checking only the generation cannot reject every old write after an ownership transfer. The original grant and owner become conditions. They also apply to timer changes on another shard. |
-| [Ordering of changes](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/internal/cellstate/timer.go#L17-L90), [timer tests](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/timer_test.go#L123-L189) and [resuming after a stop](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/tests/crash_test.go#L525) | Keep the information that rejects an old reservation even after the timer fires or is cancelled. To remove the dependence on comparing times, only one source stream can write to a given timer. |
+| [ApplyState at the baseline](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/proto/urdr/v1/cluster.proto#L445-L453) and [its handling](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/cell_reaction.go#L33-L87) | Checking only the generation cannot reject every old write after an ownership transfer. The original grant and owner become conditions. |
 
 ## 2. How measurements shaped the design
 
@@ -196,8 +195,6 @@ work could resume and which work must stay stopped.
 | High 1. Late order registration | Stop the registration of A1. Try both winning orders of the skip and the update, and a lost response after the commit. Resume the old A1 after the cancellation in A2. | §4.3. One unique key has one terminal state. Before reconciliation, there are zero new deliveries and acknowledgements of A2. If the old transaction applied both at the same time, the records of both A1 and A2 remain. The order does not come back after A2. A prohibition is not evidence of application. |
 | High 3. Dependency that crosses a cutover | Race the old generation's limit of 100 against an old dependency at 101. Also try it before the Action has fetched the event. | §7.3. Either 101 becomes a new dependency, or the old version runs through 101 before the cutover. There is no permanent wait caused by stopping the old version. |
 | Medium 4. Delayed release | After the response to A's release is lost, set B's limit. Then resend the old release, abort and resume of A. | §5.2. B's limit, rights and publication target do not change in the Cell or in the application database. The same holds after A's result has been collected. |
-| Medium 5. Old reservation | From the same owner, send a cancellation and then an old registration, and a firing and then an old registration. Also try a change from another stream. | §6.3. The last change remains after firing and cancellation. No reservation comes back. Another source is rejected. The end of an old firing does not remove a new reservation. |
-| Medium 6. Fire IDs after a restore | Name another Cell. Restore twice from the same backup and register a different reservation under the same name. | §6.3 and §8.1. A timer that fires directly into another Cell cannot be registered. Reconciling the outcome of the same reservation uses the original ID, and a different reservation uses a different ID. Unresolved reservations never fire again automatically. |
 | Medium 7. Completion declared too early | Park A1, advance through B1 and delay only the recovery of A1. Separately, update the same cart repeatedly. | §4 and [section 4 of this document](#measurement). A matching sum of checkpoints does not end the run. Record completion after A1 is resolved. Versions 2 and later are also checked individually. |
 
 ### Conditions set by the review of the first edition
@@ -224,7 +221,7 @@ work could resume and which work must stay stopped.
   destination rights stay the same. Unconsumed skip marks and parked streams are
   not lost, and a dependency wait remains only on the side that needs it. An
   acknowledgement under an old grant fails, and so does a rewrite of a
-  reservation on another shard, a Step or an effect. After the resume, there is
+  Step or an effect. After the resume, there is
   always exactly one owner. Stop after a Step that cannot be reproduced has
   committed. Even if the old Group passes first, the new owner can obtain the
   same value without recomputing it. The value is not collected before the new
@@ -252,14 +249,14 @@ work could resume and which work must stay stopped.
   retired. Both are rejected before a wait is created.
 - **Effect reservation and skip.** After the event is fetched again, insert an
   operator skip before the reservation of the first send. If the skip is first,
-  the reservation, Step and timer changes under the old grant fail. If the
+  the reservation and Step changes under the old grant fail. If the
   reservation is first, a skip while it is unresolved fails.
 - **Queries before the base position.** Build from an aggregate as of 100 and
   query a token at 90 with no Action dependency. If the evidence for the range
   was verified, answer as usual. If it is outside the range, return out of range
   without waiting.
 
-#### Sends, reservations and business decisions
+#### Sends and business decisions
 
 - **A destination that reports only duplicates.** Lose the first response so
   that only a duplicate error arrives. `Unknown` remains, and there are zero
@@ -278,28 +275,17 @@ work could resume and which work must stay stopped.
   unrecorded error](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/docs/OPERATIONS.md#L106-L123) with the same
   `AlreadyExists`. If the check goes back to [the code
   alone](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/remote.go#L116-L126), the test must detect the counterexample in
-  which a slow first send succeeds later. There are zero compensations and timer
-  completions while the record is unconfirmed.
+  which a slow first send succeeds later. There are zero compensations while the record is unconfirmed.
 - **Delayed first send.** Stop just before the send and lose the rights. Request
   a skip, a change of owner and a deletion, and then let the first send arrive.
   The work is not treated as complete while it is unresolved, and the new owner
   or an operation used only for reconciliation can record the acceptance.
   Overwriting the result with the old rights is rejected.
-- **Direct reservations.** Replace [cancellation by name
-  alone](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/command.go#L609-L645). Try a cancellation before the registration, a
-  lost response to a cancellation followed by a new reservation with the same
-  name and then the old cancellation, an old registration after firing, and a
-  mismatch of the free name's generation. An old reservation never fires again
-  and a new one is never lost.
 - **Deletion at the destination.** In a remote send on two targets, lose the
   response right after acceptance, and delete the second target at the
   destination. The original request can neither run nor replay its response, and
   only reconciliation succeeds. In a scheme that keeps no proof, deletion stops
   until the sender confirms the resolution.
-- **Skip after a reservation.** Another handler fails after the registration
-  commits. The existing reservation remains even after an operator skip. Its
-  reservation ID and state can be checked, and the order of a separate
-  cancellation and the commit of the firing decides the outcome.
 
 #### Conversion, commits and audits
 
@@ -318,8 +304,8 @@ work could resume and which work must stay stopped.
   hint](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/stamped_group.go#L46-L69) the version just before
   a [stop for corruption](https://github.com/mashiro/urdr/blob/d29a237befa330d84bd9f40eff7429c4afa46108/store/foundationdb/stamped.go#L623-L630). After the
   stop commits, reject new commits from the packet and from single decisions
-  after a split, and also reject fetching a grant, effect reservations,
-  acknowledgements and timer changes. An ordinary renewal of the audit deadline
+  after a split, and also reject fetching a grant, effect reservations
+  and acknowledgements. An ordinary renewal of the audit deadline
   does not stop writes. External requests that arrive late under rights from
   before the stop are reconciled separately.
 - **Packets made only of replays.** Use the version just before a deletion as
@@ -334,11 +320,7 @@ work could resume and which work must stay stopped.
 
 #### Restore
 
-- **Restore and administrative state.** Explicitly reserve again only an old
-  reservation that meets three conditions. It is proved not to have fired, or
-  not to have been accepted after the right to fire was obtained. New acceptance
-  of its old attempts can be rejected. Its obligation remains with cancellations
-  and replacements taken into account. Inject an excessive audit position or
+- **Restore and administrative state.** Inject an excessive audit position or
   deadline and an already isolated lane at the restored location, and do not
   resume on the return value of a full audit alone. Delayed resends from the old
   epoch make zero new commits.
@@ -347,8 +329,8 @@ work could resume and which work must stay stopped.
   it can be rebuilt alone from the same contract, history and reconciliation
   material, one owner resumes after it is newly published. Do not publish it
   unreconciled, and do not wait forever for the old generation.
-- **Lost branches and reservations.** After Y is accepted, roll back to before
-  the branch or reservation commits. Recover the branch and the result of Y
+- **Lost branches.** After Y is accepted, roll back to before
+  the branch commits. Recover the branch and the result of Y
   under the same key from external evidence. After the resume, there are zero
   duplicate acceptances of Y and zero issues of the mutually exclusive Z. If the
   branch is unknown or cannot be reconciled, isolate the work. Do not use an
@@ -360,11 +342,9 @@ work could resume and which work must stay stopped.
   same generation. If the proof is lost while the ledger is still in
   preparation, do not resume the old generation. If the update won, do not
   create a record of application from the ledger alone either.
-- **Lost cancellations and give-ups.** After the backup, cancel or replace
-  reservation A, and apply an operator skip or an automatic give-up to an
-  optional Action. After the restore, neither the old reservation nor the
-  prohibited first send comes back. Isolate them if the records are
-  insufficient.
+- **Lost give-ups.** After the backup, apply an operator skip or an automatic
+  give-up to an optional Action. After the restore, the prohibited first send
+  does not come back. Isolate it if the records are insufficient.
 
 <a id="measurement"></a>
 

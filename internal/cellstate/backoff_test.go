@@ -45,17 +45,6 @@ func TestAWaitingEventIsCheckedInTime(t *testing.T) {
 	}
 }
 
-// However often former releases have refused a scheduled command, one of the later
-// release gets it soon.
-func TestAScheduledCommandOfALaterReleaseIsTriedSoon(t *testing.T) {
-	if got := RanElsewhere.pause(100); got > 2*time.Second {
-		t.Errorf("the next try comes after %v", got)
-	}
-	if got := RanFailed.pause(100); got != time.Hour {
-		t.Errorf("a failed command is tried after %v", got)
-	}
-}
-
 // Only a worker that knows the event gets what waits for one, except when the event is of
 // another stream.
 func TestAnEventWaitsForAWorkerThatKnowsIt(t *testing.T) {

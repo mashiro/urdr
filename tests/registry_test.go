@@ -104,25 +104,12 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		t.Errorf("decoded amount = %d, want 5", got)
 	}
 
-	// A command's files are those its fields' types need, without the
-	// options' files.
 	var c urdrv1.CommandType
 	if err := proto.Unmarshal(data[key{store.KindCommand, "urdrtest.v1.DepositRequest"}], &c); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, f := range c.GetFiles().GetFile() {
-		names = append(names, f.GetName())
-	}
-	// A Resend has a timestamp, and another message of decision.proto a duration.
-	if !slices.Equal(names, []string{"google/protobuf/duration.proto", "google/protobuf/timestamp.proto", "urdr/v1/decision.proto", "urdrtest/v1/account.proto"}) ||
-		!slices.Equal(c.GetStreamTypes(), []string{"account"}) {
-		t.Errorf("DepositRequest has the files %v and stream types %v", names, c.GetStreamTypes())
-	}
-	if files, err := protodesc.NewFiles(c.GetFiles()); err != nil {
-		t.Error(err)
-	} else if _, err := files.FindDescriptorByName("urdrtest.v1.DepositRequest"); err != nil {
-		t.Error(err)
+	if !slices.Equal(c.GetStreamTypes(), []string{"account"}) {
+		t.Errorf("DepositRequest has the stream types %v", c.GetStreamTypes())
 	}
 
 	// GetApplication reports the same, with the stream types AdminStreams

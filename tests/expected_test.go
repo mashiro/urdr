@@ -2,9 +2,9 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -82,6 +82,51 @@ func TestAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T) {
 	}
 	if again.Version != first.Version || f.balance(t, "1") != 6 {
 		t.Errorf("sent again: version %d (first %d), balance %d; want the first outcome and 6", again.Version, first.Version, f.balance(t, "1"))
+	}
+}
+
+// An Action cannot read the stream again and choose another version, so its
+// command is rejected at a stale one. The rejection is recorded: a retry of the
+// event gets the same answer, although the stream has moved on.
+func TestASentCommandIsRejectedAtAStaleVersion(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	deposit := func(id string) error {
+		_, err := f.deposit.Execute(ctx, depositReq(id, 10))
+		return err
+	}
+	var answers []string // The worker calls the handler once at a time.
+	mail := urdr.NewAction(f.app, "mail")
+	urdr.On(mail, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
+		if a.ID != "source" {
+			return nil
+		}
+		_, rejected, err := f.withdraw.Send(ctx, a, "fee", expecting(withdrawReq("target", 4), 1))
+		if err != nil {
+			return err
+		}
+		if rejected.Code() != connect.CodeFailedPrecondition {
+			t.Errorf("rejected = %v, want FailedPrecondition", rejected)
+		}
+		if answers = append(answers, rejected.Error()); len(answers) > 1 {
+			return nil
+		}
+		return errors.Join(errors.New("again"), deposit("target"))
+	})
+	f.migrate(t)
+	for _, id := range []string{"target", "target", "source"} {
+		if err := deposit(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	urdrtest.Run(t, f.app)
+	urdrtest.Settle(t, f.app)
+	if len(answers) != 2 || answers[0] != answers[1] {
+		t.Errorf("answers = %q, want the same one twice", answers)
+	}
+	if got := f.balance(t, "target"); got != 30 {
+		t.Errorf("balance = %d, want 30", got)
 	}
 }
 
@@ -177,33 +222,4 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 	if got.res.Version != fast.Version || f.balance(t, "1") != 6 {
 		t.Errorf("version %d (the other's %d), balance %d; want the other's outcome and 6", got.res.Version, fast.Version, f.balance(t, "1"))
 	}
-}
-
-// A scheduled command (as one a reaction sends) cannot change its
-// message: a stream at another version than it expects is its decision,
-// recorded, and it is not retried.
-func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	f.migrate(t)
-	for range 2 {
-		if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	due := time.Now()
-	r, err := scheduleNew(ctx, f.withdraw, "stale", due, expecting(withdrawReq("1", 4), 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Run(t, f.app)
-	urdrtest.Settle(t, f.app)
-	scheduled := scheduled(t, f)
-	if scheduled != 0 || f.balance(t, "1") != 20 {
-		t.Errorf("%d scheduled, balance %d; want the command rejected, not retried, and 20", scheduled, f.balance(t, "1"))
-	}
-	// The rejection ended the reservation.
-	status, err := f.withdraw.ScheduleAt(ctx, r, 0, due, expecting(withdrawReq("1", 4), 1))
-	wantStatus(t, "the same call after the rejection", status, err, urdr.ReservationFired, 1, 2)
 }

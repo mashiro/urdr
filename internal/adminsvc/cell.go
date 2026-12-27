@@ -2,7 +2,6 @@ package adminsvc
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -121,7 +120,7 @@ func (s *Service) openWatch(ctx context.Context, req *v.WatchEventsRequest) ([]s
 
 // Message encodes a durable status snapshot for the admin service.
 func (s Status) Message() *v.GetStatusResponse {
-	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Overdue: uint32(s.Overdue), Audit: s.Audit, Operations: s.Operations, Ledgers: s.Ledgers}.Build()
+	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Audit: s.Audit, Operations: s.Operations, Ledgers: s.Ledgers}.Build()
 }
 
 // Halt marks a subscriber stopped by storage. A retrying handler failure
@@ -139,13 +138,9 @@ type StatusCell interface {
 	OperationsCell
 }
 
-// ReadCellStatus checks due work on both sides of a checkpoint read so
-// settling cannot miss a timer that completed and appended new work.
+// ReadCellStatus adds to the progress why each group fails and what the Cell
+// reports about itself.
 func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, progress func() ([]Progress, error)) (Status, error) {
-	before, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
-	if err != nil {
-		return Status{}, err
-	}
 	ps, err := progress()
 	if err != nil {
 		return Status{}, err
@@ -166,10 +161,6 @@ func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, pro
 		p.Failing = f.GetPosition()
 		p.Failure = store.Failure{Name: p.Name, Error: f.GetError(), Since: time.UnixMicro(f.GetSinceMicros()).UTC(), UpdatedAt: time.UnixMicro(f.GetUpdatedMicros()).UTC()}
 	}
-	after, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
-	if err != nil {
-		return Status{}, err
-	}
 	audit, err := c.ReadAudit(ctx, &v.ReadAuditRequest{})
 	if err != nil {
 		return Status{}, err
@@ -186,32 +177,5 @@ func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, pro
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{Reactors: ps, Overdue: max(before, after), Audit: audit.GetAudit(), Operations: operations, Ledgers: required}, nil
-}
-
-func countShards(shards int, count func(int) (int, error)) (int, error) {
-	var wg sync.WaitGroup
-	n := min(shards, 8)
-	counts, errs := make([]int, n), make([]error, n)
-	for i := range n {
-		wg.Go(func() {
-			for j := i; j < shards; j += n {
-				x, err := count(j)
-				if err != nil {
-					errs[i] = err
-					return
-				}
-				counts[i] += x
-			}
-		})
-	}
-	wg.Wait()
-	total := 0
-	for i, err := range errs {
-		if err != nil {
-			return 0, err
-		}
-		total += counts[i]
-	}
-	return total, nil
+	return Status{Reactors: ps, Audit: audit.GetAudit(), Operations: operations, Ledgers: required}, nil
 }

@@ -4,7 +4,7 @@ urdr is a Go framework for building distributed CQRS applications on
 PostgreSQL 19 or later and FoundationDB 8.0.1. Define commands, events and queries in `.proto`,
 write state transitions and event handlers in Go, and choose where to
 store your read models. urdr provides sharded event storage, optimistic
-concurrency, typed batch delivery, replay, Actions, timers,
+concurrency, typed batch delivery, replay, Actions,
 subscriptions over Connect, and telemetry.
 
 > **Status: in development.** There is no release and no published module
@@ -55,7 +55,7 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   for a View or an Action to handle the events of a command.
 - **[Actions](docs/API.md#6-reacting-to-events)** do everything else that follows
   an event: call other systems with stable keys, record steps, send commands to
-  this or another App and set timers. They run in parallel across shards, at
+  this or another App. They run in parallel across shards, at
   least once, with their own progress, retries and pause.
 - **Unique** enforces cross-stream claims in the command transaction.
 - **[Emission contract](docs/API.md#emission-contract)**: the Cell checks in

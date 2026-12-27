@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -69,7 +68,6 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 			urdrv1.Progress_builder{Name: "mailer", TotalEvents: 15, Lag: durationpb.New(0)}.Build(),
 			urdrv1.Progress_builder{Name: "biller", TotalEvents: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
 		}, f.unresolved...),
-		Overdue:    2,
 		Audit:      f.audit,
 		Operations: f.operations,
 		Ledgers:    f.ledgers,
@@ -173,44 +171,12 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	}}.Build(), nil
 }
 
-func (f *fakeAdmin) ListScheduledCommands(ctx context.Context, req *urdrv1.ListScheduledCommandsRequest) (*urdrv1.ListScheduledCommandsResponse, error) {
-	f.record(ctx, "ListScheduledCommands "+req.GetCommand()+" "+req.GetReactor()+" "+req.GetProcessingId()+" "+strconv.FormatUint(uint64(req.GetLimit()), 10))
-	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
-	return urdrv1.ListScheduledCommandsResponse_builder{Commands: []*urdrv1.ScheduledCommand{
-		urdrv1.ScheduledCommand_builder{Key: "timer/bonus", TimerId: "bonus-1", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Actor: "ops"}.Build(),
-		urdrv1.ScheduledCommand_builder{Key: "timer/remind", Reactor: "mailer", TimerId: "remind/42", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at}.Build(),
-		urdrv1.ScheduledCommand_builder{Key: "timer/unpaid", ProcessingId: "unpaid", TimerId: "42", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Firing: true, Attempts: 2}.Build(),
-		urdrv1.ScheduledCommand_builder{Key: "timer/old", TimerId: "old", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Held: true, Actor: "ops"}.Build(),
-	}}.Build(), nil
-}
-
 func (f *fakeAdmin) ListStreams(ctx context.Context, req *urdrv1.ListStreamsRequest) (*urdrv1.ListStreamsResponse, error) {
 	f.record(ctx, fmt.Sprintf("ListStreams %s %q %q %d", req.GetStreamType(), req.GetIdPrefix(), req.GetAfterId(), req.GetLimit()))
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListStreamsResponse_builder{Streams: []*urdrv1.StreamSummary{
 		urdrv1.StreamSummary_builder{StreamType: req.GetStreamType(), StreamId: "41", Version: 3, UpdatedAt: at}.Build(),
 		urdrv1.StreamSummary_builder{StreamType: req.GetStreamType(), StreamId: "42 b", Version: 1, UpdatedAt: at}.Build(),
-	}}.Build(), nil
-}
-
-func (f *fakeAdmin) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
-	f.record(ctx, "CancelScheduledCommand "+req.GetKey()+" "+strconv.FormatBool(req.GetGiveUp()))
-	return &urdrv1.CancelScheduledCommandResponse{}, nil
-}
-
-func (f *fakeAdmin) RebookScheduledCommand(ctx context.Context, req *urdrv1.RebookScheduledCommandRequest) (*urdrv1.RebookScheduledCommandResponse, error) {
-	f.record(ctx, "RebookScheduledCommand "+req.GetKey()+" "+req.GetEvidence())
-	if req.GetKey() == "timer/decided" {
-		return &urdrv1.RebookScheduledCommandResponse{}, nil
-	}
-	return urdrv1.RebookScheduledCommandResponse_builder{Key: "timer/new"}.Build(), nil
-}
-
-func (f *fakeAdmin) ReviewScheduledCommands(ctx context.Context, req *urdrv1.ReviewScheduledCommandsRequest) (*urdrv1.ReviewScheduledCommandsResponse, error) {
-	f.record(ctx, fmt.Sprintf("ReviewScheduledCommands %q %d", req.GetAfterKey(), req.GetLimit()))
-	return urdrv1.ReviewScheduledCommandsResponse_builder{Commands: []*urdrv1.ScheduledCommandEvidence{
-		urdrv1.ScheduledCommandEvidence_builder{Key: "timer/old", Verdict: urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_UNFIRED, Held: true, Command: "urdrtest.v1.DepositRequest", TimerId: "old", Detail: "no attempt"}.Build(),
-		urdrv1.ScheduledCommandEvidence_builder{Key: "timer/ran", Verdict: urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_FIRED, Reactor: "mailer", Command: "urdrtest.v1.DepositRequest", TimerId: "remind", Detail: "may have run"}.Build(),
 	}}.Build(), nil
 }
 
@@ -285,8 +251,6 @@ func TestStatusPrintsATable(t *testing.T) {
 		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
 		"group mailer 15 0 0s 0 0 - - -",
 		"group biller 14 1 1s 0 0 paused - -",
-		"",
-		"scheduled commands overdue: 2",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -306,7 +270,7 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 			urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_GROUP_HANDOVER, Id: "h1", Stage: urdrv1.RunningOperation_STAGE_FROZEN,
 				Number: 8, Groups: []string{"mail", "stock"}, BegunAt: at}.Build()},
 		ledgers: []*urdrv1.LedgerStatus{
-			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_TIMERS, State: urdrv1.LedgerStatus_STATE_OTHER, Id: "ledger-1"}.Build(),
+			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_SKIPS, State: urdrv1.LedgerStatus_STATE_OTHER, Id: "ledger-1", Reactors: []string{"list"}}.Build(),
 			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_SKIPS, State: urdrv1.LedgerStatus_STATE_READY, Id: "ledger-2", Reactors: []string{"mail", "stock"}}.Build(),
 		},
 	})
@@ -328,11 +292,10 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		"group_handover h1 frozen 8 - mail,stock " + when,
 		"",
 		"LEDGER STATE ID REACTORS",
-		"timers other ledger-1 -",
+		"skips other ledger-1 list",
 		"skips ready ledger-2 mail,stock",
 		"",
 		"audit: stale, last success " + when + ", valid until " + when,
-		"scheduled commands overdue: 2",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -352,12 +315,11 @@ func TestStatusPrintsJSON(t *testing.T) {
 			Stopped *bool
 			Paused  *bool
 		}
-		Overdue int
 	}
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("%v in %s", err, stdout)
 	}
-	if len(got.Reactors) != 2 || got.Reactors[0].Stopped == nil || got.Reactors[0].Paused == nil || !*got.Reactors[1].Paused || got.Overdue != 2 {
+	if len(got.Reactors) != 2 || got.Reactors[0].Stopped == nil || got.Reactors[0].Paused == nil || !*got.Reactors[1].Paused {
 		t.Errorf("stdout = %s", stdout)
 	}
 }
@@ -661,71 +623,6 @@ func TestStreamsListsTheStreamsOfAType(t *testing.T) {
 		t.Errorf("exit code %d, stderr %q", code, stderr)
 	}
 	if want := []string{`ListStreams account "4" "" 2`, `ListStreams account "" "40" 100`}; !slices.Equal(f.calls, want) {
-		t.Errorf("calls = %q, want %q", f.calls, want)
-	}
-}
-
-func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
-	t.Parallel()
-	f := &fakeAdmin{}
-	addr := serve(t, f)
-	code, stdout, stderr := urdr(t, "--addr", addr, "scheduled", "urdrtest.v1.DepositRequest", "--reactor", "mailer", "--limit", "5")
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	want := []string{
-		"KEY OWNER TIMER_ID COMMAND DUE_AT NEXT_AT STATE ATTEMPTS ACTOR",
-		"timer/bonus - bonus-1 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z waiting 0 ops",
-		"timer/remind mailer remind/42 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z waiting 0 -",
-		"timer/unpaid unpaid 42 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z firing 2 -",
-		"timer/old - old urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z waiting,held 0 ops",
-	}
-	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	for args, out := range map[string]string{
-		"scheduled --processing-id unpaid":         "KEY",
-		"unschedule timer/bonus":                   "",
-		"unschedule timer/unpaid --give-up":        "",
-		"rebook timer/old --evidence ticket-7":     "timer/new",
-		"rebook timer/decided --evidence ticket-8": "closed",
-	} {
-		code, stdout, stderr := urdr(t, append([]string{"--addr", addr}, strings.Fields(args)...)...)
-		if code != 0 || !strings.HasPrefix(stdout, out) {
-			t.Errorf("%s: exit code %d, %q, %s", args, code, stdout, stderr)
-		}
-	}
-	if code, _, _ := urdr(t, "--addr", addr, "rebook", "timer/old"); code == 0 {
-		t.Error("rebooked without evidence")
-	}
-	wantCalls := []string{
-		"ListScheduledCommands urdrtest.v1.DepositRequest mailer  5", "ListScheduledCommands   unpaid 100",
-		"CancelScheduledCommand timer/bonus false", "CancelScheduledCommand timer/unpaid true",
-		"RebookScheduledCommand timer/old ticket-7", "RebookScheduledCommand timer/decided ticket-8",
-	}
-	slices.Sort(wantCalls)
-	slices.Sort(f.calls)
-	if !slices.Equal(f.calls, wantCalls) {
-		t.Errorf("calls = %q, want %q", f.calls, wantCalls)
-	}
-}
-
-func TestEvidenceShowsWhatCanBeRebooked(t *testing.T) {
-	t.Parallel()
-	f := &fakeAdmin{}
-	code, stdout, stderr := urdr(t, "--addr", serve(t, f), "evidence", "--after", "timer/a", "--limit", "5")
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	want := []string{
-		"KEY VERDICT HELD OWNER TIMER_ID COMMAND DETAIL",
-		"timer/old unfired true - old urdrtest.v1.DepositRequest no attempt",
-		"timer/ran fired false mailer remind urdrtest.v1.DepositRequest may have run",
-	}
-	if got := lines(stdout); !slices.Equal(got, want) {
-		t.Errorf("stdout = %q, want %q", got, want)
-	}
-	if want := []string{`ReviewScheduledCommands "timer/a" 5`}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }

@@ -69,7 +69,6 @@ func checkDelivered(t *testing.T, c urdr.Cell) {
 	want("no change", with(), connect.CodeInvalidArgument)
 	want("the step of another subscriber", with(cellstate.Put(cellstate.StepPrefix("mail", p.at[a][0])+"late", "x", 0)), connect.CodeInvalidArgument)
 	want("the step of another event", with(cellstate.Put(cellstate.StepPrefix("work", p.at[b][0])+"late", "x", 0)), connect.CodeInvalidArgument)
-	want("a timer", with(cellstate.Put(cellstate.TimerPrefix+"late", "x", 0)), connect.CodeInvalidArgument)
 	want("a record of the Cell", with(cellstate.Put(cellstate.ContractKey("work"), "x", 0)), connect.CodeInvalidArgument)
 	want("an event outside the grant", edited(func(r *v.ApplyDeliveryRequest) {
 		r.SetPosition(p.at[b][0])

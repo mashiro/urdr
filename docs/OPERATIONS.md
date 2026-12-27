@@ -39,8 +39,8 @@ outcome is discovered. Never perform external writes from that decision.
 
 A process can stop at any point: killed, out of memory, or the machine
 losing power. A command's events, outcome, snapshot and unique changes
-commit together in a Cell. Handling an event, saving a step, changing a
-timer and acknowledging the grant can each finish at different times.
+commit together in a Cell. Handling an event, saving a step
+and acknowledging the grant can each finish at different times.
 
 For a two-stream command on a Cell, retry with the same ordered stream
 IDs, command ID and payload. The first stream owns the outcome. Reversing
@@ -58,21 +58,16 @@ neither stream advances and the command ID remains available.
 | A command before commit | No events, unique claims or outcome | Retry with the same command ID |
 | A command after commit | Events, unique claims and outcome | Retry with the same ID to get the saved outcome |
 | A View after writing but before acknowledgement | Progress may lag the destination | Deduplicate each redelivered position |
-| An Action before Ack | Sent commands, saved steps and any timer changes already committed | The grant can be redelivered after expiry. Saved outcomes and step results can be reused |
+| An Action before Ack | Sent commands and saved steps | The grant can be redelivered after expiry. Saved outcomes and step results can be reused |
 | A step after its external effect but before saving its result | No step result | Run again with a stable effect key and a destination receipt |
 | After Ack and before cleanup | A committed checkpoint and possibly obsolete steps | The worker proceeds from the checkpoint and checks for leftover steps on restart |
-| A timer's command after commit and before its firing ends | A saved outcome and a committed firing | After a minute another process tries it under the same command ID and finds the outcome |
 | Storage setup or registration | The last committed configuration and subscriber positions | Repeat migration and registration before serving |
 | After Pull or renewal, before the response reaches a worker | A grant that may have no worker | Another worker can take it after expiry |
 | After an append and before any Pull | The log and updated shard count | Subscribers find the events on their next Pull |
 | A subscriber, after handling an event and before saving its `cursor` | The subscriber's own store decides | It resubscribes from its saved `cursor` and handles the event again |
 
-A timer that is moved or canceled after its firing was committed still runs
-its command. The firing is a record of its own, so its end leaves the timer
-that replaced it alone.
-
 `tests/crash_test.go` keeps the Cell in the parent and kills a child App
-connected over HTTP with SIGKILL during commands, Actions and timers.
+connected over HTTP with SIGKILL during commands and Actions.
 `mise run crash` repeats the experiment at random points under load on
 PostgreSQL and verifies the resulting history.
 
@@ -260,8 +255,8 @@ carries a `urdr.v1.Decision`.
 | PostgreSQL serialization conflict (`40001`) | Transparently retried by `store/postgres`; `Aborted` if retries exhaust | No |
 | PostgreSQL unreachable, connection cut, or timeout | `Unavailable` (or `Canceled` / `DeadlineExceeded`) | No |
 | Command lost optimistic version race too many times | `Aborted` | No |
-| Stream is not at `WithExpectedVersion` | `Aborted` (for commands of an Action or a timer: `FailedPrecondition`, recorded) | No (Yes for an Action or a timer) |
-| Authorization check (`WithAuthorization`) denied or failed | Its error | No (denial recorded for an Action or a timer) |
+| Stream is not at `WithExpectedVersion` | `Aborted` (for commands of an Action: `FailedPrecondition`, recorded) | No (Yes for an Action) |
+| Authorization check (`WithAuthorization`) denied or failed | Its error | No (denial recorded for an Action) |
 
 ### Background work and recovery
 
@@ -293,60 +288,6 @@ A retired Action or an interrupted scan can leave records until an owner of the
 processing ID runs again or the stream is deleted. See
 [Steps after a deletion](#steps-after-a-deletion) for workers that are still
 running then.
-
-Timers and their due indexes share a shard chosen by the timer name.
-Every new name and every reservation costs a persistent record. Canceling or
-firing removes the command and the due index, and keeps the stream, the version
-and a digest of the last change so that an older delivery cannot recreate the
-timer. The scheduler checks each shard. FoundationDB workers watch idle queues
-and use a three-second lease to limit concurrent scans of a busy shard.
-A failed Cell prevents progress on all shards. If one shard fails, the scheduler
-goes on with the others. If one timer fails to be read or changed, the next poll
-goes on behind it. The scheduler logs `urdr: processing cell timers` with the
-number of failed shards and the first error. A call that hangs delays the others
-until it times out. Adding storage does not split one busy timer across machines.
-
-`urdr.scheduled.overdue` counts the ready entries that each scheduler read in
-its last poll of each shard. A poll reads pages of 100 entries, at most 10,
-until it found 100 commands that the process can run or read all that was due.
-Commands that it cannot run count too. It can include a timer being dispatched.
-A retry waiting for its next attempt is excluded.
-Use `ops.ReadStatus` for a storage count across all shards including retries
-past their original due time.
-
-A scheduled command that is not decided stays scheduled and is tried again
-with a growing delay, whatever the code of its error is. `urdr scheduled`
-shows it as `firing`. When its error can never go away, such as a value that
-another stream keeps for good, end the attempts with `urdr unschedule
---give-up`. An earlier attempt may have run the command, so check that first.
-`urdr unschedule` without the flag cancels only a command whose firing is not
-committed. A process that stops during an attempt gives the command back at once.
-While a Cell server restarts, the process repeats the result of the attempt. If the
-answer to its request for the attempt was lost, it gives the attempt back.
-After a crash, another process tries it when the lease of a minute is over.
-
-A deployment can change which streams a command is for. Either release then runs
-what the other one scheduled, on the streams that it chooses itself, and the
-command takes effect once. Nothing has to wait for the end of the deployment or be
-scheduled again, also when the new release is taken back. While more than one
-release runs, an attempt that outlives its lease of a minute can move a command
-that another release moves at the same time. After eight moves the attempt ends
-with `Unavailable`, is logged as failed and is tried again later like any other.
-
-After a deployment that removes a command, only a process of the old release runs
-what is scheduled of it. A process without the command does not take it. The
-command keeps its attempts, stays cancelable unless it is already `firing`, and
-counts as overdue. Nothing is logged about it, so look in `urdr scheduled` for one
-past its time. Keep the command registered until none is left.
-
-Such commands never stop other shards. On their own shard a scheduler has to read
-past the ones that were due earlier. It goes on where the last poll ended, up to
-1,000 entries in each poll, so thousands of them delay the commands behind them by
-several polls. A poll follows 250 ms after the end of the one before. If new
-ones with an earlier due time keep arriving faster than that, the commands
-behind them on the shard wait until this ends.
-
-During a rollout, what only the new release has waits until it starts.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
@@ -487,10 +428,10 @@ Nothing responds to these numbers by itself.
 ### What operators did
 
 `urdr requests` pages through the pauses, resumes, skips, changes of the handler
-version, decisions about scheduled commands and the stages of the operations
-below, the newest first. Name a group, a View or the key of a scheduled command
-to see its own. `--operation <id>` selects one operation, Action skip or
-scheduled command, and `--since` and `--until` a period.
+version and the stages of the operations
+below, the newest first. Name a group or a View
+to see its own. `--operation <id>` selects one operation or Action skip,
+and `--since` and `--until` a period.
 The last row has the `--before` of the next page. A page reads little more than
 it shows, however long the history is. Each entry commits with what it
 describes, and nothing removes it.
@@ -1091,9 +1032,7 @@ cannot go back into the group that it came from. To go back to the former code
 then, release it with both groups.
 
 Skips of failed events are refused with `FailedPrecondition` while the groups
-stand still. Skip before the operation or after it. Handlers that share timers
-with `WithTimersOf` cannot be split into two Actions. `ops.BeginEmissionChange` says
-which ones and closes nothing. A switch of a View and a handover exclude each
+stand still. Skip before the operation or after it. A switch of a View and a handover exclude each
 other, so finish or abort one before you begin the other.
 
 | `Complete` waits and says | What to do |
@@ -1124,7 +1063,7 @@ closed events, with the error of the Action. To get out:
 
 If the traffic cannot be held back, first release an Action with the same
 handlers that does not store events of this stream type while it handles
-them, for example one that schedules the command for later. Then change the
+them, for example one that sends the command to a stream of another type. Then change the
 upcaster in the release after it.
 
 The time that events are closed grows with the backlog of the required
@@ -1283,7 +1222,7 @@ conflicts with it:
 | --- | --- | --- |
 | Commands with events, on every shard | Go on. Those on the stream itself can wait, and those that also read another stream or decide on a list wait while it commits | Wait until the attempt ends |
 | Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the attempt ends |
-| Steps, schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
+| Steps, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
 | Commands without events, such as rejections | Go on until the stream is removed, and wait while the deletion commits | The same |
 | Queries and other reads | Go on | Go on |
 
@@ -1452,7 +1391,7 @@ ahead of its data.
 | `urdr_commands` | Command deduplication outcomes, immutable request hashes and when each outcome may be forgotten |
 | `urdr_decision_proofs` | Permanent fingerprints and decisions for reconciling a prepared command after a deletion |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
-| `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
+| `urdr_cell_state` | Versioned steps, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_emission` | Per-shard epoch and version of the [emission contract](API.md#emission-contract) |
@@ -1507,7 +1446,7 @@ that lost the last commits.
    grants and pauses all subscribers. From then on the database refuses every
    process that opened it before, and no App can open it.
 4. **Inspect** it. The report has the number of events, the subscribers, the
-   held schedules and the problems found in the log, streams, outcomes,
+   problems found in the log, streams, outcomes,
    progress and the records of the [emission contract](API.md#emission-contract).
    `Resume` refuses a database with problems. Repair it, or restore
    another backup and start again with a new epoch.
@@ -1520,13 +1459,8 @@ that lost the last commits.
    | `deletions` | Which streams were deleted after the backup? They are back. Look at your own records and delete them again in step 7. |
    | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
    | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
-   | `schedules` | Which scheduled commands were added, ran or were canceled after the backup? |
    | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before you answer. |
 
-   If the report names a ledger in `TimerLedger`, compare the scheduled commands
-   with it: put the result of `recovery.ReviewTimers` into `Approval.Timers`.
-   `Resume` refuses to go on without this, and also when the ledger and the
-   database [contradict each other](#the-ledger-of-scheduled-commands).
 6. **Resume** with the operator's name, the digest of the report and an answer
    to each question. The database keeps the approval. `Resume` inspects again
    and refuses when the storage changed since the report. If you cannot answer
@@ -1559,9 +1493,6 @@ report, err := storage.Inspect(ctx)
 if err != nil {
 	return err
 }
-// Only if the application uses ops.RecordTimers.
-ledger := recovery.TimerDirectory("/srv/urdr/timers")
-review, findings, err := recovery.ReviewTimers(ctx, storage, ledger)
 ```
 
 Provision a private directory on independent durable storage before first
@@ -1590,85 +1521,9 @@ What the new epoch does to things from before it:
 | Grants | Revoked. |
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
 | The emission contract | Kept. A change that was running at the time of the backup is running again, and its events stay closed. Complete it with the same ID, or abort it. |
-| Scheduled commands and timers | Held, also the ones that were firing. They do not run until an operator [decides about each](#scheduled-commands-after-a-restore). |
 | Subscribers | Paused, at the checkpoint of the backup. |
 | Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild the Views as new generations. |
 | Names that the backup does not have | Paused when they are first registered. |
-
-#### Scheduled commands after a restore
-
-The backup cannot show whether a scheduled command ran, was canceled or was
-replaced after it was taken. `urdr scheduled` and the console list each one as
-`held`. With a [ledger](#the-ledger-of-scheduled-commands), `urdr evidence` lists
-each command from before the restore and what the ledger shows about it. This
-includes reservations that the restore removed:
-
-| Verdict | Meaning | What to do |
-| --- | --- | --- |
-| `unfired` | No attempt ran it, and nobody asked to cancel or replace it. | `urdr rebook <key> --evidence <text>`, or cancel it |
-| `canceled` | It was canceled, replaced or given up, or that was requested. | `urdr unschedule <key>` |
-| `decided` | It ran, or can never run. | `urdr rebook` closes a firing whose decision the backup has. Otherwise `urdr unschedule`, with `--give-up` for one that was firing. |
-| `fired` | An attempt may have run it, and nothing tells how that ended. | Ask the receivers. Then close it as above, and schedule a new command if the work is still needed. |
-| `unconfirmed` | The restored Cell does not have it, and nothing tells whether it ever did. | Ask the caller. The event of a timer sets it again when its subscriber handles it. |
-| `missing` | It was scheduled without this ledger. | Ask the receivers, as for `fired`. |
-| `conflict` | The ledger and the Cell contradict each other. | [Stop](#the-ledger-of-scheduled-commands). |
-
-`rebook` starts a new operation in the current epoch and closes the old one. It
-keeps the command, its streams and its time, so a command that is overdue runs
-at once. It accepts only an `unfired` command, and checks that itself. It
-follows the command through every earlier restore: a command that was rebooked
-once and then ran stays closed, also when the same backup is restored again. The
-old key never runs in the new epoch. The Cell stores the text and your name with
-the request. If it still has the decision of a firing, the command ran, and
-`rebook` only closes the firing and prints no key. Repeating `rebook` returns
-the same new key.
-
-A timer that the restore removed cannot be rebooked: its event schedules it when
-its subscriber handles it again. Without a ledger nothing can be rebooked.
-Cancel the held commands. A command that is held never runs, so you can also
-leave it.
-
-A caller keeps its `Reservation`. `Reserved` returns `ReservationRebooked` with
-the epoch in which the reservation goes on. Set `Reservation.Epoch` to that one
-to look up or cancel the rebooked command. A reservation without a record in
-the restored database fails with `ReasonOutcomeUnknown`, and is never scheduled.
-
-An event from before the restore can be handled again when its subscriber
-resumes. A timer that it sets is held too, because an earlier delivery may have
-set it, and the command may have run. A change that the restored Cell already
-has stays as it is.
-
-#### The ledger of scheduled commands
-
-An application that opens its Cell with
-[`ops.RecordTimers`](API.md#timers-and-reservations) writes every reservation,
-cancellation, firing and rebooking to a ledger too. For `recovery.TimerDirectory`,
-create a private directory at an absolute path that every process of the
-application and every operator can reach. Its filesystem must support atomic
-hard links and durable file and directory sync. A call returns only after the
-sync, so the latency of the filesystem adds to every change of a timer.
-
-- **Never restore it, and never delete from it.** Keep it outside every backup
-  set that the Cell belongs to. A ledger that went back to an earlier state has
-  forgotten firings, and a forgotten firing lets a command run twice.
-- It keeps the requests of direct reservations. Protect it like the event
-  database.
-- If it is unavailable, no timer changes or fires until it is back. Everything
-  else goes on.
-- A crash between the ledger and the Cell leaves evidence of something that may
-  not have happened. This only stops a rebooking. Repeating the call finishes it.
-
-`ReviewTimers` finds a ledger that lost something by comparing it with what the
-backup still knows. It cannot find a loss of facts from after the backup. When
-it reports conflicts, `Resume` refuses. Look for the right ledger or repair it
-from a newer copy. If it cannot be saved, set `Approval.DropTimerLedger` instead
-of `Approval.Timers`. The Cell then opens without a ledger and never accepts that
-one again. Nothing from before the restore can be rebooked any more. Start a new
-ledger in a new directory.
-
-A storage from before the restore can stay open by mistake. Its workers cannot
-run a command that was rebooked, because only one of the two gets into the
-ledger, and its cancellations of such a command are refused.
 
 #### Subscribers after a restore
 
@@ -1718,13 +1573,11 @@ is carried out.
 
 A handler from before the restore can also use another App, which was opened
 after it in the same process. That App refuses the work with `Aborted` if it can
-tell where it comes from: commands, timers, steps, `ScheduleAt` and
-`Unschedule`. It knows it through the context of the handler, and for `Send`,
-`SendAccepted`, `Schedule` and `Step` also through the event that
-is passed to them. It cannot know it in these cases:
+tell where it comes from: commands and steps. It knows it through the context
+of the handler, and for `Send`, `SendAccepted` and `Step` also through the
+event that is passed to them. It cannot know it in these cases:
 
-- A handler calls `Execute` or `ScheduleAt` with a context that does not come
-  from its own.
+- A handler calls `Execute` with a context that does not come from its own.
 - A handler hands its input to another process, or to a goroutine with another
   context.
 - A caller read the input before the restore, also through `Replay`.
@@ -1749,11 +1602,10 @@ An old process can keep reporting no work during the intervals below.
 
 | Poll | How long |
 | --- | --- |
-| Due timers and released claims on FoundationDB, while the process waits for a watch | Until FoundationDB reports the change that `Isolate` makes. That normally takes milliseconds, but nothing limits it, for example while the process has no connection. |
-| Due timers on FoundationDB, while another worker with the same commands has the lease of the shard | Until the lease that the process knows of ends, at most 3 seconds. |
+| Released claims on FoundationDB, while the process waits for a watch | Until FoundationDB reports the change that `Isolate` makes. That normally takes milliseconds, but nothing limits it, for example while the process has no connection. |
 | Released claims on PostgreSQL | At most 30 seconds after the last poll that asked the database. |
 
-Such an answer does no work. The process must claim a timer or sweep a claim in a
+Such an answer does no work. The process must sweep a claim in a
 transaction, and that is refused.
 
 After discovery, `urdr.Connect` also sends `Urdr-Cell-Source`, a fingerprint of
@@ -1842,10 +1694,9 @@ connection pool wait, database CPU, WAL and acknowledgement latency.
 A busy shard is limited by its handler and commit rate. More loops cannot
 divide that shard between simultaneous grants.
 
-State writes compare versions in `urdr_cell_state`. A timer change and
-its due index commit together on the shard selected by the timer name. A step
-saves the first result for its position and name. These writes happen
-before acknowledgement. The scheduler and registry also use this pool.
+State writes compare versions in `urdr_cell_state`. A step
+saves the first result for its position and name. This write happens
+before acknowledgement. The registry also uses this pool.
 
 The load server accepts `REPORT_WRITERS` to configure its application pool.
 The application's report writers use a separate queue and commit
@@ -2267,7 +2118,7 @@ If an audit finds shard log or directory corruption, it writes a halt for the
 current epoch to `("audit", domain, source)`. The same transaction sets the
 stop mark in the control record `(domain bytes, shard, "emission")` of every
 shard. `Check()` (`/readyz`), `CommitDecision`, and all delivery RPCs fail with
-`DataLoss`, and so do changes of steps and timers. A write that has read its
+`DataLoss`, and so do changes of steps. A write that has read its
 control record before the halt does not commit after it. An audit that
 succeeds, a change of the emission contract and a new release never clear the
 mark. Clearing the audit key alone does not open the Cell. Never edit this key

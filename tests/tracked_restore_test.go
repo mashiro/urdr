@@ -40,7 +40,7 @@ func overRestoresWithin(t *testing.T, lifetime time.Duration, test func(t *testi
 				t.Fatal(err)
 			}
 			if over == "direct" {
-				test(t, cell, func() urdr.Cell { return restart(nil) })
+				test(t, cell, func() urdr.Cell { return restart() })
 				return
 			}
 			var handler *atomic.Pointer[http.Handler]
@@ -60,7 +60,7 @@ func overRestoresWithin(t *testing.T, lifetime time.Duration, test func(t *testi
 				}
 				return remote
 			}
-			test(t, connected(cell), func() urdr.Cell { return connected(restart(nil)) })
+			test(t, connected(cell), func() urdr.Cell { return connected(restart()) })
 		})
 	}
 }

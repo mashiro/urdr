@@ -20,8 +20,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   decisions on two streams and [Connect tests](../../tests/command_service_test.go)
   cover authorization and a change of destination. [Deletion](../../celltest/token.go)
   and the [decision proof](../../internal/cellatomic/proof.go) permit
-  reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
-  are reconciled under the original command ID, including after a restore.
+  reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/effect_test.go)
+  are looked up under the original command ID, including after a restore.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
@@ -94,10 +94,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   groups on all three Cells, as stages of an [emission
   change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
   stop at every stage and cover late workers and calls, parked streams across
-  pages, rollback with closed events and a restore in between. Steps, timers
+  pages, rollback with closed events and a restore in between. Steps
   and effects stay with their processing ID.
-  [Further tests](../../celltest/handover_rules.go) refuse a split of a shared
-  timer, make the former owner finish pending skips and sends, and turn
+  [Further tests](../../celltest/handover_rules.go) make the former owner finish pending skips and sends, and turn
   optional work into required work and back. [Application
   tests](../../tests/handover_test.go) run both releases side by side. The
   [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
@@ -120,13 +119,6 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   open ([races](../../store/foundationdb/delete_race_test.go)). At the destination,
   [an authorized lookup](../../tests/resend_test.go) can still confirm a decision
   after either stream was deleted.
-- [x] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
-  changes of a timer by the versions of one stream and commits its firing.
-  Actions own timers by [processing ID](../../group.go), and
-  [reservations](../../timer.go) keep their identity after a restore.
-  [Cell tests](../../celltest/timer.go) race firing, cancellation and
-  replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
-  replies and rebook after a restore.
 
 ## 3. Publication and recovery
 
@@ -139,13 +131,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   operation after every step, race the comparison and restore the Cell.
   [Switches](../../proofs/protocol/Switches.qnt) and
   [Reservations](../../proofs/protocol/Reservations.qnt) model the order.
-- [x] §8.1. A [ledger outside the backup](../../recovery/timers.go) has every
-  reservation, cancellation, firing and rebooking of a timer.
-  [Resume](../../recovery/timer_review.go) refuses a ledger that is missing or
-  contradicts the Cell. [Cell tests](../../celltest/timer_ledger.go) restore one
-  backup again and again and lose writes and replies, and a
-  [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs.
-  Registration checks [operator skips and automatic give-ups](../../tests/action_skip_test.go)
+- [x] §8.1. Registration checks [operator skips and automatic give-ups](../../tests/action_skip_test.go)
   and [View omissions](../../tests/view_recovery_test.go) before delivery.
   The [Cell tests](../../celltest/restore.go) also exercise stale grants,
   subscriptions and interrupted administration. Recovery depends on the
@@ -165,8 +151,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Destination limits](../../destination.go) slow attempts during outages and
   [restore concurrency in stages](../../destination_test.go). Tracked sends
   [look up first](../../proofs/protocol/SendLookups.qnt) after an outage.
-  [Ledger checks](../../tests/ledger_status_test.go) compare the IDs of work,
-  skip and timer ledgers. They do not scan the contents.
+  [Ledger checks](../../tests/ledger_status_test.go) compare the ID of the
+  skip ledger. They do not scan the contents.
   Extensions by `App.Migrate` and retired Views are outside the operation history.
 
 ## 4. Measurement and acceptance

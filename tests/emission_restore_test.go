@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -18,18 +17,13 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/ops"
-	"github.com/mashiro/urdr/recovery"
-	"github.com/mashiro/urdr/store"
 )
 
 // restoredWorkCell is the Cell of an App that stays open while an operator restores
 // the storage. lost runs after the next commit, whose answer does not arrive.
-// refused runs when the storage refused what the App writes after a handler,
-// whose error nobody gets.
 type restoredWorkCell struct {
 	urdr.Cell
-	lost    func()
-	refused atomic.Pointer[func()]
+	lost func()
 }
 
 func (c *restoredWorkCell) answer(err error) error {
@@ -52,33 +46,6 @@ func (c *restoredWorkCell) CommitAtomic(ctx context.Context, r *v.CommitAtomicRe
 	return out, c.answer(err)
 }
 
-func (c *restoredWorkCell) wrote(err error) error {
-	if refused := c.refused.Load(); refused != nil && urdr.BeforeRestore(err) {
-		(*refused)()
-	}
-	return err
-}
-
-func (c *restoredWorkCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
-	out, err := c.Cell.ChangeTimer(ctx, r)
-	return out, c.wrote(err)
-}
-
-func (c *restoredWorkCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
-	out, err := c.Cell.ApplyState(ctx, r)
-	return out, c.wrote(err)
-}
-
-func (c *restoredWorkCell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
-	out, err := c.Cell.ApplyDelivery(ctx, r)
-	return out, c.wrote(err)
-}
-
-func (c *restoredWorkCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
-	out, err := c.Cell.Ack(ctx, r)
-	return out, c.wrote(err)
-}
-
 // restore is an App from before a restore, and the way to one after it.
 type restore struct {
 	*fixture
@@ -98,10 +65,9 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 			var server atomic.Pointer[http.Handler]
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*server.Load()).ServeHTTP(w, r) }))
 			t.Cleanup(srv.Close)
-			ledger := recovery.TimerDirectory(t.TempDir())
 			connected := func(c urdr.Cell) urdr.Cell {
 				if over == "direct" {
-					return ops.RecordTimers(c, ledger)
+					return c
 				}
 				h := cluster.Handler(c)
 				server.Store(&h)
@@ -109,15 +75,15 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return ops.RecordTimers(remote, ledger)
+				return remote
 			}
-			if err := ops.RecordTimers(c, ledger).Migrate(t.Context()); err != nil {
+			if err := c.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			r := &restore{conn: &restoredWorkCell{Cell: connected(c)}}
 			r.fixture = newFixtureFor(nil, func() urdr.Cell { return r.conn })
 			r.reopen = sync.OnceValue(func() *fixture {
-				after := connected(restart(ledger))
+				after := connected(restart())
 				return newFixtureFor(nil, func() urdr.Cell { return after })
 			})
 			test(t, r)
@@ -126,7 +92,7 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 }
 
 // wantFormer checks that a restore ended the call. That is no decision, so a
-// timer, a View or a remote caller must not take it for one.
+// View or a remote caller must not take it for one.
 func wantFormer(t *testing.T, what string, err error) {
 	t.Helper()
 	if connect.CodeOf(err) != connect.CodeAborted || !urdr.BeforeRestore(err) {
@@ -305,13 +271,12 @@ func TestRestoreDuringACommand(t *testing.T) {
 	}
 }
 
-// What a handler or a schedule took before a restore belongs to events that may
+// What a handler took before a restore belongs to events that may
 // be gone. Neither its own App nor one that was opened later carries it out.
 func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 	type work struct {
 		*restore
 		ended chan error
-		kept  urdr.Reservation
 	}
 	type reaction = reacting.Event[*testv1.AccountEvent]
 	// The first error of a command after the restore ends the test.
@@ -330,34 +295,8 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			})
 		}
 	}
-	// silent work is written after the handler.
-	silent := func(w *work) {
-		w.conn.refused.Store(new(func() {
-			select {
-			case w.ended <- connect.NewError(connect.CodeAborted, "refused"):
-			default:
-			}
-		}))
-	}
-	// schedule runs decide in a scheduled command that stores an event.
-	schedule := func(decide func(context.Context, *work)) func(*testing.T, *work) {
-		return func(t *testing.T, w *work) {
-			c := urdr.NewCommand(w.accounts, (*testv1.GetAccountRequest).GetAccountId, func(_ Account, ctx context.Context, _ *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
-				decide(ctx, w)
-				return urdr.Events(testv1.Deposited_builder{Amount: 1}.AccountEvent()), nil
-			})
-			if _, err := scheduleNew(t.Context(), c, "book", time.Now(), getReq("booked")); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for name, tc := range map[string]struct {
-		prepare func(*testing.T, *work)
-		// schedules counts the ones that the work comes from. They need no event.
-		schedules int
-		silent    bool
-	}{
-		"action": {prepare: func(_ *testing.T, w *work) {
+	for name, prepare := range map[string]func(*testing.T, *work){
+		"action": func(_ *testing.T, w *work) {
 			urdr.On(urdr.NewAction(w.app, "book"), w.accounts, (*testv1.AccountEvent).GetDeposited, "book",
 				func(ctx context.Context, _ urdr.ActionContext, _ *testv1.Deposited) error {
 					return handle(w, func(*fixture) error {
@@ -365,95 +304,41 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 						return err
 					})
 				})
-		}},
-		"send": {prepare: react(func(ctx context.Context, w *work, _ *fixture, r reaction) error {
+		},
+		"send": react(func(ctx context.Context, w *work, _ *fixture, r reaction) error {
 			return w.deposit.SendAccepted(ctx, r.A, "deposit", depositReq("booked", 1))
-		})},
-		"schedule from outside": {prepare: react(func(ctx context.Context, w *work, _ *fixture, _ reaction) error {
-			book := w.kept
-			book.Name, book.ID = "book", "book"
-			_, err := w.deposit.ScheduleAt(ctx, book, 0, time.Now(), depositReq("booked", 1))
-			return err
-		})},
-		"cancel from outside": {prepare: react(func(ctx context.Context, w *work, _ *fixture, _ reaction) error {
-			_, err := w.deposit.Unschedule(ctx, w.kept, depositReq("kept", 1))
-			return err
-		})},
-		"step": {prepare: react(func(ctx context.Context, _ *work, _ *fixture, r reaction) error {
+		}),
+		"step": react(func(ctx context.Context, _ *work, _ *fixture, r reaction) error {
 			return urdr.Step(ctx, r.A, "pay", func(context.Context) error { return nil })
-		})},
-		"timer": {silent: true, prepare: func(_ *testing.T, w *work) {
-			reacting.OnEvery(urdr.NewAction(w.app, "book"), w.accounts, "book", func(ctx context.Context, r reaction) error {
-				w.reopen()
-				silent(w)
-				return w.deposit.Schedule(ctx, r.A, "book", time.Now(), depositReq("booked", 1))
-			})
-		}},
-		// The storage has the schedule. Its decision comes from before the restore.
-		"schedule": {silent: true, schedules: 1, prepare: schedule(func(_ context.Context, w *work) {
-			w.reopen()
-			silent(w)
-		})},
-		"schedule that sends to a later App": {schedules: 1, prepare: schedule(func(ctx context.Context, w *work) {
-			_ = handle(w, func(after *fixture) error {
-				_, err := after.deposit.Execute(ctx, withID(depositReq("booked", 1), "book"))
-				return err
-			})
-		})},
+		}),
 		// The ActionContext knows the epoch without the context of the handler.
-		"later App with an ActionContext": {prepare: react(func(_ context.Context, _ *work, after *fixture, r reaction) error {
+		"later App with an ActionContext": react(func(_ context.Context, _ *work, after *fixture, r reaction) error {
 			return after.deposit.SendAccepted(context.Background(), r.A, "book", depositReq("booked", 1))
-		})},
+		}),
 		// The context knows the epoch without the ActionContext.
-		"later App with the context": {prepare: react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
+		"later App with the context": react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
 			_, err := after.deposit.Execute(ctx, withID(depositReq("booked", 1), "book"))
 			return err
-		})},
-		"later App that sends a pair": {prepare: react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
+		}),
+		"later App that sends a pair": react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
 			_, err := newTransfer(after).Execute(ctx, transferReq("booked", "other", 0))
 			return err
-		})},
-		"schedule by a later App": {prepare: react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
-			_, err := scheduleNew(ctx, after.deposit, "book", time.Now(), depositReq("booked", 1))
-			return err
-		})},
-		"cancel by a later App": {prepare: react(func(ctx context.Context, w *work, after *fixture, _ reaction) error {
-			_, err := after.deposit.Unschedule(ctx, w.kept, depositReq("kept", 1))
-			return err
-		})},
+		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			onRestore(t, func(t *testing.T, r *restore) {
 				w := &work{restore: r, ended: make(chan error, 1)}
-				var err error
-				if w.kept, err = scheduleNew(t.Context(), w.deposit, "kept", time.Now().Add(time.Hour), depositReq("kept", 1)); err != nil {
-					t.Fatal(err)
-				}
-				if tc.schedules == 0 {
-					tc.prepare(t, w)
-				}
+				prepare(t, w)
 				w.migrate(t)
-				if tc.schedules != 0 {
-					tc.prepare(t, w)
-				} else {
-					deposit(t, w.fixture, "a", 1)
-				}
+				deposit(t, w.fixture, "a", 1)
 				run(t, w.app)
 				select {
 				case err := <-w.ended:
-					if tc.silent {
-						wantCode(t, err, connect.CodeAborted)
-					} else {
-						wantFormer(t, "the work", err)
-					}
+					wantFormer(t, "the work", err)
 				case <-awaitCtx(t).Done():
 					t.Fatal("the work did not end")
 				}
 				after := w.reopen()
-				schedules, err := cellstate.Schedules(t.Context(), after.cell, store.ScheduleFilter{})
-				if err != nil || len(schedules) != 1+tc.schedules {
-					t.Errorf("the restored Cell has the schedules %v, %v, want %d", schedules, err, 1+tc.schedules)
-				}
 				var steps int
 				for j := range after.cell.Shards() {
 					if err := cellstate.Walk(t.Context(), after.cell, j, cellstate.StepRoot("book"), func(*v.StateEntry) error { steps++; return nil }); err != nil {

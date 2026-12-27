@@ -30,7 +30,7 @@ Opening an App does not move data or change ownership.
 
 - **Easy**: an application developer writes domain logic and typed read
   models in plain Go; the framework handles storage, sharding, batching,
-  pagination, event delivery, Actions, timers and operations.
+  pagination, event delivery, Actions and operations.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment. Multiple stateless Go processes
   can share one Cell. An App uses a single log. No mandatory sidecar.
@@ -60,8 +60,8 @@ generated types. The developer API is in [API.md](API.md).
 
 **Testing**: handlers are tested as given events, a command, and the
 events decided (or the rejection), without a database. An Action is tested as
-an event, the commands it sends and the timers it sets
-or cancels, with the commands' outcomes as the test says. Test
+an event and the commands it sends,
+with the commands' outcomes as the test says. Test
 Views, Actions and queries against each Cell, waiting until background work
 has caught up. The integration suite uses a fresh PostgreSQL database
 for application data in all three configurations.
@@ -130,7 +130,7 @@ it commits. Ordinary calls retain their lookup order.
   races. The Cell always checks the versions. A command may also name the version the client
   expects the stream at (`WithExpectedVersion`): at another version a
   client's command fails with `Aborted` without being decided; a command an
-  Action sends or a scheduled one is rejected with `FailedPrecondition`
+  Action sends is rejected with `FailedPrecondition`
   and recorded as its outcome.
 - **Commands on a new or an existing stream**: a command may require its
   stream to have events or to have none. Otherwise it is rejected with
@@ -200,7 +200,7 @@ it commits. Ordinary calls retain their lookup order.
 - **Authentication / authorization** is the application's, through Connect
   interceptors or `WithAuthorization`. For requests it runs on every
   attempt, including replays, and a denial records no outcome. For an
-  Action or a timer, a denial is recorded and a retry gets the saved decision.
+  Action, a denial is recorded and a retry gets the saved decision.
 
 ## 4. Events and Sharded Log
 
@@ -252,8 +252,7 @@ it commits. Ordinary calls retain their lookup order.
   Replay and new grants skip its contents. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
   serialize automatically. A command that only reads a stream, or its row in
-  a list, is decided before the deletion or not at all. A scheduled command on
-  the stream ends without a decision when it is due. `Delete` works in the Cell
+  a list, is decided before the deletion or not at all. `Delete` works in the Cell
   alone, and a restore of an earlier backup brings the stream back. Another
   process that keeps the stream's events in memory answers `StateAt` at a version from them until it runs a
   command on the stream or drops them.
@@ -299,7 +298,7 @@ restore.
 A handler can go on after a restore because of a former event and use an App
 that was opened later. The source and epoch of that event travel in the context
 of the handler and in the `ActionContext` or `Delivery`. The App compares them, and
-refuses the commands, timers and steps that come from another epoch. It cannot
+refuses the commands and steps that come from another epoch. It cannot
 refuse what it cannot recognize: input without either of them, and values that
 were read before the restore. The Cell carries that out like new work. Stop
 every process before a restore, as
@@ -361,7 +360,6 @@ deleted. It does after 30 seconds. When more than 240 streams of a shard wait fo
 same event of other streams, it does after 125 milliseconds for each of them, so these
 tries take a bounded part of the time however many wait. When one of them succeeds, the
 worker asks for the others at once. It counts as no failure and is never given up.
-A scheduled command is tried again two seconds after each refusal, which is no attempt.
 
 **Changing.** An App that starts adds what cannot contradict a stored event: a
 new stream type, a new event case, and the processing required for them. While
@@ -412,8 +410,7 @@ registration, and move processing IDs of an Action to new Actions. The Cell
 refuses it at the beginning when the new owners could not go on with the work:
 if the kind, the event union or the place of a View's data changes, if a
 conversion changes that the operation does not change in the contract too, if a
-split would separate work whose order counts across streams or handlers that
-share timers, if a new name or
+split would separate work whose order counts across streams, if a new name or
 processing ID is in use, and if the change drops work without naming it. Two
 stages come between the rebuild and the activation:
 
@@ -427,14 +424,14 @@ stages come between the rebuild and the activation:
 2. *Move* gives each group that splits off the position, the parked streams and
    the skips of the first one, in pages. A repeated page changes nothing. The
    copies count as records of the new group from the start, so the deletion of
-   a stream finds them. Nobody works on either group. Steps, timers and effect
+   a stream finds them. Nobody works on either group. Steps and effect
    records need no copy, because their keys have the processing ID and not the
    group.
 
 *Activate* then changes the registrations, the owners of the processing IDs and
 the contract in one transaction. At every moment the Cell gives grants to at
-most one owner of a processing ID. After the fence, no acknowledgement, step,
-timer or effect record of a former grant gets into the Cell. A request that a
+most one owner of a processing ID. After the fence, no acknowledgement, step
+or effect record of a former grant gets into the Cell. A request that a
 worker has already sent to another system is outside this rule.
 
 A condition on a View stays with the processing ID. The activation makes the
@@ -737,9 +734,9 @@ release wait in the same way before activation.
   A worker cannot compute a missing result for an event from a past epoch.
   The owner can collect the result once it has passed the event.
   Concurrent attempts can run an effect twice, and the first recorded result
-  wins. A worker can record a step or change a timer because of an event only
-  while its grant is valid and holds the event. The same transaction checks both,
-  also for a timer on another shard. Step cleanup follows Ack, for a handled event
+  wins. A worker can record a step because of an event only
+  while its grant is valid and holds the event. The same transaction checks both.
+  Step cleanup follows Ack, for a handled event
   and for a skipped one. The Cell does not store a step of an event that is
   already deleted.
 - **Commands from an Action**. The command ID derives from the event position,
@@ -787,39 +784,9 @@ release wait in the same way before activation.
   started. A subscriber cannot start at an arbitrary event or time. A pause before
   the first start survives seeding and leaves the starting positions undecided
   until then.
-- **Process managers and timers**. Actions send deduplicated commands
-  and change named timers before Ack. A command that was not decided, such as
-  one with a conflict over a unique value, is tried again.
-  The name of a timer is its owner, the command and an ID. The owner is
-  the processing ID of an Action's handler, which other handlers of
-  the Action can share. Only the events of one stream change a timer, in the
-  order of their versions. A cancellation counts also when it is stored before
-  the event that schedules. The same event with other content is refused.
-  When a timer is due, the Cell commits its firing in the transaction that
-  checks the timer. Only a process that can run the command asks for it: one that
-  has the command registered. Other processes leave it alone and read on
-  behind it. What one poll of a shard reads is limited, so neither such commands
-  nor a shard that fails keep the timers of other shards from firing.
-  A cancellation before the firing stops the command. A later one
-  neither stops the firing nor harms the timer that replaced it. A firing is
-  tried under one command ID until it has a recorded decision or can never run,
-  and its outcome does not expire. The release that runs it chooses its
-  streams, whichever release scheduled it. If that release chooses others than
-  the schedule or an earlier attempt, the outcome on those records that the
-  command moved, unless it was decided there. So it is decided on the streams of
-  one release only. The last change of a timer stays after
-  a cancellation and a firing, without the command.
-- **Reservations**: outside a handler, a caller schedules a command under a
-  reservation ID that it saves first. The Cell changes the name only from the
-  generation that the caller expects. Repeating a call returns what became of
-  the reservation. A cancellation names one reservation and never affects
-  another one of the same name. Every call is authorized. The ID is never used
-  again, and calls about a reservation from before a restore only look it up.
-- **Ledger of scheduled commands**: optional, outside every backup of the Cell.
-  The Cell commits no reservation or cancellation, and runs no command, that the
-  ledger does not know. Only a command that the ledger shows to be neither fired
-  nor canceled can be rebooked after a restore, under a new ID. An ID from an
-  earlier epoch never runs again.
+- **Process managers**. Actions send deduplicated commands before Ack. A
+  command that was not decided, such as one with a conflict over a unique value,
+  is tried again.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream
@@ -852,7 +819,7 @@ upcaster changes.
 ## 8. Telemetry and Operations
 
 - OpenTelemetry spans and metrics via the `otel` extension (trace context
-  propagates from commands into Actions, timers, and
+  propagates from commands into Actions and
   subscriptions).
 - The in-app and standalone consoles use the Cell registry for stream
   types, event unions, groups and commands. The registry and
@@ -887,12 +854,9 @@ them using replay and receipts.
 Restoring an event database is a separate operation with the
 [`recovery`](../recovery/recovery.go) package. It fences every process from
 before the restore, reads included, starts a new epoch, revokes grants, tokens
-and cursors, and holds the scheduled commands and committed firings until an operator
-cancels, rebooks or gives up on each. Rebooking needs the ledger. Kept events keep their positions. The database
+and cursors. Kept events keep their positions. The database
 opens only after an inspection without problems and an operator's answers about
-what the backup cannot show. If it has a ledger of its scheduled commands, it opens
-only after a comparison without contradictions, or after the operator gives the
-ledger up for good. No subscriber gets an event or sends anything until
+what the backup cannot show. No subscriber gets an event or sends anything until
 an operator resumes it by name. This holds for every later registration too,
 whether the name is in the backup, new, renamed or a copy.
 
@@ -910,8 +874,10 @@ that were deleted after the backup come back. See
   migration).
 - Exactly-once publishing to an external broker (two-phase commit with the
   broker).
-- Durable multi-event workflow coroutines (use events, Actions, steps, and
-  timers).
+- Durable multi-event workflow coroutines (use events, Actions and
+  steps).
+- Running a command at a later time by itself. The application keeps a list in
+  the order of the due time and sends a command for each row that is due.
 - Full-text search, ranges of values and totals in lists (use a View). A list
   answers one value in one order, which every Cell can do at the same cost.
 - Decisions on events found by arbitrary tags. A command decides on the state of
@@ -970,7 +936,7 @@ Near the renewal deadline, or when no more streams can be parked, a worker
 acknowledges the completed prefix. This releases the rest
 for the next grant in shard order. A stale grant cannot advance progress. A
 skipped event is marked in the grant, and the worker leaves it out. A step
-result or timer change commits before Ack under a deterministic key. The standalone console discovers stream, command and
+result commits before Ack under a deterministic key. The standalone console discovers stream, command and
 group descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after

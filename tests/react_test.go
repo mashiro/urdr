@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -23,14 +22,11 @@ import (
 
 // welcome is a process manager tested without a database: on an opened
 // account it deposits a bonus, or closes the account when the bonus is
-// rejected, and sets a timer to withdraw a fee; a withdrawal cancels the
-// timer; a deposit of nothing is given up on.
+// rejected; a deposit of nothing is given up on.
 type welcome struct {
 	reactor  *urdr.Action
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
 }
-
-var feeDue = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func newWelcome() welcome {
 	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
@@ -49,7 +45,7 @@ func newWelcome() welcome {
 			_, _, err = withdraw.Send(ctx, re, "withdraw", withdrawReq(re.ID, 0))
 			return err
 		}
-		return withdraw.Schedule(ctx, re, re.ID, feeDue, withdrawReq(re.ID, 5))
+		return nil
 	})
 	urdr.On(r, accounts, (*testv1.AccountEvent).GetWithdrawn, "goodbye", func(ctx context.Context, re urdr.ActionContext, _ *testv1.Withdrawn) error {
 		if urdr.ActorFrom(ctx) == "admin" {
@@ -59,10 +55,11 @@ func newWelcome() welcome {
 			if err != nil {
 				return err
 			}
-			return withdraw.Schedule(ctx, re, res.ID, feeDue, withdrawReq(res.ID, 1))
+			_, _, err = withdraw.Send(ctx, re, "withdraw", withdrawReq(res.ID, 1))
+			return err
 		}
-		return withdraw.Cancel(ctx, re, re.ID)
-	}, urdr.WithTimersOf("welcome"))
+		return nil
+	})
 	urdr.On(r, accounts, (*testv1.AccountEvent).GetDeposited, "thanks", func(ctx context.Context, re urdr.ActionContext, d *testv1.Deposited) error {
 		if d.GetAmount() == 0 {
 			return urdr.Skip(errors.New("nothing deposited"))
@@ -81,19 +78,12 @@ func accountEvent(id string, e *testv1.AccountEvent) urdr.Envelope[*testv1.Accou
 
 var opened = testv1.AccountEvent_builder{Opened: testv1.Opened_builder{Email: "a@example.com"}.Build()}.Build()
 
-func TestReactRecordsWhatAReactionSendsAndSchedules(t *testing.T) {
+func TestReactRecordsWhatAReactionSends(t *testing.T) {
 	t.Parallel()
 	w := newWelcome()
 	r := urdrtest.React(t, w.reactor, w.accounts, accountEvent("1", opened))
 	urdrtest.ThenSent(r, depositReq("1", 100))
 	urdrtest.ThenSent[*testv1.WithdrawRequest](r)
-	cmd, at, ok := urdrtest.Scheduled[*testv1.WithdrawRequest](r, "1")
-	if !ok || !at.Equal(feeDue) || !proto.Equal(cmd, withdrawReq("1", 5)) {
-		t.Errorf("scheduled %v at %v (%v), want the fee at %v", cmd, at, ok, feeDue)
-	}
-	if _, _, ok := urdrtest.Scheduled[*testv1.DepositRequest](r, "1"); ok {
-		t.Error("a deposit timer is set")
-	}
 	if r.Err != nil || r.Skipped != "" {
 		t.Errorf("failed with %v, skipped %q", r.Err, r.Skipped)
 	}
@@ -106,22 +96,6 @@ func TestReactRejectsWhatTheTestSays(t *testing.T) {
 		urdrtest.Rejecting[*testv1.DepositRequest](connect.CodeFailedPrecondition))
 	urdrtest.ThenSent(r, depositReq("1", 100))
 	urdrtest.ThenSent(r, withdrawReq("1", 0))
-	if _, _, ok := urdrtest.Scheduled[*testv1.WithdrawRequest](r, "1"); ok {
-		t.Error("the fee is scheduled after the bonus was rejected")
-	}
-}
-
-func TestReactRecordsACanceledTimer(t *testing.T) {
-	t.Parallel()
-	w := newWelcome()
-	withdrawn := testv1.AccountEvent_builder{Withdrawn: testv1.Withdrawn_builder{Amount: 5}.Build()}.Build()
-	r := urdrtest.React(t, w.reactor, w.accounts, accountEvent("1", withdrawn))
-	if !urdrtest.Canceled[*testv1.WithdrawRequest](r, "1") {
-		t.Error("the fee timer is not canceled")
-	}
-	if urdrtest.Canceled[*testv1.WithdrawRequest](r, "2") || urdrtest.Canceled[*testv1.DepositRequest](r, "1") {
-		t.Error("another timer is canceled")
-	}
 }
 
 func TestReactRunsAsTheEventsActorAndNamesTheStreamsSent(t *testing.T) {
@@ -131,9 +105,8 @@ func TestReactRunsAsTheEventsActorAndNamesTheStreamsSent(t *testing.T) {
 	e.Metadata.Actor = "admin"
 	r := urdrtest.React(t, w.reactor, w.accounts, e)
 	urdrtest.ThenSent(r, testv1.OpenRequest_builder{Email: "ledger@example.com"}.Build())
-	if _, _, ok := urdrtest.Scheduled[*testv1.WithdrawRequest](r, "new"); !ok {
-		t.Error("no timer under the id the command made")
-	}
+	// The second command names the stream with the id that the first one made.
+	urdrtest.ThenSent(r, withdrawReq("new", 1))
 }
 
 func TestReactFailsACommandNamingNoStream(t *testing.T) {
@@ -348,24 +321,6 @@ func TestReactRefusesAHistoryOfAnotherStreamType(t *testing.T) {
 	if len(got) == 0 {
 		t.Error("the history was accepted")
 	}
-}
-
-// The mistake shows in the reaction, not only once the command is due.
-func TestScheduleRefusesACommandWithoutAStream(t *testing.T) {
-	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster())
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithTargetRules[*testv1.DepositRequest]("test"))
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
-		urdr.WithNewID[*testv1.OpenRequest](urdr.NewID))
-	r := urdr.NewAction(app, "timers")
-	reacting.OnEvery(r, accounts, "timers", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-		if err := open.Schedule(ctx, re.A, "open", feeDue, openReq("", "a@example.com")); err != nil {
-			t.Errorf("schedule of a command that makes the id: %v", err)
-		}
-		return deposit.Schedule(ctx, re.A, "deposit", feeDue, depositReq("", 1))
-	})
-	wantCode(t, urdrtest.React(t, r, accounts, accountEvent("1", opened)).Err, connect.CodeInvalidArgument)
 }
 
 // actionOn returns an Action and the accounts that it follows, without a store.

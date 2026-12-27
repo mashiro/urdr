@@ -178,7 +178,7 @@ func TestDurableActionSkip(t *testing.T) {
 				t.Fatal(err, saved)
 			}
 			restored := backup()
-			resumeTestBackup(t, restored.Recovery(recovery.EpochDirectory(t.TempDir())), nil)
+			resumeTestBackup(t, restored.Recovery(recovery.EpochDirectory(t.TempDir())))
 			after, err := restored.Reopen()
 			if err != nil {
 				t.Fatal(err)
@@ -226,7 +226,7 @@ func TestAnUnconfirmedSkipStopsOnlyItsOwnerAfterRestore(t *testing.T) {
 	if err := ledger.PrepareActionSkip(ctx, skipLedgerID(t, ledger), s); err != nil {
 		t.Fatal(err)
 	}
-	after := restart(nil)
+	after := restart()
 	for _, id := range []string{"sms", "mail"} {
 		next := newFixtureFor(nil, func() urdr.Cell { return after })
 		a := urdr.NewAction(next.app, id)
@@ -256,7 +256,7 @@ func TestAnotherSkipLedgerIsRefusedAfterARestore(t *testing.T) {
 	if err := migrate(c, path); err != nil {
 		t.Fatal(err)
 	}
-	after := restart(nil)
+	after := restart()
 	wantCode(t, migrate(after, t.TempDir()), connect.CodeFailedPrecondition)
 	if err := migrate(after, path); err != nil {
 		t.Fatal(err)

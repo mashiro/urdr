@@ -84,7 +84,7 @@ type CellEmission interface {
 	urdrv1connect.CellEmissionServiceClient
 }
 
-// CellState stores versioned steps, timers and operator state.
+// CellState stores versioned steps and operator state.
 type CellState interface {
 	urdrv1connect.CellStateServiceClient
 }

@@ -60,18 +60,6 @@ const (
 	AdminServiceGetStreamStateProcedure = "/urdr.v1.AdminService/GetStreamState"
 	// AdminServiceWatchEventsProcedure is the procedure name of the AdminService's WatchEvents RPC.
 	AdminServiceWatchEventsProcedure = "/urdr.v1.AdminService/WatchEvents"
-	// AdminServiceListScheduledCommandsProcedure is the procedure name of the AdminService's
-	// ListScheduledCommands RPC.
-	AdminServiceListScheduledCommandsProcedure = "/urdr.v1.AdminService/ListScheduledCommands"
-	// AdminServiceCancelScheduledCommandProcedure is the procedure name of the AdminService's
-	// CancelScheduledCommand RPC.
-	AdminServiceCancelScheduledCommandProcedure = "/urdr.v1.AdminService/CancelScheduledCommand"
-	// AdminServiceRebookScheduledCommandProcedure is the procedure name of the AdminService's
-	// RebookScheduledCommand RPC.
-	AdminServiceRebookScheduledCommandProcedure = "/urdr.v1.AdminService/RebookScheduledCommand"
-	// AdminServiceReviewScheduledCommandsProcedure is the procedure name of the AdminService's
-	// ReviewScheduledCommands RPC.
-	AdminServiceReviewScheduledCommandsProcedure = "/urdr.v1.AdminService/ReviewScheduledCommands"
 )
 
 var (
@@ -180,34 +168,6 @@ var (
 			Procedure:  AdminServiceWatchEventsProcedure,
 		}
 	})
-	adminServiceListScheduledCommandsSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListScheduledCommands"),
-			Procedure:  AdminServiceListScheduledCommandsProcedure,
-		}
-	})
-	adminServiceCancelScheduledCommandSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("CancelScheduledCommand"),
-			Procedure:  AdminServiceCancelScheduledCommandProcedure,
-		}
-	})
-	adminServiceRebookScheduledCommandSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("RebookScheduledCommand"),
-			Procedure:  AdminServiceRebookScheduledCommandProcedure,
-		}
-	})
-	adminServiceReviewScheduledCommandsSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ReviewScheduledCommands"),
-			Procedure:  AdminServiceReviewScheduledCommandsProcedure,
-		}
-	})
 )
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
@@ -234,7 +194,7 @@ type AdminServiceClient interface {
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Tracked sends that still need a decision, ordered by shard and key.
 	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
-	// What operators did to the reactors and scheduled commands, newest first.
+	// What operators did to the reactors, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
@@ -251,20 +211,6 @@ type AdminServiceClient interface {
 	// appended after them, as it is appended, until the client goes or the
 	// server stops.
 	WatchEvents(context.Context, *v1.WatchEventsRequest) (AdminServiceWatchEventsClientStream, error)
-	// The commands scheduled to run later, the soonest first.
-	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
-	// Cancels a scheduled command, so that it never runs. FailedPrecondition
-	// once its firing is committed, unless the request gives up on it.
-	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
-	// Replaces a command that a restore holds by one that runs, under another
-	// key. It closes the held one instead when the Cell has its decision. A
-	// reservation that the restore removed can be replaced too. The ledger of the
-	// timers has to show that the command never fired and that nothing canceled
-	// or replaced it. Repeating the call returns the same new key.
-	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
-	// Compares the commands scheduled before the last restore with the ledger of
-	// the timers, by key. FailedPrecondition without a ledger.
-	ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error)
 }
 
 // NewAdminServiceClient constructs a client for the urdr.v1.AdminService service. Multiple service
@@ -317,7 +263,7 @@ type AdminServiceHandler interface {
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Tracked sends that still need a decision, ordered by shard and key.
 	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
-	// What operators did to the reactors and scheduled commands, newest first.
+	// What operators did to the reactors, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
@@ -334,20 +280,6 @@ type AdminServiceHandler interface {
 	// appended after them, as it is appended, until the client goes or the
 	// server stops.
 	WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error
-	// The commands scheduled to run later, the soonest first.
-	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
-	// Cancels a scheduled command, so that it never runs. FailedPrecondition
-	// once its firing is committed, unless the request gives up on it.
-	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
-	// Replaces a command that a restore holds by one that runs, under another
-	// key. It closes the held one instead when the Cell has its decision. A
-	// reservation that the restore removed can be replaced too. The ledger of the
-	// timers has to show that the command never fired and that nothing canceled
-	// or replaced it. Repeating the call returns the same new key.
-	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
-	// Compares the commands scheduled before the last restore with the ledger of
-	// the timers, by key. FailedPrecondition without a ledger.
-	ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error)
 }
 
 // RegisterAdminServiceHandler registers svc as the urdr.v1.AdminService implementation on server.
@@ -369,10 +301,6 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
 		connect.Method{Spec: adminServiceGetStreamStateSpec(), Handler: adapter.getStreamState},
 		connect.Method{Spec: adminServiceWatchEventsSpec(), Handler: adapter.watchEvents},
-		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
-		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
-		connect.Method{Spec: adminServiceRebookScheduledCommandSpec(), Handler: adapter.rebookScheduledCommand},
-		connect.Method{Spec: adminServiceReviewScheduledCommandsSpec(), Handler: adapter.reviewScheduledCommands},
 	)
 }
 
@@ -452,22 +380,6 @@ func (UnimplementedAdminServiceHandler) GetStreamState(context.Context, *v1.GetS
 
 func (UnimplementedAdminServiceHandler) WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error {
 	return connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.WatchEvents is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListScheduledCommands is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelScheduledCommand is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RebookScheduledCommand is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ReviewScheduledCommands is not implemented")
 }
 
 type adminServiceClient struct {
@@ -592,38 +504,6 @@ func (c *adminServiceClient) WatchEvents(ctx context.Context, req *v1.WatchEvent
 		return AdminServiceWatchEventsClientStream{}, err
 	}
 	return AdminServiceWatchEventsClientStream{stream: stream}, nil
-}
-
-func (c *adminServiceClient) ListScheduledCommands(ctx context.Context, req *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error) {
-	var res v1.ListScheduledCommandsResponse
-	if err := c.client.CallUnary(ctx, adminServiceListScheduledCommandsSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) CancelScheduledCommand(ctx context.Context, req *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
-	var res v1.CancelScheduledCommandResponse
-	if err := c.client.CallUnary(ctx, adminServiceCancelScheduledCommandSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) RebookScheduledCommand(ctx context.Context, req *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
-	var res v1.RebookScheduledCommandResponse
-	if err := c.client.CallUnary(ctx, adminServiceRebookScheduledCommandSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) ReviewScheduledCommands(ctx context.Context, req *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error) {
-	var res v1.ReviewScheduledCommandsResponse
-	if err := c.client.CallUnary(ctx, adminServiceReviewScheduledCommandsSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
 }
 
 type adminServiceHandler struct{ svc AdminServiceHandler }
@@ -802,52 +682,4 @@ func (h adminServiceHandler) watchEvents(ctx context.Context, _ connect.Spec, st
 		return err
 	}
 	return h.svc.WatchEvents(ctx, &req, AdminServiceWatchEventsServerStream{stream: stream})
-}
-
-func (h adminServiceHandler) listScheduledCommands(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ListScheduledCommandsRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ListScheduledCommands(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) cancelScheduledCommand(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.CancelScheduledCommandRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.CancelScheduledCommand(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) rebookScheduledCommand(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.RebookScheduledCommandRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.RebookScheduledCommand(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) reviewScheduledCommands(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ReviewScheduledCommandsRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ReviewScheduledCommands(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
 }

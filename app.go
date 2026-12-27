@@ -67,7 +67,6 @@ type App struct {
 	interceptors   []connect.ServerInterceptor
 	starts         []func(context.Context) (func(context.Context) error, error)
 	running        atomic.Bool
-	overdue        atomic.Int64 // ready entries observed by this scheduler
 	life           lifecycle
 }
 
@@ -442,17 +441,10 @@ func (a *App) prepare(ctx context.Context, except ...*reactor) error {
 	return nil
 }
 
-// Follower selects a View, Action, relay or scheduler for Run.
+// Follower selects a View, Action or relay for Run.
 type Follower interface {
 	follower()
 }
-
-// Schedules identifies the scheduled command runner in Only and Except.
-var Schedules Follower = schedules{}
-
-type schedules struct{}
-
-func (schedules) follower() {}
 
 // RunOption chooses which followers Run executes.
 type RunOption func(*runConfig)
@@ -497,8 +489,8 @@ func (c *runConfig) has(r *reactor) bool {
 	return c.runs(r.asFollower()) && r.refused == nil
 }
 
-// Run executes all selected Views, Actions, relays and scheduled commands, and
-// records what the application registers, until ctx ends or Close is called.
+// Run executes all selected Views, Actions and relays, and records
+// what the application registers, until ctx ends or Close is called.
 // After Close it returns at once.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)

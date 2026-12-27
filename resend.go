@@ -95,8 +95,7 @@ func DecisionOf(err error) (*v.Decision, bool) { return decision.Of(err) }
 // instead of being decided on another stream. The generated bindings name the
 // request's stream fields, and the stream types and WithNewID count too, so
 // only a command with a function of its own needs this option. Binding such a
-// command panics without it when its request has a urdr.v1.Resend, and it
-// cannot be scheduled.
+// command panics without it when its request has a urdr.v1.Resend.
 func WithTargetRules[C proto.Message](rules string) CommandOption[C] {
 	if rules == "" {
 		panic("urdr: WithTargetRules needs a name")
@@ -139,8 +138,6 @@ type attempt struct {
 	// time in it.
 	prepared     bool
 	decideBefore *timestamppb.Timestamp
-	// firing is set for the command of a committed firing.
-	firing bool
 	// effect is set for a command that an Action sends. key is then the ID of the
 	// effect, whose outcome can be of another command.
 	effect *v.EffectSource

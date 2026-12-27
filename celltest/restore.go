@@ -23,7 +23,6 @@ import (
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
-	"github.com/mashiro/urdr/ops"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -50,8 +49,6 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("names", func(t *testing.T) { checkRestoredNames(t, open(t)) })
 	t.Run("copies", func(t *testing.T) { checkRestoredCopies(t, open(t)) })
 	t.Run("damaged marker", func(t *testing.T) { checkDamagedMarker(t, open(t)) })
-	t.Run("schedules", func(t *testing.T) { checkRestoredSchedules(t, open(t)) })
-	t.Run("evidence", func(t *testing.T) { checkRestoredEvidence(t, open(t)) })
 	t.Run("polls", func(t *testing.T) { checkStalePolls(t, open(t)) })
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("steps", func(t *testing.T) { checkRestoredSteps(t, open(t)) })
@@ -101,10 +98,7 @@ func approve(r *recovery.Report) recovery.Approval {
 }
 
 // restart isolates and resumes the storage in a new epoch.
-func (r restored) restart() (*recovery.Report, string) { r.t.Helper(); return r.restartWith(nil) }
-
-// restartWith compares the timers with the ledger too.
-func (r restored) restartWith(l recovery.TimerLedger) (*recovery.Report, string) {
+func (r restored) restart() (*recovery.Report, string) {
 	r.t.Helper()
 	s, epoch := r.recovery(), recovery.NewEpoch()
 	if err := s.Isolate(r.t.Context(), epoch); err != nil {
@@ -114,13 +108,7 @@ func (r restored) restartWith(l recovery.TimerLedger) (*recovery.Report, string)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	approval := approve(report)
-	if l != nil {
-		if approval.Timers, _, err = recovery.ReviewTimers(r.t.Context(), s, l); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	if err := s.Resume(r.t.Context(), approval); err != nil {
+	if err := s.Resume(r.t.Context(), approve(report)); err != nil {
 		r.t.Fatal(err)
 	}
 	return report, epoch
@@ -1200,138 +1188,6 @@ func checkRestoreChain(t *testing.T, s Storage) {
 	}
 }
 
-// checkRestoredSchedules keeps the schedules and firings of the backup without
-// running them, because each could have run before the restore. An operator
-// decides about each of them.
-func checkRestoredSchedules(t *testing.T, s Storage) {
-	ctx := t.Context()
-	r := restored{s, t}
-	ledger := recovery.TimerDirectory(t.TempDir())
-	w := timerCaller{ops.RecordTimers(r.open().Cell, ledger)}
-	if err := w.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	src, former := source(t, w), w.Epoch()
-	due := time.Now().Add(-time.Minute)
-	schedule := func(c timerCaller, name string) error {
-		_, err := c.schedule(ctx, name, "A", 0, due)
-		return err
-	}
-	for _, name := range []string{"firing", "closed"} {
-		if err := schedule(w, name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := w.fire(t, false); len(got) != 2 {
-		t.Fatal(got)
-	}
-	for _, name := range []string{"early", "canceled"} {
-		if err := schedule(w, name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	report, _ := r.restartWith(ledger)
-	if report.Schedules != 4 {
-		t.Fatalf("report %+v", report)
-	}
-	w = timerCaller{ops.RecordTimers(r.open().Cell, ledger)}
-	fired := func() []string {
-		t.Helper()
-		keys := w.fire(t, true)
-		for j := range w.Shards() {
-			if n, err := cellstate.Overdue(ctx, w, j, time.Now()); err != nil || n != 0 {
-				t.Fatal("overdue", n, err)
-			}
-		}
-		return keys
-	}
-	if got := fired(); len(got) != 0 {
-		t.Fatalf("ran %q from before the restore", got)
-	}
-	held, err := cellstate.Schedules(ctx, w, store.ScheduleFilter{})
-	if err != nil || len(held) != 4 {
-		t.Fatal(held, err)
-	}
-	for _, sc := range held {
-		if !sc.Held || sc.Firing != (sc.Timer.ID == "firing" || sc.Timer.ID == "closed") {
-			t.Fatalf("%+v", sc)
-		}
-	}
-	wantCode(t, "a new reservation of a held name", schedule(w, "early"), connect.CodeAborted)
-	_, err = w.cancel(ctx, "early", former, "A")
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition || urdr.ReasonOf(err) == urdr.ReasonOutcomeUnknown {
-		t.Fatal("a cancellation of a reservation that is held:", err)
-	}
-	_, err = w.cancel(ctx, "unknown", former, "A")
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition || urdr.ReasonOf(err) != urdr.ReasonOutcomeUnknown {
-		t.Fatal(err)
-	}
-	lookup := func(name, epoch string) *v.TimerBooking {
-		t.Helper()
-		b, err := cellstate.LookupReservation(ctx, w, src, directTimer(name), v.TimerReservation_builder{Epoch: epoch, ReservationId: "A", Schedule: scheduledRequest("a", due)}.Build())
-		if err != nil {
-			t.Fatal(name, err)
-		}
-		return b
-	}
-	if b := lookup("early", former); b.GetState() != v.TimerBooking_STATE_SCHEDULED || !b.GetHeld() {
-		t.Fatal(b)
-	}
-	decide := func(name string, kind v.TimerDecision_Kind) string {
-		t.Helper()
-		key, err := cellstate.Decide(ctx, w, cellstate.ReservationOperation(src, former, directTimer(name), "A"), func(store.Scheduled) (*v.TimerDecision, error) {
-			return v.TimerDecision_builder{Kind: kind, Actor: "ops", Evidence: "ticket"}.Build(), nil
-		})
-		if err != nil {
-			t.Fatal(name, err)
-		}
-		return key
-	}
-	decide("canceled", v.TimerDecision_KIND_CANCEL)
-	decide("closed", v.TimerDecision_KIND_LINK)
-	_, err = w.rebook(ctx, cellstate.ReservationOperation(src, former, directTimer("firing"), "A"))
-	wantCode(t, "rebooking a firing that a worker ran", err, connect.CodeFailedPrecondition)
-	decide("firing", v.TimerDecision_KIND_GIVE_UP)
-	early := decide("early", v.TimerDecision_KIND_REBOOK)
-	for name, state := range map[string]v.TimerBooking_State{"canceled": v.TimerBooking_STATE_CANCELED, "closed": v.TimerBooking_STATE_FIRED, "early": v.TimerBooking_STATE_REBOOKED, "firing": v.TimerBooking_STATE_GIVEN_UP} {
-		b := lookup(name, former)
-		if b.GetState() != state || (state == v.TimerBooking_STATE_REBOOKED) != (b.GetRebookedEpoch() == w.Epoch()) {
-			t.Fatalf("%s: %v", name, b)
-		}
-	}
-	if got := fired(); !slices.Equal(got, []string{early}) {
-		t.Fatalf("ran %q, want the one that was rebooked: %q", got, early)
-	}
-	if b := lookup("early", w.Epoch()); b.GetState() != v.TimerBooking_STATE_FIRED {
-		t.Fatal(b)
-	}
-	requests, _, err := cellstate.Requests(ctx, w, cellstate.RequestFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[cellstate.RequestKind]int{}
-	for _, r := range requests {
-		kinds[r.Kind]++
-	}
-	if kinds[cellstate.RequestUnschedule] != 1 || kinds[cellstate.RequestGiveUpFiring] != 1 || kinds[cellstate.RequestRebook] != 2 {
-		t.Fatal(kinds)
-	}
-}
-
-// afterScan runs then between the scan of due timers and their claim.
-type afterScan struct {
-	urdr.Cell
-	then func()
-}
-
-func (s afterScan) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
-	out, err := s.Cell.ScanState(ctx, r)
-	if len(out.GetEntries()) > 0 {
-		s.then()
-	}
-	return out, err
-}
-
 // checkStalePolls restores under a process that polls for work. A poll can find
 // nothing without asking the storage, so for a while it may say so instead of
 // failing. It must not do any work.
@@ -1350,34 +1206,14 @@ func checkStalePolls(t *testing.T, s Storage) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := (timerCaller{w}).schedule(ctx, "due", "A", 0, time.Now().Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-
-	isolated, fired := false, 0
-	var refused error
-	fire := func(c cellstate.Storage, j int) error {
-		return cellstate.FireDue(ctx, c, j, timerWorker("old", func(store.Scheduled) bool { fired++; return true }), new(cellstate.DueSweep), func(int) {})
-	}
-	for j := range stale.Shards() {
-		refused = errors.Join(refused, fire(afterScan{stale.Cell, func() { isolated = true; r.restart() }}, j))
-	}
-	if !isolated || fired != 0 {
-		t.Fatalf("isolated %v and fired %d timers", isolated, fired)
-	}
-	wantRestored(t, "the claim of a timer found before the restore", refused)
+	r.restart()
 	for range 3 {
-		for j := range stale.Shards() {
-			if err := fire(stale, j); err != nil {
-				wantRestored(t, "a poll for timers", err)
-			}
-		}
 		out, err := stale.SweepUnique(ctx, poll)
 		if err != nil {
 			wantRestored(t, "a poll for released claims", err)
 		}
-		if out.GetProgress() || fired != 0 {
-			t.Fatalf("an old process swept (%v) or fired %d timers", out.GetProgress(), fired)
+		if out.GetProgress() {
+			t.Fatal("an old process swept")
 		}
 	}
 	if out, err := r.open().SweepUnique(ctx, poll); err != nil || !out.GetProgress() {

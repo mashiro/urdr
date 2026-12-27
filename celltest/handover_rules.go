@@ -3,29 +3,19 @@ package celltest
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/recovery"
-	"github.com/mashiro/urdr/store"
 )
 
 // may is a handler that may decline an event.
 func may(id string, cases ...string) *v.GroupHandler {
 	h := on(id, cases...)
 	h.SetOptionalProcessing(true)
-	return h
-}
-
-// with is a handler that changes the timers of another one.
-func with(id, owner string, cases ...string) *v.GroupHandler {
-	h := on(id, cases...)
-	h.SetTimerOwner(owner)
 	return h
 }
 
@@ -99,67 +89,6 @@ func checkHandoverDurability(t *testing.T, e *handoverCell) {
 	}
 	_, err := e.beginMove("safe", declare(orders()), nil, split(saved(action(1, on("stock", "placed")))))
 	e.must(err)
-}
-
-// checkSharedTimers splits a group in which two handlers change one timer.
-func checkSharedTimers(t *testing.T, e *handoverCell) {
-	split := func(left, right *v.GroupContract) *v.GroupChange {
-		return replace("orders", left, v.NewGroup_builder{Subscriber: "reminders", Contract: right}.Build())
-	}
-	end := func(id string) *v.EndedProcessing {
-		return v.EndedProcessing_builder{Subscriber: "orders", ProcessingId: id, StreamType: "order"}.Build()
-	}
-	one := action(1, on("remind", "placed"), with("settle", "remind", "paid"), with("drop", "remind", "paid"), on("mail", "paid"))
-	e.must(e.start("orders", one))
-	before := e.state
-	for what, r := range map[string]struct {
-		change *v.GroupChange
-		ended  []*v.EndedProcessing
-	}{
-		"a split that takes the owner": {change: split(
-			action(2, on("settle", "paid"), with("drop", "settle", "paid"), on("mail", "paid")), action(1, on("remind", "placed")))},
-		"a split that leaves the owner": {change: split(
-			action(2, on("remind", "placed"), with("settle", "remind", "paid"), on("mail", "paid")), action(1, on("drop", "paid")))},
-		"a split of the others without the owner": {change: split(
-			action(2, on("settle", "paid"), on("mail", "paid")), action(1, on("drop", "paid"))), ended: []*v.EndedProcessing{end("remind")}},
-	} {
-		if op, err := e.beginMove("no", declare(orders()), r.ended, r.change); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Errorf("%s = %v %v", what, op, err)
-		}
-	}
-	if e.read(); !proto.Equal(before, e.state) {
-		t.Fatal("a refused change left", e.state)
-	}
-
-	// All of them may go. The timer keeps its name, its stream and its due time.
-	e.place("a", 0, placed, paid)
-	d := e.pull("orders", one)
-	first := d.GetGrant().GetRecords()[0].GetPosition()
-	e.must(e.timer("orders", d.GetGrant().GetGrantId(), first, "remind", "remind", "unpaid", time.Hour))
-	e.must(e.ack("orders", d, v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[1].GetPosition(), Error: "no"}.Build()))
-	left, right := action(2, on("mail", "paid")), action(1, on("remind", "placed"), with("settle", "remind", "paid"), with("drop", "remind", "paid"))
-	e.finish(e.mustMove("split", declare(orders()), split(left, right)))
-	e.must(e.start("orders", left))
-	e.must(e.start("reminders", right))
-	waiting := func() int {
-		t.Helper()
-		out, err := cellstate.Schedules(t.Context(), e, store.ScheduleFilter{Owner: store.TimerOwner{Kind: store.TimerOfAction, Name: "remind"}})
-		e.must(err)
-		return len(out)
-	}
-	d = e.next("orders", left)
-	second := d.GetGrant().GetRecords()[0].GetPosition()
-	for _, id := range []string{"mail", "settle"} {
-		e.want("a timer of the other group", e.timer("orders", d.GetGrant().GetGrantId(), second, id, "remind", "unpaid", 0), code(connect.CodeFailedPrecondition))
-	}
-	if waiting() != 1 {
-		t.Fatal("the timer is gone")
-	}
-	d = e.next("reminders", right)
-	e.must(e.timer("reminders", d.GetGrant().GetGrantId(), second, "settle", "remind", "unpaid", 0))
-	if waiting() != 0 {
-		t.Fatal("the new owner did not cancel the timer")
-	}
 }
 
 // checkHandoverOptional makes an optional handler required and the other way

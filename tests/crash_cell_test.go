@@ -36,7 +36,8 @@ func crashCellApp(c urdr.Cell, path string) (*fixture, *urdr.Action) {
 		if err := urdr.Step(ctx, r.A, "mail", func(context.Context) error { return mail(path, r.Position) }); err != nil {
 			return err
 		}
-		return f.deposit.Schedule(ctx, r.A, "bonus", time.Now(), depositReq("b", 1))
+		_, _, err := f.deposit.Send(ctx, r.A, "bonus", depositReq("b", 1))
+		return err
 	})
 	return f, mailer
 }

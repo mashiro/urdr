@@ -168,8 +168,7 @@ func (c wideCell) PositionInfo() *v.PositionInfo {
 	return v.PositionInfo_builder{Source: "wide", Epoch: "first", Shards: c.shards}.Build()
 }
 
-// The timers of an application have a counter for each shard, and its lists
-// visit each, so a server cannot name just any number.
+// The lists of an application visit each shard, so a server cannot name just any number.
 func TestConnectRefusesMoreShardsThanALogCanHave(t *testing.T) {
 	t.Parallel()
 	for shards, want := range map[uint32]connect.Code{store.MaxShards: 0, store.MaxShards + 1: connect.CodeDataLoss, 1 << 27: connect.CodeDataLoss} {

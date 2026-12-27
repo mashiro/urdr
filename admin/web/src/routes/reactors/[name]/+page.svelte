@@ -7,7 +7,6 @@
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
 	import { streamColor } from '#lib/look.js';
-	import ScheduledState from '#lib/components/console/scheduled-state.svelte';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
@@ -23,7 +22,7 @@
 	import { byHealth, live, partitions, readable } from '#lib/live.svelte.js';
 	import { cn } from '#lib/utils.js';
 	import { Action, Query } from '#lib/query.svelte.js';
-	import type { ParkedStream, ScheduledCommand } from '#gen/urdr/v1/admin_pb.js';
+	import type { ParkedStream } from '#gen/urdr/v1/admin_pb.js';
 
 	const name = $derived(page.params.name ?? '');
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
@@ -41,16 +40,6 @@
 		const n = name;
 		const any = parked > 0;
 		void streams.run(async () => (any ? (await admin.listParkedStreams({ name: n })).streams : []), n);
-	});
-
-	// timersShown is how many of the commands its timers scheduled the page
-	// shows, the soonest first.
-	const timersShown = 10;
-	const timers = new Query<ScheduledCommand[]>();
-	$effect(() => {
-		void live.updated;
-		const n = name;
-		void timers.run(async () => (await admin.listScheduledCommands({ reactor: n, limit: timersShown })).commands, n);
 	});
 
 	// SvelteKit keeps the page for another reactor, so the actions are new
@@ -115,7 +104,7 @@
 					{#snippet trigger()}<PauseIcon />Pause{/snippet}
 					{#snippet title()}Pause {name}?{/snippet}
 					<span class="font-mono">{name}</span> begins no reaction, in any process, until you resume it: a reaction in
-					progress finishes, and the events wait for it. The commands its timers already scheduled still run. A failure it is retrying is forgotten, and the event tried again once it is
+					progress finishes, and the events wait for it. A failure it is retrying is forgotten, and the event tried again once it is
 					resumed.
 				</Confirm>
 			</div>
@@ -140,7 +129,7 @@
 			<Alert.Description>
 				<p>
 					It begins no reaction, in any process, until it is resumed; {count(waiting)}
-					{waiting === 1n ? 'event waits' : 'events wait'} for it. The commands its timers already scheduled still run.
+					{waiting === 1n ? 'event waits' : 'events wait'} for it.
 				</p>
 				<div class="flex flex-wrap items-center gap-2">
 					<Confirm action="Resume" disabled={resume.busy || resume.denied} onconfirm={onResume}>
@@ -194,8 +183,8 @@
 						>
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
 							{#snippet title()}Skip event <span class="font-mono">{p.failing}</span>?{/snippet}
-							<span class="font-mono">{p.name}</span> records it as skipped and goes on with the next event, without
-							storing what the failed reaction scheduled; the commands it sent stay sent. It never handles the event again. If it fails on another event since, nothing is skipped.
+							<span class="font-mono">{p.name}</span> records it as skipped and goes on with the next event. The
+							commands that the failed reaction sent stay sent. It never handles the event again. If it fails on another event since, nothing is skipped.
 						</Confirm>
 					</div>
 				{/if}
@@ -280,48 +269,4 @@
 			{/if}
 		</Section>
 	{/if}
-
-	<Section title="Timers">
-		<p class="text-muted-foreground">
-			The commands its reactions scheduled with Schedule, the soonest first. A process running the application sends
-			each when it is due; a later reaction can move or cancel it by its id. Commands scheduled with ScheduleAt belong
-			to no reactor, and are listed only under Scheduled commands.
-		</p>
-		{#if timers.error}
-			<Failure error={timers.error} title="Listing its timers failed" />
-		{:else if !timers.value}
-			<Skeleton class="h-20 rounded-lg" />
-		{:else if !timers.value.length}
-			<Empty>No timer of <span class="font-mono">{name}</span> is set.</Empty>
-		{:else}
-			<div class="overflow-x-auto rounded-lg border">
-				<Table.Root>
-					<Table.Header class="bg-muted">
-						<Table.Row>
-							<Table.Head class="ps-4">Timer id</Table.Head>
-							<Table.Head>Command</Table.Head>
-							<Table.Head>Due</Table.Head>
-							<Table.Head class="pe-4">State</Table.Head>
-						</Table.Row>
-					</Table.Header>
-					<Table.Body>
-						{#each timers.value as c (c.key)}
-							<Table.Row>
-								<Table.Cell class="max-w-[18rem] truncate ps-4 font-mono" title={c.timerId}>{c.timerId}</Table.Cell>
-								<Table.Cell class="font-mono">{c.command}</Table.Cell>
-								<Table.Cell>{clock(c.dueAt)}</Table.Cell>
-								<Table.Cell class="pe-4">
-									<ScheduledState command={c} />
-								</Table.Cell>
-							</Table.Row>
-						{/each}
-					</Table.Body>
-				</Table.Root>
-			</div>
-		{/if}
-		{#if timers.value?.length === timersShown}
-			<p class="text-muted-foreground text-sm">The {timersShown} to be sent soonest are shown.</p>
-		{/if}
-		<a class="link text-sm" href={links.scheduled(undefined, name)}>Its timers in Scheduled commands</a>
-	</Section>
 {/if}

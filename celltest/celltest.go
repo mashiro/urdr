@@ -49,10 +49,6 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("effect-kinds", func(t *testing.T) { checkEffectKinds(t, open(t)) })
 	t.Run("effect-kind-races", func(t *testing.T) { checkEffectKindRaces(t, open(t)) })
 	t.Run("delivered", func(t *testing.T) { checkDelivered(t, open(t)) })
-	t.Run("timers", func(t *testing.T) { checkTimers(t, open(t)) })
-	t.Run("timer-races", func(t *testing.T) { checkTimerRaces(t, open(t)) })
-	t.Run("timer-skips", func(t *testing.T) { checkTimerSkips(t, open(t)) })
-	t.Run("timer-ledger", func(t *testing.T) { checkTimerLedger(t, open(t)) })
 	t.Run("release", func(t *testing.T) { checkRelease(t, open(t)) })
 	t.Run("group-late-source", func(t *testing.T) {
 		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })

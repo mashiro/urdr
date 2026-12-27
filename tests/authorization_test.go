@@ -5,16 +5,13 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -78,84 +75,6 @@ func TestAuthorizationFailureIsNotRecorded(t *testing.T) {
 	failed = false
 	if _, err := open.Execute(t.Context(), req); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestScheduledExecutionChecksAuthorization(t *testing.T) {
-	t.Parallel()
-	_, another := testStore(t)
-	st := another()
-	app := urdr.New(st)
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	var calls atomic.Int32
-	var revoked atomic.Bool
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
-		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
-			calls.Add(1)
-			if urdr.ActorFrom(ctx) != "scheduler" {
-				t.Error("scheduled authorization lost the actor")
-			}
-			if revoked.Load() {
-				return connect.NewError(connect.CodePermissionDenied, "access revoked")
-			}
-			return nil
-		}))
-	if err := app.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, due := urdr.WithActor(t.Context(), "scheduler"), time.Now()
-	denied, err := scheduleNew(ctx, open, "denied", due, openReq("1", "owner@example.com"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	revoked.Store(true)
-	urdrtest.Run(t, app)
-	urdrtest.Settle(t, app)
-	if calls.Load() != 2 {
-		t.Fatalf("authorization calls = %d", calls.Load())
-	}
-	events, err := accounts.History(t.Context(), "1", 0, 0)
-	if err != nil || len(events.Events) != 0 {
-		t.Fatalf("unauthorized scheduled events: %v, %v", events.Events, err)
-	}
-	// Every call about the reservation is checked, also a lookup.
-	_, err = open.Reserved(ctx, denied, openReq("1", "owner@example.com"))
-	wantCode(t, err, connect.CodePermissionDenied)
-	_, err = open.Unschedule(ctx, denied, openReq("1", "owner@example.com"))
-	wantCode(t, err, connect.CodePermissionDenied)
-	// The denial was recorded, so the reservation has fired and does not run
-	// again, even though the actor is allowed again.
-	revoked.Store(false)
-	status, err := open.ScheduleAt(ctx, denied, 0, due, openReq("1", "owner@example.com"))
-	wantStatus(t, "the same call after the denial", status, err, urdr.ReservationFired, 1, 2)
-	urdrtest.Settle(t, app)
-	if calls.Load() != 5 {
-		t.Fatalf("authorization calls = %d, want 5", calls.Load())
-	}
-	events, err = accounts.History(t.Context(), "1", 0, 0)
-	if err != nil || len(events.Events) != 0 {
-		t.Fatalf("a denied id ran again: %v, %v", events.Events, err)
-	}
-}
-
-func TestScheduleAtChecksAuthorization(t *testing.T) {
-	t.Parallel()
-	_, another := testStore(t)
-	st := another()
-	app := urdr.New(st)
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
-		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
-			return connect.NewError(connect.CodePermissionDenied, "not allowed")
-		}))
-	if err := app.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	_, err := scheduleNew(t.Context(), open, "denied", time.Now(), openReq("1", "owner@example.com"))
-	wantCode(t, err, connect.CodePermissionDenied)
-	due, err := cellstate.Schedules(t.Context(), st, store.ScheduleFilter{})
-	if err != nil || len(due) != 0 {
-		t.Fatalf("scheduled despite the denial: %v, %v", due, err)
 	}
 }
 

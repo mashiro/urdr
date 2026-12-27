@@ -55,11 +55,8 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if err := c.ledgers(res.GetLedgers()); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(c.stdout); err != nil {
-		return err
-	}
 	if a := res.GetAudit(); a.GetState() > urdrv1.AuditStatus_STATE_NOT_REQUIRED {
-		line := "audit: " + enumName(a.GetState(), "STATE_")
+		line := "\naudit: " + enumName(a.GetState(), "STATE_")
 		if a.HasSucceededAt() {
 			line += ", last success " + timeText(a.GetSucceededAt()) + ", valid until " + timeText(a.GetExpiresAt())
 		}
@@ -67,8 +64,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(c.stdout, "scheduled commands overdue: %d\n", res.GetOverdue())
-	return err
+	return nil
 }
 
 // unresolved prints the groups that have more to tell than their lag.
@@ -172,81 +168,12 @@ func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 	return w.Flush()
 }
 
-func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{
-		Command:      cmd.StringArg("command"),
-		Reactor:      cmd.String("reactor"),
-		ProcessingId: cmd.String("processing-id"),
-		Limit:        cmd.Uint32("limit"),
-	}.Build())
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	w := c.table("KEY", "OWNER", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "STATE", "ATTEMPTS", "ACTOR")
-	for _, sc := range res.GetCommands() {
-		owner := cmp.Or(sc.GetReactor(), named(sc.GetHandlerName(), sc.GetProcessingId()))
-		row(w, sc.GetKey(), owner, sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), scheduledState(sc), sc.GetAttempts(), sc.GetActor())
-	}
-	return w.Flush()
-}
-
 // named shows both names of a handler or an effect that was renamed.
 func named(name, stored string) string {
 	if name == "" {
 		return stored
 	}
 	return fmt.Sprintf("%s (stored as %s)", name, stored)
-}
-
-func scheduledState(sc *urdrv1.ScheduledCommand) string {
-	state := "waiting"
-	if sc.GetFiring() {
-		state = "firing"
-	}
-	if sc.GetHeld() {
-		state += ",held"
-	}
-	return state
-}
-
-func (c *cli) unschedule(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: cmd.StringArg("key"), GiveUp: cmd.Bool("give-up")}.Build())
-	return err
-}
-
-func (c *cli) rebook(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().RebookScheduledCommand(ctx, urdrv1.RebookScheduledCommandRequest_builder{Key: cmd.StringArg("key"), Evidence: cmd.String("evidence")}.Build())
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	if res.GetKey() == "" {
-		_, err = fmt.Fprintln(c.stdout, "closed: the command was decided before the backup")
-	} else {
-		_, err = fmt.Fprintln(c.stdout, res.GetKey())
-	}
-	return err
-}
-
-func (c *cli) evidence(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ReviewScheduledCommands(ctx, urdrv1.ReviewScheduledCommandsRequest_builder{Limit: cmd.Uint32("limit"), AfterKey: cmd.String("after")}.Build())
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	w := c.table("KEY", "VERDICT", "HELD", "OWNER", "TIMER_ID", "COMMAND", "DETAIL")
-	for _, e := range res.GetCommands() {
-		verdict := enumName(e.GetVerdict(), "SCHEDULED_COMMAND_VERDICT_")
-		row(w, e.GetKey(), verdict, e.GetHeld(), cmp.Or(e.GetReactor(), named(e.GetHandlerName(), e.GetProcessingId())), e.GetTimerId(), e.GetCommand(), e.GetDetail())
-	}
-	return w.Flush()
 }
 
 // defaultPage is how many events read reads, or streams streams lists,

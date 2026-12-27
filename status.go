@@ -166,7 +166,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 	unknown := count("urdr.sends.unknown", "Tracked sends without a recorded decision, with those on their way.")
 	unknownFor := seconds("urdr.sends.unknown.duration", "How long ago the first of these sends began.")
 	paused := count("urdr.paused", "1 when a group is paused.")
-	overdue := count("urdr.scheduled.overdue", "Ready timers on the latest pages polled by this scheduler.")
 	audit := count("urdr.audit", "1 for the state of the log audit, on a storage that needs one.")
 	auditAge := seconds("urdr.audit.age", "How long ago the log audit last succeeded.")
 	operations := count("urdr.operations", "Operations on the deployment that have not ended.")
@@ -260,7 +259,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 		if !a.running.Load() {
 			return nil
 		}
-		o.ObserveInt64(overdue, a.overdue.Load())
 		ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
 		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")

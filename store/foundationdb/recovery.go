@@ -182,12 +182,8 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string, fresh bool) (*boo
 	tx.Set(g.auditKey(), auditState{epoch: epoch}.pack())
 	tx.Set(g.fenceKey(), []byte(epoch))
 	g.restartControls(tx, epoch)
-	// Wake the polls that sleep. They answer without a read until then.
-	wake := []byte(rand.Text()[:8])
-	tx.Set(g.key(0, "wake", sweepQueue), wake)
-	for j := range g.shards {
-		tx.Set(g.key(j, "wake", dueWake), wake)
-	}
+	// Wake the sweeps that sleep. They answer without a read until then.
+	tx.Set(g.key(0, "wake", sweepQueue), []byte(rand.Text()[:8]))
 	// The new epoch verifies the whole log before the first delivery.
 	tx.ClearRange(tupleChildren(tuple.Tuple{"audit_cut", g.domain, g.source}.Pack()))
 	return &done, nil
@@ -385,16 +381,6 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 		return err
 	}
 	report.Subscribers = names
-	marks, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]*v.StateEntry, error) {
-		marks, err := g.timerMarks(tx)
-		return &marks, err
-	})
-	if err == nil {
-		report.TimerLedger, err = cellstate.ReadTimerLedger(*marks)
-	}
-	if err := found("schedules", err); err != nil {
-		return err
-	}
 	if err := found("progress", damaged); err != nil {
 		return err
 	}
@@ -416,10 +402,9 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 		}
 		report.Events += *n
 		for check, step := range map[string]func() error{
-			"streams":   func() error { return g.inspectHeads(ctx, j) },
-			"outcomes":  func() error { return g.inspectOutcomes(ctx, j) },
-			"progress":  func() error { return g.inspectLanes(ctx, j) },
-			"schedules": func() error { return g.countSchedules(ctx, j, &report.Schedules) },
+			"streams":  func() error { return g.inspectHeads(ctx, j) },
+			"outcomes": func() error { return g.inspectOutcomes(ctx, j) },
+			"progress": func() error { return g.inspectLanes(ctx, j) },
 		} {
 			if err := found(check, step()); err != nil {
 				return err
@@ -614,25 +599,6 @@ func (g *gateway) inspectLanes(ctx context.Context, j int) error {
 	})
 }
 
-func (g *gateway) countSchedules(ctx context.Context, j int, total *int) error {
-	count := 0
-	err := g.eachPage(ctx, statePrefix(g.key(j, "state", cellstate.TimerPrefix)), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
-		entries := make([]*v.StateEntry, len(rows))
-		for i, row := range rows {
-			e, err := g.stateRow(tx, j, row)
-			if err != nil {
-				return err
-			}
-			entries[i] = e
-		}
-		n, err := cellstate.CountSchedules(entries)
-		count += n
-		return err
-	})
-	*total += count
-	return err
-}
-
 // approvalKey holds the approval that opened the domain in an epoch.
 func approvalKey(domain, epoch string) fdb.Key {
 	return tuple.Tuple{"dense", "approval", domain, epoch}.Pack()
@@ -682,87 +648,7 @@ func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error 
 		now.id.state = domainOpen
 		tx.Set(identityKey(g.domain), now.id.pack())
 		tx.Set(approvalKey(g.domain, now.id.epoch), raw)
-		if !a.DropTimerLedger {
-			return &struct{}{}, nil
-		}
-		marks, err := g.timerMarks(tx)
-		if err != nil {
-			return nil, err
-		}
-		for j, mark := range marks {
-			change, err := cellstate.DropTimerLedger(mark)
-			if err != nil {
-				return nil, err
-			}
-			if change == nil {
-				continue
-			}
-			if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: []*v.StateChange{change}}.Build()); err != nil {
-				return nil, err
-			}
-		}
 		return &struct{}{}, nil
 	})
 	return err
-}
-
-// timerMarks returns the entry of TimerLedgerKey of each shard.
-func (g *gateway) timerMarks(tx fdb.ReadTransaction) ([]*v.StateEntry, error) {
-	marks := make([]*v.StateEntry, g.shards)
-	for j := range marks {
-		entries, err := g.readState(tx, j, []string{cellstate.TimerLedgerKey})
-		if err != nil {
-			return nil, err
-		}
-		marks[j] = entries[0]
-	}
-	return marks, nil
-}
-
-// Timers reads page by page. Nothing changes a timer while the domain is
-// isolated.
-func (r recoveryStorage) Timers(ctx context.Context, visit func(recovery.CellTimer) error) error {
-	g, b, err := r.bind(ctx)
-	if err != nil {
-		return err
-	}
-	if b.id.state != domainIsolated {
-		return restore.NotIsolated()
-	}
-	for j := range g.shards {
-		scan := cellstate.TimerScan{Source: g.source, Visit: visit}
-		var page []*v.StateEntry
-		// eachPage can repeat a page, so a page is visited after the next one began.
-		flush := func() error {
-			for _, e := range page {
-				if err := scan.Entry(e); err != nil {
-					return err
-				}
-			}
-			page = nil
-			return nil
-		}
-		err := g.eachPage(ctx, statePrefix(g.key(j, "state", cellstate.TimerPrefix)), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
-			entries := make([]*v.StateEntry, len(rows))
-			for i, row := range rows {
-				if entries[i], err = g.stateRow(tx, j, row); err != nil {
-					return err
-				}
-			}
-			if len(page) != 0 && (len(entries) == 0 || entries[0].GetKey() != page[0].GetKey()) {
-				if err := flush(); err != nil {
-					return err
-				}
-			}
-			page = entries
-			return nil
-		})
-		if err == nil {
-			err = flush()
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

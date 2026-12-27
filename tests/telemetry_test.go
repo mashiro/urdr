@@ -3,12 +3,8 @@ package urdr_test
 import (
 	"context"
 	"errors"
-	"log"
-	"log/slog"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,92 +171,6 @@ func TestAReactionContinuesTheTraceOfTheCommandThatCausedIt(t *testing.T) {
 	}
 	if sent.Parent().SpanID() != reaction.SpanContext().SpanID() {
 		t.Error("the command the reaction sent is not a child of the reaction")
-	}
-}
-
-func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testing.T) {
-	t.Parallel()
-	tr := newTraced(t)
-	reacting.OnEvery(urdr.NewAction(tr.app, "later"), tr.accounts, "later", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
-		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
-			return nil
-		}
-		return tr.deposit.Schedule(ctx, r.A, "now/"+r.ID, time.Now(), depositReq(r.ID, 1))
-	})
-	tr.migrate(t)
-	run(t, tr.app)
-	ctx, request := tr.tracer.Start(context.Background(), "request")
-	if _, err := tr.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-	request.End()
-
-	reaction := tr.span(t, "urdr.react later")
-	fired := tr.span(t, "urdr.scheduled urdrtest.v1.DepositRequest")
-	if fired.Parent().SpanID() != reaction.SpanContext().SpanID() || fired.SpanContext().TraceID() != request.SpanContext().TraceID() {
-		t.Error("the scheduled command does not continue the reaction's trace")
-	}
-}
-
-// logged keeps the records of one message and the trace their context
-// carried.
-type logged struct {
-	slog.Handler
-	msg   string
-	mu    sync.Mutex
-	trace []trace.SpanContext
-}
-
-func (l *logged) Enabled(context.Context, slog.Level) bool { return true }
-
-func (l *logged) Handle(ctx context.Context, r slog.Record) error {
-	if r.Message == l.msg {
-		l.mu.Lock()
-		l.trace = append(l.trace, trace.SpanContextFromContext(ctx))
-		l.mu.Unlock()
-	}
-	return nil
-}
-
-func (l *logged) WithAttrs([]slog.Attr) slog.Handler { return l }
-func (l *logged) WithGroup(string) slog.Handler      { return l }
-
-// Not parallel: it replaces slog's default logger.
-func TestWhatAScheduledCommandLogsIsInItsTrace(t *testing.T) {
-	tr := newTraced(t)
-	rejected := &logged{msg: "urdr: a scheduled command was rejected"}
-	// SetDefault also points the log package at the handler; put both
-	// back.
-	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	defer func() {
-		slog.SetDefault(logger)
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	}()
-	slog.SetDefault(slog.New(rejected))
-	reacting.OnEvery(urdr.NewAction(tr.app, "later"), tr.accounts, "later", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
-		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
-			return nil
-		}
-		// Deposit refuses an amount that is not positive.
-		return tr.deposit.Schedule(ctx, r.A, "now/"+r.ID, time.Now(), depositReq(r.ID, 0))
-	})
-	tr.migrate(t)
-	run(t, tr.app)
-	if _, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-
-	fired := tr.span(t, "urdr.scheduled urdrtest.v1.DepositRequest")
-	eventually(t, "the rejection logged", func() bool {
-		rejected.mu.Lock()
-		defer rejected.mu.Unlock()
-		return len(rejected.trace) > 0
-	})
-	rejected.mu.Lock()
-	defer rejected.mu.Unlock()
-	if got := rejected.trace[0]; got.SpanID() != fired.SpanContext().SpanID() {
-		t.Errorf("the rejection was logged in span %v, want the scheduled command's %v", got.SpanID(), fired.SpanContext().SpanID())
 	}
 }
 
@@ -456,46 +366,6 @@ func TestAStaleVersionIsTracedAsStale(t *testing.T) {
 	}
 }
 
-// A stale scheduled command whose rejection could not be recorded is
-// traced as the failure it is, and as stale once the retry records it.
-func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
-	t.Parallel()
-	spans := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
-	metrics := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
-	_, another := testStore(t)
-	fs := &faultyStore{Cell: another()}
-	app := urdr.New(fs, urdr.WithExtensions(func(x *urdr.Extender) {
-		x.TracerProvider(tp)
-		x.MeterProvider(mp)
-	}))
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	withdraw := testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw)
-	if err := app.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	fs.failNext(faultReject, 1)
-	if _, err := scheduleNew(t.Context(), withdraw, "w", time.Now(), expecting(withdrawReq("1", 1), 3)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Run(t, app)
-	urdrtest.Settle(t, app)
-
-	var failed bool
-	for _, s := range spans.Ended() {
-		if s.Name() == "urdr.command urdrtest.v1.WithdrawRequest" && attr(s, "urdr.outcome").AsString() == "internal" {
-			failed = s.Status().Code == codes.Error
-		}
-	}
-	if !failed {
-		t.Error("no internal span marked as an error for the rejection not recorded")
-	}
-	if counts := commandCounts(t, metrics); counts["internal"] != 1 || counts["stale"] != 1 {
-		t.Errorf("urdr.commands = %v, want one internal and one stale", counts)
-	}
-}
-
 // A group and a background observer pass events of stream types they
 // have no handler for: no span, not counted as applied.
 func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
@@ -676,69 +546,4 @@ func TestSkippedEventsAreCounted(t *testing.T) {
 	if len(got) != 2 || got["decides"] < 1 || got["expires"] < 1 {
 		t.Errorf("counted %v, want the event for each group", got)
 	}
-}
-
-type observeScans struct {
-	urdr.Cell
-	due atomic.Int64
-}
-
-func (c *observeScans) ScanState(ctx context.Context, r *urdrv1.ScanStateRequest) (*urdrv1.ScanStateResponse, error) {
-	if strings.HasPrefix(r.GetPrefix(), "due/") && r.GetPoller() == "" {
-		c.due.Add(1)
-	}
-	return c.Cell.ScanState(ctx, r)
-}
-
-func TestMetricsDoNotScanSchedules(t *testing.T) {
-	t.Parallel()
-	_, open := testStore(t)
-	cell := &observeScans{Cell: open()}
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	app := urdr.New(cell, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
-	stream := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	entered, release := make(chan struct{}), make(chan struct{})
-	cmd := urdr.NewCommand(stream, (*testv1.DepositRequest).GetAccountId, func(s Account, ctx context.Context, r *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
-		close(entered)
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		return s.Deposit(ctx, r)
-	}, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
-	if err := app.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scheduleNew(t.Context(), cmd, "due", time.Now().Add(-time.Second), depositReq("a", 1)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Run(t, app)
-	defer close(release)
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timer did not run")
-	}
-	before := cell.due.Load()
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatal(err)
-	}
-	if n := cell.due.Load() - before; n != 0 {
-		t.Errorf("collecting metrics scanned due/ %d times", n)
-	}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "urdr.scheduled.overdue" {
-				points := m.Data.(metricdata.Gauge[int64]).DataPoints
-				if len(points) != 1 || points[0].Value != 1 {
-					t.Fatalf("overdue = %v, want 1", points)
-				}
-				return
-			}
-		}
-	}
-	t.Fatal("no overdue sample from timer worker")
 }

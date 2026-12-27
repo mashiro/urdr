@@ -5,7 +5,6 @@ import {
 	LedgerStatus_State,
 	type Application,
 	type GetStatusResponse,
-	type LedgerStatus,
 	type Progress
 } from '#gen/urdr/v1/admin_pb.js';
 import { admin } from './api.js';
@@ -138,7 +137,7 @@ export function done(p: Progress): number {
 }
 
 // Health is how the application's background work is: "ok" when all of it
-// runs, "warn" when some retries or a scheduled command is overdue, "bad"
+// runs, "warn" when some retries, "bad"
 // when a reactor stopped, or the log or a ledger is not what it has to be.
 export type Health = 'ok' | 'warn' | 'bad' | 'unknown';
 
@@ -146,7 +145,7 @@ export function healthOf(status: GetStatusResponse | undefined): Health {
 	if (!status) return 'unknown';
 	const all = status.reactors;
 	if (all.some((p) => p.stopped) || troubles(status).some((t) => t.bad)) return 'bad';
-	if (all.some((p) => p.error) || status.overdue > 0 || troubles(status).length > 0) return 'warn';
+	if (all.some((p) => p.error) || troubles(status).length > 0) return 'warn';
 	return 'ok';
 }
 
@@ -160,7 +159,7 @@ export function troubles(status: GetStatusResponse): Trouble[] {
 		out.push({ title: 'The log is damaged', text: 'The Cell has stopped. Restore it from a backup.', bad: true });
 	}
 	for (const l of status.ledgers) {
-		const title = `The ledger of the ${ledgerName(l)}`;
+		const title = 'The ledger of the skips';
 		if (l.state === LedgerStatus_State.OTHER) {
 			out.push({
 				title: `${title} is another one`,
@@ -169,16 +168,7 @@ export function troubles(status: GetStatusResponse): Trouble[] {
 			});
 		} else if (l.state === LedgerStatus_State.UNAVAILABLE) {
 			out.push({ title: `${title} does not answer`, text: 'The work that needs it fails until it is back.', bad: false });
-		} else if (l.state === LedgerStatus_State.PARTIAL) {
-			out.push({ title: `${title} is not required everywhere yet`, text: 'Run App.Migrate to the end.', bad: false });
 		}
 	}
 	return out;
-}
-
-const ledgerNames = ['work', 'scheduled commands', 'sends and steps', 'skips'];
-
-// ledgerName is what a ledger has evidence of.
-export function ledgerName(l: LedgerStatus): string {
-	return ledgerNames[l.kind] ?? ledgerNames[0];
 }

@@ -10,7 +10,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -348,34 +347,7 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	if c.unnamedRules && c.commandID != nil && decision.HasResend(msg.Descriptor()) {
 		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so its command must name how it chooses its streams (WithTargetRules)", c.name))
 	}
-	decode := func(s store.Scheduled) (C, error) {
-		m := msg.New().Interface().(C)
-		return m, proto.Unmarshal(s.Data, m)
-	}
-	chosen := func(s store.Scheduled) ([]store.StreamRef, error) {
-		m, err := decode(s)
-		if err != nil {
-			return nil, err
-		}
-		return c.targets(s, m)
-	}
-	run := func(ctx context.Context, s store.Scheduled) (context.Context, error) {
-		ctx, links := continuing(ctx, s.TraceContext)
-		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
-			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
-		defer span.End()
-		m, err := decode(s)
-		if err != nil {
-			fail(span, err)
-			return ctx, engine.Failure(err)
-		}
-		err = c.fire(withOrigin(ctx, s.Origin), m, s)
-		if err != nil && !decision.Final(err) {
-			fail(span, err)
-		}
-		return ctx, err
-	}
-	if !c.app.engine.Register(c.name, engine.Command{Targets: chosen, Run: run}) {
+	if _, ok := c.app.commands[c.name]; ok {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
 	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
@@ -519,6 +491,16 @@ func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOn
 		}
 	}
 	return out, err
+}
+
+// usable refuses streams that no command can run on.
+func usable(refs []store.StreamRef) error {
+	for _, ref := range refs {
+		if !cellatomic.ValidStream(ref.Type, ref.ID) {
+			return connect.Errorf(connect.CodeInvalidArgument, "invalid stream %s", ref)
+		}
+	}
+	return distinct(refs)
 }
 
 func distinct(refs []store.StreamRef) error {

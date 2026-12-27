@@ -11,13 +11,11 @@ import (
 	"github.com/mashiro/urdr/internal/operator"
 )
 
-// Status summarizes the lag, failures, pauses, and overdue schedules of an App.
+// Status summarizes the lag, failures and pauses of an App.
 type Status struct {
 	// Groups are the Views, Actions and relays of the App.
 	Groups []urdr.Progress
-	// Overdue counts the scheduled commands that are due and have not run.
-	Overdue int
-	Audit   Audit
+	Audit  Audit
 	// Operations are the ones on the deployment that began and have not ended,
 	// the oldest first. One whose process stopped stays here until someone
 	// completes or aborts it.
@@ -30,8 +28,7 @@ type Status struct {
 type LedgerKind string
 
 const (
-	LedgerTimers LedgerKind = "timers" // RecordTimers
-	LedgerSkips  LedgerKind = "skips"  // RecordSkips or AllowOmissions
+	LedgerSkips LedgerKind = "skips" // RecordSkips or AllowOmissions
 )
 
 // LedgerState tells whether this process can use a ledger.
@@ -50,9 +47,6 @@ const (
 	// LedgerOther means that this process has another ledger than the Cell
 	// requires, for example an empty directory in its place. Never go on with it.
 	LedgerOther LedgerState = "other"
-	// LedgerPartial means that not every shard requires the ledger yet. Run
-	// App.Migrate to the end.
-	LedgerPartial LedgerState = "partial"
 )
 
 // Ledger is a ledger that the Cell requires.
@@ -61,8 +55,7 @@ type Ledger struct {
 	State LedgerState
 	// ID is the identity that the Cell requires.
 	ID string
-	// Groups are the Actions and View generations that use it. LedgerTimers has
-	// none.
+	// Groups are the Actions and View generations that use it.
 	Groups []string
 }
 
@@ -151,7 +144,7 @@ func ReadStatus(ctx context.Context, app *urdr.App) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{Groups: progresses(st.Reactors), Overdue: st.Overdue, Audit: auditOf(st.Audit)}
+	out := Status{Groups: progresses(st.Reactors), Audit: auditOf(st.Audit)}
 	for _, op := range st.Operations {
 		out.Operations = append(out.Operations, Operation{
 			Kind: OperationKind(adminsvc.EnumName(op.GetKind(), "KIND_")), ID: op.GetId(), Stage: OperationStage(adminsvc.EnumName(op.GetStage(), "STAGE_")),

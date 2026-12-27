@@ -85,22 +85,9 @@ func (p *LedgerProbe) ask(ctx context.Context, name string, ask LedgerIdentity) 
 	}
 }
 
-// timerRecorder is a Cell of ops.RecordTimers.
-type timerRecorder interface {
-	TimerLedger(context.Context) (string, error)
-}
-
-// Read returns the ledgers that the Cell requires for its timers and for the
-// groups.
+// Read returns the ledgers that the Cell requires for the groups.
 func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Cell, reactors []string) ([]*v.LedgerStatus, error) {
 	var out []*v.LedgerStatus
-	timers, err := p.timers(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-	if timers != nil {
-		out = append(out, timers)
-	}
 	groups, err := cellstate.Contracts(ctx, c, reactors)
 	if err != nil {
 		return nil, err
@@ -126,28 +113,4 @@ func (p *LedgerProbe) Read(ctx context.Context, c cellstate.Cell, reactors []str
 		out[same].SetReactors(append(out[same].GetReactors(), reactors[i]))
 	}
 	return out, nil
-}
-
-// timers reads the first and the last shard. Migrate marks them in order, and a
-// recovery that drops the ledger changes all of them at once.
-func (p *LedgerProbe) timers(ctx context.Context, c cellstate.Cell) (*v.LedgerStatus, error) {
-	var first, last cellstate.TimerLedgerMark
-	if _, err := cellstate.Get(ctx, c, 0, cellstate.TimerLedgerKey, &first); err != nil {
-		return nil, err
-	}
-	if _, err := cellstate.Get(ctx, c, c.Shards()-1, cellstate.TimerLedgerKey, &last); err != nil {
-		return nil, err
-	}
-	if first.Ledger == "" {
-		return nil, nil
-	}
-	state := v.LedgerStatus_STATE_PARTIAL
-	if last.Ledger == first.Ledger {
-		var ask LedgerIdentity
-		if r, ok := c.(timerRecorder); ok {
-			ask = r.TimerLedger
-		}
-		state = p.state(ctx, "timers", first.Ledger, ask)
-	}
-	return v.LedgerStatus_builder{Kind: v.LedgerStatus_KIND_TIMERS, State: state, Id: first.Ledger}.Build(), nil
 }

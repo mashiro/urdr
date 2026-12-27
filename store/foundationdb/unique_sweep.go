@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"bytes"
 	"context"
+	"sync"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -13,6 +14,29 @@ import (
 )
 
 const sweepQueue = "unique-sweep"
+
+// sweepPoll is a hint for the sweeps of this process only. A watch is relative
+// to the transaction that read the queue. Any completion, including a watch
+// error, forces another read.
+type sweepPoll struct {
+	mu    sync.Mutex
+	watch fdb.FutureNil
+}
+
+func (q *sweepPoll) cancel() {
+	if q.watch != nil {
+		q.watch.Cancel()
+		q.watch = nil
+	}
+}
+
+// Close releases the watch of this gateway, not the shared database.
+func (g *gateway) Close() error {
+	g.sweep.mu.Lock()
+	defer g.sweep.mu.Unlock()
+	g.sweep.cancel()
+	return nil
+}
 
 func (g *gateway) enqueueSweep(tx fdb.Transaction, o claimOwner, ns string) {
 	tx.Set(g.key(0, sweepQueue, o.pack(), ns), []byte{1})
@@ -32,12 +56,7 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := queueKey{shard: 0, prefix: sweepQueue}
-	slot, ok := g.polls.Load(key)
-	if !ok {
-		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})
-	}
-	q := slot.(*queuePoll)
+	q := &g.sweep
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if r.GetPoll() && q.watch != nil && !q.watch.IsReady() {

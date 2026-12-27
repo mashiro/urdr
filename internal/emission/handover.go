@@ -1,7 +1,6 @@
 package emission
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -159,9 +158,6 @@ func (m *move) check() error {
 	case m.from.GetView() || m.from.GetShardOrder() || now.GetShardOrder():
 		return conflict("only an Action without shard order can split: %q keeps the order of its events across streams", m.name())
 	}
-	if err := m.together(); err != nil {
-		return err
-	}
 	for _, g := range m.change.GetSplit() {
 		if !keepsSkips(m.from, g.GetContract()) {
 			return conflict("%q must keep the skip ledger of %q", g.GetSubscriber(), m.name())
@@ -173,26 +169,6 @@ func (m *move) check() error {
 			if !cellstate.Processes(m.from, h.GetProcessingId(), h.GetStreamType()) {
 				return conflict("%q takes the processing ID %q over from %q, which does not have it for the stream type %q", g.GetSubscriber(), h.GetProcessingId(), m.name(), h.GetStreamType())
 			}
-		}
-	}
-	return nil
-}
-
-// together refuses to separate handlers that change the same timers. A timer has
-// the name of its owner, so the others could not change it any more.
-func (m *move) together() error {
-	first := map[string]*group{}
-	for _, h := range m.from.GetHandlers() {
-		owner := cmp.Or(h.GetTimerOwner(), h.GetProcessingId())
-		g, _ := m.sameID(h.GetProcessingId())
-		if g == nil {
-			continue
-		}
-		if first[owner] == nil {
-			first[owner] = g
-		}
-		if first[owner] != g {
-			return conflict("the handlers of %q that change the timers of %q cannot go to both %q and %q", m.name(), owner, first[owner].name, g.name)
 		}
 	}
 	return nil

@@ -314,7 +314,6 @@ type cause struct {
 	eventRecord store.Record
 	origin      store.Origin
 	work        work
-	timers      []engine.TimerChange
 	skipped     string
 	app         *App
 
@@ -680,5 +679,5 @@ func (r *reactor) runEvent(ctx context.Context, stream reactionStream, rec store
 	if err != nil {
 		return engine.ReactionOutcome{}, err
 	}
-	return engine.ReactionOutcome{Timers: c.timers, Skipped: c.skipped}, nil
+	return engine.ReactionOutcome{Skipped: c.skipped}, nil
 }

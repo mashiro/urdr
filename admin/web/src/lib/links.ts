@@ -21,8 +21,5 @@ export const links = {
 	// requests lists what was requested of a reactor or a View, or for one
 	// operation, or all.
 	requests: (name?: string, operation?: string) => resolve('/requests') + query({ name, operation }),
-	// scheduled lists the timers of a reactor, of a processing ID, or all.
-	scheduled: (command?: string, reactor?: string, processing?: string) =>
-		resolve('/scheduled') + query({ command, reactor, processing }),
 	live: (type?: string) => resolve('/live') + query({ type })
 };

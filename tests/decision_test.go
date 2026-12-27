@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -150,48 +149,4 @@ func TestReactAuthorizesWithTheStreamID(t *testing.T) {
 	if id != "new" {
 		t.Errorf("stream id = %q, want new", id)
 	}
-}
-
-// Scheduling authorizes a command with the id that the stream has once it runs.
-func TestScheduleAtAuthorizesWithTheStreamID(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t)
-	var mu sync.Mutex
-	var ids []string
-	open := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
-		func(_ Account, ctx context.Context, _ *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
-			return urdr.Events(testv1.Opened_builder{Email: urdr.StreamID(ctx)}.AccountEvent()), nil
-		},
-		urdr.WithNewID[*testv1.NoopRequest](urdr.NewID),
-		urdr.WithTargetRules[*testv1.NoopRequest]("test"),
-		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.NoopRequest) *connect.Error {
-			mu.Lock()
-			defer mu.Unlock()
-			ids = append(ids, urdr.StreamID(ctx))
-			return nil
-		}))
-	f.migrate(t)
-	if _, err := scheduleNew(ctx, open, "later", time.Now(), &testv1.NoopRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	run(t, f.app)
-	urdrtest.Settle(t, f.app)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
-		t.Fatalf("authorized with the ids %q, want one id twice", ids)
-	}
-	state, version, err := f.accounts.State(ctx, ids[0])
-	if err != nil || version != 1 || state.Email != ids[0] {
-		t.Errorf("state of the stream = %+v at %d, %v", state, version, err)
-	}
-}
-
-func TestScheduleAtRefusesACommandWithoutAStream(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.migrate(t)
-	_, err := scheduleNew(t.Context(), f.deposit, "later", time.Now(), depositReq("", 1))
-	wantCode(t, err, connect.CodeInvalidArgument)
 }

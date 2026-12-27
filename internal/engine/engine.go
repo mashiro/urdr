@@ -8,11 +8,9 @@ import (
 // BatchSize is how many events are read or applied at a time.
 const BatchSize = 100
 
-// Engine keeps per-App command turns, retry limits and scheduled handlers.
+// Engine keeps per-App command turns and retry limits.
 type Engine struct {
 	MaxAttempts int
-	// commands are the ones that can be scheduled, by message name.
-	commands map[string]Command
 	// turns are the turns of this process's commands on each stream.
 	turns turns
 	// copies are the runs of each request in this process.
@@ -24,7 +22,6 @@ func New() *Engine {
 	return &Engine{
 		MaxAttempts: 5,
 		turns:       turns{limit: 128},
-		commands:    map[string]Command{},
 	}
 }
 

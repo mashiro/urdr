@@ -1,12 +1,11 @@
 // One failed event, an optional handler and possibly a
 // required handler after it. Two successive grants cover this event.
-// The Cell serializes each write with revocation, including a timer on
-// another shard. Expiry abstracts a crash or a failure followed by release.
+// The Cell serializes each write with revocation. Expiry abstracts a crash or a failure followed by release.
 // The tracked effect has one initial reservation and one final decision.
-// We assume trustworthy reconciliation. Destination behavior, actual timer
-// firing and network requests outside the Cell are separate models.
+// We assume trustworthy reconciliation. Destination behavior and network
+// requests outside the Cell are separate models.
 module Reservation {
-  pure val kinds = Set("step", "timer", "reserve")
+  pure val kinds = Set("step", "reserve")
   type Event = {
     fault: str, required: bool, issued: int, grant: int, status: str,
     optionalDone: bool, requiredDone: bool, settled: bool,
@@ -39,8 +38,8 @@ module Reservation {
   action initFaultUnresolved = start("pending")
   // Check only the first failed handler when skipping the entire event.
   action initFaultRequired = start("first")
-  // Treat skipping an event as implicit cancellation of its existing timer.
-  action initFaultEraseTimer = start("erase")
+  // Treat skipping an event as an undo of its saved Step.
+  action initFaultEraseStep = start("erase")
 
   val live = s.grant > 0 and s.status == "open"
   val pending = s.writes.contains("reserve") and not(s.settled)
@@ -84,12 +83,12 @@ module Reservation {
   }
 
   // Operator skip and an authorized automatic give-up share this atomic
-  // boundary. Existing timers may still fire, even after a successful skip.
+  // boundary.
   action skipEvent = all {
     s.status == "open", not(s.required) or s.fault == "first",
     not(pending) or s.fault == "pending",
     s' = { ...s, status: "skipped", grant: 0, atClose: s.writes,
-      writes: if (s.fault == "erase") s.writes.exclude(Set("timer")) else s.writes }
+      writes: if (s.fault == "erase") s.writes.exclude(Set("step")) else s.writes }
   }
 
   action step = any {
@@ -112,15 +111,15 @@ module Reservation {
     implies (s.status == "passed" and s.requiredDone)
   val safety = writesFenced and requiredPreserved
 
-  // A skip after retry and reconciliation can leave a prior timer intact.
+  // A skip after retry and reconciliation can leave a prior Step intact.
   val noWitness = not(and {
-    s.issued == 2, s.status == "skipped", s.settled, s.writes.contains("timer")
+    s.issued == 2, s.status == "skipped", s.settled, s.writes.contains("step")
   })
 
   run optionalHandlerTest = initial("none", true).then(optionalSkip)
     .expect(safety and not(s.requiredDone) and s.status == "open")
     .then(doRequired).then(acknowledge).expect(safety and s.status == "passed")
-  run timerAfterSkipTest = initial("none", false).then(write(1, "timer"))
+  run stepAfterSkipTest = initial("none", false).then(write(1, "step"))
     .then(expire).then(reacquire).then(write(2, "reserve"))
     .then(reconcile).then(skipEvent).expect(safety and not(noWitness))
   // Check both orders of the race after reacquisition. These traces
@@ -129,6 +128,6 @@ module Reservation {
     .then(skipEvent).then(write(2, "reserve")).expect(not(writesFenced) and pending)
   run reserveFirstTest = initial("pending", false).then(expire).then(reacquire)
     .then(write(2, "reserve")).then(skipEvent).expect(not(writesFenced) and pending)
-  run staleTimerTest = initial("grant", false).then(expire).then(reacquire)
-    .then(write(1, "timer")).expect(not(writesFenced))
+  run staleStepTest = initial("grant", false).then(expire).then(reacquire)
+    .then(write(1, "step")).expect(not(writesFenced))
 }

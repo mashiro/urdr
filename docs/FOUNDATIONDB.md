@@ -29,8 +29,8 @@ For [application startup](API.md#choosing-a-database-by-import), use
 Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
 `WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
-The App supports Actions, steps,
-timers and the admin service. The standalone console reads the Cell
+The App supports Actions, steps
+and the admin service. The standalone console reads the Cell
 registry and the record of what operators did.
 
 A single App can issue independent cart and task commands with the same
@@ -152,11 +152,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 58. A timer, its due index,
-its committed firings and the records of its reservations share the shard
-selected by the timer name. Every shard also names the
-[ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
-timers needs. Steps and
+Cell state uses the shard prefix of layout 58. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
@@ -272,18 +268,9 @@ retry reads the events of its streams through the stream index, not by
 scanning the shard. Progress reads the entries only of shards with parked
 streams, and a bounded number of them.
 
-Each gateway watches one wake counter per shard without due timers. Changes
-to the due index advance the counter in the same transaction.
-A watch error, a changed counter or the earliest deadline triggers another
-read. A shard's timer poller holds a three-second lease while work is ready.
-Processes share a lease only if they can run the same commands. Each such set of commands has a lease record on every shard, which
-stays when no process uses it any more. Two releases with different commands
-therefore scan a busy shard side by side during a deployment. A process that
-refuses a command of its own set, because the request names no stream for it,
-reads the shard without the lease until no such command is due. Reading
-on behind commands that a process cannot run does not renew the lease either.
-Standbys recheck the lease on expiry. Conditional claims still protect each
-timer if a worker stalls or clocks disagree. More gateways add watches and
+Each gateway watches one wake counter for the claims of deleted streams that are
+left to remove. A deletion advances the counter in the same transaction. A watch
+error or a changed counter triggers another read. More gateways add watches and
 wakeups, even though an idle poll with a live watch needs no transaction.
 
 ## Local diagnostics
@@ -428,7 +415,7 @@ past the 90-second validity window, delivery RPCs return retryable
 integrity failure writes a halt to the cell's audit key and the stop mark
 to the control record of every shard in one transaction, so `Check()`
 (`/readyz`), `CommitDecision`, and all delivery RPCs fail with `DataLoss`.
-Steps, timers and other state do not change either. A successful audit only
+Steps and other state do not change either. A successful audit only
 extends the audit key and never touches a control record. A corrupt
 subscriber `lane` is isolated by marking only that subscriber lane halted
 without halting cell writes, unrelated subscribers or the subscriber's other

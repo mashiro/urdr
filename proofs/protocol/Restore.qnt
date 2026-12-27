@@ -6,8 +6,7 @@
 //
 // Holds has the subscribers and Queries the reads. The model has none of these: a grant that the
 // restore revokes, the epoch in an HTTP request, the end of a token's query
-// period, a schedule that waits for an operator, and the version of a
-// FoundationDB cluster.
+// period, and the version of a FoundationDB cluster.
 //
 // The operator stops the processes until Isolate has fenced the restored
 // storage. Without this nothing can tell it from the original.

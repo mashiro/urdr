@@ -4,8 +4,8 @@
 // events come from. An App belongs to the epoch that it was opened in, and one
 // opened before goes on after the restore. A command can find its outcome in the
 // Cell, lose the answer to a commit, or come from an event that an App got
-// before. Its handler can send it through another App, and also writes timers
-// and steps for its event.
+// before. Its handler can send it through another App, and also writes steps
+// for its event.
 module Epochs {
   pure val fault = "normal"
 
@@ -181,7 +181,7 @@ module Epochs {
   val answered = told.forall(a => a.base == a.found)
   // A command is not carried out in two epochs, also when its answer got lost.
   val once = stored.forall(d => d.call == d.epoch)
-  // Nor are the timers and steps of a former event.
+  // Nor are the steps of a former event.
   val noted = written.forall(w => w.cause == w.epoch)
   val safety = decided and bound and answered and once and noted
 }

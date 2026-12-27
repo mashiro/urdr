@@ -17,7 +17,6 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
-	"github.com/mashiro/urdr/urdrtest"
 )
 
 // eventually fails the test unless cond holds within ten seconds.
@@ -138,48 +137,6 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 	}
 }
 
-func TestScheduledCommandRunsWhenDue(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	const delay = 300 * time.Millisecond
-	timer := urdr.NewAction(f.app, "welcome")
-	var calls atomic.Int32
-	reacting.OnEvery(timer, f.accounts, "late_withdrawal", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
-		switch r.Event.WhichEvent() {
-		case testv1.AccountEvent_Opened_case:
-			if err := f.deposit.Schedule(ctx, r.A, "welcome/"+r.ID, r.RecordedAt.Add(delay), depositReq(r.ID, 1)); err != nil {
-				return err
-			}
-			// The schedule rolls back with the failed reaction.
-			if calls.Add(1) == 1 {
-				return errors.New("crashed after scheduling")
-			}
-		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
-			testv1.AccountEvent_MoneyIn_case:
-		}
-		return nil
-	})
-	f.migrate(t)
-	run(t, f.app)
-
-	opened := time.Now()
-	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the deposit is made", func() bool { return f.balance(t, "1") > 0 })
-	if elapsed := time.Since(opened); elapsed < delay-50*time.Millisecond {
-		t.Errorf("the deposit came after %v, before it was due", elapsed)
-	}
-	eventually(t, "the schedule is cleared", func() bool {
-		n := scheduled(t, f)
-		return n == 0
-	})
-	if got := f.balance(t, "1"); got != 1 {
-		t.Errorf("balance = %d, want 1", got)
-	}
-}
-
 func TestBindingAMessageTypeTwicePanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -277,29 +234,6 @@ func TestASkipLeavesTheOtherHandlersOfTheEventRunning(t *testing.T) {
 	}
 }
 
-func TestAScheduledCommandThatIsRejectedIsCleared(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	timer := urdr.NewAction(f.app, "late_withdrawal")
-	reacting.OnEvery(timer, f.accounts, "late_withdrawal", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
-		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
-			return nil
-		}
-		return f.withdraw.Schedule(ctx, re.A, "late/"+re.ID, re.RecordedAt, withdrawReq(re.ID, 100))
-	})
-	f.migrate(t)
-	run(t, f.app)
-
-	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, f.app)
-	if n := scheduled(t, f); n != 0 {
-		t.Fatalf("rejected withdrawal still scheduled: %d", n)
-	}
-}
-
 func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -337,8 +271,7 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	}
 }
 
-// A reaction that takes long (an external call) after scheduling a command
-// holds up neither commands nor other followers: nothing is written for it
+// A reaction that takes long (an external call) holds up neither commands nor other followers: nothing is written for it
 // until it ends.
 func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 	t.Parallel()
@@ -350,9 +283,6 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 	reacting.OnEvery(slow, f.accounts, "slow", func(ctx context.Context, r reacting.Event[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
-		}
-		if err := f.deposit.Schedule(ctx, r.A, "later/"+r.ID, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
-			return err
 		}
 		started.Store(true)
 		select {
