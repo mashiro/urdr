@@ -59,8 +59,7 @@ originals, so its files have different digests.
   for unresolved sends. Reject a late reservation. Separate recovery of
   lost attempts and divergent histories from reconciliation of attempts
   still present.
-- **Handoff and measurements.** Define the range a wait can query when
-  `FromRelay` copies parked work. Count attempts that got replies
+- **Measurements.** Count attempts that got replies
   separately from operations with a committed decision.
 
 ## Round 3

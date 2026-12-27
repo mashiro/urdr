@@ -127,7 +127,7 @@ run_suite() {
         # A Cell in memory ends with its process.
         skip+='|TestACommandCommittedBeforeACrashIsReplayed|TestACrashInsideACommandLeavesNothingOfIt'
         skip+='|TestRestartForgetsStepsAfterConfirmedAck|TestAReactionCutShortByACrashIsReactedToAgain'
-        skip+='|TestABatchPublishedBeforeACrashIsPublishedAgain|TestATimersCommandCommittedBeforeACrashRunsOnce'
+        skip+='|TestABatchSentBeforeACrashIsSentAgain|TestATimersCommandCommittedBeforeACrashRunsOnce'
     fi
     echo "Testing $1"
     go test -count=1 -timeout=30m -parallel=4 -p 2 -v \

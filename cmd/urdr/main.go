@@ -122,10 +122,6 @@ func (c *cli) command() *ucli.Command {
 			{Name: "pause", Usage: "pauses a group in every process, until it is resumed: its events wait", Arguments: args("name"), Action: c.pause},
 			{Name: "resume", Usage: "resumes a paused group", Arguments: args("name"), Action: c.resume},
 			{
-				Name: "handler-version", Usage: "hands a group to the processes registering this version of its handlers, as after a rollback", Action: c.handlerVersion,
-				Arguments: args("name", "version"),
-			},
-			{
 				Name: "skip", Usage: "gives up on the event a group fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
 					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `position`, as status shows it (FAILING)"},

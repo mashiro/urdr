@@ -22,7 +22,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Exposed is what an EventService sends, and a relay publishes, of a
+// Exposed is what an EventService sends of a
 // stream type: a *Stream, whose subscribers get its event union, upcast,
 // or Expose's translation of one.
 type Exposed interface {

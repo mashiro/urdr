@@ -242,7 +242,7 @@ func (r *reactor) collectActionStep(ctx context.Context, epoch, pos, key string)
 func (a *App) recoverActionSteps(ctx context.Context, reactors ...*reactor) {
 	owners := map[string]*reactor{}
 	for _, r := range reactors {
-		if r.contract == nil || r.contract.GetView() {
+		if r.contract.GetView() {
 			continue
 		}
 		for _, h := range r.contract.GetHandlers() {

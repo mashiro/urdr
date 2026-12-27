@@ -12,12 +12,3 @@ services:
       interval: 1s
       timeout: 5s
       retries: 60
-  redis:
-    image: redis:8@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
-    ports:
-      - "127.0.0.1::6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 1s
-      timeout: 5s
-      retries: 60

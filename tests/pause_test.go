@@ -494,37 +494,36 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 	}
 }
 
-func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
+func TestAPausedViewSendsNothingUntilItIsResumed(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
 	b := &broker{}
-	relay := urdr.NewRelay(f.app, "broker", b)
-	urdr.Publish(relay, f.accounts)
+	view := b.view(f.app, "broker", f.accounts)
 	seen := witness(f.app, f.accounts)
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
 
 	first := deposits(t, f, 1)
 	urdrtest.Settle(t, f.app)
-	if err := ops.Pause(ctx, relay); err != nil {
+	if err := ops.Pause(ctx, view); err != nil {
 		t.Fatal(err)
 	}
 	second := deposits(t, f, 2)
 	seen.settled(t, f.app, endOf(t, second.Token))
-	if got, want := ids(b.messages()), []string{endOf(t, first.Token)}; !slices.Equal(got, want) {
-		t.Errorf("the broker took %v from the paused relay, want only %v", got, want)
+	if got, want := positions(b.events()), []string{endOf(t, first.Token)}; !slices.Equal(got, want) {
+		t.Errorf("the broker took %v from the paused View, want only %v", got, want)
 	}
 	if p := reactor(t, f.app, "broker"); !p.Paused || p.Behind != 1 {
-		t.Errorf("progress = %+v, want the relay paused, an event behind", p)
+		t.Errorf("progress = %+v, want the View paused, an event behind", p)
 	}
 
-	if err := ops.Resume(ctx, relay); err != nil {
+	if err := ops.Resume(ctx, view); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
 	want := []string{endOf(t, first.Token), endOf(t, second.Token)}
-	if got := ids(b.messages()); !slices.Equal(got, want) {
+	if got := positions(b.events()); !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want each deposit once: %v", got, want)
 	}
 }
@@ -536,7 +535,7 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	var mails reacted
 	reacting.OnEvery(urdr.NewAction(f.app, "mailer"), f.accounts, "mailer", mails.react)
 	// The ledger keeps running while the mailer is paused.
-	ledger := reacting.NewRelay(f.app, "ledger")
+	ledger := reacting.NewView(f.app, "ledger", f.accounts)
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
 	inApp := operatorClient(t, f.app)

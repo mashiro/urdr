@@ -354,9 +354,6 @@ RecoverOmissions-uncertain decided
 RecoverOmissions-unknown known
 RecoverOmissions-unmarked guarded
 RecoverOmissions-waiting reachable
-Relay-ack prefix
-Relay-batch ordered
-Relay-normal 16 ordered prefix
 RequestPages-again ordered
 RequestPages-normal 687 complete ordered
 RequestPages-shard complete
@@ -425,6 +422,9 @@ SendRecords-normal 12 askable once paired kept gone
 SendRecords-note paired
 SendRecords-open kept
 SendRecords-record paired
+ShardOrder-ack prefix
+ShardOrder-batch ordered
+ShardOrder-normal 16 ordered prefix
 SkipCounts-kind counted
 SkipCounts-normal 384 counted
 SkipCounts-parked counted

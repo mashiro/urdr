@@ -135,9 +135,4 @@ func TestRemoteBatchRetry(t *testing.T) {
 	if _, err := r.runRemoteBatch(t.Context(), records); err != nil {
 		t.Fatal(err)
 	}
-	r.relay = &Relay{r: r}
-	failure = errors.New("unexpected observer")
-	if _, err := r.runRemoteBatch(t.Context(), records); err != nil {
-		t.Fatal(err)
-	}
 }

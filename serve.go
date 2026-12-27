@@ -128,7 +128,7 @@ func ServeEvents(streams ...Exposed) HandlerOption {
 	}
 }
 
-// AdminServer makes Serve serve the operations on Views, Actions and relays
+// AdminServer makes Serve serve the operations on Views, Actions
 // (AdminService) on a second address, apart from the application's
 // services, with what the options name beside it: AdminStreams, AllowHosts,
 // and HandlerOptions (services, interceptors, plain HTTP handlers).

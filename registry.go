@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"log/slog"
 	"maps"
 	"slices"
@@ -142,21 +141,17 @@ func fileSet(file protoreflect.FileDescriptor) *descriptorpb.FileDescriptorSet {
 	return set
 }
 
-// registryEntries are what the App registered, and the handlers of the
-// groups c runs, as Run records them.
-func (a *App) registryEntries(c *runConfig) []store.RegistryEntry {
+// registryEntries are what the App registered, as Run records them.
+func (a *App) registryEntries() []store.RegistryEntry {
 	app := a.application()
 	var entries []store.RegistryEntry
-	addData := func(kind store.Kind, name string, data []byte, err error) {
+	add := func(kind store.Kind, name string, m proto.Message) {
+		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
 		if err != nil {
 			panic("urdr: marshaling what the App registered: " + err.Error())
 		}
 		sum := sha256.Sum256(data)
 		entries = append(entries, store.RegistryEntry{Kind: kind, Name: name, Digest: hex.EncodeToString(sum[:]), Data: data, Version: adminsvc.Version()})
-	}
-	add := func(kind store.Kind, name string, m proto.Message) {
-		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
-		addData(kind, name, data, err)
 	}
 	for _, s := range app.GetStreamTypes() {
 		add(store.KindStreamType, s.GetName(), s)
@@ -170,12 +165,6 @@ func (a *App) registryEntries(c *runConfig) []store.RegistryEntry {
 	for _, c := range app.GetCommands() {
 		add(store.KindCommand, c.GetName(), c)
 	}
-	for _, r := range a.reactors {
-		if c.has(r) {
-			data, err := json.Marshal(r.recorded())
-			addData(store.KindHandlers, r.name, data, err)
-		}
-	}
 	return entries
 }
 
@@ -187,18 +176,13 @@ func registryPrefix(kind store.Kind, name string) string {
 // record records what the App registered in the database, and again
 // every adminsvc.RecordEvery until ctx ends, so that what no process runs
 // any more falls behind and is forgotten. It retries while the database
-// fails (it may not be migrated yet). Each time it warns of other releases
-// that run the same groups with other handlers.
-func (a *App) record(ctx context.Context, c *runConfig) {
-	entries := a.registryEntries(c)
-	warned := map[string]bool{}
+// fails (it may not be migrated yet).
+func (a *App) record(ctx context.Context) {
+	entries := a.registryEntries()
 	for {
 		for backoff := time.Second; ; backoff = min(backoff*2, time.Minute) {
 			rctx, end := a.telemetry.startRoot(ctx, "urdr.register")
 			err := recordCell(rctx, a.cell, entries)
-			if err == nil {
-				err = a.warnMixedReleases(rctx, c, warned)
-			}
 			end(err)
 			if err == nil || ctx.Err() != nil {
 				break

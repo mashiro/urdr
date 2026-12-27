@@ -373,12 +373,7 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 		},
 	}
 	view.projections[stream.typ] = p
-	r.addHandler(stream.typ, func() []string {
-		if p.conversion() != "" {
-			return nil // A conversion can give a stored event another case.
-		}
-		return cases
-	}, func(ctx context.Context, rec store.Record, _ *cause) error {
+	r.handlers[stream.typ] = append(r.handlers[stream.typ], func(ctx context.Context, rec store.Record, _ *cause) error {
 		_, err := view.commit(ctx, []store.Record{rec})
 		return err
 	})

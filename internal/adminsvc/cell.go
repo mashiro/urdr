@@ -18,7 +18,6 @@ import (
 type CellReader interface {
 	cellstate.Storage
 	PauseSubscriber(context.Context, *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error)
-	SetHandlerVersion(context.Context, *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error)
 	ReadFailure(context.Context, *v.ReadFailureRequest) (*v.ReadFailureResponse, error)
 	ListParked(context.Context, *v.ListParkedRequest) (*v.ListParkedResponse, error)
 	SkipFailure(context.Context, *v.SkipFailureRequest) (*v.SkipFailureResponse, error)

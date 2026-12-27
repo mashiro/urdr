@@ -62,7 +62,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 			right := load.ItemAdded_builder{Sku: "right", Quantity: m.GetQuantity()}.CartEvent()
 			return urdr.Events(left), urdr.Events(right), nil
 		}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId), urdr.WithTargetRules[*load.AddItemRequest]("test"))
-	r := reacting.NewRelay(app, "shipping")
+	r := reacting.NewView(app, "shipping", cart)
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 	}
 	for range 2 / records {
 		wantPassed(t, c, "shipping", first.Token, waiting)
-		grant, err := pullGrant(ctx, c, "shipping")
+		grant, err := pullGroup(ctx, c, "shipping")
 		if err != nil || len(grant.GetRecords()) != records {
 			t.Fatal(grant, err)
 		}

@@ -59,13 +59,12 @@ type EmissionChange interface {
 	Complete(ctx context.Context) error
 }
 
-// Group has the operations of a View, an Action or a relay.
+// Group has the operations of a View or an Action.
 type Group interface {
 	Pause(ctx context.Context) error
 	Resume(ctx context.Context) error
 	ListParked(ctx context.Context, after string, limit int) (*v.ListParkedResponse, error)
 	SkipFailed(ctx context.Context, position string) error
-	SetHandlerVersion(ctx context.Context, n int) error
 	RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error
 	RecordWork(ctx context.Context, ledger recovery.WorkLedger) error
 }

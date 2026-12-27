@@ -84,11 +84,6 @@ func (f *fakeAdmin) PauseReactor(ctx context.Context, req *urdrv1.PauseReactorRe
 	return &urdrv1.PauseReactorResponse{}, nil
 }
 
-func (f *fakeAdmin) SetReactorHandlerVersion(ctx context.Context, req *urdrv1.SetReactorHandlerVersionRequest) (*urdrv1.SetReactorHandlerVersionResponse, error) {
-	f.record(ctx, fmt.Sprintf("SetReactorHandlerVersion %s %d", req.GetName(), req.GetHandlerVersion()))
-	return &urdrv1.SetReactorHandlerVersionResponse{}, nil
-}
-
 func (f *fakeAdmin) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRequest) (*urdrv1.ResumeReactorResponse, error) {
 	f.record(ctx, "ResumeReactor "+req.GetName())
 	switch req.GetName() {
@@ -166,7 +161,7 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
 		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
 			Actor: "ops", OperationId: "omit-1", RequestedAt: at}.Build(),
-		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
+		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_PAUSE, Name: "ledger",
 			RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 0, Kind: urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH, Name: "list", OperationId: "s1", Stage: urdrv1.RunningOperation_STAGE_CUT,
 			RequestedAt: at}.Build(),
@@ -282,9 +277,9 @@ func TestStatusPrintsATable(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
-		"group mailer 15 0 0s 0 0 - - -",
-		"group biller 14 1 1s 0 0 paused - -",
+		"KIND NAME EVENTS BEHIND LAG PARKED STATE FAILING ERROR",
+		"group mailer 15 0 0s 0 - - -",
+		"group biller 14 1 1s 0 paused - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -315,10 +310,10 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
-		"group mailer 15 0 0s 0 0 - - -",
-		"group biller 14 1 1s 0 0 paused - -",
-		"group list 15 2 1s 0 0 frozen - -",
+		"KIND NAME EVENTS BEHIND LAG PARKED STATE FAILING ERROR",
+		"group mailer 15 0 0s 0 - - -",
+		"group biller 14 1 1s 0 paused - -",
+		"group list 15 2 1s 0 frozen - -",
 		"",
 		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE UNKNOWN_SENDS UNKNOWN_SINCE OPERATOR_SKIPS",
 		"list p1 " + when + " 1 " + when + " 2 " + when + " 3 " + when + " 4",
@@ -369,7 +364,6 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	for _, args := range [][]string{
 		{"pause", "mailer"},
 		{"resume", "mailer"},
-		{"handler-version", "mailer", "1"},
 		{"skip", "ledger"},
 		{"skip", "--event", "3:13", "ledger"},
 	} {
@@ -380,7 +374,7 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	}
 	want := []string{
 		"PauseReactor mailer",
-		"ResumeReactor mailer", "SetReactorHandlerVersion mailer 1", "SkipFailedEvent ledger ",
+		"ResumeReactor mailer", "SkipFailedEvent ledger ",
 		"SkipFailedEvent ledger 3:13",
 	}
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
@@ -469,7 +463,6 @@ func TestResumeSaysWhenNoReactorHasTheName(t *testing.T) {
 func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
-		{"handler-version", "mailer"},
 		{"read", "account", "42", "--limit", "x"},
 		{"-H", "no colon", "status"},
 		{"read", "--limit", "4294967296", "account", "42"},
@@ -618,10 +611,10 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION OPERATION STAGE ACTOR REQUESTED_AT ERROR",
-		"2 skip_failed mailer 1:7 - omit-1 - ops 2026-10-18T01:02:03Z bad amount",
-		"1 handler_version ledger - 0 - - - 2026-10-18T01:02:03Z -",
-		"0 view_switch list - - s1 cut - 2026-10-18T01:02:03Z -",
+		"ID KIND NAME POSITION OPERATION STAGE ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 omit-1 - ops 2026-10-18T01:02:03Z bad amount",
+		"1 pause ledger - - - - 2026-10-18T01:02:03Z -",
+		"0 view_switch list - s1 cut - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -16,7 +16,7 @@ import (
 	"github.com/mashiro/urdr/internal/operator"
 )
 
-// Group is a View, an Action, a relay or a generation of a tracked View.
+// Group is a View, an Action or a generation of a tracked View.
 type Group interface {
 	urdr.Follower
 	operator.Target[operator.Group]
@@ -36,22 +36,12 @@ func Resume(ctx context.Context, group Group) error { return operations(group).R
 // The Cell skips an event of an Action only if all its handlers there are
 // optional (urdr.WithOptionalProcessing) and no send at the position is pending.
 // A View cannot leave an event out. See OmitFailed for a tracked one.
-func SkipFailed[G *urdr.Action | *urdr.Relay](ctx context.Context, group G, position string) error {
-	return operations(any(group).(Group)).SkipFailed(ctx, position)
-}
-
-// SetHandlerVersion hands the relay to the processes registering version n,
-// in every process and shard. Migrate and Run only raise the version. After a
-// rollback, call it with the older release's version (0 without
-// urdr.WithHandlerVersion) once no process of the newer release is left: one that
-// starts later raises the version again. It fails with FailedPrecondition when
-// the relay has never started or is already at n.
-func SetHandlerVersion(ctx context.Context, relay *urdr.Relay, n int) error {
-	return operations(relay).SetHandlerVersion(ctx, n)
+func SkipFailed(ctx context.Context, group *urdr.Action, position string) error {
+	return operations(group).SkipFailed(ctx, position)
 }
 
 // Parked is a stream that waits because an event of it failed, or waits for a
-// View, while its group or relay goes on with other streams (urdr.WithMaxParked).
+// View, while its group goes on with other streams (urdr.WithMaxParked).
 type Parked struct {
 	Type, ID string
 	// Version is that of the event, at Position. Later events follow in order.

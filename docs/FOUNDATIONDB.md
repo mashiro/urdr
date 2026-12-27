@@ -73,10 +73,9 @@ func create(ctx context.Context, file, id, commandID string) error {
 }
 ```
 
-See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
+See [TestTasks and TestViewAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
-cross-stream sagas with Actions, broker outbox
-relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `ops.ReadStatus`,
+cross-stream sagas with Actions, `ObserveBatch`, `Run`, `Await`, `ops.ReadStatus`,
 `urdrtest.Settle`, and `foundationdb.Audit`.
 `Open` verifies the domain before serving. Closing the Cell keeps the
 shared database handle alive.

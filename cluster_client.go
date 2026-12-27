@@ -779,7 +779,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		return
 	}
 
-	wg.Go(func() { a.record(ctx, c) })
+	wg.Go(func() { a.record(ctx) })
 	running := slices.DeleteFunc(slices.Clone(reactors), func(r *reactor) bool { return !c.has(r) })
 	wg.Go(func() { a.recoverActionSteps(ctx, running...) })
 
@@ -1190,7 +1190,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	settle, settled := cellstate.Settling(ctx)
 	defer settled()
 	request := rand.Text()
-	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Knows: r.knows.all(), Emission: permit}.Build())
+	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, MaxParked: uint32(r.maxParked), Knows: r.knows.all(), Emission: permit}.Build())
 	if emission.IsChanged(err) {
 		_, err = r.app.readEmission(ctx, view)
 		return err
@@ -1216,7 +1216,7 @@ func (r *reactor) pull(ctx context.Context) error {
 		records = append(records, record)
 	}
 	r.withdrawErrs(ctx)
-	if delivery.GetSuperseded() && r.contract != nil {
+	if delivery.GetSuperseded() {
 		handed, err := r.handedOver(ctx, id)
 		if err != nil {
 			return err
@@ -1229,14 +1229,14 @@ func (r *reactor) pull(ctx context.Context) error {
 	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
-			slog.WarnContext(ctx, "urdr: the group belongs to another release or handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
+			slog.WarnContext(ctx, "urdr: the group belongs to another release; this process receives none of its events", "reactor", r.name)
 		}
 		// Keep asking: it can return to this one.
 		engine.Sleep(ctx, time.Second)
 		return nil
 	}
 	if r.superseded.Swap(false) {
-		slog.InfoContext(ctx, "urdr: the group is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
+		slog.InfoContext(ctx, "urdr: the group is back at this release", "reactor", r.name)
 		r.app.recoverActionSteps(ctx, r)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
@@ -1313,7 +1313,7 @@ func (r *reactor) settled(ctx context.Context, grant *deliveryGrant, records []s
 	if progress.skips > 0 {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
-	if r.contract == nil || r.contract.GetView() {
+	if r.contract.GetView() {
 		return nil
 	}
 	if err := grant.collect(ctx, r); err != nil {
@@ -1353,21 +1353,13 @@ func (r *reactor) ack(grant string, p cellProgress) *v1.AckRequest {
 
 func (r *reactor) runRemoteBatch(ctx context.Context, records []store.Record) (int, error) {
 	var n int
-	var err error
-	var incomplete string
-	if r.relay != nil {
-		n, err = r.relay.batch()(ctx, records)
-		incomplete = "urdr: remote relay did not publish all records"
-	} else {
-		err = r.destination.attempt(ctx, func() error {
-			var problem error
-			n, problem = r.batch(ctx, records)
-			return problem
-		})
-		incomplete = "urdr: remote batch observer did not consume all records"
-	}
+	err := r.destination.attempt(ctx, func() error {
+		var problem error
+		n, problem = r.batch(ctx, records)
+		return problem
+	})
 	if err == nil && n != len(records) {
-		return n, errors.New(incomplete)
+		return n, errors.New("urdr: remote batch observer did not consume all records")
 	}
 	return n, err
 }

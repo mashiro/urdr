@@ -30,7 +30,6 @@
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
 	// A reactor is paused as a whole.
 	const paused = $derived(ps.some((p) => p.paused));
-	const version = $derived(ps[0]?.handlerVersion ?? 0n);
 	const waiting = $derived(ps.reduce((n, p) => (p.behind > n ? p.behind : n), 0n));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 
@@ -107,7 +106,6 @@
 	<div class="flex flex-wrap items-center gap-2">
 		<h1 class="me-1 font-mono text-2xl font-semibold">{reactor.name}</h1>
 		<Badge variant="secondary">{reactor.workers} {reactor.workers === 1 ? 'worker' : 'workers'}</Badge>
-		{#if version}<Badge variant="outline">handler version {version}</Badge>{/if}
 		{#if paused}<Badge variant="outline"><PauseIcon />Paused</Badge>{/if}
 		{#if !paused && live.status}
 			<div class="ms-auto">

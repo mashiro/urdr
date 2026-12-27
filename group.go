@@ -58,11 +58,10 @@ func addGroup(app *App, name string, view bool, opts []GroupOption) group {
 		panic("urdr: invalid group name")
 	}
 	r := newReactor(app, name, opts...)
-	if view && r.giveUpAfter != 0 || r.start.reactor != "" {
-		panic("urdr: a View cannot give up and fixed groups cannot copy progress")
+	if view && r.giveUpAfter != 0 {
+		panic("urdr: a View cannot give up")
 	}
-	r.contract = v.GroupContract_builder{View: view, GiveUpAfterNanos: int64(r.giveUpAfter), Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
-	r.version = 0
+	r.contract = v.GroupContract_builder{View: view, GiveUpAfterNanos: int64(r.giveUpAfter), Revision: r.revision, ShardOrder: r.maxParked == 0}.Build()
 	return group{r.reactionRunner, r.operated(), r}
 }
 
@@ -268,7 +267,7 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 		e, err := stream.decode(rec)
 		return err == nil && get(e).ProtoReflect().IsValid()
 	})
-	react(r, stream, cases, func(ctx context.Context, re reaction[E]) error {
+	react(r, stream, func(ctx context.Context, re reaction[E]) error {
 		if r.prohibited(re.Position, processingID) {
 			return nil
 		}
@@ -340,9 +339,6 @@ func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get fu
 }
 
 func (r *reactor) addGroupHandler(typ string, cases []string, processingID, timerOwner string) {
-	if r.contract == nil {
-		return
-	}
 	r.app.register("adding a handler to " + r.name)
 	if r.batch != nil && r.bind == nil {
 		panic("urdr: a batch observer needs its own group")
@@ -363,7 +359,7 @@ type optionalSkip struct{ error }
 func (e optionalSkip) Unwrap() error { return e.error }
 
 func (r *reactor) handlerError(err error) error {
-	if r.contract != nil && errors.As(err, new(skipError)) && !errors.As(err, new(optionalSkip)) {
+	if errors.As(err, new(skipError)) && !errors.As(err, new(optionalSkip)) {
 		return fmt.Errorf("urdr: group %q cannot skip an event: %v", r.name, err)
 	}
 	return err

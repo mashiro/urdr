@@ -1,8 +1,8 @@
-// Three messages A1, B1, A2 share one shard. A relay with no parking
-// offers one at a time, but can acknowledge a prefix of the whole grant.
-// A lost reply and a refusal both leave the message unconfirmed. The
-// broker may have accepted it, so the next grant may repeat a send.
-module Relay {
+// Three events A1, B1, A2 share one shard. A View with no parking offers
+// its destination one at a time, but can acknowledge a prefix of the whole
+// grant. A lost reply and a refusal both leave the event unconfirmed. The
+// destination may have accepted it, so the next grant may repeat a send.
+module ShardOrder {
   pure val fault = "normal"
   var s: { through: int, confirmed: int, offered: int }
 
@@ -18,7 +18,7 @@ module Relay {
     s' = { ...s, confirmed: s.offered }
   }
 
-  // End this grant after a failure, at the cutoff or with all messages
+  // End this grant after a failure, at the cutoff or with all events
   // confirmed. A new grant begins at the durable checkpoint.
   action finish = {
     val checkpoint = if (fault == "ack") s.offered else s.confirmed

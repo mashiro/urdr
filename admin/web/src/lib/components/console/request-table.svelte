@@ -53,8 +53,6 @@
 							{#if r.evidence}<span class="text-muted-foreground block max-w-[20rem] truncate text-xs" title={r.evidence}
 									>{r.evidence}</span
 								>{/if}
-						{:else if r.kind === RequestKind.HANDLER_VERSION}
-							Handler version {count(r.handlerVersion)}
 						{:else if operations[r.kind]}
 							{operations[r.kind]}: {stageName(r.stage)}
 						{:else}

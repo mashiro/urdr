@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,6 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
@@ -28,7 +28,6 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/ops"
-	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/urdrtest"
@@ -813,24 +812,12 @@ func TestDomain(t *testing.T) {
 	}
 }
 
-type fdbMemPublisher struct {
-	mu   sync.Mutex
-	msgs []publish.Message
-}
-
-func (p *fdbMemPublisher) Publish(_ context.Context, msgs []publish.Message) error {
-	p.mu.Lock()
-	p.msgs = append(p.msgs, msgs...)
-	p.mu.Unlock()
-	return nil
-}
-
-func TestRelayAndSaga(t *testing.T) {
+func TestViewAndSaga(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
 	defer cancel()
 
-	client, err := foundationdb.OpenDomain("/tmp/4501.cluster", "relay-saga", "relay-saga", 4)
+	client, err := foundationdb.OpenDomain("/tmp/4501.cluster", "view-saga", "view-saga", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -877,9 +864,15 @@ func TestRelayAndSaga(t *testing.T) {
 		return nil
 	})
 
-	pub := &fdbMemPublisher{}
-	relay := urdr.NewRelay(app, "outbox", pub)
-	urdr.Publish(relay, stream)
+	var mu sync.Mutex
+	var seen []urdr.Delivery[*task.TaskEvent]
+	outbox := urdr.NewView(app, "outbox")
+	urdr.ObserveBatch(outbox, stream, func(_ context.Context, batch []urdr.Delivery[*task.TaskEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, batch...)
+		return nil
+	})
 
 	urdrtest.RunContext(ctx, t, app)
 
@@ -892,8 +885,8 @@ func TestRelayAndSaga(t *testing.T) {
 	}
 
 	urdrtest.Settle(t, app)
-	if err := relay.Await(ctx, okRes.Token); err != nil {
-		t.Fatalf("relay.Await = %v", err)
+	if err := outbox.Await(ctx, okRes.Token); err != nil {
+		t.Fatalf("outbox.Await = %v", err)
 	}
 
 	mirrored, ver, err := stream.State(ctx, "mirror-ok")
@@ -905,24 +898,11 @@ func TestRelayAndSaga(t *testing.T) {
 		t.Fatalf("compensated = %+v ver=%d err=%v", comp, cver, err)
 	}
 
-	pub.mu.Lock()
-	defer pub.mu.Unlock()
-	found := false
-	for _, m := range pub.msgs {
-		if m.ID == tokens.End(t, okRes.Token) {
-			var ev v.Event
-			if err := proto.Unmarshal(m.Value, &ev); err != nil {
-				t.Fatalf("unmarshal relay message = %v", err)
-			}
-			if ev.GetPosition() != tokens.End(t, okRes.Token) || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
-				t.Fatalf("published FDB event = key=%q corr=%q", ev.GetPosition(), ev.GetMetadata().GetCorrelationId())
-			}
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("relay did not publish okRes token %q (got %d messages)", okRes.Token, len(pub.msgs))
+	mu.Lock()
+	defer mu.Unlock()
+	i := slices.IndexFunc(seen, func(d urdr.Delivery[*task.TaskEvent]) bool { return d.Position == tokens.End(t, okRes.Token) })
+	if i < 0 || seen[i].Metadata.CorrelationID != "fdb-corr" {
+		t.Fatalf("the View got %+v, want the event at %q with its correlation ID", seen, tokens.End(t, okRes.Token))
 	}
 }
 

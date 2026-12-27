@@ -182,11 +182,8 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		return 0, nil
 	}
 	start := 0
-	// A shard-ordered relay must hear back about each message before
-	// offering the next one. Use its individual handler below even when
-	// the Cell grants several streams together.
 	_, split := b.r.split.Load(b.shard)
-	if !split && (b.r.batch != nil || (b.r.relay != nil && b.r.maxParked > 0)) {
+	if !split && b.r.batch != nil {
 		n, err := b.r.runRemoteBatch(ctx, records)
 		if err == nil {
 			return len(records), nil
@@ -198,10 +195,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		if unavailable(err) {
 			return start, err
 		}
-		// A relay may have sent just one message even for a grant
-		// with many events. Only split a rejected multi-message batch.
-		_, rejected := err.(rejectedBatch)
-		alone := (b.r.relay != nil && !rejected) || len(records) == 1
+		alone := len(records) == 1
 		if !alone {
 			if b.r.destination != nil {
 				b.r.split.Store(b.shard, true)
@@ -254,17 +248,11 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			}
 		}
 		var c *cause
-		apply := func() error {
+		err := b.r.destination.attempt(work, func() error {
 			var err error
 			c, err = b.r.applyCell(work, rec, b.undecided[rec.Position])
 			return err
-		}
-		var err error
-		if b.r.relay == nil {
-			err = b.r.destination.attempt(work, apply)
-		} else {
-			err = apply()
-		}
+		})
 		if unavailable(err) {
 			return i, err
 		}
@@ -322,14 +310,10 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error, u
 		}
 		if gone {
 			slog.ErrorContext(ctx, "urdr: gave up on an event that keeps failing", "reactor", b.r.name, "position", pos, "after", d, "err", cause)
-			if b.r.contract != nil {
-				// An Action skip revoked this grant. Reacquire even the
-				// unacknowledged prefix before invoking another handler.
-				b.revoked = true
-				return true, nil
-			}
-			b.skips++
-			return false, nil
+			// The skip revoked this grant. Reacquire even the unacknowledged
+			// prefix before invoking another handler.
+			b.revoked = true
+			return true, nil
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})

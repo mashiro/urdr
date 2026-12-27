@@ -122,22 +122,20 @@ jobs:
     timeout-minutes: 45
     steps:
       - *checkout
-      - name: Start PostgreSQL and Redis
+      - name: Start PostgreSQL
         id: databases
         background: true
         run: |
-          docker compose up -d --wait postgres redis
+          docker compose up -d --wait postgres
           postgres=$(docker compose port postgres 5432)
-          redis=$(docker compose port redis 6379)
           echo "URDR_TEST_POSTGRES_URL=postgres://postgres:urdr@$postgres/postgres?sslmode=disable" >> "$GITHUB_ENV"
-          echo "URDR_TEST_REDIS_URL=redis://$redis/0" >> "$GITHUB_ENV"
       - *restore
       - *client
       - *mise
       - name: Wait for databases, cache and FoundationDB client
         wait: [databases, cache, client]
 
-      - name: Run package tests with PostgreSQL and Redis
+      - name: Run package tests with PostgreSQL
         run: mise run test --packages-only
 
       - name: Upload package coverage
