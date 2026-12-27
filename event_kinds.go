@@ -176,24 +176,6 @@ func (s *Stream[S, E]) only(number int32) bool {
 	return slices.Contains(s.rules.readsOnly, number)
 }
 
-// openEvents tells the Cell that the App stores these events from now on. Only the
-// first command of all releases that decides such an event does so.
-func (a *App) openEvents(ctx context.Context, view *emissionView, decisions []*v.CommitDecisionRequest) (*emissionView, error) {
-	for {
-		stored := emission.Unused(view.contract, decisions)
-		if len(stored) == 0 {
-			return view, nil
-		}
-		_, err := a.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: a.cell.Epoch(), Declared: view.declared, Stored: stored}.Build())
-		if err != nil {
-			return nil, err
-		}
-		if view, err = a.readEmission(ctx, view); err != nil {
-			return nil, err
-		}
-	}
-}
-
 // eventProblem returns why a rolling update to this release would make commands on
 // the stream type fail, or nil. Releases of both sides run then.
 func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract) error {
@@ -218,7 +200,7 @@ func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract) error {
 			"First release a version that only reads them (urdr.ReadsOnly), or declare an event that no decision depends on with urdr.Ignorable", strings.Join(early, ", "), s.typ))
 	}
 	if len(lacks) > 0 {
-		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the stored events %s of the stream type %q, and refuses commands on every stream that has one: "+
+		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the events %s, which the emission contract has for the stream type %q, and refuses commands on every stream that has one: "+
 			"keep them, and if no decision depends on them, declare that with urdr.Ignorable in the release before the one that drops them", strings.Join(lacks, ", "), s.typ))
 	}
 	return errors.Join(problems...)

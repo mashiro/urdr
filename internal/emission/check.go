@@ -108,7 +108,6 @@ type typeRules struct {
 	governed  bool
 	rules     string
 	cases     map[int32]string
-	unused    map[int32]bool
 	claims    map[string]bool
 	allClosed bool
 	closed    map[int32]bool
@@ -121,10 +120,9 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{},
 		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}}
 	for _, t := range contract.GetTypes() {
-		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, unused: map[int32]bool{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
+		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
 		for _, c := range t.GetCases() {
 			r.cases[c.GetNumber()] = c.GetName()
-			r.unused[c.GetNumber()] = c.GetUnused()
 		}
 		for _, c := range t.GetClaims() {
 			r.claims[c.GetNamespace()] = true
@@ -234,9 +232,6 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 	for _, e := range r.GetEvents() {
 		if name, ok := t.cases[e.GetEventNumber()]; !ok || name != e.GetEventCase() {
 			return Refused("the emission contract of the stream type %q has no event case %q with the number %d", typ, e.GetEventCase(), e.GetEventNumber())
-		}
-		if t.unused[e.GetEventNumber()] {
-			return Refused("the emission contract of the stream type %q has the event case %q as unused, which its first writer has to change before", typ, e.GetEventCase())
 		}
 		if t.closed[e.GetEventNumber()] {
 			return closed("the event " + e.GetEventCase() + " of " + typ)

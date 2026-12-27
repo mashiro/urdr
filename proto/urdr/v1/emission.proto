@@ -74,19 +74,8 @@ message EmissionCase {
   // The field numbers of the cases that the upcaster may turn it into. Empty
   // when it stays what it is.
   repeated int32 becomes = 3;
-  // No command has stored the case yet, so no release decides without it. The
-  // first command that is to store one changes the contract before. Only a case
-  // that came later than its stream type can be unused.
-  bool unused = 4;
   // A release that does not know the case may decide without it.
   bool ignorable = 5;
-}
-
-// StoredCases are event cases that a command is about to store.
-message StoredCases {
-  string stream_type = 1;
-  // The field numbers.
-  repeated int32 numbers = 2;
 }
 
 // ClaimRule is how a stream type claims values in a namespace.
@@ -227,8 +216,6 @@ message ExtendEmissionRequest {
   string source_epoch = 1;
   // What the App registers. It can be a part of the Cell's contract.
   EmissionContract declared = 2;
-  // The unused cases that the App is about to store.
-  repeated StoredCases stored = 3;
 }
 message ExtendEmissionResponse {
   EmissionState state = 1;

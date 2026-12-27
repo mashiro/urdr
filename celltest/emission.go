@@ -28,7 +28,7 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"permit":         checkEmissionPermit,
 		"replay":         checkEmissionReplay,
 		"extend":         checkEmissionExtend,
-		"unused":         checkEmissionUnused,
+		"ignorable":      checkEmissionIgnorable,
 		"dropped":        checkEmissionDropped,
 		"required":       checkEmissionRequired,
 		"parked":         checkEmissionParked,
@@ -126,14 +126,9 @@ func (e *emissionCell) read() {
 	e.epoch, e.state, e.contract = out.GetSourceEpoch(), out.GetState(), out.GetContract()
 }
 
-// extend also tells the Cell that orders store the given cases from now on.
-func (e *emissionCell) extend(declared *v.EmissionContract, stored ...int32) {
+func (e *emissionCell) extend(declared *v.EmissionContract) {
 	e.t.Helper()
-	r := v.ExtendEmissionRequest_builder{SourceEpoch: e.epoch, Declared: declared}.Build()
-	if len(stored) > 0 {
-		r.SetStored([]*v.StoredCases{v.StoredCases_builder{StreamType: "order", Numbers: stored}.Build()})
-	}
-	out, err := e.ExtendEmission(e.t.Context(), r)
+	out, err := e.ExtendEmission(e.t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: e.epoch, Declared: declared}.Build())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -359,32 +354,8 @@ func checkEmissionExtend(t *testing.T, e *emissionCell) {
 	}
 	e.must(e.commit(e.order(small, "a", 0, placed)))
 	e.want("a case that no release has declared", e.commit(e.order(small, "a", 1, paid)), emission.IsRefused)
-	// A new case contradicts no stored event. The Cell learns before the first one
-	// that it is stored, and does not forget it.
+	// A new case contradicts no stored event.
 	e.extend(declare(orders()))
-	if e.unused(placed) || !e.unused(paid) {
-		t.Fatal(e.contract)
-	}
-	e.want("a case that the contract has as unused", e.commit(e.order(orders(), "a", 1, paid)), emission.IsRefused)
-	_, err := e.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: e.epoch, Declared: declare(orders()), Stored: []*v.StoredCases{v.StoredCases_builder{StreamType: "order", Numbers: []int32{99}}.Build()}}.Build())
-	e.want("a stored case that nobody has declared", err, emission.IsRefused)
-	// Nobody stores it yet when this release may not write the stream type.
-	stores := func(o *v.EmissionType) error {
-		_, err := e.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: e.epoch, Declared: declare(o), Stored: []*v.StoredCases{v.StoredCases_builder{StreamType: "order", Numbers: []int32{paid}}.Build()}}.Build())
-		return err
-	}
-	e.want("a stored case of another converter", stores(orders(func(o *v.EmissionType) { o.SetConversion("v2") })), emission.IsRefused)
-	op := e.mustBegin("closes", declare(orders(), e.shipping("shipping", "paid")))
-	e.want("a stored case that is closed", stores(orders()), emission.IsClosed)
-	e.must(e.abort(op))
-	if e.read(); !e.unused(paid) {
-		t.Fatal(e.contract)
-	}
-	e.extend(declare(orders()), paid)
-	e.extend(declare(orders()))
-	if e.unused(paid) {
-		t.Fatal(e.contract)
-	}
 	e.must(e.commit(e.order(orders(), "a", 1, paid)))
 	// The older release still writes what it knows, and takes nothing away.
 	e.extend(declare(small))
@@ -405,19 +376,15 @@ func checkEmissionExtend(t *testing.T, e *emissionCell) {
 	e.extend(declare(orders(func(o *v.EmissionType) { o.GetCases()[1].SetIgnorable(true) })))
 	e.extend(declare(orders()))
 	e.extend(declare(small))
-	if !emission.Case(e.contract, "order", paid).GetIgnorable() || emission.Case(e.contract, "order", placed).GetIgnorable() || e.unused(paid) {
+	if !emission.Case(e.contract, "order", paid).GetIgnorable() || emission.Case(e.contract, "order", placed).GetIgnorable() {
 		t.Fatal(e.contract)
 	}
-	_, err = e.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: "other", Declared: declare(orders())}.Build())
+	_, err := e.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: "other", Declared: declare(orders())}.Build())
 	e.want("an extension of another epoch", err, emission.IsChanged)
 }
 
-func (e *emissionCell) unused(number int32) bool {
-	return emission.Case(e.contract, "order", number).GetUnused()
-}
-
-// checkEmissionDropped changes the contract from a release that has dropped a case.
-// That may be one that nobody has stored, or one that releases may ignore.
+// checkEmissionDropped changes the contract from a release that has dropped a case,
+// also one that releases may ignore.
 func checkEmissionDropped(t *testing.T, e *emissionCell) {
 	small := func(edit func(*v.EmissionType)) *v.EmissionContract {
 		return declare(orders(func(o *v.EmissionType) { o.SetCases(o.GetCases()[:1]); edit(o) }))
@@ -437,19 +404,18 @@ func checkEmissionDropped(t *testing.T, e *emissionCell) {
 	e.extend(declare(orders()))
 	e.must(e.commit(e.order(orders(), "a", 0, placed)))
 	claims := v.ClaimRule_builder{Namespace: "sku", Version: "1"}.Build()
-	change("unused", small(func(o *v.EmissionType) { o.SetConversion("v2"); o.SetClaims([]*v.ClaimRule{claims}) }), true)
 	v3 := func(o *v.EmissionType) { o.SetConversion("v3") }
-	e.read()
 	v2 := orders(func(o *v.EmissionType) { o.SetConversion("v2"); o.SetClaims([]*v.ClaimRule{claims}) })
-	e.extend(declare(v2), paid)
+	change("claimed", declare(v2), true)
+	e.read()
 	e.must(e.commit(e.order(v2, "a", 1, paid)))
 	_, err := e.begin("stored", small(v3))
-	e.want("a converter of a release that lacks a stored case", err, code(connect.CodeFailedPrecondition))
+	e.want("a converter of a release that lacks a case", err, code(connect.CodeFailedPrecondition))
 	v2.GetCases()[1].SetIgnorable(true)
 	e.extend(declare(v2))
 	// The stored event may still have claims, which a rebuild would lose.
 	_, err = e.begin("claims", small(func(o *v.EmissionType) { v3(o); o.SetClaims([]*v.ClaimRule{claims}) }))
-	e.want("claim rules of a release that lacks a stored case", err, code(connect.CodeFailedPrecondition))
+	e.want("claim rules of a release that lacks a case", err, code(connect.CodeFailedPrecondition))
 	without := orders(func(o *v.EmissionType) { v3(o); o.GetCases()[1].SetIgnorable(true) })
 	change("rebuild", declare(without), false)
 	change("ignorable", small(func(o *v.EmissionType) { o.SetConversion("v4") }), false)
@@ -459,9 +425,9 @@ func checkEmissionDropped(t *testing.T, e *emissionCell) {
 	}
 }
 
-// checkEmissionUnused changes a contract in an operation. The new one keeps what
-// the active one says of a case.
-func checkEmissionUnused(t *testing.T, e *emissionCell) {
+// checkEmissionIgnorable changes a contract in an operation. The new one keeps that
+// a case may be ignored.
+func checkEmissionIgnorable(t *testing.T, e *emissionCell) {
 	small := orders(func(o *v.EmissionType) { o.SetCases(o.GetCases()[:1]) })
 	e.extend(declare(small))
 	e.must(e.commit(e.order(small, "a", 0, placed)))
@@ -469,17 +435,11 @@ func checkEmissionUnused(t *testing.T, e *emissionCell) {
 	owner := e.shipping("shipping", "placed")
 	op := e.mustBegin("add", declare(ignorable, owner))
 	e.must(e.activate(op))
-	e.read()
-	if e.unused(placed) || !e.unused(paid) || !emission.Case(e.contract, "order", paid).GetIgnorable() {
-		t.Fatal(e.contract)
-	}
-	// The first event is stored while another operation runs.
 	op = e.mustBegin("end", declare(orders()), v.EndedProcessing_builder{Subscriber: "shipping", ProcessingId: "shipping", StreamType: "order"}.Build())
-	e.extend(declare(orders()), paid)
 	e.drain(owner)
 	e.must(e.activate(op))
 	e.read()
-	if e.unused(paid) || !emission.Case(e.contract, "order", paid).GetIgnorable() {
+	if !emission.Case(e.contract, "order", paid).GetIgnorable() {
 		t.Fatal(e.contract)
 	}
 }

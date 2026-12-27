@@ -221,8 +221,7 @@ func extendAccountEvents(t *testing.T, cell urdr.Cell, ignorable bool) *v.Emissi
 			typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed", Ignorable: ignorable}.Build()))
 		}
 	}
-	out, err := cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later,
-		Stored: []*v.StoredCases{v.StoredCases_builder{StreamType: "account", Numbers: []int32{99}}.Build()}}.Build())
+	out, err := cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
