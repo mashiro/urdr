@@ -44,8 +44,6 @@ type gateway struct {
 	// known are the versions of the emission contract.
 	known              emission.Definitions
 	hint               *readHint
-	tail               *recentEvents
-	replica            replica
 	blockEntries       int
 	index              *decisionIndex
 	db                 fdb.Transactor
@@ -112,7 +110,6 @@ func (g *gateway) adopt(id identity, history logposition.History) {
 
 // newGateway connects without reading or creating the domain.
 func newGateway(path, domain, source string, shards int, opts ...Option) (*gateway, error) {
-	// compactPosition writes the shard as one byte.
 	if shards < 1 || shards > 256 || !valid(domain) || !valid(source) {
 		return nil, errors.New("invalid layout")
 	}
@@ -271,19 +268,6 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 	if !validStream(ref) {
 		return nil, invalid()
 	}
-	var copies func() map[uint64]*v.ClusterRecord
-	wantSnapshot := r.GetAfterVersion() == 0 && r.GetSnapshotStateVersion() != "" && valid(r.GetSnapshotStateVersion())
-	if g.replica != nil && !wantSnapshot {
-		// Start once outside the retry loop. Join even on an empty or invalid range.
-		readCtx, cancel := context.WithCancel(ctx)
-		ready := make(chan struct{})
-		var rows map[uint64]*v.ClusterRecord
-		after := r.GetAfterVersion()
-		go func() { defer close(ready); rows = g.replica.Read(readCtx, ref, after, limit) }()
-		defer func() { cancel(); <-ready }()
-		copies = func() map[uint64]*v.ClusterRecord { <-ready; return rows }
-	}
-
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
 		headF := tx.Get(g.streamKey("head", ref))
 		sv := r.GetSnapshotStateVersion()
@@ -313,7 +297,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 				if snapVer == through {
 					return v.ReadHistoryResponse_builder{ThroughVersion: through, Snapshot: snapMsg}.Build(), nil
 				}
-				page, err := g.blockPage(tx, ref, snapVer, through, raw, nil, limit)
+				page, err := g.blockPage(tx, ref, snapVer, through, raw, limit)
 				if err != nil {
 					return nil, err
 				}
@@ -322,7 +306,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 			}
 		}
 		if after < through {
-			return g.blockPage(tx, ref, after, through, raw, copies, limit)
+			return g.blockPage(tx, ref, after, through, raw, limit)
 		}
 		return v.ReadHistoryResponse_builder{ThroughVersion: through}.Build(), nil
 	})
@@ -369,7 +353,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 			if end > uint64(limit) {
 				startAfter = end - uint64(limit)
 			}
-			page, err := g.blockPage(tx, ref, startAfter, end, raw, nil, limit)
+			page, err := g.blockPage(tx, ref, startAfter, end, raw, limit)
 			if err != nil {
 				return nil, err
 			}
@@ -390,7 +374,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 		if after >= end {
 			return v.ReadStreamPageResponse_builder{}.Build(), nil
 		}
-		page, err := g.blockPage(tx, ref, after, end, raw, nil, limit)
+		page, err := g.blockPage(tx, ref, after, end, raw, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -486,7 +470,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 				if snapVer == n {
 					page = v.ReadHistoryResponse_builder{ThroughVersion: n, Snapshot: snapMsg}.Build()
 				} else {
-					page, err = g.blockPage(tx, ref, snapVer, n, raw, nil, pageSize)
+					page, err = g.blockPage(tx, ref, snapVer, n, raw, pageSize)
 					if err == nil {
 						page.SetSnapshot(snapMsg)
 					}
@@ -495,7 +479,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 			}
 		}
 		if after < n {
-			page, err = g.blockPage(tx, ref, after, n, raw, nil, pageSize)
+			page, err = g.blockPage(tx, ref, after, n, raw, pageSize)
 		} else {
 			page = v.ReadHistoryResponse_builder{ThroughVersion: n}.Build()
 		}
@@ -583,16 +567,6 @@ func (g *gateway) commitOne(ctx context.Context, r *v.CommitDecisionRequest, row
 func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.Type, ref.ID) }
 
 func valid(s string) bool { return cellatomic.ValidName(s) }
-
-// compactPosition validates a scoped token before storing it in SQL.
-func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
-	j := g.shard(streamRef(rec))
-	s, err := g.stamp(j, rec.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte{byte(j)}, s.Bytes()...), nil
-}
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
 	config := tuple.Tuple{57, source, shards}

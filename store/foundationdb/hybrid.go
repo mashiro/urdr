@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
-	"sync/atomic"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 // Each entry stores the last stamp, last version and event count of one
@@ -116,36 +114,18 @@ func (g *gateway) positions(tx fdb.ReadTransaction, ref store.StreamRef, after u
 	return result, nil
 }
 
-func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, through uint64, raw []byte, prefetch func() map[uint64]*v.ClusterRecord, limit int) (*v.ReadHistoryResponse, error) {
+func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, through uint64, raw []byte, limit int) (*v.ReadHistoryResponse, error) {
 	stamps, err := g.positions(tx, ref, after, int(min(uint64(limit), through-after)), raw)
 	if err != nil {
 		return nil, err
-	}
-	var copies map[uint64]*v.ClusterRecord
-	if prefetch != nil {
-		copies = prefetch()
 	}
 	j := g.shard(ref)
 	bodies := make([]fdb.FutureByteSlice, len(stamps))
 	records := make([]*v.ClusterRecord, len(stamps))
 	for i, s := range stamps {
-		version := after + uint64(i) + 1
-		if r := copies[version]; r != nil && r.HasEvent() && r.GetVersion() == version && streamRef(r) == ref && r.GetPosition() == g.position(j, s.Bytes()) {
-			records[i] = r
-			continue
-		}
-		if g.tail != nil {
-			if r := g.tail.get(ref, version, g.position(j, s.Bytes())); r != nil {
-				records[i] = r
-				continue
-			}
-		}
 		bodies[i] = tx.Get(g.key(j, "log", s))
 	}
 	for i, f := range bodies {
-		if records[i] != nil {
-			continue
-		}
 		rec := new(v.ClusterRecord)
 		epoch, ok := decodeEvent(f.MustGet(), rec)
 		if !ok || streamRef(rec) != ref || rec.GetVersion() != after+uint64(i)+1 {
@@ -171,30 +151,4 @@ func (g *gateway) checkPosition(tx fdb.ReadTransaction, rec *v.ClusterRecord, s 
 		return gap()
 	}
 	return nil
-}
-
-// recentEvents retains a bounded set of immutable, already copied records.
-// A collision or a stale replica can only cause a miss.
-type recentEvents struct {
-	slots [4096]atomic.Pointer[v.ClusterRecord]
-	hits  atomic.Int64
-}
-
-func (r *recentEvents) slot(ref store.StreamRef) *atomic.Pointer[v.ClusterRecord] {
-	return &r.slots[store.Shard(ref, len(r.slots))]
-}
-
-func (r *recentEvents) put(rec *v.ClusterRecord) {
-	if proto.Size(rec) <= 4096 {
-		r.slot(streamRef(rec)).Store(rec)
-	}
-}
-
-func (r *recentEvents) get(ref store.StreamRef, version uint64, position string) *v.ClusterRecord {
-	rec := r.slot(ref).Load()
-	if rec == nil || streamRef(rec) != ref || rec.GetVersion() != version || rec.GetPosition() != position {
-		return nil
-	}
-	r.hits.Add(1)
-	return proto.CloneOf(rec)
 }

@@ -645,35 +645,18 @@ func (g *gateway) changeGrant(ctx context.Context, name, id string, release bool
 	return err
 }
 
+// Ack ends a grant. A failed transaction leaves the page eligible for redelivery
+// after expiry.
 func (g *gateway) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
-	_, err := g.ack(ctx, r, false)
-	if err != nil {
-		return nil, err
-	}
-	return new(v.AckResponse), nil
-}
-
-// ack can move directly to the next grant on the same shard. A failed
-// transaction leaves the old page eligible for redelivery after expiry.
-func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.PullResponse, error) {
 	name := r.GetSubscriber()
 	var ticket grantToken
 	if !valid(name) || len(r.GetGrantId()) > 8192 || json.Unmarshal([]byte(r.GetGrantId()), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
 		return nil, invalid()
 	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullResponse, error) {
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.AckResponse, error) {
 		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
 		running := g.checkRunning(tx, ticket.Shard)
-		var limit fdb.FutureByteSlice
-		if advance {
-			limit = tx.Get(g.limitKey(ticket.Shard, name))
-		}
-		// Launch both reads together. Concurrent appends can only raise the tail.
-		var counter fdb.FutureByteSlice
-		if advance {
-			counter = tx.Snapshot().Get(g.key(ticket.Shard, "counter"))
-		}
 		if e := cmp.Or(running(), g.audited(tx)); e != nil {
 			return nil, e
 		}
@@ -697,7 +680,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			catchUps := l.Active.CatchUps
 			l.Active = nil
 			tx.Set(key, encodeLane(l))
-			return new(v.PullResponse), g.settle(tx, ticket, catchUps, l, r)
+			return new(v.AckResponse), g.settle(tx, ticket, catchUps, l, r)
 		}
 		if _, e := g.stamp(ticket.Shard, ticket.Stop); e != nil {
 			return nil, gap()
@@ -736,33 +719,8 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 				return nil, err
 			}
 		}
-		if advance {
-			tail, e := g.total(counter.MustGet())
-			if e != nil || tail < l.Checkpoint {
-				return nil, gap()
-			}
-			if tail, e = reach(limit.MustGet(), tail); e != nil {
-				return nil, e
-			}
-			if !l.Paused && !l.Frozen && tail > l.Checkpoint {
-				if l.Generation == math.MaxUint64 {
-					return nil, gap()
-				}
-				if e := g.recount(tx, ticket.Shard, name, &l); e != nil {
-					return nil, e
-				}
-				p, e := g.reserve(tx, name, ticket.Shard, l, tail, counter.MustGet())
-				if e != nil {
-					return nil, e
-				}
-				if !g.clockNow().Add(skew).Before(expires) {
-					return nil, connect.NewError(connect.CodeAborted, "expired grant")
-				}
-				return p, nil
-			}
-		}
 		tx.Set(key, encodeLane(l))
-		return new(v.PullResponse), nil
+		return new(v.AckResponse), nil
 	})
 }
 

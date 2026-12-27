@@ -90,7 +90,7 @@ func (g *gateway) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 					return nil, gap()
 				}
 				ref := store.StreamRef{Type: typ, ID: id}
-				page, err := g.blockPage(tx, ref, n-1, n, row.Value, nil, 1)
+				page, err := g.blockPage(tx, ref, n-1, n, row.Value, 1)
 				if err != nil {
 					return nil, err
 				}

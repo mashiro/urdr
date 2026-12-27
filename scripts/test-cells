@@ -100,7 +100,7 @@ run_suite() {
             TestClearedReactorWaitsForItsRegistration TestClearedGroupGoesOnWithItsOtherShard
             TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
             TestRunningViewGoesOnBesideAClearedLane
-            TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
+            TestPullGoesOnAfterADamagedLane TestDeleteResumesStepSweep
             TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
@@ -113,7 +113,7 @@ run_suite() {
             TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
             TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult
             TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
-            TestDeletionCountIsCorrectedByAnAcknowledgement TestDeletionRemovesALongFailure
+            TestDeletionRemovesALongFailure
             TestDeletionBesideAClearedLane TestARestoreStopsADeletion
             TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
             TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing

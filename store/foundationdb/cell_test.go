@@ -16,7 +16,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -24,7 +23,6 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/foundationdb/internal/history"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -199,15 +197,6 @@ func TestRecovery(t *testing.T) {
 		return g
 	}
 	g := reopen()
-	db, e := pgxpool.New(ctx, "host=/var/run/postgresql user=postgres dbname=postgres")
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer db.Close()
-	r, e := history.Open(ctx, db, g.source, g.compactPosition)
-	if e != nil {
-		t.Fatal(e)
-	}
 	first, e := g.CommitDecision(ctx, decision("cart", "first", 0, 256))
 	if e != nil {
 		t.Fatal(e)
@@ -225,9 +214,6 @@ func TestRecovery(t *testing.T) {
 	p, e := pullGrant(ctx, g, reader)
 	if e != nil || len(p.GetRecords()) != 256 {
 		t.Fatal(e, len(p.GetRecords()))
-	}
-	if e = r.Save(ctx, p.GetRecords()); e != nil {
-		t.Fatal(e)
 	}
 	passed := func(want v.PassedResponse_Status) {
 		t.Helper()
@@ -251,80 +237,22 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.Ack(ctx, ack(p)); connect.CodeOf(e) != connect.CodeAborted {
 		t.Fatal(e)
 	}
-	g.attachReplica(r)
-	bad := proto.CloneOf(q)
-	bad.GetRecords()[0].GetEvent().SetData([]byte("conflicting copy"))
-	if _, e = g.copyAndAdvance(ctx, "copy", bad); e == nil {
-		t.Fatal("copy conflict accepted")
-	}
 	passed(v.PassedResponse_STATUS_WAITING)
-	next, e := g.copyAndAdvance(ctx, "copy", q)
+	if _, e = g.Ack(ctx, ack(q)); e != nil {
+		t.Fatal(e)
+	}
+	next, e := pullGrant(ctx, g, reader)
 	if e != nil || len(next.GetRecords()) != 1 || next.GetRecords()[0].GetVersion() != 257 {
 		t.Fatal(next, e)
 	}
 	passed(v.PassedResponse_STATUS_PASSED)
-	if _, e = g.copyAndAdvance(ctx, "copy", next); e != nil {
+	if _, e = g.Ack(ctx, ack(next)); e != nil {
 		t.Fatal(e)
-	}
-	if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "cart"}, 0, 257); err != nil || len(rows) != 257 {
-		t.Fatal(len(rows), err)
 	}
 
 	page, e := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "cart", AfterVersion: 255}.Build())
 	if e != nil || len(page.GetRecords()) != 2 || page.GetRecords()[0].GetPosition() != tokens.End(t, first.GetToken()) {
 		t.Fatal(page, e)
-	}
-}
-
-func TestRecentEvents(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	g, err := openCart("/tmp/4500.cluster", "recent", "recent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.CommitDecision(ctx, decision("one", "add", 0, 1)); err != nil {
-		t.Fatal(err)
-	}
-	g.tail = new(recentEvents)
-	read := func(t *testing.T) *v.ClusterRecord {
-		t.Helper()
-		page, err := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "one"}.Build())
-		if err != nil || len(page.GetRecords()) != 1 {
-			t.Fatalf("ReadHistory = %v, %v", page, err)
-		}
-		return page.GetRecords()[0]
-	}
-	want := read(t)
-	g.tail.put(proto.CloneOf(want))
-	got := read(t)
-	if !proto.Equal(got, want) || g.tail.hits.Load() != 1 {
-		t.Fatalf("read = %v, hits = %d, want the cached record", got, g.tail.hits.Load())
-	}
-	got.GetEvent().SetData([]byte("changed by reader"))
-	if again := read(t); !proto.Equal(again, want) || g.tail.hits.Load() != 2 {
-		t.Fatalf("second read = %v, want an independent copy", again)
-	}
-
-	for _, tc := range []struct {
-		name   string
-		change func(*v.ClusterRecord)
-	}{
-		{"type", func(r *v.ClusterRecord) { r.SetStreamType("task") }},
-		{"id", func(r *v.ClusterRecord) { r.SetStreamId("two") }},
-		{"version", func(r *v.ClusterRecord) { r.SetVersion(2) }},
-		{"position", func(r *v.ClusterRecord) { r.SetPosition("stale") }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Force a collision in the requested slot regardless of the hash.
-			other := proto.CloneOf(want)
-			tc.change(other)
-			g.tail.slot(streamRef(want)).Store(other)
-			before := g.tail.hits.Load()
-			if got := read(t); !proto.Equal(got, want) || g.tail.hits.Load() != before {
-				t.Fatalf("read = %v, want a cache miss and the original log record", got)
-			}
-		})
 	}
 }
 
@@ -390,11 +318,6 @@ func TestConcurrentReplay(t *testing.T) {
 func TestSourceScope(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	db, e := pgxpool.New(ctx, "host=/var/run/postgresql user=postgres dbname=postgres")
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer db.Close()
 	var first *v.PullResponse
 	for i, path := range []string{"/tmp/4500.cluster", "/tmp/4501.cluster"} {
 		name := "shop" + strconv.Itoa(i)
@@ -402,11 +325,6 @@ func TestSourceScope(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		r, e := history.Open(ctx, db, name, g.compactPosition)
-		if e != nil {
-			t.Fatal(e)
-		}
-		g.attachReplica(r)
 		if _, e = g.CommitDecision(ctx, decision("same", "same", 0, 1)); e != nil {
 			t.Fatal(e)
 		}
@@ -420,21 +338,12 @@ func TestSourceScope(t *testing.T) {
 		if first == nil {
 			first = p
 		} else {
-			if e = r.Save(ctx, first.GetRecords()); e == nil {
-				t.Fatal("foreign position accepted")
-			}
 			if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "copy", GrantId: first.GetGrantId()}.Build()); connect.CodeOf(e) != connect.CodeAborted {
 				t.Fatal(e)
 			}
-			if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); err != nil || len(rows) != 0 {
-				t.Fatal("checking for foreign history", rows, err)
-			}
 		}
-		if _, e = g.copyAndAdvance(ctx, "copy", p); e != nil {
+		if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "copy", GrantId: p.GetGrantId()}.Build()); e != nil {
 			t.Fatal(e)
-		}
-		if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); err != nil || !proto.Equal(rows[1], p.GetRecords()[0]) {
-			t.Fatal(rows, err)
 		}
 	}
 }
@@ -571,30 +480,20 @@ func TestTypedPacket(t *testing.T) {
 	if e != nil || len(page.GetRecords()) != 5 {
 		t.Fatal(page, e)
 	}
-	db, e := pgxpool.New(ctx, "host=/var/run/postgresql user=postgres dbname=postgres")
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer db.Close()
-	replica, e := history.Open(ctx, db, g.source, g.compactPosition)
-	if e != nil {
-		t.Fatal(e)
-	}
-	peer.attachReplica(replica)
-	if _, e = peer.copyAndAdvance(ctx, "reader", page); e != nil {
+	if _, e = peer.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); e != nil {
 		t.Fatal(e)
 	}
 	offset := 0
 	for i, cmd := range []*v.CommitDecisionRequest{a, b} {
 		ref := streamRef(cmd)
-		records, err := replica.Load(ctx, ref, 0, 5)
-		if err != nil || len(records) != len(cmd.GetEvents()) {
-			t.Fatal(ref, records, err)
+		history, err := peer.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: ref.Type, StreamId: ref.ID}.Build())
+		if err != nil || len(history.GetRecords()) != len(cmd.GetEvents()) {
+			t.Fatal(ref, history, err)
 		}
 		for j := range cmd.GetEvents() {
 			rec := page.GetRecords()[offset]
 			offset++
-			if streamRef(rec) != ref || rec.GetVersion() != uint64(j+1) || !proto.Equal(rec, records[rec.GetVersion()]) {
+			if streamRef(rec) != ref || rec.GetVersion() != uint64(j+1) || !proto.Equal(rec, history.GetRecords()[j]) {
 				t.Fatal(i, j, rec)
 			}
 		}

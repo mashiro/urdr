@@ -42,9 +42,6 @@ AuditAge-age damage
 AuditAge-expiry age
 AuditAge-normal 40 damage age
 AuditAge-renewal damage
-Cells-normal 289 pinned durable
-Cells-rebind pinned
-Cells-scope durable
 Checkpoint-early processed
 Checkpoint-normal 496 processed
 ClaimAudit-absent won
