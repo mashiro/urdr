@@ -1689,6 +1689,7 @@ the console offer the common ones without code.
   `urdr.AdminStreams(app.Streams()...)` lets it read every stream type of
   the application.
   Or serve from a migrated Cell via `admin.Serve(ctx, addr, cell, opts...)` / `admin.Standalone(cell, opts...)` with `admin.BasicAuth` or `admin.AuthFunc`.
+  For a company login, put an authenticating proxy in front, or call an OIDC library in `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <relay> <version>`,
