@@ -555,12 +555,11 @@ func (b0 StreamSnapshot_builder) Build() *StreamSnapshot {
 
 // FoldedState is the state of a stream as an App stores it.
 type FoldedState struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_State   []byte                 `protobuf:"bytes,1,opt,name=state,proto3"`
-	xxx_hidden_Cases   []int32                `protobuf:"varint,2,rep,packed,name=cases,proto3"`
-	xxx_hidden_LeftOut []int32                `protobuf:"varint,3,rep,packed,name=left_out,json=leftOut,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_State []byte                 `protobuf:"bytes,1,opt,name=state,proto3"`
+	xxx_hidden_Cases []int32                `protobuf:"varint,2,rep,packed,name=cases,proto3"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *FoldedState) Reset() {
@@ -602,13 +601,6 @@ func (x *FoldedState) GetCases() []int32 {
 	return nil
 }
 
-func (x *FoldedState) GetLeftOut() []int32 {
-	if x != nil {
-		return x.xxx_hidden_LeftOut
-	}
-	return nil
-}
-
 func (x *FoldedState) SetState(v []byte) {
 	if v == nil {
 		v = []byte{}
@@ -620,21 +612,14 @@ func (x *FoldedState) SetCases(v []int32) {
 	x.xxx_hidden_Cases = v
 }
 
-func (x *FoldedState) SetLeftOut(v []int32) {
-	x.xxx_hidden_LeftOut = v
-}
-
 type FoldedState_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// In the encoding of the application.
 	State []byte
-	// The field numbers of the event cases that it comes from, in their order.
-	// 0 is an event that the App did not know.
+	// The field numbers of the event cases that it comes from, in their order. Only
+	// an App that knows them all uses the state.
 	Cases []int32
-	// The cases that the App did not know, and which the state therefore leaves out.
-	// Only an App that does not know them either uses the state.
-	LeftOut []int32
 }
 
 func (b0 FoldedState_builder) Build() *FoldedState {
@@ -643,7 +628,6 @@ func (b0 FoldedState_builder) Build() *FoldedState {
 	_, _ = b, x
 	x.xxx_hidden_State = b.State
 	x.xxx_hidden_Cases = b.Cases
-	x.xxx_hidden_LeftOut = b.LeftOut
 	return m0
 }
 
@@ -11616,11 +11600,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x0eStreamSnapshot\x12#\n" +
 	"\rstate_version\x18\x01 \x01(\tR\fstateVersion\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\fR\x04data\"T\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\"9\n" +
 	"\vFoldedState\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\fR\x05state\x12\x14\n" +
-	"\x05cases\x18\x02 \x03(\x05R\x05cases\x12\x19\n" +
-	"\bleft_out\x18\x03 \x03(\x05R\aleftOut\"\xd6\x01\n" +
+	"\x05cases\x18\x02 \x03(\x05R\x05cases\"\xd6\x01\n" +
 	"\x12ReadHistoryRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12#\n" +
 	"\rafter_version\x18\x02 \x01(\x04R\fafterVersion\x12'\n" +

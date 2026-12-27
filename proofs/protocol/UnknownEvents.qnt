@@ -1,59 +1,49 @@
 // A new release stores a kind of event, Y, that the old one does not know. Both run.
 // A state without Y is not what the stream has come to, so the old release may not
-// decide on it. It may if the contract says that Y does not matter to a release that
-// does not know it.
+// decide on it.
 //
 // The old release sees Y in the history that it reads. When Y comes after that, the
 // Cell refuses the decision, because the stream has another version.
 //
-// The releases have the same version of the state, and share its snapshots. One of a
-// state without Y says that it leaves Y out, and only the old release uses it. The old
-// release can convert the events that it reads (Upcast). Y does not get to that
-// function, which could turn it into an event that the release knows.
+// The releases have the same version of the state, and share its snapshots. A snapshot
+// says which kinds of events it comes from. So the old release sees that one has Y, and
+// reads the history instead. The old release can convert the events that it reads
+// (Upcast). Y does not get to that function, which could turn it into an event that the
+// release knows.
 module UnknownEvents {
   pure val fault = "normal"
   pure val last = 3
 
   pure val releases = Set("old", "new")
-  // blind tells that the state leaves a Y out.
-  type Attempt = { active: bool, height: int, blind: bool }
-  pure val idle: Attempt = { active: false, height: 0, blind: false }
+  type Attempt = { active: bool, height: int }
+  pure val idle: Attempt = { active: false, height: 0 }
 
-  // Whether Y does not matter to a release that does not know it.
-  var ignorable: bool
   // The stream of the commands.
   var height: int
   var hasY: bool
-  // blind: it leaves Y out. labeled: it says so.
-  var snapshot: { height: int, blind: bool, labeled: bool }
+  // later: the stream has a Y that is not in the snapshot.
+  var snapshot: { height: int, hasY: bool, later: bool }
   var attempts: str -> Attempt
-  // History for the invariants. No step reads it to decide anything.
+  // History for the invariant. No step reads it to decide anything.
   var wrong: bool
-  var spoiled: bool
 
-  action init = {
-    nondet harmless = Set(true, false).oneOf()
-    // An earlier process can have left a snapshot without Y.
-    nondet left = Set(true, false).oneOf()
-    all {
-      ignorable' = harmless,
-      height' = if (left) 1 else 0, hasY' = left,
-      snapshot' = { height: if (left) 1 else 0, blind: left, labeled: left },
-      attempts' = releases.mapBy(_ => idle), wrong' = false, spoiled' = false,
-    }
+  action init = all {
+    height' = 0, hasY' = false, snapshot' = { height: 0, hasY: false, later: false },
+    attempts' = releases.mapBy(_ => idle), wrong' = false,
   }
 
   action keepStream = all { height' = height, hasY' = hasY, snapshot' = snapshot }
-  action keepHistory = all { wrong' = wrong, spoiled' = spoiled }
 
   action begin(release: str, fromSnapshot: bool): bool = {
-    val left = if (fromSnapshot) snapshot.blind or (release == "old" and hasY) else release == "old" and hasY
-    val refused = release == "old" and not(ignorable) and hasY and fault != "blind" and fault != "converted"
+    // The old release goes on without a snapshot that has Y.
+    val used = fromSnapshot and (release == "new" or not(snapshot.hasY) or fault == "silent")
+    val read = if (used) snapshot.later else hasY
+    val refused = release == "old" and read and fault != "blind" and fault != "converted"
     all {
       not(attempts.get(release).active), height < last,
-      fromSnapshot implies (snapshot.height > 0 and (release == "old" or not(snapshot.labeled) or fault == "reused")),
-      attempts' = if (refused) attempts else attempts.set(release, { active: true, height: height, blind: left }),
-      ignorable' = ignorable, keepStream, keepHistory,
+      fromSnapshot implies snapshot.height > 0,
+      attempts' = if (refused) attempts else attempts.set(release, { active: true, height: height }),
+      wrong' = wrong, keepStream,
     }
   }
 
@@ -63,14 +53,13 @@ module UnknownEvents {
     all {
       a.active,
       y implies release == "new",
-      attempts' = attempts.set(release, idle), ignorable' = ignorable,
-      if (a.height != height and fault != "unversioned") all { keepStream, keepHistory }
+      attempts' = attempts.set(release, idle),
+      if (a.height != height and fault != "unversioned") all { keepStream, wrong' = wrong }
       else all {
         height' = height + 1, hasY' = (hasY or y),
         // What the state leaves out by the time of the commit counts.
-        wrong' = (wrong or (a.blind and release == "new") or ((a.blind or (release == "old" and hasY)) and not(ignorable))),
-        snapshot' = if (snapshots) { height: height + 1, blind: a.blind, labeled: a.blind and fault != "kept" and fault != "converted" } else snapshot,
-        spoiled' = (spoiled or (snapshots and a.blind and (fault == "kept" or fault == "converted"))),
+        wrong' = (wrong or (release == "old" and hasY)),
+        snapshot' = if (snapshots) { height: height + 1, hasY: hasY or y, later: false } else { ...snapshot, later: snapshot.later or y },
       },
     }
   }
@@ -80,12 +69,10 @@ module UnknownEvents {
       { nondet from = Set(true, false).oneOf() begin(release, from) },
       { nondet y = Set(true, false).oneOf() nondet snapshots = Set(true, false).oneOf() commit(release, y, snapshots) },
     } },
-    all { attempts' = attempts, ignorable' = ignorable, keepStream, keepHistory },
+    all { attempts' = attempts, wrong' = wrong, keepStream },
   }
 
-  // No decision leaves out an event that matters to it.
+  // No decision leaves out an event of its stream.
   val informed = not(wrong)
-  // No release stores a snapshot of a state without an event that does not say so.
-  val clean = not(spoiled)
-  val safety = informed and clean
+  val safety = informed
 }

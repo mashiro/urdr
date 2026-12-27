@@ -107,24 +107,15 @@ func UnknownEvent(err error) (need EventNeed, id, source string) {
 type EventNeed struct {
 	Type   string
 	Number int32
-	// Code says that the worker has to handle the event itself. It is not enough that a
-	// decision may leave out the event.
-	Code bool
 	// Other says that another stream has the event.
 	Other bool
 }
 
-const (
-	needCode  = "/code"
-	needOther = "/other"
-)
+const needOther = "/other"
 
 // String returns the name of the need (ParkedEvent.needs).
 func (n EventNeed) String() string {
 	name := n.Type + "/" + strconv.Itoa(int(n.Number))
-	if n.Code {
-		name += needCode
-	}
 	if n.Other {
 		name += needOther
 	}
@@ -134,7 +125,6 @@ func (n EventNeed) String() string {
 // ParseEventNeed reads the name of a need. It can be of a release with other names.
 func ParseEventNeed(name string) (n EventNeed, ok bool) {
 	name, n.Other = strings.CutSuffix(name, needOther)
-	name, n.Code = strings.CutSuffix(name, needCode)
 	i := strings.LastIndexByte(name, '/')
 	if i < 0 {
 		return EventNeed{}, false

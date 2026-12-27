@@ -66,8 +66,8 @@ const (
 	// its stream in this process. At most 128 may wait. Try it again later.
 	ReasonOverloaded Reason = cellatomic.OverloadedReason
 	// ReasonEventUnknown is of a command that this release did not decide, because
-	// it does not know a stored event that the decision depends on. A later release
-	// has stored it (Ignorable). Send the same request to a process of that release,
+	// it does not know a stored event of a stream that the decision depends on. A later release
+	// has stored it. Send the same request to a process of that release,
 	// as the generated client does. If the request has a command ID, an earlier
 	// attempt may have been decided, and that process then answers with its outcome.
 	ReasonEventUnknown Reason = cellatomic.EventUnknownReason

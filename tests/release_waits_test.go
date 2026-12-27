@@ -216,9 +216,9 @@ func (c retriedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest)
 	return out, err
 }
 
-// A View of every case has to handle the event, although a decision may ignore it.
-// So the former release does not get it again and again.
-func TestAViewWaitsForAnIgnorableEvent(t *testing.T) {
+// A View of every case has to handle the event. The former release does not get it
+// again and again.
+func TestAViewWaitsForAnUnknownEvent(t *testing.T) {
 	for name, converts := range map[string]bool{"every case": false, "an upcaster": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -226,7 +226,6 @@ func TestAViewWaitsForAnIgnorableEvent(t *testing.T) {
 				retried := retriedCell{mu: new(sync.Mutex), again: map[string]int{}}
 				cell := open(func(c urdr.Cell) urdr.Cell { retried.Cell = c; return retried }).cell
 				now := open(nil)
-				urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
 				former := newFormerRelease(cell)
 				var cases []urdr.ProjectOption[*testv1.FormerAccountEvent]
 				if converts {

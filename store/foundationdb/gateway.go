@@ -559,7 +559,7 @@ func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.T
 func valid(s string) bool { return cellatomic.ValidName(s) }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{60, source, shards}
+	config := tuple.Tuple{61, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

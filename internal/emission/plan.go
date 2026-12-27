@@ -36,7 +36,7 @@ func extension(active, declared *v.EmissionContract, has written) (*v.EmissionCo
 		}
 		same := a != nil && a.GetEventUnion() == t.GetEventUnion() && sameCases(a, t) == nil
 		if !old && (!same || Rules(a) != Rules(t)) && keepsWork(active, t) {
-			replaceType(next, marked(a, t))
+			replaceType(next, t)
 			continue
 		}
 		if !same {
@@ -51,8 +51,7 @@ func extension(active, declared *v.EmissionContract, has written) (*v.EmissionCo
 		}
 		n := find(next, t.GetStreamType())
 		for _, c := range t.GetCases() {
-			if k := caseOf(n, c.GetNumber()); k != nil {
-				k.SetIgnorable(k.GetIgnorable() || c.GetIgnorable())
+			if caseOf(n, c.GetNumber()) != nil {
 				continue
 			}
 			waits := old && slices.ContainsFunc(reaches(t, c), func(name string) bool { return slices.Contains(waiting, name) })
@@ -131,12 +130,12 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		}
 		// Stored events never lose their case, also when the code no longer
 		// has it. Without this release's word on it, such a case may become any.
-		n := marked(a, t)
+		n := proto.CloneOf(t)
 		for _, c := range a.GetCases() {
 			if slices.ContainsFunc(n.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
 				continue
 			}
-			if converted && !c.GetIgnorable() {
+			if converted {
 				return nil, conflict("the stream type %q has the event case %q, which this release does not know: keep the case in %s", typ, c.GetName(), t.GetEventUnion())
 			}
 			n.SetCases(append(n.GetCases(), proto.CloneOf(c)))

@@ -86,7 +86,7 @@ type Command[S any, C proto.Message] struct {
 
 type keptStream interface {
 	seed(id string)
-	snapshotName() string
+	snapshotStateVersion() string
 	knows(ctx context.Context, id string, seen caseSet) error
 	only(number int32) bool
 }

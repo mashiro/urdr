@@ -221,24 +221,24 @@ func (s *Stream[S, E]) misses(seen caseSet) []int32 {
 	return out
 }
 
-// pack returns a state for a snapshot. It says which events the state leaves out: a
-// release that knows them would take it for the whole state.
+// pack returns a state for a snapshot. It says which events the state comes from, so
+// that a release that does not know one of them notices.
 func (s *Stream[S, E]) pack(state S, seen caseSet) ([]byte, error) {
 	data, err := s.encodeState(state)
 	if err != nil {
 		return nil, err
 	}
-	return proto.MarshalOptions{Deterministic: true}.Marshal(v.FoldedState_builder{State: data, Cases: seen, LeftOut: s.misses(seen)}.Build())
+	return proto.MarshalOptions{Deterministic: true}.Marshal(v.FoldedState_builder{State: data, Cases: seen}.Build())
 }
 
-// unpack returns the state of a snapshot that leaves out exactly the events that this
-// release does not know. It cannot say what another release made of one of them.
+// unpack returns the state of a snapshot without an event that this release does not
+// know. It cannot say what another release made of one.
 func (s *Stream[S, E]) unpack(data []byte) (state S, seen caseSet, err error) {
 	var folded v.FoldedState
 	if err := proto.Unmarshal(data, &folded); err != nil {
 		return state, nil, err
 	}
-	if !slices.Equal(s.misses(folded.GetCases()), folded.GetLeftOut()) {
+	if len(s.misses(folded.GetCases())) > 0 {
 		return state, nil, errOtherEvents
 	}
 	state, err = s.decodeState(folded.GetState())
@@ -401,7 +401,7 @@ func (s *Stream[S, E]) snapshot(ref store.StreamRef, before uint64, seen caseSet
 		slog.Warn("urdr: encoding a snapshot failed", "stream", ref, "err", err)
 		return nil
 	}
-	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotName(), Snapshot: store.Snapshot{Version: version, Data: data}}}
+	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotStateVersion(), Snapshot: store.Snapshot{Version: version, Data: data}}}
 }
 
 // HistoryPage is a page of a stream's events.
@@ -441,8 +441,7 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 // no error: it has the zero state and version 0.
 //
 // In the Load of a command and in a handler, it fails with ReasonEventUnknown if
-// the stream has an event that this release does not know and that matters
-// (Ignorable). Elsewhere the state is what the events that it knows make of it.
+// the stream has an event that this release does not know. Elsewhere the state is what the events that it knows make of it.
 func (s *Stream[S, E]) State(ctx context.Context, id string) (S, uint64, error) {
 	return s.StateAt(ctx, id, 0)
 }

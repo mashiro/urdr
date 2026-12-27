@@ -121,55 +121,30 @@ func TestADecisionNeedsEveryEventOfItsStreams(t *testing.T) {
 // The function of an upcaster can take an event that it does not know for another one.
 // The release still sees that it misses the event.
 func TestAnUpcasterDoesNotGetAnUnknownEvent(t *testing.T) {
-	for name, ignorable := range map[string]bool{"used": false, "ignorable": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-				testUpcasterOfUnknownEvents(t, func() *deployment {
-					now := open(nil)
-					now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
-					now.accounts.SnapshotEvery(2, "1")
-					if ignorable {
-						urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
-					}
-					return now
-				}, ignorable)
-			})
-		})
-	}
-}
-
-func testUpcasterOfUnknownEvents(t *testing.T, open func() *deployment, ignorable bool) {
-	ctx := awaitCtx(t)
-	former := newConvertingRelease(open().cell, func(s *oldStream) { s.SnapshotEvery(2, "1") })
-	var deposits atomic.Int64
-	urdr.On(urdr.NewAction(former.app, "deposits"), former.accounts, (*testv1.FormerAccountEvent).GetDeposited, "count", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
-		deposits.Add(1)
-		return nil
-	})
-	former.start(t)
-	now := open()
-	storeWithdrawal(t, now, "a", mostMoney)
-	want := int64(1)
-	if ignorable {
-		for range 2 { // The former release stores a snapshot at 4.
-			if _, err := former.deposit.Execute(ctx, depositReq("a", 0)); err != nil {
-				t.Fatal(err)
-			}
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		start := func() *deployment {
+			now := open(nil)
+			now.accounts.Upcast("1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e })
+			return now
 		}
-		want = 3
-	} else {
+		ctx := awaitCtx(t)
+		former := newConvertingRelease(start().cell)
+		var deposits atomic.Int64
+		urdr.On(urdr.NewAction(former.app, "deposits"), former.accounts, (*testv1.FormerAccountEvent).GetDeposited, "count", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+			deposits.Add(1)
+			return nil
+		})
+		former.start(t)
+		storeWithdrawal(t, start(), "a", mostMoney)
 		_, err := former.deposit.Execute(ctx, depositReq("a", 0))
 		wantMissed(t, err)
-	}
-	if state, version, err := open().accounts.State(ctx, "a"); err != nil || version != uint64(want)+1 || state.Balance != 0 {
-		t.Errorf("the new release reads %+v at %d, %v", state, version, err)
-	}
-	urdrtest.Run(t, former.app)
-	urdrtest.Settle(t, former.app)
-	if n := deposits.Load(); n != want {
-		t.Errorf("the handler of deposits got %d events, and there are %d", n, want)
-	}
+		urdrtest.Run(t, former.app)
+		urdrtest.Settle(t, former.app)
+		if n := deposits.Load(); n != 1 {
+			t.Errorf("the handler of deposits got %d events, and there is one", n)
+		}
+	})
 }
 
 // slowCommit commits the first command with an event after its client was told that the
@@ -241,41 +216,20 @@ func TestAnUncertainCommandIsNotSentToAnotherRelease(t *testing.T) {
 	})
 }
 
-// A release does not hand on a state that misses an event, whether that matters
-// to its own decisions or not.
-func TestNoSnapshotMissesAnEvent(t *testing.T) {
+// The former release does not use a snapshot that has an event which it does not know.
+func TestNoSnapshotHidesAnEvent(t *testing.T) {
 	t.Parallel()
 	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
-		every := func(s *oldStream) { s.SnapshotEvery(2, "1") }
-		former := newFormerRelease(open(nil).cell, every)
+		now := open(nil)
+		now.accounts.SnapshotEvery(2, "1")
+		now.migrate(t)
+		storeWithdrawal(t, now, "a", 1) // It stores a snapshot at 2.
+		former := newFormerRelease(open(nil).cell, func(s *oldStream) { s.SnapshotEvery(2, "1") })
 		former.start(t)
-		if _, err := former.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-			t.Fatal(err)
-		}
-		start := func() *deployment {
-			now := open(nil)
-			now.accounts.SnapshotEvery(2, "1")
-			urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
-			return now
-		}
-		now := start()
-		if _, err := now.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
-			t.Fatal(err)
-		}
-		for i := range 5 {
-			if _, err := former.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-				t.Fatal(i, err)
-			}
-		}
-		// A process without a kept state reads the last snapshot.
-		if state, version, err := start().accounts.State(ctx, "a"); err != nil || version != 7 || state.Balance != 5 {
-			t.Errorf("the new release reads %+v at %d, %v", state, version, err)
-		}
-		if _, err := now.deposit.Execute(ctx, depositReq("a", 1)); err != nil { // It stores a snapshot at 8.
-			t.Fatal(err)
-		}
-		if state, version, err := newFormerRelease(open(nil).cell, every).accounts.State(ctx, "a"); err != nil || version != 8 || state.Balance != 7 {
+		_, err := former.deposit.Execute(ctx, depositReq("a", 1))
+		wantMissed(t, err)
+		if state, version, err := former.accounts.State(ctx, "a"); err != nil || version != 2 || state.Balance != 1 {
 			t.Errorf("the former release reads %+v at %d, %v", state, version, err)
 		}
 	})
@@ -296,68 +250,6 @@ func TestAnEventBetweenADecisionAndItsCommit(t *testing.T) {
 		// The decision without the event gets to the Cell last, and is not stored.
 		if err := slow.later(); connect.CodeOf(err) != connect.CodeAborted {
 			t.Errorf("the Cell answered %v to a decision without the event", err)
-		}
-	})
-}
-
-// historyReads counts the reads of a stream from its start and the snapshots in them.
-type historyReads struct {
-	urdr.Cell
-	whole, snapshots int
-}
-
-func (c *historyReads) ReadHistory(ctx context.Context, r *v.ReadHistoryRequest) (*v.ReadHistoryResponse, error) {
-	out, err := c.Cell.ReadHistory(ctx, r)
-	if err == nil && r.GetAfterVersion() == 0 {
-		if out.HasSnapshot() {
-			c.snapshots++
-		} else {
-			c.whole++
-		}
-	}
-	return out, err
-}
-
-// A release that has dropped an ignorable event keeps snapshots of its own. Neither
-// release uses the ones of the other.
-func TestSnapshotsWithoutAnIgnorableEvent(t *testing.T) {
-	t.Parallel()
-	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		now := open(nil)
-		now.accounts.SnapshotEvery(2, "1")
-		urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
-		now.migrate(t)
-		storeWithdrawal(t, now, "a", 1) // It stores a snapshot at 2.
-		every := func(s *oldStream) { s.SnapshotEvery(2, "1") }
-		read := func() (balance int64, whole, snapshots int) {
-			t.Helper()
-			counts := &historyReads{Cell: open(nil).cell}
-			former := newFormerRelease(counts, every)
-			former.start(t)
-			state, _, err := former.accounts.State(ctx, "a")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return state.Balance, counts.whole, counts.snapshots
-		}
-		if balance, whole, _ := read(); balance != 1 || whole != 1 {
-			t.Errorf("the balance %d after %d reads of the whole stream", balance, whole)
-		}
-		former := newFormerRelease(open(nil).cell, every)
-		former.start(t)
-		for range 2 {
-			if _, err := former.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if balance, whole, snapshots := read(); balance != 3 || whole != 0 || snapshots != 1 {
-			t.Errorf("the balance %d after %d reads of the whole stream and %d snapshots", balance, whole, snapshots)
-		}
-		again := open(nil)
-		again.accounts.SnapshotEvery(2, "1")
-		if state, version, err := again.accounts.State(ctx, "a"); err != nil || version != 4 || state.Balance != 2 {
-			t.Errorf("the new release reads %+v at %d, %v", state, version, err)
 		}
 	})
 }
@@ -414,22 +306,6 @@ func TestANewEventHoldsUpOnlyItsStreams(t *testing.T) {
 	})
 }
 
-// The release says that the event does not matter to one that does not know it.
-func TestAnIgnorableEventHoldsNobodyUp(t *testing.T) {
-	t.Parallel()
-	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		former := newFormerRelease(open(nil).cell)
-		former.start(t)
-		now := open(nil)
-		urdr.Ignorable(now.accounts, (*testv1.AccountEvent).GetWithdrawn)
-		storeWithdrawal(t, now, "a", 1)
-		if _, err := former.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
-			t.Error(err)
-		}
-	})
-}
-
 // A release that only reads the event is released first.
 func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 	t.Parallel()
@@ -463,14 +339,6 @@ func TestANewEventIsReleasedInTwoSteps(t *testing.T) {
 		wantCode(t, ops.CheckEmission(ctx, former.app), connect.CodeFailedPrecondition)
 		if res, err := reads.deposit.Execute(ctx, depositReq("a", 3)); err != nil || res.State.Balance != 3 {
 			t.Errorf("the release that reads the event decided %+v, %v", res, err)
-		}
-		drops := open(nil)
-		urdr.Ignorable(drops.accounts, (*testv1.AccountEvent).GetWithdrawn)
-		if err := ops.CheckEmission(ctx, drops.app); err != nil {
-			t.Fatal(err)
-		}
-		if err := ops.CheckEmission(ctx, former.app); err != nil {
-			t.Error("after a release has made it ignorable:", err)
 		}
 	})
 }

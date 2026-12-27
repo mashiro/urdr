@@ -46,7 +46,7 @@ const generationMark = "\x1f"
 // ValidNamespace checks a namespace of unique values.
 func ValidNamespace(s string) bool { return ValidName(s) && !strings.Contains(s, generationMark) }
 
-// StoredNamespace is where a generation of a namespace keeps its claims.
+// StoredNamespace is the name that a version of a list has its rows under.
 func StoredNamespace(namespace string, generation uint64) string {
 	if generation == 0 {
 		return namespace

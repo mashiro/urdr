@@ -27,7 +27,6 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"permit":         checkEmissionPermit,
 		"replay":         checkEmissionReplay,
 		"extend":         checkEmissionExtend,
-		"ignorable":      checkEmissionIgnorable,
 		"dropped":        checkEmissionDropped,
 		"required":       checkEmissionRequired,
 		"parked":         checkEmissionParked,
@@ -366,20 +365,11 @@ func checkEmissionExtend(t *testing.T, e *emissionCell) {
 		t.Fatal(e.contract)
 	}
 	e.want("a converter that is not active", e.commit(e.order(converted, "a", 4, placed)), emission.IsRefused)
-	// That a case may be ignored is for good, also when the older release declares
-	// its own again.
-	e.extend(declare(orders(func(o *v.EmissionType) { o.GetCases()[1].SetIgnorable(true) })))
-	e.extend(declare(orders()))
-	e.extend(declare(small))
-	if !emission.Case(e.contract, "order", paid).GetIgnorable() || emission.Case(e.contract, "order", placed).GetIgnorable() {
-		t.Fatal(e.contract)
-	}
 	_, err := e.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: "other", Declared: declare(orders())}.Build())
 	e.want("an extension of another epoch", err, emission.IsChanged)
 }
 
-// checkEmissionDropped changes the contract from a release that has dropped a case,
-// also one that releases may ignore.
+// checkEmissionDropped changes the contract from a release that has dropped a case.
 func checkEmissionDropped(t *testing.T, e *emissionCell) {
 	small := func(edit func(*v.EmissionType)) *v.EmissionContract {
 		return declare(orders(func(o *v.EmissionType) { o.SetCases(o.GetCases()[:1]); edit(o) }))
@@ -398,32 +388,6 @@ func checkEmissionDropped(t *testing.T, e *emissionCell) {
 	e.must(e.commit(e.order(v2, "a", 1, paid)))
 	_, err := e.begin("stored", small(v3))
 	e.want("a converter of a release that lacks a case", err, code(connect.CodeFailedPrecondition))
-	v2.GetCases()[1].SetIgnorable(true)
-	e.extend(declare(v2))
-	change("ignorable", small(v3))
-	e.read()
-	if !emission.Case(e.contract, "order", paid).GetIgnorable() {
-		t.Fatal(e.contract)
-	}
-}
-
-// checkEmissionIgnorable changes a contract in an operation. The new one keeps that
-// a case may be ignored.
-func checkEmissionIgnorable(t *testing.T, e *emissionCell) {
-	small := orders(func(o *v.EmissionType) { o.SetCases(o.GetCases()[:1]) })
-	e.extend(declare(small))
-	e.must(e.commit(e.order(small, "a", 0, placed)))
-	ignorable := orders(func(o *v.EmissionType) { o.GetCases()[1].SetIgnorable(true) })
-	owner := e.shipping("shipping", "placed")
-	op := e.mustBegin("add", declare(ignorable, owner))
-	e.must(e.activate(op))
-	op = e.mustBegin("end", declare(orders()), v.EndedProcessing_builder{Subscriber: "shipping", ProcessingId: "shipping", StreamType: "order"}.Build())
-	e.drain(owner)
-	e.must(e.activate(op))
-	e.read()
-	if !emission.Case(e.contract, "order", paid).GetIgnorable() {
-		t.Fatal(e.contract)
-	}
 }
 
 // checkEmissionRequired adds a business requirement to a stream type with

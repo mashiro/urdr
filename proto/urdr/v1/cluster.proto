@@ -33,12 +33,9 @@ message StreamSnapshot {
 message FoldedState {
   // In the encoding of the application.
   bytes state = 1;
-  // The field numbers of the event cases that it comes from, in their order.
-  // 0 is an event that the App did not know.
+  // The field numbers of the event cases that it comes from, in their order. Only
+  // an App that knows them all uses the state.
   repeated int32 cases = 2;
-  // The cases that the App did not know, and which the state therefore leaves out.
-  // Only an App that does not know them either uses the state.
-  repeated int32 left_out = 3;
 }
 
 message ReadHistoryRequest {

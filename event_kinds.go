@@ -2,13 +2,11 @@ package urdr
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -24,19 +22,6 @@ import (
 // A state without that event is not what the stream has come to. The former release
 // refuses to decide on it, and a process of the new one decides the command.
 
-// Ignorable declares that a release that does not know the event may decide
-// without it, such as a note that no decision depends on. Its own state and rows
-// then lack the event. Without this, that release refuses commands on every stream
-// that has the event, with ReasonEventUnknown.
-//
-// event is the getter of the event, such as (*orderv1.OrderEvent).GetNoted. The
-// Cell keeps the declaration for good. It also lets a later release drop the event
-// from its proto: declare it in one release, and drop it in the next.
-func Ignorable[S State[S, E], E, V proto.Message](stream *Stream[S, E], event func(E) V) {
-	stream.app.register("Ignorable of " + stream.typ)
-	stream.rules.ignorable = append(stream.rules.ignorable, int32(selectedCase(stream.oneof, event).Number()))
-}
-
 // ReadsOnly declares that this release knows the event and stores none. Release
 // this first, and the release that stores the event next. While they run beside
 // each other, both know it, and no command is refused. A command of this release
@@ -47,7 +32,7 @@ func ReadsOnly[S State[S, E], E, V proto.Message](stream *Stream[S, E], event fu
 }
 
 // errOtherEvents is of a snapshot of a release that knows other events.
-var errOtherEvents = errors.New("the snapshot leaves out other events than this release does")
+var errOtherEvents = errors.New("the snapshot has events that this release does not know")
 
 // eventUnknown refuses a command that depends on an event of another release, which
 // the stream has.
@@ -65,11 +50,10 @@ func isEventUnknown(err error) bool {
 	return cellatomic.HasReason(err, cellatomic.EventUnknownReason)
 }
 
-// canHandle tells whether this process can handle what waits with this need. A decision
-// may leave out an ignorable event that the process does not know.
-func (a *App) canHandle(contract *v.EmissionContract, need string) bool {
+// canHandle tells whether this process can handle what waits with this need.
+func (a *App) canHandle(need string) bool {
 	n, ok := cellatomic.ParseEventNeed(need)
-	return ok && (a.knowsEvent(n.Type, n.Number) || !n.Code && emission.Case(contract, n.Type, n.Number).GetIgnorable())
+	return ok && a.knowsEvent(n.Type, n.Number)
 }
 
 func (a *App) knowsEvent(typ string, number int32) bool {
@@ -91,42 +75,34 @@ func (a *App) decides(ctx context.Context) bool {
 	return command || a.workIn(ctx).epoch != ""
 }
 
-// findInContract looks for a case in the contract that this release cannot go on with. The
-// contract can have changed since it was read.
-func (a *App) findInContract(ctx context.Context, look func(*v.EmissionContract) (*v.EmissionCase, bool)) (*v.EmissionCase, bool, error) {
+// caseInContract returns a case that this release does not know, or nil if the contract
+// does not have it. The contract can have changed since it was read.
+func (a *App) caseInContract(ctx context.Context, typ string, number int32) (*v.EmissionCase, error) {
 	view, err := a.emissionNow(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	c, found := look(view.contract)
-	if found && (c == nil || time.Since(view.read) >= emissionRetry) {
+	c := emission.Case(view.contract, typ, number)
+	if c == nil {
 		if view, err = a.readEmission(ctx, view); err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		c, found = look(view.contract)
+		c = emission.Case(view.contract, typ, number)
 	}
-	return c, found, nil
+	return c, nil
 }
 
-// knows refuses a state that misses an event which matters.
+// knows refuses a state that misses an event.
 func (s *Stream[S, E]) knows(ctx context.Context, id string, seen caseSet) error {
 	missed := s.misses(seen)
 	if len(missed) == 0 {
 		return nil
 	}
-	var number int32
-	c, found, err := s.app.findInContract(ctx, func(contract *v.EmissionContract) (*v.EmissionCase, bool) {
-		for _, number = range missed {
-			if c := emission.Case(contract, s.typ, number); !c.GetIgnorable() {
-				return c, true
-			}
-		}
-		return nil, false
-	})
-	if err != nil || !found {
+	c, err := s.app.caseInContract(ctx, s.typ, missed[0])
+	if err != nil {
 		return err
 	}
-	return s.app.eventUnknown(s.typ, number, c, id)
+	return s.app.eventUnknown(s.typ, missed[0], c, id)
 }
 
 // knows refuses the states that a command is to decide on.
@@ -151,27 +127,6 @@ func (c *Command[S, C]) storable(events [][]store.NewEvent) error {
 	return nil
 }
 
-// snapshotName is the version of the state that the stream has its snapshots under.
-// Beside an ignorable event that this release does not know, they are its own:
-// under one name, each release would replace those of the other and use none. What a
-// snapshot leaves out is in the snapshot (unpack), so the name need not be exact.
-func (s *Stream[S, E]) snapshotName() string {
-	name := s.snapshotStateVersion()
-	view := s.app.emitted.latest.Load()
-	if name == "" || view == nil {
-		return name
-	}
-	without := s.misses(emission.Ignored(view.contract, s.typ))
-	if len(without) == 0 {
-		return name
-	}
-	name += fmt.Sprintf("\x1e%d", without)
-	if !cellatomic.ValidName(name) {
-		name = fmt.Sprintf("\x1e%x", sha256.Sum256([]byte(name)))
-	}
-	return name
-}
-
 func (s *Stream[S, E]) only(number int32) bool {
 	return slices.Contains(s.rules.readsOnly, number)
 }
@@ -187,7 +142,7 @@ func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract) error {
 	known := make([]int32, len(declared))
 	for i, c := range declared {
 		known[i] = c.GetNumber()
-		if emission.Case(contract, s.typ, c.GetNumber()) == nil && !c.GetIgnorable() && !s.only(c.GetNumber()) {
+		if emission.Case(contract, s.typ, c.GetNumber()) == nil && !s.only(c.GetNumber()) {
 			early = append(early, strconv.Quote(c.GetName()))
 		}
 	}
@@ -197,11 +152,10 @@ func (s *Stream[S, E]) eventProblem(contract *v.EmissionContract) error {
 	var problems []error
 	if len(early) > 0 {
 		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release stores the events %s of the stream type %q, which no release has read before it: a process of a former release refuses commands on every stream that has one. "+
-			"First release a version that only reads them (urdr.ReadsOnly), or declare an event that no decision depends on with urdr.Ignorable", strings.Join(early, ", "), s.typ))
+			"First release a version that only reads them (urdr.ReadsOnly)", strings.Join(early, ", "), s.typ))
 	}
 	if len(lacks) > 0 {
-		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the events %s, which the emission contract has for the stream type %q, and refuses commands on every stream that has one: "+
-			"keep them, and if no decision depends on them, declare that with urdr.Ignorable in the release before the one that drops them", strings.Join(lacks, ", "), s.typ))
+		problems = append(problems, connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the events %s, which the emission contract has for the stream type %q, and refuses commands on every stream that has one: keep them", strings.Join(lacks, ", "), s.typ))
 	}
 	return errors.Join(problems...)
 }

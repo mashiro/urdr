@@ -864,8 +864,7 @@ func scanOutcome(row pgx.Row) (o outcome, err error) {
 	return o, nil
 }
 
-// LookupUnique resolves a claimed value in namespace to its owning stream, if
-// any, with the version of the emission contract at the time.
+// LookupUnique resolves a claimed value in namespace to its owning stream, if any.
 func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, error) {
 	var typ, id *string
 	err := s.pool.QueryRow(ctx, `SELECT u.stream_type, u.stream_id FROM urdr_emission e

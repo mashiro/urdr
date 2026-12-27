@@ -40,7 +40,7 @@ func emailChanged(id string, permit *v.EmissionPermit) *v.CommitDecisionRequest 
 }
 
 // extendAccountEvents registers field 99 as a later release would.
-func extendAccountEvents(t *testing.T, cell urdr.Cell, ignorable bool) *v.EmissionPermit {
+func extendAccountEvents(t *testing.T, cell urdr.Cell) *v.EmissionPermit {
 	t.Helper()
 	ctx := t.Context()
 	at, err := cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
@@ -50,7 +50,7 @@ func extendAccountEvents(t *testing.T, cell urdr.Cell, ignorable bool) *v.Emissi
 	later := proto.CloneOf(at.GetContract())
 	for _, typ := range later.GetTypes() {
 		if typ.GetStreamType() == "account" {
-			typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed", Ignorable: ignorable}.Build()))
+			typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed"}.Build()))
 		}
 	}
 	out, err := cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later}.Build())
