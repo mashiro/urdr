@@ -41,13 +41,14 @@ func (e *Engine) Runs(name string) bool {
 	return ok
 }
 
-// Targets returns the streams that this process runs the command on, or an error
-// if it cannot run it. Runs only tells what follows from its name.
-func (e *Engine) Targets(sc store.Scheduled) ([]store.StreamRef, error) {
+// Check returns an error if this process cannot run the command. Runs only tells
+// what follows from its name.
+func (e *Engine) Check(sc store.Scheduled) error {
 	if !e.Runs(sc.Timer.Command) {
-		return nil, fmt.Errorf("no command %q", sc.Timer.Command)
+		return fmt.Errorf("no command %q", sc.Timer.Command)
 	}
-	return e.commands[sc.Timer.Command].Targets(sc)
+	_, err := e.commands[sc.Timer.Command].Targets(sc)
+	return err
 }
 
 // Commands identifies what Runs accepts. Processes with the same value can run
@@ -61,7 +62,7 @@ func (e *Engine) Commands() string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// RunScheduled invokes a command that Targets allows under its durable timer ID.
+// RunScheduled invokes a command that Check allows under its durable timer ID.
 // An error that is not final (decision.Final) leaves the timer pending.
 func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) cellstate.Ran {
 	commandCtx, err := e.commands[sc.Timer.Command].Run(ctx, sc)

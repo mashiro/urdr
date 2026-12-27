@@ -105,18 +105,6 @@ func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedE
 	return &urdrv1.SkipFailedEventResponse{}, nil
 }
 
-func (f *fakeAdmin) ListRunningErasures(ctx context.Context, _ *urdrv1.ListRunningErasuresRequest) (*urdrv1.ListRunningErasuresResponse, error) {
-	f.record(ctx, "ListRunningErasures")
-	return urdrv1.ListRunningErasuresResponse_builder{Erasures: []*urdrv1.StreamErasure{
-		urdrv1.StreamErasure_builder{OperationId: "forget-1", StreamType: "account", StreamId: "acc-1", Stage: urdrv1.StreamErasure_STAGE_PREPARING}.Build(),
-		urdrv1.StreamErasure_builder{OperationId: "forget-2", StreamType: "account", StreamId: "acc-2", Stage: urdrv1.StreamErasure_STAGE_DECIDED, RecordedOutside: true,
-			Participants: []*urdrv1.ErasureParticipant{
-				urdrv1.ErasureParticipant_builder{View: "ledger", State: urdrv1.ErasureParticipant_STATE_ERASED}.Build(),
-				urdrv1.ErasureParticipant_builder{View: "totals", State: urdrv1.ErasureParticipant_STATE_READY}.Build(),
-			}}.Build(),
-	}}.Build(), nil
-}
-
 func (f *fakeAdmin) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedStreamsRequest) (*urdrv1.ListParkedStreamsResponse, error) {
 	f.record(ctx, "ListParkedStreams "+req.GetName())
 	if req.GetName() != "ledger" {
@@ -316,9 +304,7 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		operations: []*urdrv1.RunningOperation{urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_VIEW_SWITCH, Id: "s1",
 			Stage: urdrv1.RunningOperation_STAGE_PREPARED, Number: 7, View: "list", BegunAt: at}.Build(),
 			urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_GROUP_HANDOVER, Id: "h1", Stage: urdrv1.RunningOperation_STAGE_FROZEN,
-				Number: 8, Groups: []string{"mail", "stock"}, BegunAt: at}.Build(),
-			urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_STREAM_ERASURE, Id: "forget-1", Stage: urdrv1.RunningOperation_STAGE_DECIDED,
-				StreamType: "account", StreamId: "acc-1", BegunAt: at}.Build()},
+				Number: 8, Groups: []string{"mail", "stock"}, BegunAt: at}.Build()},
 		ledgers: []*urdrv1.LedgerStatus{
 			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_TIMERS, State: urdrv1.LedgerStatus_STATE_OTHER, Id: "ledger-1"}.Build(),
 			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_WORK, State: urdrv1.LedgerStatus_STATE_READY, Id: "ledger-2", Reactors: []string{"mail", "stock"}}.Build(),
@@ -337,10 +323,9 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE UNKNOWN_SENDS UNKNOWN_SINCE OPERATOR_SKIPS",
 		"list p1 " + when + " 1 " + when + " 2 " + when + " 3 " + when + " 4",
 		"",
-		"OPERATION ID STAGE NUMBER VIEW GROUPS STREAM BEGUN_AT",
-		"view_switch s1 prepared 7 list - - " + when,
-		"group_handover h1 frozen 8 - mail,stock - " + when,
-		"stream_erasure forget-1 decided - - - account-acc-1 " + when,
+		"OPERATION ID STAGE NUMBER VIEW GROUPS BEGUN_AT",
+		"view_switch s1 prepared 7 list - " + when,
+		"group_handover h1 frozen 8 - mail,stock " + when,
 		"",
 		"LEDGER STATE ID REACTORS",
 		"timers other ledger-1 -",
@@ -451,17 +436,6 @@ func TestParkedListsTheStreams(t *testing.T) {
 		"account acc-3 4 2:9 waiting - - the View has not applied it"
 	if got := strings.Join(lines(stdout), "\n"); got != want {
 		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
-	}
-}
-
-func TestErasuresTellsWhereTheyErase(t *testing.T) {
-	t.Parallel()
-	code, stdout, stderr := urdr(t, "--addr", serve(t, &fakeAdmin{}), "erasures")
-	want := "OPERATION TYPE ID STAGE ERASES_FROM LEDGER\n" +
-		"forget-1 account acc-1 preparing cell no\n" +
-		"forget-2 account acc-2 decided cell, ledger (done), totals yes"
-	if got := strings.Join(lines(stdout), "\n"); code != 0 || got != want {
-		t.Errorf("exit code %d: %s\nstdout =\n%s\nwant\n%s", code, stderr, got, want)
 	}
 }
 

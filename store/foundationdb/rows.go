@@ -286,7 +286,7 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error
 			return err
 		}
 		// A deletion clears the row and the mark for good.
-		relied := []fdb.Key{t.g.markChanged(w.ref)}
+		relied := []fdb.Key{t.g.goneKey(w.ref)}
 		if newer {
 			// Whoever stores the row writes the first key.
 			relied = append(relied, w.of[0])

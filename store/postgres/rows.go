@@ -94,7 +94,7 @@ func (t *emissionTx) StoreRows(typ string, rows []*v.StreamRow, fill bool) error
 		_, err := pgx.ForEachRow(rows, []any{&id, &version}, func() error { versions[id] = uint64(version); return nil })
 		return err
 	})
-	reads.Queue(`SELECT stream_id FROM urdr_deleted WHERE stream_type=$1 AND state<>'closed'
+	reads.Queue(`SELECT stream_id FROM urdr_deleted WHERE stream_type=$1
  AND (shard, stream_id) IN (SELECT * FROM unnest($2::int2[], $3::text[]))`, typ, shards, ids).Query(func(rows pgx.Rows) error {
 		var id string
 		_, err := pgx.ForEachRow(rows, []any{&id}, func() error { gone[id] = true; return nil })
@@ -139,7 +139,7 @@ func (t *emissionTx) Differ(typ string, rows []*v.StreamRow) (result emission.Di
   EXISTS(SELECT FROM urdr_row_marks m WHERE m.list=$3 AND m.stream_id=s.stream_id), r.idx, r.value, r.sort, r.data FROM urdr_streams s
  LEFT JOIN urdr_rows r ON r.stream_type=s.stream_type AND r.stream_id=s.stream_id AND r.list=$3 AND r.value IS NOT NULL
  WHERE s.stream_type=$1 AND s.stream_id=ANY($2::text[])
- AND NOT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=s.shard AND d.stream_type=s.stream_type AND d.stream_id=s.stream_id AND d.state<>'closed')`,
+ AND NOT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=s.shard AND d.stream_type=s.stream_type AND d.stream_id=s.stream_id)`,
 		typ, ids, rows[0].GetRow().GetList())
 	if err != nil {
 		return result, err
@@ -225,7 +225,7 @@ func (c *cell) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRowsR
  UNION ALL SELECT e.version, 1, NULL, m.stream_id, NULL, coalesce(s.version, 0) FROM e
   CROSS JOIN LATERAL (SELECT stream_id FROM urdr_row_marks WHERE list=$1 AND stream_id > $8 ORDER BY stream_id LIMIT $6) m
   LEFT JOIN urdr_streams s ON s.stream_type=$5 AND s.stream_id=m.stream_id
-   AND NOT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=s.shard AND d.stream_type=s.stream_type AND d.stream_id=s.stream_id AND d.state<>'closed')
+   AND NOT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=s.shard AND d.stream_type=s.stream_type AND d.stream_id=s.stream_id)
  UNION ALL SELECT e.version, 2, r.sort, r.stream_id, r.data, 0 FROM e
   CROSS JOIN LATERAL (SELECT sort, stream_id, data,
    sum(octet_length(data)) OVER (ORDER BY sort ` + order + `, stream_id ` + order + ` ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before

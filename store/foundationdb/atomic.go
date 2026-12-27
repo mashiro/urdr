@@ -190,11 +190,6 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			}
 			return prior, nil
 		}
-		for i, ref := range refs {
-			if err := refusal(ref, heads[i].MustGet()); err != nil {
-				return nil, err
-			}
-		}
 		contract, err := g.contract(tx, c)
 		if err != nil {
 			return nil, err

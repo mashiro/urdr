@@ -758,9 +758,6 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	if !a.awaitErased(ctx, slices.DeleteFunc(slices.Clone(a.reactors), func(r *reactor) bool { return !c.runs(r.asFollower()) })) {
-		return
-	}
 	var reactors []*reactor
 	for _, r := range a.reactors {
 		switch {

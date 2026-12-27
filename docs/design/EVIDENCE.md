@@ -194,7 +194,6 @@ work could resume and which work must stay stopped.
 | Finding | Injected order | Condition the proposal must meet |
 | --- | --- | --- |
 | High 1. Late order registration | Stop the registration of A1. Try both winning orders of the skip and the update, and a lost response after the commit. Resume the old A1 after the cancellation in A2. | §4.3. One unique key has one terminal state. Before reconciliation, there are zero new deliveries and acknowledgements of A2. If the old transaction applied both at the same time, the records of both A1 and A2 remain. The order does not come back after A2. A prohibition is not evidence of application. |
-| High 2. Deletion and work that wait for each other | Start deletion while the View has not fetched the event, while required processing is waiting, and right after a receipt commits. | §7.4. The path that creates evidence remains. Erasure does not begin with anything unresolved. If a new update is needed, the operation can be aborted before erasure. After erasure starts, it can be resumed. |
 | High 3. Dependency that crosses a cutover | Race the old generation's limit of 100 against an old dependency at 101. Also try it before the Action has fetched the event. | §7.3. Either 101 becomes a new dependency, or the old version runs through 101 before the cutover. There is no permanent wait caused by stopping the old version. |
 | Medium 4. Delayed release | After the response to A's release is lost, set B's limit. Then resend the old release, abort and resume of A. | §5.2. B's limit, rights and publication target do not change in the Cell or in the application database. The same holds after A's result has been collected. |
 | Medium 5. Old reservation | From the same owner, send a cancellation and then an old registration, and a firing and then an old registration. Also try a change from another stream. | §6.3. The last change remains after firing and cancellation. No reservation comes back. Another source is rejected. The end of an old firing does not remove a new reservation. |
@@ -208,7 +207,6 @@ work could resume and which work must stay stopped.
 | High 1. Incompatible rollback | §5.3. Return to the old version while OrderPaid is not yet fetched, running or parked. Without an owner that can read the unprocessed events, they can be neither emitted nor passed. Check the boundary with slow writers included. |
 | High 2. Old receipt | §3.2 and §4.2. After the list is applied and before the acknowledgement, add an aggregate. The change within the same generation is rejected, and there are zero successes without the new aggregate. The targets also match after type conversion from an old format. |
 | High 3. Collection too early | §4.2–4.3. With zero parking slots, lose a partial acknowledgement after B1 is added and pass the query deadline. An expired token does not succeed, and the addition happens once even after redelivery. |
-| High 4. Deletion and publication | §7.3–7.4. Race deletion after the verification, right after publication and before a rollback. An erased row does not come back from the published generation, a candidate or an old generation. Also check a participant that was registered during deletion. |
 | High 5. Deduplication at the destination | §6.1–6.2. Lose the response right after acceptance. Try a Split to another principal, a replaced target and a delayed arrival after the deadline. If the contract differs, there are zero automatic resends. Even when a resend is possible, business acceptance happens once. |
 | High 6. Rollback | §8.1. Restore to sequence number 10 twice and make 11 a different order each time. The old token is invalid. Also examine the acceptance of old events. Old aggregates and results are not used without matching history. |
 | High 7. Shard order | §4.1. If A1 fails or has an unknown outcome, shard order sends B1 zero times. If stream order can isolate the failure, B1 advances. Record the receiver's observations separately. |
@@ -256,11 +254,6 @@ work could resume and which work must stay stopped.
   operator skip before the reservation of the first send. If the skip is first,
   the reservation, Step and timer changes under the old grant fail. If the
   reservation is first, a skip while it is unresolved fails.
-- **Another order caught in a deletion.** If the erasure of A would make the
-  publication condition of B impossible to satisfy, either complete the part of
-  B that is not yet fetched, or abort before the decision to erase. Only A
-  disappears, also from an old generation that only holds evidence, and the
-  evidence of B remains.
 - **Queries before the base position.** Build from an aggregate as of 100 and
   query a token at 90 with no Action dependency. If the evidence for the range
   was verified, answer as usual. If it is outside the range, return out of range
@@ -298,10 +291,10 @@ work could resume and which work must stay stopped.
   name and then the old cancellation, an old registration after firing, and a
   mismatch of the free name's generation. An old reservation never fires again
   and a new one is never lost.
-- **Erasure at the destination.** In a remote send on two targets, lose the
-  response right after acceptance, and erase the second target at the
+- **Deletion at the destination.** In a remote send on two targets, lose the
+  response right after acceptance, and delete the second target at the
   destination. The original request can neither run nor replay its response, and
-  only reconciliation succeeds. In a scheme that keeps no proof, erasure stops
+  only reconciliation succeeds. In a scheme that keeps no proof, deletion stops
   until the sender confirms the resolution.
 - **Skip after a reservation.** Another handler fails after the registration
   commits. The existing reservation remains even after an operator skip. Its
@@ -339,14 +332,8 @@ work could resume and which work must stay stopped.
   either reconciles the original decision or returns a compatibility error.
   There are zero new commits on B. Also try automatic numbering.
 
-#### Restore and erasure
+#### Restore
 
-- **Restore to the past in the middle of a deletion.** Return to an old backup
-  at each boundary among the preparation in the external ledger, the decision in
-  the Cell and the external commit. Even after the decision in the Cell, isolate
-  the target if the external ledger is still in preparation and there is no
-  other proof. If the erasure is committed externally, erase again before
-  publishing again.
 - **Restore and administrative state.** Explicitly reserve again only an old
   reservation that meets three conditions. It is proved not to have fired, or
   not to have been accepted after the right to fire was obtained. New acceptance

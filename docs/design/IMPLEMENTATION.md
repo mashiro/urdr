@@ -18,7 +18,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   targets across deployments and distinguish a rejected command from an
   unrecorded conflict. [Resend tests](../../tests/resend_test.go) cover
   decisions on two streams and [Connect tests](../../tests/command_service_test.go)
-  cover authorization and a change of destination. [Erasure](../../celltest/token.go)
+  cover authorization and a change of destination. [Deletion](../../celltest/token.go)
   and the [decision proof](../../internal/cellatomic/proof.go) permit
   reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
   are reconciled under the original command ID, including after a restore.
@@ -120,13 +120,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
   [Recovery across a split](../../proofs/protocol/MovedWork.qnt) checks
   the contract of each owner against the same processing ID.
-  An erasure of the source stream waits for the outcome of its sends, and no
-  worker sends for the events after its decision
-  ([model](../../proofs/protocol/ErasedSends.qnt),
-  [Cell test](../../celltest/erasures.go),
-  [races](../../store/foundationdb/delete_race_test.go)). At the destination,
+  A deletion of the source stream is refused while the outcome of a send is
+  open ([races](../../store/foundationdb/delete_race_test.go)). At the destination,
   [an authorized lookup](../../tests/resend_test.go) can still confirm a decision
-  after either stream was erased.
+  after either stream was deleted.
 - [x] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and
@@ -135,7 +132,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
   replies and rebook after a restore.
 
-## 3. Publication, erasure and recovery
+## 3. Publication and recovery
 
 - [x] §§7.1–7.3. [Actions wait](../../view_wait.go) for a View without holding a
   worker, a grant or a connection, which
@@ -146,31 +143,12 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   operation after every step, race the comparison and restore the Cell.
   [Switches](../../proofs/protocol/Switches.qnt) and
   [Reservations](../../proofs/protocol/Reservations.qnt) model the order.
-- [x] §7.4. An [erasure](../../erasure.go) fixes the Views that take part,
-  excludes registrations and switches, and can be aborted until the
-  [Cell decides](../../internal/emission/erasure.go).
-  [Cell tests](../../celltest/erasures.go) cover other orders that need the View,
-  a participant that joins and a busy stream. The decision also waits for the
-  [scheduled commands](../../internal/cellstate/timed.go) of the stream, which
-  [ErasureTimers](../../proofs/protocol/ErasureTimers.qnt) models and
-  [Cell tests](../../celltest/erasure_timers.go) race with new reservations.
-  [Application tests](../../tests/erasure_test.go) stop the operation after every
-  step. [Erasures](../../proofs/protocol/Erasures.qnt) and
-  [ErasureDependents](../../proofs/protocol/ErasureDependents.qnt) model the
-  order.
 - [x] §8.1. A [ledger outside the backup](../../recovery/timers.go) has every
   reservation, cancellation, firing and rebooking of a timer.
   [Resume](../../recovery/timer_review.go) refuses a ledger that is missing or
   contradicts the Cell. [Cell tests](../../celltest/timer_ledger.go) restore one
   backup again and again and lose writes and replies, and a
   [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs.
-  [Reconcile](../../internal/emission/reconcile.go) takes the erasures of another
-  [ledger](../../recovery/erasures.go) into the Cell, and each View takes them in
-  before it registers. No worker runs on a Cell that missed this.
-  [ErasureLedger](../../proofs/protocol/ErasureLedger.qnt) models the order,
-  [ErasureCopies](../../proofs/protocol/ErasureCopies.qnt) how an old copy of the
-  ledger is found, and tests restore [the Cell](../../celltest/restore_erasures.go) and
-  [either database or both](../../tests/viewtest/erasures.go).
   [RestoreWork](../../recovery/restore_work.go) restores a branch and the
   destination's [decision](../../tests/work_evidence_test.go) before reopening.
   [Verdicts](../../recovery/work_review.go) account for events and Actions that
@@ -189,8 +167,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   with handovers. It also tells whether the
   [ledgers](../../internal/adminsvc/ledgers.go) that the Cell requires answer.
   The [history](../../internal/cellstate/request.go) pages by target, time and
-  operation ID. It records emission changes, handovers, View switches and
-  [erasures](../../tests/erasure_test.go) at each stage.
+  operation ID. It records emission changes, handovers and View switches
+  at each stage.
   The console shows these operations and their history. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
   [Destination limits](../../destination.go) slow attempts during outages and
@@ -219,8 +197,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] [Verification §5](EVIDENCE.md#5-order-of-verification-during-implementation).
   The [Cell contracts](../../celltest/) exercise direct and HTTP calls on all
   three Cells. The [restore tests](../../tests/tracked_restore_test.go) stop an
-  old update before it claims an event. The [erasure tests](../../celltest/erasures.go)
-  distinguish targets that share a name when joined with a hyphen.
+  old update before it claims an event.
   The [Quint checks](../../proofs/README.md), [Cell matrix](../../scripts/test-cells),
   [offline Fleet tests](../../mise-tasks/test/fleet) and
   [dependency checks](../../scripts/check-database-deps) cover the integrated

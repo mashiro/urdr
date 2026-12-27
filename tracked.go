@@ -27,8 +27,8 @@ import (
 // the Cell's.
 //
 // The evidence of an event is one record under the View's name, the ID of its
-// generation and the event's position. It says ViewApplied or ViewOmitted, and only
-// an erasure of the stream changes it. Keep it as long as the generation.
+// generation and the event's position. It says ViewApplied or ViewOmitted for
+// good. Keep it as long as the generation.
 type ViewStore[Tx any] interface {
 	// Transact runs fn in one transaction. It commits when fn returns nil and
 	// otherwise rolls back and returns an error that wraps fn's. It may run fn
@@ -89,9 +89,8 @@ type ViewOmissionStore[Tx any] interface {
 
 	// RestoreOmission has the same conditions as Claim. A generation being
 	// rebuilt can restore a confirmed prohibition before publication.
-	// Return the existing result on a conflict, without overwriting it. If any
-	// generation of the View has the position as ViewErased, record nothing and
-	// return that. The caller has locked the View.
+	// Return the existing result on a conflict, without overwriting it. The
+	// caller has locked the View.
 	RestoreOmission(ctx context.Context, tx Tx, g ViewGeneration, position string) (ViewResult, error)
 }
 
@@ -122,14 +121,6 @@ type ViewAuthority struct {
 	Public string
 	// Retired are the generations that never write again.
 	Retired []string
-	// Erasures counts the erasures in the tables of the View. Whoever erases there
-	// locks the authority in the same transaction and adds one, so that a switch
-	// does not publish what it compared before.
-	Erasures uint64
-	// Reconciled is the last epoch of the Cell in which the tables took in the
-	// erasures that they could have missed. A View registers only when Evidence
-	// returns what Save got.
-	Reconciled string
 	// Switch is the last operation that changed Public, or the one that runs.
 	Switch ViewSwitchRecord
 }
@@ -144,8 +135,6 @@ type ViewSwitchRecord struct {
 	Stage  ViewSwitchStage
 	// From is the former public generation, and To the one that follows it.
 	From, To string
-	// Erasures is the count when the operation froze both generations.
-	Erasures uint64
 }
 
 // ViewSwitchStage is how far the application's database is with a switch.
@@ -175,9 +164,6 @@ const (
 	ViewApplied ViewResult = iota + 1
 	// ViewOmitted says that the update will never commit.
 	ViewOmitted
-	// ViewErased says that the stream of the event was erased from the tables of
-	// the View. It replaces any other result, and nothing replaces it.
-	ViewErased
 )
 
 // ViewEvidence is what a ViewStore knows about a generation.
@@ -187,8 +173,6 @@ type ViewEvidence struct {
 	// Public is the name of the View's public generation, or empty when none is
 	// public or its record is gone.
 	Public string
-	// Reconciled is the one of the View's authority.
-	Reconciled string
 	// Generation is the stored generation, or zero.
 	Generation ViewGeneration
 	// Results holds the result of each position that has one.
@@ -451,36 +435,21 @@ func (t *TrackedView[Tx]) register(ctx context.Context) (ViewGeneration, error) 
 	want := t.own()
 	want.ID = NewID()
 	var stored ViewGeneration
-	for tried := false; ; tried = true {
-		behind := false
-		if err := t.db.Transact(ctx, func(tx Tx) error {
-			// This keeps out the workers from before a restore.
-			epoch, err := t.db.Advance(ctx, tx, want.Source, want.Epoch, t.log().past)
-			if err != nil {
-				return err
-			}
-			if err := t.accepts(epoch); err != nil {
-				return err
-			}
-			e, err := t.db.Evidence(ctx, tx, want, nil)
-			if behind = e.Reconciled != want.Epoch; err != nil || behind {
-				return err
-			}
-			stored, err = t.db.Register(ctx, tx, want)
+	if err := t.db.Transact(ctx, func(tx Tx) error {
+		// This keeps out the workers from before a restore.
+		epoch, err := t.db.Advance(ctx, tx, want.Source, want.Epoch, t.log().past)
+		if err != nil {
 			return err
-		}); err != nil {
-			return ViewGeneration{}, fmt.Errorf("urdr: registering %s in the application's database: %w", t.r.name, err)
 		}
-		if !behind {
-			return stored, t.owns(stored)
+		if err := t.accepts(epoch); err != nil {
+			return err
 		}
-		if tried {
-			return ViewGeneration{}, fmt.Errorf("urdr: registering %s: the ViewStore must keep all of ViewAuthority, and return its Reconciled in ViewEvidence", t.r.name)
-		}
-		if err := t.eraseAgain(ctx); err != nil {
-			return ViewGeneration{}, fmt.Errorf("urdr: erasing from %s what was erased before the Cell was restored: %w", t.r.name, err)
-		}
+		stored, err = t.db.Register(ctx, tx, want)
+		return err
+	}); err != nil {
+		return ViewGeneration{}, fmt.Errorf("urdr: registering %s in the application's database: %w", t.r.name, err)
 	}
+	return stored, t.owns(stored)
 }
 
 // accepts refuses to use an application's database in an epoch that this

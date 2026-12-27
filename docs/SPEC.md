@@ -252,9 +252,10 @@ it commits. Ordinary calls retain their lookup order.
   Replay and new grants skip its contents. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
   serialize automatically. A command that only reads a stream, or its row in
-  a list, is decided before the deletion or not at all. The same holds for the
-  closing and the decision of an [erasure](API.md#erasing-a-stream). Another process that keeps the stream's events
-  in memory answers `StateAt` at a version from them until it runs a
+  a list, is decided before the deletion or not at all. A scheduled command on
+  the stream ends without a decision when it is due. `Delete` works in the Cell
+  alone, and a restore of an earlier backup brings the stream back. Another
+  process that keeps the stream's events in memory answers `StateAt` at a version from them until it runs a
   command on the stream or drops them.
 - **Personal data** is the application's to design (field encryption,
   optional fields). urdr treats no data specially.
@@ -564,42 +565,6 @@ release wait in the same way before activation.
   does. Only an operation replaces it (see *Switching generations*). Registration can be repeated after any interruption. An event whose case
   a release does not know fails, unless the View selects other cases and the
   stream has no conversion. An ordinary View stores none of this.
-- **Erasing a stream from the Cell and its Views**. `Delete` works on the Cell
-  alone, and refuses a stream that a [tracked View](API.md#tracked-views)
-  applies. An erasure is an operation with an ID that also covers these Views,
-  with every generation that has a position, retired ones included.
-  1. *Close*. The stream takes no commands. The operation fixes the Views that
-     take part. It excludes a switch of them, and no subscriber can start that
-     would still get events of this stream type.
-  2. *Prepare*. Each application tries its part in a transaction that it rolls
-     back. If a View has to be rebuilt afterwards, the Cell also closes the events
-     of the Actions that need its public generation, and waits until they have
-     handled the stored ones, also of other streams. If an earlier erasure has
-     already left the View without a public generation, the Cell does neither.
-     Such events wait for the rebuild, which waits for the end of the erasure.
-  3. *Decide*. One transaction of the Cell checks that everything has handled the
-     stream, apart from generations that are retired or that an erasure has made
-     useless, and that no scheduled command targets it or comes from one of its
-     events, and marks it erased. A reservation made at the same time either is
-     refused or holds the decision back. Like a deletion, it is refused while a
-     send for one of the events has no recorded outcome, also of an ignored
-     subscriber and of an event that was delivered after step 1.
-     Afterwards no worker gets the events or records work for them, although they
-     are still there. A replay, a subscription and the operator's reads of the log
-     leave them out too, and their positions and cursors stay valid. Only a read of
-     the stream itself still finds them, because the next step needs it, and a
-     list of streams still has its ID and version. An abort before the decision leaves the stream as it was.
-     There is none afterwards.
-  4. *Erase*. Each application erases its tables and turns the evidence of the
-     events into `ViewErased` in one transaction, so a late update finds nothing
-     to apply. Then the Cell removes the events.
-
-  Every step can be repeated and compares the epoch and the stage. The
-  application can keep a ledger that no restore takes back. The operation is
-  recorded there before its decision, and its decision before anything is erased
-  from a View. An abort is recorded before the stream opens. The guarantee
-  ends at the registered Views. urdr does not know of other copies, of data that
-  was already read or of effects that were already sent.
 - **Switching generations**. An operation makes another generation of a tracked
   View public. The application's database holds one record per View with the
   public generation, the retired ones and the last operation. A transaction of
@@ -617,11 +582,9 @@ release wait in the same way before activation.
      write from both, waits for running updates and lets the application compare
      them in one snapshot.
   5. *Publish*. One transaction makes the new generation public, unless the
-     operation was aborted or data was erased since the freeze. The Cell then
-     opens the events and both generations go on.
+     operation was aborted. The Cell then opens the events and both generations go on.
 
-  An abort is possible until the publication and restores everything. A generation
-  that an erasure has made useless still gets no events after it. Switching
+  An abort is possible until the publication and restores everything. Switching
   back is another operation. A generation is retired explicitly and never when an
   Action still needs evidence that only older generations have. A *rebuild*
   replaces a generation that is lost or can get no more events. It stops the
@@ -964,11 +927,8 @@ An external epoch registry reserves each new name once and allows one opening
 attempt, even across restores of an isolated copy. All operators must use
 the same durable registry. Loss of the registry or using an independent copy
 breaks this guarantee. urdr cannot tell that a database was restored before
-the operator says so or that an answer is wrong. With a ledger of the
-[erasures](API.md#erasing-a-stream), the isolated database erases again what was
-erased after the backup, and does not open while the end of one is unknown. Each
-tracked View does the same before it registers. Deletions that nobody recorded
-come back. See
+the operator says so or that an answer is wrong. Streams
+that were deleted after the backup come back. See
 [OPERATIONS.md](OPERATIONS.md#restoring-an-earlier-state).
 
 ## Not in scope

@@ -390,21 +390,6 @@ func TestWhatHappensDuringTheComparison(t *testing.T) {
 		during func(t *testing.T, r *ledgerRelease)
 		say    string
 	}{
-		"something is erased": {func(t *testing.T, r *ledgerRelease) {
-			if err := r.books.Transact(t.Context(), func(tx pgx.Tx) error {
-				a, err := r.books.Lock(t.Context(), tx, "ledger")
-				if err != nil {
-					return err
-				}
-				a.Erasures++
-				if _, err := tx.Exec(t.Context(), `DELETE FROM ledger_v1`); err != nil {
-					return err
-				}
-				return r.books.Save(t.Context(), tx, "ledger", a)
-			}); err != nil {
-				t.Error(err)
-			}
-		}, "erased"},
 		"another process aborts": {func(t *testing.T, r *ledgerRelease) {
 			if err := ops.AbortSwitch(t.Context(), r.views["v1"], "first"); err != nil {
 				t.Error(err)

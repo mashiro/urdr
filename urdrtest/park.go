@@ -127,17 +127,11 @@ func (c *Cluster) reader(j int, after, end uint64) func(string) (*v.ClusterRecor
 		if shard != j || n <= after || n > end {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
 		}
-		if rec := c.logs[j][n-1]; c.readable(rec) {
+		if rec := c.logs[j][n-1]; rec.HasEvent() {
 			return rec, nil
 		}
 		return nil, nil
 	}
-}
-
-// readable tells whether workers and readers of the log get an event. One of a
-// decided erasure can still be there.
-func (c *Cluster) readable(rec *v.ClusterRecord) bool {
-	return rec.HasEvent() && !c.deleted[store.StreamRef{Type: rec.GetStreamType(), ID: rec.GetStreamId()}]
 }
 
 // held counts the unread events of parked streams, and shows the first of each.

@@ -162,59 +162,6 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
-ErasedSends-ignore resolved
-ErasedSends-late closed
-ErasedSends-normal 11 resolved closed
-ErasedSends-race resolved
-ErasureCopies-last whole
-ErasureCopies-none whole
-ErasureCopies-normal 714 whole fits
-ErasureDependents-again able
-ErasureDependents-cut drained
-ErasureDependents-normal 1256 drained void able kept quiet
-ErasureDependents-other drained
-ErasureDependents-own kept
-ErasureDependents-reopen quiet
-ErasureDependents-unclosed drained
-ErasureDependents-void void
-ErasureDependents-writer drained
-ErasureLedger-normal 494 gone told known
-ErasureLedger-pending known
-ErasureLedger-released told
-ErasureLedger-resumed gone
-ErasureLedger-served gone
-ErasureLedger-unconfirmed gone
-ErasureLedger-unrecorded gone
-ErasureProgress-again once
-ErasureProgress-decision honest
-ErasureProgress-normal 133 shown once honest
-ErasureProgress-release shown
-ErasureProgress-repeat once
-ErasureProgress-slot shown
-ErasureProgress-unknown honest
-ErasureTimers-firing settled
-ErasureTimers-kept settled
-ErasureTimers-moved settled
-ErasureTimers-normal 3623 settled quiet indexed
-ErasureTimers-tried settled
-ErasureTimers-unguarded quiet
-ErasureTimers-waiting settled
-Erasures-again once
-Erasures-closing whole
-Erasures-deciding whole
-Erasures-early once
-Erasures-evidence erased
-Erasures-finish erased
-Erasures-foreign able
-Erasures-join drained
-Erasures-late once
-Erasures-normal 20720 erased drained once able hidden whole
-Erasures-old erased
-Erasures-open drained
-Erasures-replay hidden
-Erasures-retired able
-Erasures-undrained drained
-Erasures-unseen whole
 FormerSends-drop settled
 FormerSends-finished finished
 FormerSends-guess honest
@@ -346,12 +293,11 @@ LostLeases-revive ended
 LostLeases-share apart
 MovedCommand-back back
 MovedCommand-blind ended
-MovedCommand-normal 723 once own ended open back
+MovedCommand-normal 2554 once own ended open back
 MovedCommand-race once
 MovedCommand-same open
 MovedCommand-stored own
 MovedCommand-unfenced once
-MovedCommand-unlisted ended
 MovedWork-copy original
 MovedWork-id stable
 MovedWork-last fenced
@@ -401,10 +347,9 @@ RecoverOmissions-conflict consistent
 RecoverOmissions-copy truthful
 RecoverOmissions-drop kept
 RecoverOmissions-early kept
-RecoverOmissions-erase absent
 RecoverOmissions-live live
 RecoverOmissions-missing complete
-RecoverOmissions-normal 1560 known kept truthful consistent complete absent guarded reachable live decided released followed
+RecoverOmissions-normal 612 known kept truthful consistent complete guarded reachable live decided released followed
 RecoverOmissions-publish followed
 RecoverOmissions-stuck released
 RecoverOmissions-swap kept
@@ -503,13 +448,12 @@ StepTypes-misread right
 StepTypes-normal 26 once kept right
 StepTypes-passed kept
 Switches-blind evident
-Switches-erase compared
 Switches-forget final
 Switches-guess final
 Switches-hasty final
 Switches-late compared
 Switches-looked left
-Switches-normal 284872 final agreed compared left evident
+Switches-normal 252155 final agreed compared left evident
 Switches-open left
 Switches-unlimited compared
 TimerLedger-chain once

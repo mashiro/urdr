@@ -22,8 +22,7 @@ type ViewSwitch[Tx any] interface {
 	// what you expect: compare counts, keys and totals, and take into account
 	// what the new contract changes on purpose. After a rebuild only the new
 	// generation can be there. An error aborts the switch for good, and the
-	// former generation goes on. An erasure in the tables of the View meanwhile
-	// aborts it too. Compare runs again after a crash or when the database was
+	// former generation goes on. Compare runs again after a crash or when the database was
 	// away.
 	//
 	// Keep the workers of both generations and of the Actions running until it

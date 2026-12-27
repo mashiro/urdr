@@ -98,10 +98,6 @@ const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
 const unmetNeeds = `SELECT array(SELECT DISTINCT n FROM urdr_grants g CROSS JOIN LATERAL (
  SELECT jsonb_object_keys(g.needs) UNION ALL SELECT g.blocked_needs) w(n) WHERE g.name=$1 AND n<>'' AND n<>ALL($2::text[]) ORDER BY n)`
 
-// erasingEvent finds an event e of a decided erasure, which no worker or reader of
-// the log gets any more. A partial index keeps this apart from the streams erased before.
-const erasingEvent = `EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=e.shard AND d.stream_type=e.stream_type AND d.stream_id=e.stream_id AND d.state='erasing')`
-
 // These are cellstate.Lane.Ready. $2 are the events that the worker knows.
 const (
 	due       = `(g.parked>0 AND (coalesce(g.retry_at<=clock_timestamp(),false) OR g.needs ?| $2::text[]))`
@@ -126,7 +122,7 @@ WITH candidate AS (
 SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
  e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at), e.epoch,
  c.shard, c.stop, c.unstarted, c.epoch, c.failed, c.parked, c.needs, c.retry AND NOT (c.fresh AND c.shard_turn), c.checkpoint, c.head, clock_timestamp()
-FROM candidate c LEFT JOIN urdr_events e ON NOT (c.retry AND NOT (c.fresh AND c.shard_turn)) AND e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop AND NOT ` + erasingEvent + `
+FROM candidate c LEFT JOIN urdr_events e ON NOT (c.retry AND NOT (c.fresh AND c.shard_turn)) AND e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop
 ORDER BY e.seq`
 
 // The left join returns one empty row when all events have been deleted.
@@ -425,7 +421,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 		types, ids, versions = append(types, e.Stream.Type), append(ids, e.Stream.ID), append(versions, int64(e.Last))
 		parked, inherited = append(parked, cellstate.ParkedKey(name, e.Stream)), append(inherited, cellstate.InheritedKey(name, e.Stream))
 	}
-	rows, err := c.db.pool.Query(ctx, `SELECT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=r.shard AND d.stream_type=r.type AND d.stream_id=r.id AND d.state<>'closed'),
+	rows, err := c.db.pool.Query(ctx, `SELECT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=r.shard AND d.stream_type=r.type AND d.stream_id=r.id),
  coalesce(e.seq,0),g.name IS NOT NULL AND NOT g.unstarted,coalesce(g.start_seq,0),coalesce(g.checkpoint,0),
  coalesce(p.version,0),p.value,coalesce(i.version,0),i.value
  FROM unnest($2::int2[],$3::text[],$4::text[],$5::int8[],$6::text[],$7::text[]) WITH ORDINALITY r(shard,type,id,version,parked,inherited,n)

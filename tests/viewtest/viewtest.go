@@ -271,11 +271,6 @@ func lastEvent(t *testing.T, c urdr.Cell) *urdrv1.ClusterRecord {
 
 func isolateAndResume(t *testing.T, s celltest.Storage, epoch string) {
 	t.Helper()
-	reconcileAndResume(t, s, epoch, nil)
-}
-
-func reconcileAndResume(t *testing.T, s celltest.Storage, epoch string, ledger recovery.ErasureLedger) {
-	t.Helper()
 	r, err := s.Recover(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -287,11 +282,6 @@ func reconcileAndResume(t *testing.T, s celltest.Storage, epoch string, ledger r
 	}()
 	if err := r.Isolate(t.Context(), epoch); err != nil {
 		t.Fatal(err)
-	}
-	if ledger != nil {
-		if err := r.Reconcile(t.Context(), ledger); err != nil {
-			t.Fatal(err)
-		}
 	}
 	report, err := r.Inspect(t.Context())
 	if err != nil {

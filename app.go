@@ -25,7 +25,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/operator"
-	"github.com/mashiro/urdr/recovery"
 )
 
 // App holds an application's streams, unique namespaces,
@@ -53,8 +52,6 @@ type App struct {
 	// listsUsed is when this App recorded that it uses them.
 	listsUsed atomic.Int64
 	reactors  []*reactor
-	erasers   map[eraserKey]*viewEraser
-	ledger    recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
 	// eventProblem say what is wrong with the events of a stream type.
@@ -437,9 +434,6 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 // starts.
 func (a *App) prepare(ctx context.Context, except ...*reactor) error {
 	if err := a.cell.Migrate(ctx); err != nil {
-		return err
-	}
-	if err := a.checkErased(ctx); err != nil {
 		return err
 	}
 	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *reactor) bool { return slices.Contains(except, r) })

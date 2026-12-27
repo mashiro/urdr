@@ -14,7 +14,7 @@ and [API guide](../API.md).
 
 [Go example](#usage) · [Writes](#writes) · [Delivery](#delivery) ·
 [Deployment](#deploy) · [Effects and timers](#effects) ·
-[Views and erasure](#views) · [Restore](#restore) · [Implementation order](#cost)
+[Views](#views) · [Restore](#restore) · [Implementation order](#cost)
 
 **Implementation status on 2026-12-24**
 
@@ -599,7 +599,7 @@ as proof of compatibility.
 
 | Goal | Operation to choose | Meaning |
 | --- | --- | --- |
-| Process past orders too | A new Group from Beginning | Starts at the head of the retained history. Erased events do not come back |
+| Process past orders too | A new Group from Beginning | Starts at the head of the retained history. Deleted events do not come back |
 | Process only future orders | A new Group from Tail | Starts after each shard's end as of the first consistent read. A restart does not move it |
 | Start different processing based on existing progress | FromRelay | Only for relays. Copies the progress, parked streams and unconsumed skip marks once |
 | Share the same order and failures | Replace | Does not go back over what has already passed. Unfinished work can run on the new version |
@@ -711,8 +711,8 @@ the heads of the parked streams and the unconsumed skip marks into a private
 area. A dependency wait moves only to the side that takes over the processing
 ID, and the unneeded wait is removed from the other side. Unprocessed work
 before the progress position is not discarded until the side that must execute
-it has resolved the park. Each page leaves a point to resume from. If an erasure
-or another operation conflicts during the copy, the state is checked again.
+it has resolved the park. Each page leaves a point to resume from. If another
+operation conflicts during the copy, the state is checked again.
 Steps, effects and timers are referenced by stable processing ID, which avoids
 copying the entire history. Both contracts and the references are switched at
 once. The old state is collected after the new owner is confirmed to have
@@ -784,7 +784,7 @@ before the send can still make the first send later. The lane keeps the upper
 bound of what was delivered, and the unconfirmed range is never underestimated
 across parking, a partial acknowledgement, a revocation or a Split. Work is
 executed again under the same conditions. Until every decision is known, a skip,
-removal of the owner, a change to a different destination or an erasure does not
+removal of the owner or a change to a different destination does not
 discard this range. A query that finds no acceptance cannot rule out delayed
 communication by itself. A value rebuilt by `Respond` can differ between
 versions. Branches for later effects or timers use only the facts of the
@@ -794,21 +794,21 @@ is committed conditionally before the branch to a Step keyed by
 followed. The tracked path is used after the branch. Processing that needs to
 abort before a send is also tracked.
 
-**Reconciling across an erasure at the destination.** Automatic sends between
+**Reconciling across a deletion at the destination.** Automatic sends between
 urdr applications, tracked or not, need a destination contract under which the
-original decision can be reconciled even after either target is erased. The
+original decision can be reconciled even after either target is deleted. The
 destination leaves a minimal proof used only for reconciliation, in the
 transaction that records the decision. The proof is limited to information for
 checking a match with the target, operation, first epoch and exact request, the
 acceptance or final rejection, and the identifiers needed to reconcile. It
 contains neither target's history nor the response body. Only an authorized
 dedicated query uses it, and it is not used to restore business state or to
-execute again. When the erasure also forbids future acceptance of requests not
+execute again. When the deletion also forbids future acceptance of requests not
 yet accepted, non-acceptance is confirmed only if complete records can show that
 the request was never accepted in the past.
 
 If later decisions need more information than this, or the proof cannot be kept,
-the destination refuses the related erasures until it obtains a durable
+the destination refuses the related deletions until it obtains a durable
 confirmation of resolution from the sender. This method needs a confirmation
 write at the sender, so it cannot be used on the path that omits writes. A
 destination that can maintain neither the proof nor the confirmation is not
@@ -966,16 +966,16 @@ and only queries are allowed for an old epoch.
 
 <a id="views"></a>
 
-## 7. Switching, depending on and erasing Views
+## 7. Switching and depending on Views
 
 ### 7.1 Where generations are required
 
 A View that is switched online uses an independent subscription, data and
 receipts for each generation. The application database holds the public pointer,
-write authority, recovery generation, deletion records and operation stages. An
-ordinary update serializes with an erasure or an authority change of its target
+write authority, recovery generation and operation stages. An
+ordinary update serializes with an authority change of its target
 in the same database transaction. For example, it checks the management row
-under a shared lock, while a freeze or an erasure locks it exclusively. The
+under a shared lock, while a freeze locks it exclusively. The
 management row is not updated on every write. Revoked processing is forbidden
 from obtaining authority for a new generation.
 
@@ -1002,7 +1002,7 @@ able to make progress even with one free slot, and rechecks stay fair even when
 a notification is lost. **Conditions for accepting a dependency.** The following
 checks run at first registration, a retroactive addition, Replace, Split, a
 switch and a restore. A skip in progress is settled first. From the check until
-activation, conflicting skips, erasures, generation changes and other added
+activation, conflicting skips, generation changes and other added
 dependencies are excluded.
 
 - A wait covers only the application of the same event. For each processing ID
@@ -1079,8 +1079,8 @@ created.
    the Cell and release the limit with the new authority. Point dependencies
    after D to v2, and then resume emission. A v2 that has been published is
    never treated as aborted.
-6. **Failure and retirement.** On a verification mismatch, a timeout or a
-   conflicting erasure before publication, persist the abort and resume
+6. **Failure and retirement.** On a verification mismatch or a timeout before
+   publication, persist the abort and resume
    acquisition and emission on the safe v1. If the response was lost, query the
    facts with the same operation ID. Keep the evidence of v1 until its
    unacquired, parked, running and dependency-waiting work has finished or been
@@ -1093,86 +1093,6 @@ depends on v1. If 101 already depends on v1, run v1 at least through 101 and
 take C again. An application that cannot stop emitting the target types keeps
 acquisition and writes on v1, and postpones the switch until it can fix a
 boundary after which no old dependency is added.
-
-### 7.4 Start an erasure after the work it depends on has finished
-
-**Accepting an erasure request is separate from the point at which reinsertion
-starts to be rejected.** This section distinguishes the business event of
-cancelling an order from the erasure of the stream history itself.
-
-1. **Prepare.** In the Cell, close new business updates, retroactive additions
-   of processing obligations and conflicting switches for the target ID. Reads
-   continue, as do the delivery of events already committed and the creation of
-   evidence. Examine the subscriptions of other Apps too. List every generation
-   that a participant holds, including old generations that only keep evidence,
-   generations under construction, those being retired and those kept for
-   rollback. Serialize the authority to acquire, register and erase on the same
-   target, so that a dependency's transaction or a new reservation of a delayed
-   effect cannot slip past the decision.
-2. **Drain.** Check required processing, the Views it depends on, parked
-   streams, work not yet acquired, running authority, unresolved external
-   deliveries and remaining timers. If a dependency has no receipt yet, let its
-   writes continue. A subscription with unprocessed work stops the erasure by
-   default. Explicitly excluding an optional subscription does not remove a
-   required dependency. If completion needs a new business update, **abort
-   here** and finish the necessary business processing first.
-
-   **When an aggregate is rebuilt.** Another order B may depend on a list that
-   closes for the erasure of A. For every affected generation, close the
-   emission, registration and deployment that would add old dependencies, and
-   examine the unacquired, parked and re-executed work of all streams. Finish at
-   this stage any dependency that only the old public pointer can satisfy. For a
-   dependency that can move, confirm that the data after the erasure can satisfy
-   the same evidence and publication conditions, and fix the migration plan and
-   the history it needs. Verify with a trial rebuild without the erased target
-   if necessary. Freeze the affected processing and check the last changes
-   again. If the conditions are not met, abort before the decision and resume
-   the original processing.
-3. **Decide the erasure.** Fix the target and all participants. In a
-   configuration that restores from old backups, first leave
-   `(source, epoch, operation ID, target, participants, preparing)` in an
-   external ledger that is never rolled back. Then, in one Cell transaction,
-   check again that the participants are fixed, the erased target itself has
-   zero unresolved obligations, and the dependencies of other streams are
-   finished or ready to migrate. The same transaction closes new processing
-   authority and commits the irrevocable start of the erasure. Advance the same
-   operation to confirmed erasure in the external ledger before executing the
-   erasure. It cannot be aborted after the commit. An abort is decided in the
-   Cell exclusively with the start of the erasure. If there is an external
-   ledger, record the abort there before releasing the preparation. If the state
-   is unknown, stop and query the same operation.
-4. **Erase on the application side.** Advance the deletion generation in the
-   same management row that publication uses. Forbid reinsertion, and erase the
-   target's data and processing records from every generation. Keep the evidence
-   of other orders. If an aggregate must be recalculated, stop reads and
-   publication and run the standalone rebuild in section 8.1 based on the mark
-   of the committed erasure. Merely making it unavailable to the public does not
-   report the erasure as complete. Publication based on an old verification and
-   writes from old workers are rejected.
-5. **Erase on the Cell side.** After confirming that the participants have
-   finished, proceed with the permanent reservation of the ID, the invalidation
-   of claims, the prohibition on reusing outcomes and the erasure of history in
-   parts. FoundationDB leaves tombstones that can be told apart from missing
-   data and resumes where it left off after an interruption. Take care also with
-   past decisions of commands on two streams whose first target is the other
-   stream. A replay checks whether the targets it refers to were erased. If so,
-   it does not restore the earlier response and also refuses to execute the same
-   request anew. The proof in section 6.1 that serves only reconciliation is
-   kept separate from ordinary outcomes. After the erasure it is used only to
-   reconcile the original decision and to prevent another acceptance. A target
-   whose erasure is committed is out of scope during replay, and no new receipt
-   is created. `Applied` reports that it was erased.
-
-Registration checks the same deletion records. A target whose erasure is not yet
-committed is isolated. If it is committed, processing and publication are not
-allowed until the erasure has been taken in. A participant cannot leave while
-processing is under way. A configuration that erases without an external ledger
-states in advance that an old backup cannot be published as is.
-
-A plain erasure in the Cell can have zero participating application databases.
-Operational displays distinguish an erasure in the Cell from one that includes
-the registered external stores. The erasure of unregistered copies, data already
-read or email already sent is not guaranteed.
 
 <a id="restore"></a>
 
@@ -1198,13 +1118,7 @@ never run at the same time.
    new epoch that rolling back a backup cannot reuse, and set it in both the
    Cell and the participating application databases. Do not publish until the
    rejection of old authority is confirmed.
-2. **Check consistency.** Reconcile with a deletion ledger that covers the time
-   from the restore point to the completed isolation without gaps. Reapply
-   confirmed erasures to all participants. For an erasure still in preparation,
-   keep the target and the affected aggregates private and closed to updates
-   until external evidence decides between abort and erasure. The absence of a
-   record in the restored Cell is not evidence of an abort. If no record covers
-   the period, do not resume the affected scope. Inspect the log, outcomes,
+2. **Check consistency.** Inspect the log, outcomes,
    subscriptions, unfinished deployments, authority and timers. On FoundationDB,
    confirm that the binding outside the domain and the source match, isolate the
    old audit deadline and `audit_cut`, and audit the entire history again. The
@@ -1249,8 +1163,7 @@ never run at the same time.
 **Recovering the prohibition records of a View.** Even when the Cell and the
 application database return to the same point in time, the generation resumes
 only after the ledger in section 4.3 confirms the operator decisions made after
-the restore point. A confirmed erasure takes top priority, and no record is
-reinserted for an erased target. A rollback never reuses an internal generation
+the restore point. A rollback never reuses an internal generation
 ID for another generation.
 
 - An `Omitted` record whose original history and generation match is restored
@@ -1272,7 +1185,7 @@ ID for another generation.
 automatic give-ups of an Action must remain recoverable after they have passed,
 with the processing ID, the range of targets, the decision and the operation ID
 of that time. A configuration that supports restore records the preparation in
-the external ledger as it does for an erasure, records the decision in the Cell,
+the external ledger, records the decision in the Cell,
 and then confirms it externally. On a restore, confirmed entries are taken in
 before any new delivery, even if their marks are gone. An unrecorded `urdr.Skip`
 from an optional handler can be evaluated again, as in ordinary redelivery. To
@@ -1313,13 +1226,12 @@ During isolation, ordinary redelivery does not fill this gap.
   alternative effects also stop.
 
 **Standalone rebuild when there is no old public pointer.** This is used for a
-first build, disaster recovery and recalculating aggregates after an erasure.
+first build and disaster recovery.
 Even if unacquired Actions that need the old generation to be public remain, it
 does not wait for the draining of the old generation in section 7.3.
 
 1. Close the affected emission, dependency changes, ordinary processing and
-   external publication, and fix the end C of the history after erasures are
-   applied. Enumerate outstanding dependencies, including unacquired, parked and
+   external publication, and fix the end C of the history. Enumerate outstanding dependencies, including unacquired, parked and
    re-executed work. For a restore, prepare a new internal generation with the
    same contract and conversion rules as the old one. For a first build, use a
    new contract.
@@ -1327,7 +1239,7 @@ does not wait for the draining of the old generation in section 7.3.
    evidence for each event that dependencies need. Never treat a past skip
    silently as applied. Restore the needed exclusions or make an explicit
    repair. Compare the verification items in section 7.3 with expected values
-   derived independently from the history after erasures. A range in which the
+   derived independently from the history. A range in which the
    evidence of all inherited dependencies, the grounds for exclusions or the
    state of external deliveries cannot be reconciled stays closed, and the
    reason is reported.
@@ -1339,10 +1251,9 @@ does not wait for the draining of the old generation in section 7.3.
    then activate the mapping in the Cell. After an interruption, reconcile
    whether publication happened and continue. The processing IDs, original
    eventIDs and effect keys do not change. For a first build or a restore, run
-   this before ordinary processing resumes. During an erasure, run it as part of
-   the erasure procedure. Ordinary processing, including external reads, stays
-   closed until the respective conditions for resuming after the restore or the
-   erasure are met. After resuming, the Action checks publication and
+   this before ordinary processing resumes. Ordinary processing, including
+   external reads, stays closed until the conditions for resuming after the
+   restore are met. After resuming, the Action checks publication and
    application again.
 
 **The contract between resends and restores.** The epoch is never added to the
@@ -1372,7 +1283,7 @@ a new operation.
 | One lane is damaged | Stop that lane. Do not guess its progress | Reconciliation of history with external receipts, or a rebuild in a new generation |
 | The FoundationDB audit is not fresh enough | Pause the affected delivery | A successful new audit. Show staleness and damage separately |
 | The log or its reference indexes are damaged | Stop writes and delivery of the Cell | A consistent restore and a full audit. Merely clearing the stop mark is not allowed |
-| The administrative process stops in the middle of a switch | Fetch the stage on both sides again for each operation ID | How far publication, the start of an erasure or a change of owner has committed |
+| The administrative process stops in the middle of a switch | Fetch the stage on both sides again for each operation ID | How far publication or a change of owner has committed |
 
 In addition to the last position passed, monitoring shows the oldest unresolved
 position and its age, the number of parked streams and how long parking has been
@@ -1418,7 +1329,7 @@ authority or processing IDs.
    and an incompatible rollback. A registration that asks for an unimplemented
    guarantee is rejected.
 3. **Strengthen only the Views that need it.** Add `Applied`, skips, switching
-   of publication, tracking of external sends, erasure and restore. Try lost
+   of publication, tracking of external sends and restore. Try lost
    responses and restarts with a separate database, and pass the
    [counterexamples from both reviews](EVIDENCE.md#reviews). The corresponding
    operations are not enabled until all of these are in place.

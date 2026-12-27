@@ -910,8 +910,8 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16, expires time.Time) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
-	if err := refusal(ref, headData); err != nil {
-		return nil, err
+	if gone(headData) {
+		return nil, cellatomic.Deleted()
 	}
 	current, err := g.headNumber(headData)
 
