@@ -52,7 +52,8 @@ var errOtherEvents = errors.New("the snapshot leaves out other events than this 
 
 // eventUnknown refuses a command that depends on an event of another release. It says
 // if no process of such a release runs. The work of a handler waits for one in any case.
-func (a *App) eventUnknown(ctx context.Context, typ string, number int32, c *v.EmissionCase, where string) error {
+// id is the stream that has the event, or empty for a list.
+func (a *App) eventUnknown(ctx context.Context, typ string, number int32, c *v.EmissionCase, id, where string) error {
 	name := fmt.Sprintf("with the number %d", number)
 	if c != nil {
 		name = fmt.Sprintf("%q", c.GetName())
@@ -60,21 +61,32 @@ func (a *App) eventUnknown(ctx context.Context, typ string, number int32, c *v.E
 	unknown := func(who string) *connect.Error {
 		return connect.Errorf(connect.CodeUnavailable, "this release does not know the event %s of the stream type %q, which %s: %s", name, typ, where, who)
 	}
+	event := cellatomic.EventNeed{Type: typ, Number: number}
 	if a.workIn(ctx).epoch == "" && a.nobodyKnows(ctx, typ, number) {
 		// The first reason is the one that the caller sees (ReasonOf).
 		err := cellatomic.WithReason(unknown("no running process does, and the command can be decided once a release runs that has the event"), cellatomic.EventKnownNowhereReason)
-		return cellatomic.WithReason(err, cellatomic.EventUnknownReason)
+		return cellatomic.EventUnknown(err, event, id, a.source)
 	}
-	return cellatomic.WithReason(unknown("a process of the release that stores the event can decide the command"), cellatomic.EventUnknownReason)
+	return cellatomic.EventUnknown(unknown("a process of the release that stores the event can decide the command"), event, id, a.source)
 }
 
 func isEventUnknown(err error) bool {
 	return cellatomic.HasReason(err, cellatomic.EventUnknownReason)
 }
 
-// behindFor is how long a worker is behind after it has met an event that it does not
-// know. The Cell then offers what waits for a later release to other workers first.
-const behindFor = 30 * time.Second
+// canHandle tells whether this process can handle what waits with this need. A decision
+// may leave out an ignorable event that the process does not know.
+func (a *App) canHandle(contract *v.EmissionContract, need string) bool {
+	n, ok := cellatomic.ParseEventNeed(need)
+	return ok && (a.knowsEvent(n.Type, n.Number) || !n.Code && emission.Case(contract, n.Type, n.Number).GetIgnorable())
+}
+
+func (a *App) knowsEvent(typ string, number int32) bool {
+	return slices.ContainsFunc(a.emits, func(declare func() *v.EmissionType) bool {
+		t := declare()
+		return t.GetStreamType() == typ && slices.ContainsFunc(t.GetCases(), func(c *v.EmissionCase) bool { return c.GetNumber() == number })
+	})
+}
 
 func isRemote(err error) bool {
 	ce := new(connect.Error)
@@ -123,7 +135,7 @@ func (s *Stream[S, E]) knows(ctx context.Context, id string, seen caseSet) error
 	if err != nil || !found {
 		return err
 	}
-	return s.app.eventUnknown(ctx, s.typ, number, c, fmt.Sprintf("%q has", id))
+	return s.app.eventUnknown(ctx, s.typ, number, c, id, fmt.Sprintf("%q has", id))
 }
 
 // knows refuses the states that a command is to decide on.
@@ -186,7 +198,7 @@ func (l *listRows) known(ctx context.Context) error {
 	if err != nil || !found {
 		return err
 	}
-	return l.app.eventUnknown(ctx, l.typ, c.GetNumber(), c, fmt.Sprintf("the rows of the list %q lack", l.name))
+	return l.app.eventUnknown(ctx, l.typ, c.GetNumber(), c, "", fmt.Sprintf("the rows of the list %q lack", l.name))
 }
 
 // known checks the rows that a command was decided on. It is called with every

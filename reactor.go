@@ -50,9 +50,9 @@ type reactor struct {
 	maxBackoff  time.Duration
 	start       StartPosition
 	version     uint64
-	// behindUntil is until when this process is behind other releases
-	// (behindFor), in nanoseconds.
-	behindUntil atomic.Int64
+	// knows are the events for which something in the group has waited and that this
+	// process knows. The Cell gives it what waits for them.
+	knows eventNames
 	// superseded is what the last pull learned about version.
 	superseded    atomic.Bool
 	relay         *Relay
@@ -121,7 +121,8 @@ const UnlimitedRetries = -1
 // WithMaxParked bounds the streams that wait on each shard for a failed event
 // of theirs (default 16). While a stream waits, the shard goes on with its
 // other streams. At the bound, the shard waits at the next failing
-// event of another stream. With 0 every failure makes its shard wait.
+// event of another stream. A stream that waits for a process of a later release does
+// not count. With 0 every event that cannot be handled makes its shard wait.
 func WithMaxParked(n int) GroupOption {
 	if n < 0 || n > math.MaxInt32 {
 		panic(fmt.Sprintf("urdr: WithMaxParked(%d) must be >= 0", n))
@@ -203,6 +204,73 @@ func WithHandlerVersion(n int) GroupOption {
 		panic(fmt.Sprintf("urdr: WithHandlerVersion(%d) must be >= 1", n))
 	}
 	return func(r *reactor) { r.version = uint64(n) }
+}
+
+// eventNames is a set of names of a cellatomic.EventNeed.
+type eventNames struct {
+	mu    sync.Mutex
+	names []string // Sorted, and replaced as a whole.
+	// dropped are the ones that the process could not handle under this version of the
+	// emission contract.
+	dropped map[string]bool
+	version uint64
+}
+
+func (s *eventNames) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.names
+}
+
+// under goes on with a version of the emission contract. What the process can handle may
+// be different then.
+func (s *eventNames) under(version uint64) {
+	if version > s.version {
+		s.version, s.dropped = version, nil
+	}
+}
+
+// drop takes a name out for as long as the contract stays the same. The process said that
+// it can handle what waits for the event, and it could not. Without this, it would get
+// that again at once, and nothing else.
+func (s *eventNames) drop(name string, version uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.under(version); version < s.version {
+		return
+	}
+	if s.dropped == nil {
+		s.dropped = map[string]bool{}
+	}
+	s.dropped[name] = true
+	s.names = slices.DeleteFunc(slices.Clone(s.names), func(n string) bool { return n == name })
+}
+
+// learn adds the name of what the process has just handled, also when it was dropped.
+func (s *eventNames) learn(name string, version uint64) {
+	s.mu.Lock()
+	if s.under(version); version == s.version {
+		delete(s.dropped, name)
+	}
+	s.mu.Unlock()
+	s.add([]string{name}, version)
+}
+
+// add returns whether one of the names is new. The process judges them by this version of
+// the contract.
+func (s *eventNames) add(names []string, version uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.under(version); version < s.version {
+		return false
+	}
+	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return s.dropped[n] })
+	next := slices.Concat(s.names, names)
+	slices.Sort(next)
+	next = slices.Compact(next)
+	grown := len(next) > len(s.names)
+	s.names = next
+	return grown
 }
 
 const giveUpActor = cellstate.GiveUpActor

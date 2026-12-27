@@ -83,22 +83,15 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				standing.Frozen = standing.Frozen || l.Frozen
 				unplaced = unplaced || !l.placed()
 				acked += l.Checkpoint
-				streams := 0
 				if l.Parked > 0 {
-					parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
+					parks, held, err := g.standing(tx, j, name, &l, standing.Event)
 					if err != nil {
 						return nil, err
 					}
-					held, err := g.held(tx, j, parks, l, standing.Event)
-					if err != nil {
-						return nil, err
-					}
-					streams = parks.Len()
-					parked += streams
-					acked -= held
-					standing.Parks(parks)
+					parked += l.Parked
+					acked -= held + standing.Parks(parks, l.Lane)
 				}
-				standing.Lane(l.Lane, streams)
+				standing.Lane(l.Lane)
 				if l.Failed {
 					entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
 					if err != nil {
@@ -194,14 +187,11 @@ func (g *gateway) Progress(ctx context.Context, name string) ([]ShardProgress, e
 			p.Committed, p.Acked = n, l.Checkpoint
 			p.Blocked = !l.placed() || l.Active != nil || l.Failed || len(l.Effects) != 0
 			if l.Parked > 0 {
-				parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
+				parks, held, err := g.standing(tx, j, name, &l, p.pending)
 				if err != nil {
 					return nil, err
 				}
-				held, err := g.held(tx, j, parks, l, p.pending)
-				if err != nil {
-					return nil, err
-				}
+				held += uint64(max(0, l.Parked-parks.Len())) // Each has at least one.
 				if held > p.Acked {
 					return nil, gap()
 				}

@@ -278,7 +278,10 @@ Lanes-tracked goesOn
 LaterWork-counts patient
 LaterWork-eager direct
 LaterWork-forever offered
-LaterWork-normal 2160 offered direct patient
+LaterWork-normal 203202 offered direct once patient free
+LaterWork-room free
+LaterWork-stubborn once
+LaterWork-untold offered
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same

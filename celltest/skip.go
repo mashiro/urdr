@@ -30,8 +30,8 @@ func (p *parker) entries(prefix string) []*v.StateEntry {
 // skipped expects a grant that lists its events at these indexes as skipped.
 func (p *parker) skipped(d *v.PullDeliveryResponse, want ...uint32) {
 	p.t.Helper()
-	if !slices.Equal(d.GetSkipped(), want) || d.HasFailure() {
-		p.t.Fatalf("skipped %v of %s with failure %v, want %v", d.GetSkipped(), p.events(d), d.GetFailure(), want)
+	if !slices.Equal(d.GetSkipped(), want) || len(d.GetFailures()) > 0 {
+		p.t.Fatalf("skipped %v of %s with failure %v, want %v", d.GetSkipped(), p.events(d), failureOf(d), want)
 	}
 }
 
@@ -69,7 +69,7 @@ func checkGiveUp(t *testing.T, c urdr.Cell) {
 	p.acked(d, fails)
 
 	d = p.granted(1, "a1 a2")
-	if !d.HasFailure() {
+	if len(d.GetFailures()) == 0 {
 		t.Fatal("the grant retries nothing")
 	}
 	was := epoch
@@ -149,7 +149,7 @@ func checkSkipsAhead(t *testing.T, c urdr.Cell) {
 	p.skipped(d, 1)
 	p.acked(d, v.AckRequest_builder{Blocked: p.fails(a, 2)})
 	d = p.granted(0, "a2 b1 b2")
-	if f := d.GetFailure(); f.GetPosition() != p.at[a][1] || !slices.Equal(d.GetSkipped(), []uint32{1}) {
+	if f := failureOf(d); f.GetPosition() != p.at[a][1] || !slices.Equal(d.GetSkipped(), []uint32{1}) {
 		t.Fatal("the failure of another stream lost the skip:", d)
 	}
 	// This one is skipped while a worker holds and then fails it.
@@ -165,7 +165,7 @@ func checkSkipsAhead(t *testing.T, c urdr.Cell) {
 	p.skipped(d, 0)
 	p.acked(d, v.AckRequest_builder{ThroughPosition: p.at[b][0], Blocked: p.fails(b, 2)})
 	d = p.granted(0, "b2")
-	if len(d.GetSkipped()) != 0 || d.GetFailure().GetPosition() != p.at[b][1] {
+	if len(d.GetSkipped()) != 0 || failureOf(d).GetPosition() != p.at[b][1] {
 		t.Fatal(d)
 	}
 	p.acked(d, v.AckRequest_builder{})

@@ -97,8 +97,8 @@ func (c *cell) initialize(ctx context.Context) error {
 	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.
 	var ready bool
 	if err := c.db.pool.QueryRow(ctx, `SELECT to_regclass('urdr_cell_state') IS NOT NULL
- AND to_regclass('urdr_processors') IS NOT NULL AND to_regclass('urdr_former_processors') IS NOT NULL
- AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up','pending_effects','frozen','limit_seq','park_limit','full_since','operator_skips'] <@ ARRAY(
+ AND to_regclass('urdr_processors') IS NOT NULL AND to_regclass('urdr_former_processors') IS NOT NULL AND to_regclass('urdr_waits') IS NOT NULL
+ AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up','pending_effects','frozen','limit_seq','park_limit','full_since','operator_skips','needs'] <@ ARRAY(
  SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass('urdr_grants') AND NOT attisdropped)`).Scan(&ready); err != nil || ready {
 		return err
 	}
@@ -109,6 +109,14 @@ func (c *cell) initialize(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_cell_state (
  shard int2 NOT NULL, key text COLLATE "C" NOT NULL, version int8 NOT NULL, value bytea,
  PRIMARY KEY(shard,key))`); err != nil {
+			return err
+		}
+		// The index of the parked streams (cellstate.Slot). A pull reads the first rows of a
+		// group, however many streams wait.
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_waits (
+ shard int2 NOT NULL, name text COLLATE "C" NOT NULL, grp text COLLATE "C" NOT NULL, generation int8 NOT NULL, at timestamptz NOT NULL,
+ stream_type text COLLATE "C" NOT NULL, stream_id text COLLATE "C" NOT NULL,
+ PRIMARY KEY(shard,name,grp,generation,at,stream_type,stream_id))`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_processors (
@@ -135,9 +143,9 @@ func (c *cell) initialize(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS handler_version int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS blocked_until timestamptz,
  ADD COLUMN IF NOT EXISTS parked int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS needs jsonb NOT NULL DEFAULT '{}',
  ADD COLUMN IF NOT EXISTS retry_at timestamptz,
- ADD COLUMN IF NOT EXISTS later_at timestamptz,
- ADD COLUMN IF NOT EXISTS blocked_later boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS blocked_needs text NOT NULL DEFAULT '',
  ADD COLUMN IF NOT EXISTS shard_turn boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS pending_effects jsonb NOT NULL DEFAULT '{}',
  ADD COLUMN IF NOT EXISTS catch_up jsonb,
@@ -162,7 +170,7 @@ func (c *cell) initialize(ctx context.Context) error {
  pending_effects jsonb NOT NULL DEFAULT '{}',
  contract_id text NOT NULL DEFAULT '',
  handler_version int8 NOT NULL DEFAULT 0,
- blocked_until timestamptz, blocked_later boolean NOT NULL DEFAULT false, parked int8 NOT NULL DEFAULT 0, retry_at timestamptz, later_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb, limit_seq int8,
+ blocked_until timestamptz, blocked_needs text NOT NULL DEFAULT '', parked int8 NOT NULL DEFAULT 0, needs jsonb NOT NULL DEFAULT '{}', retry_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb, limit_seq int8,
  park_limit int8 NOT NULL DEFAULT 0, full_since timestamptz, operator_skips int8 NOT NULL DEFAULT 0,
  grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)

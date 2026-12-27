@@ -58,7 +58,12 @@ func TestOperatorSkipsCountOnlyWhatIsResolved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := Failure{Stream: a.Stream, Next: 4, Position: "a4", Skipped: append(tc.automatic, tc.marks...), ByOperator: tc.marks}
 			current := v.StateEntry_builder{Version: 1, Value: Put("k", f, Any).GetValue()}.Build()
-			got, err := Settlement{Name: "s", Current: current, CatchUp: tc.catchUp, Moved: tc.catchUp == nil, Request: tc.ack, Read: grant}.OperatorSkips()
+			s := Settlement{Name: "s", Moved: tc.catchUp == nil, Request: tc.ack, Read: grant}
+			if tc.catchUp != nil {
+				s.CatchUps = []CatchUp{*tc.catchUp}
+			}
+			s.Current = map[string]*v.StateEntry{s.Keys()[0]: current}
+			got, err := s.OperatorSkips()
 			if err != nil || got != tc.want {
 				t.Fatalf("%d, %v; want %d", got, err, tc.want)
 			}

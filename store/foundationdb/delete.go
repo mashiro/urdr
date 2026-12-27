@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"slices"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -333,18 +334,55 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 	}
 	for name, missed := range behind {
 		if missed {
-			g.unpark(tx, name, ref)
+			if err := g.unpark(tx, name, ref); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// unpark removes the failure of a subscriber for a stream. The lane still counts
-// it. See cellstate.Lane.
-func (g *gateway) unpark(tx fdb.Transaction, name string, ref store.StreamRef) {
+// unpark removes the failure of a subscriber for a stream. It counts it apart from the
+// lane (unparkedKey).
+func (g *gateway) unpark(tx fdb.Transaction, name string, ref store.StreamRef) error {
 	j, key := g.shard(ref), cellstate.ParkedKey(name, ref)
-	tx.Clear(g.key(j, "state", key))
-	tx.ClearRange(tupleChildren(g.key(j, "state", []byte(key))))
+	entries, err := g.readState(tx, j, []string{key})
+	if err != nil || entries[0].GetVersion() == 0 {
+		return err
+	}
+	changes, err := cellstate.DeliveryChanges(map[string]*v.StateEntry{key: entries[0]}, map[string]*v.StateEntry{key: nil})
+	if err != nil {
+		return err
+	}
+	if err := g.writeState(tx, j, key, entries[0], nil); err != nil {
+		return err
+	}
+	change := changes[name]
+	if err := g.repair(tx, j, name, &change); err != nil {
+		return err
+	}
+	needs := ""
+	for name := range change.Needs {
+		needs = name
+	}
+	for _, s := range change.Drop {
+		tx.Clear(g.slotKey(j, name, s))
+	}
+	tx.Add(g.unparkedKey(j, name, needs), binary.LittleEndian.AppendUint64(nil, 1))
+	return nil
+}
+
+// repair looks for the slots of the entries that cannot be read.
+func (g *gateway) repair(tx fdb.Transaction, j int, name string, d *cellstate.DeliveryChange) error {
+	if len(d.Damaged) == 0 {
+		return nil
+	}
+	slots, err := g.waits(tx.Snapshot(), g.key(j, "parked", name), 0)
+	if err != nil {
+		return err
+	}
+	d.Repair(slices.DeleteFunc(slots, func(s cellstate.Slot) bool { return !s.Has(d.Damaged) }))
+	return nil
 }
 
 // A tombstone has no body. Its digest binds it to this exact log slot.

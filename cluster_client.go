@@ -1193,7 +1193,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	settle, settled := cellstate.Settling(ctx)
 	defer settled()
 	request := rand.Text()
-	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Behind: time.Now().UnixNano() < r.behindUntil.Load(), Emission: permit}.Build())
+	delivery, err := c.PullDelivery(settle, v1.PullDeliveryRequest_builder{RequestId: request, Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Knows: r.knows.all(), Emission: permit}.Build())
 	if emission.IsChanged(err) {
 		_, err = r.app.readEmission(ctx, view)
 		return err
@@ -1208,6 +1208,7 @@ func (r *reactor) pull(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	learned := r.knows.add(slices.DeleteFunc(delivery.GetNeeds(), func(event string) bool { return !r.app.canHandle(view.contract, event) }), view.version)
 	batch := delivery.GetGrant()
 	var records []store.Record
 	for _, rec := range batch.GetRecords() {
@@ -1242,7 +1243,9 @@ func (r *reactor) pull(ctx context.Context) error {
 		r.app.recoverActionSteps(ctx, r)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
-		remotePause(ctx)
+		if !learned { // Otherwise the next pull can get what waits.
+			remotePause(ctx)
+		}
 		return nil
 	}
 	var grantMu sync.Mutex
@@ -1262,7 +1265,7 @@ func (r *reactor) pull(ctx context.Context) error {
 		return grantID
 	}}
 	batchCtx = context.WithValue(batchCtx, deliveryGrantKey{}, grant)
-	progress, runErr := r.deliverCell(batchCtx, records, delivery)
+	progress, runErr := r.deliverCell(batchCtx, records, delivery, view.version)
 	stopRenew()
 	cancelBatch()
 	if progress.revoked {

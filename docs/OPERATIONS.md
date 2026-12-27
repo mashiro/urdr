@@ -399,11 +399,12 @@ event, its error and the next retry.
 
 When as many streams of a shard are parked as `WithMaxParked` allows (16 by
 default), the shard waits at the next failing event of another stream. The
-other shards go on. An outage of something every event needs soon reaches
+other shards go on. A stream that waits for a process of a later release does
+not count. An outage of something every event needs soon reaches
 that bound, and keeps the handler from being called for every stream. A lower
-bound stops earlier. A higher one lets more streams fail at a time. Every
-grant on the shard reads its parked streams, so a high bound with many
-parked streams makes delivery on that shard slower.
+bound stops earlier. A higher one lets more streams fail at a time. What a delivery
+reads does not grow with the number of parked streams, so a high bound does not slow
+it down.
 
 ### What is unresolved
 
@@ -415,7 +416,7 @@ still open:
 | --- | --- | --- |
 | `OLDEST`, `OLDEST_AT` | `urdr.lag` (s) | The oldest event that the group has not passed or that waits in a parked stream |
 | `PARKED` | `urdr.parked` | Parked streams |
-| `FULL_SHARDS`, `FULL_SINCE` | `urdr.parked.full`, `urdr.parked.full.duration` (s) | Shards with as many parked streams as `WithMaxParked` allows. The next failure stops the shard. The time stays while one stream after the other is retried |
+| `FULL_SHARDS`, `FULL_SINCE` | `urdr.parked.full`, `urdr.parked.full.duration` (s) | Shards with as many parked streams as `WithMaxParked` allows, without those that wait for a later release. The next failure stops the shard. The time stays while one stream after the other is retried |
 | `WAITING`, `WAITING_SINCE` | `urdr.waiting`, `urdr.waiting.duration` (s) | Events that wait for a View. They have not failed |
 | `UNKNOWN_SENDS`, `UNKNOWN_SINCE` | `urdr.sends.unknown`, `urdr.sends.unknown.duration` (s) | Tracked sends without a recorded decision. `urdr pending-sends` lists them |
 | `OPERATOR_SKIPS` | `urdr.operator.skips` | Events that an operator skipped and an acknowledgement has passed |
@@ -429,6 +430,10 @@ stage as labels. IDs, positions and error texts are only in the status.
 
 How to read them:
 
+- A status reads up to 1,000 parked streams of a group, or 16 for each shard if that is
+  more. It counts every other one as one event that is behind, and leaves it out of
+  `OLDEST`. It reads the ones with a time of their next retry first, and then those that
+  wait for a later release or an operator, from the one that has waited longest.
 - A tracked send that is on its way also counts as unknown. Alert on the duration and
   not on the count. `UNKNOWN_SINCE` is when the first send for the event began,
   so it can be older than the attempt that is open.
@@ -545,7 +550,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 56. On
+checks. Use a fresh FoundationDB domain and source for layout 57. On
 PostgreSQL, start with a new database. A name that a relay
 uses cannot be reused for a View or an Action.
 
@@ -870,8 +875,10 @@ A process of an old release can meet a case that it does not know:
   to prepare.
 - **The View takes every case, or its stream has an upcaster.** The View may need
   the event, for example after the upcaster of the later release has converted
-  it. The event fails and its stream waits. When as many streams of a shard wait
-  as `WithMaxParked` allows, the whole shard waits. `Applied` and queries with
+  it. The stream waits for a process of the later release, also when the event is
+  declared `urdr.Ignorable`. The other streams of the shard go on, however many wait so.
+  `ops.ListParked` shows each of them with `Waiting` and the name of the event.
+  `Applied` and queries with
   the event's token return `FailedPrecondition` in that process.
 
 So for the second kind deploy the readers before anybody writes the case:
@@ -1361,8 +1368,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 52 requires a
-new database. FoundationDB layout 56 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 53 requires a
+new database. FoundationDB layout 57 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
 
@@ -1473,7 +1480,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 52 and refuses a database of any other schema
+This version needs schema 53 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

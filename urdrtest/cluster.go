@@ -138,12 +138,12 @@ type laneKey struct {
 
 type testGrant struct {
 	id string
-	// catchUp is nil for a grant of the shard itself.
-	catchUp *cellstate.CatchUp
-	after   uint64
-	end     uint64
-	issued  time.Time
-	expires time.Time
+	// catchUps is empty for a grant of the shard itself.
+	catchUps []cellstate.CatchUp
+	after    uint64
+	end      uint64
+	issued   time.Time
+	expires  time.Time
 }
 
 type testLane struct {
@@ -159,6 +159,8 @@ type testLane struct {
 	active  *testGrant
 	version uint64
 	cellstate.Lane
+	// index has the parked streams.
+	index cellstate.Index
 	// shardTurn alternates the shard with its parked streams.
 	shardTurn bool
 	// limit is the last sequence to grant, or nil.
@@ -505,6 +507,11 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}
 	gid := cmp.Or(req.GetRequestId(), rand.Text()) // Of the one grant.
+	unmet := map[string]bool{}
+	found := func(d *v1.PullDeliveryResponse) *v1.PullDeliveryResponse {
+		d.SetNeeds(slices.Sorted(maps.Keys(unmet)))
+		return d
+	}
 	for j := range c.shards {
 		tail := uint64(len(c.logs[j]))
 		if tail == 0 {
@@ -519,7 +526,8 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		if tail = l.reach(tail); l.paused || l.frozen || l.ack > tail {
 			continue
 		}
-		fresh, retry := l.Ready(l.ack < tail, now, req.GetBehind())
+		l.Unmet(unmet, req.GetKnows())
+		fresh, retry := l.Ready(l.ack < tail, now, req.GetKnows())
 		if !fresh && !retry {
 			continue
 		}
@@ -533,14 +541,13 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			c.startLanes(sub)
 		}
 		epoch := c.state[0][cellstate.GenerationKey(sub)].GetVersion()
-		parks, err := c.parks(sub, j)
-		if err != nil {
-			return nil, err
-		}
-		if retry {
-			d, err := c.pullParked(lk, l, parks, epoch, now, req.GetBehind(), fresh && l.shardTurn, gid)
-			if d != nil || err != nil {
-				return d, err
+		if retry && (!fresh || !l.shardTurn) {
+			d, err := c.pullParked(lk, l, epoch, now, req.GetKnows(), gid)
+			if err != nil {
+				return nil, err
+			}
+			if d != nil {
+				return found(d), nil
 			}
 		}
 		if !fresh {
@@ -552,6 +559,10 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		var end uint64
 		for {
 			end = min(tail, l.ack+256)
+			parks, err := c.parks(sub, j, cellstate.PageStreams(c.logs[j][l.ack:end]))
+			if err != nil {
+				return nil, err
+			}
 			var budget cellatomic.PageBudget
 			for idx := l.ack; idx < end; idx++ {
 				if rec := c.logs[j][idx]; c.readable(rec) && !parks.Holds(rec) {
@@ -592,14 +603,14 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		}
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
-		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)], l.Effects)
+		d, err := cellstate.Delivery(grant, epoch, []*v1.StateEntry{c.state[int32(j)][cellstate.Failing(sub)]}, l.Effects)
 		if err != nil {
 			return nil, err
 		}
-		d.SetParkRoom(cellstate.Room(req.GetMaxParked(), l.Parked))
-		return d, nil
+		d.SetParkRoom(cellstate.Room(req.GetMaxParked(), l.Counted()))
+		return found(d), nil
 	}
-	return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}}.Build(), nil
+	return found(v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}}.Build()), nil
 }
 
 // RenewGrant extends an active delivery grant up to the maximum grant age.
@@ -665,7 +676,7 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 	if l == nil || l.active == nil || l.active.id != req.GetGrantId() || !now.Before(l.active.expires) {
 		return nil, connect.NewError(connect.CodeAborted, "expired grant")
 	}
-	if l.active.catchUp != nil {
+	if len(l.active.catchUps) > 0 {
 		return c.ackParked(lk, l, req, now)
 	}
 	end := l.active.end
@@ -749,8 +760,8 @@ func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (
 	}
 	l := c.lanes[laneKey{subscriber: req.GetSubscriber(), shard: j}]
 	passed := l != nil && l.ack >= n
-	if passed && l.Parked > 0 {
-		parks, err := c.parks(req.GetSubscriber(), j)
+	if rec := c.logs[j][n-1]; passed && l.Parked > 0 && rec.HasEvent() {
+		parks, err := c.parks(req.GetSubscriber(), j, cellstate.PageStreams([]*v1.ClusterRecord{rec}))
 		if err != nil {
 			return nil, err
 		}
@@ -880,15 +891,14 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
 				acked += l.ack
 				checkpoint = l.ack
-				parks, err := c.parks(sub, j)
+				parks, err := c.parks(sub, j, l.index.Streams(cellstate.MaxStanding(c.shards)))
 				if err != nil {
 					return nil, err
 				}
 				parked += l.Parked
-				acked -= c.held(sub, j, parks, standing.Event)
-				standing.Lane(l.Lane, l.Parked)
+				acked -= c.held(sub, j, parks, standing.Event) + standing.Parks(parks, l.Lane)
+				standing.Lane(l.Lane)
 				standing.Frozen = standing.Frozen || l.frozen
-				standing.Parks(parks)
 				if err := standing.Failure(c.state[int32(j)][cellstate.Failing(sub)]); err != nil {
 					return nil, err
 				}
@@ -1002,7 +1012,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 				l.ack = uint64(len(log))
 			} else if source := c.lanes[laneKey{from, j}]; source != nil {
 				l.ack = source.ack
-				parks, err := c.parks(from, j)
+				parks, err := c.parks(from, j, source.index.Streams(source.Parked))
 				if err != nil {
 					return nil, err
 				}

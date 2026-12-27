@@ -38,10 +38,10 @@ func (s Standing) Lag() time.Duration {
 	return max(0, time.Since(s.OldestAt))
 }
 
-// Lane adds a shard with this many parked streams. The count in the lane can be
-// higher.
-func (s *Standing) Lane(l Lane, streams int) {
-	if l.ParkLimit > 0 && streams >= int(l.ParkLimit) {
+// Lane adds a shard. The caller has set the numbers of its parked streams to those
+// of the entries.
+func (s *Standing) Lane(l Lane) {
+	if l.ParkLimit > 0 && l.Counted() >= int(l.ParkLimit) {
 		s.FullShards++
 		s.FullSince = Earlier(s.FullSince, l.FullSince.UTC())
 	}
@@ -65,11 +65,20 @@ func (s *Standing) Failure(e *v.StateEntry) error {
 	return nil
 }
 
-// Parks adds the parked streams of a shard.
-func (s *Standing) Parks(p Parks) {
+// MaxStanding bounds the parked streams of a shard that a status reads. A subscriber has
+// up to 1,000 in all, or 16 for each shard if that is more.
+func MaxStanding(shards int) int { return max(16, 1000/shards) }
+
+// Parks adds the parked streams of a shard. p has the first ones of the index, up to
+// MaxStanding. Those that are retried at a time come first there, and then the ones that
+// have waited longest. It returns how many others there are.
+func (s *Standing) Parks(p Parks, l Lane) uint64 {
 	for _, f := range p.streams {
 		s.wait(f)
 	}
+	rest := max(0, l.Parked-p.Len())
+	s.Waiting += min(rest, l.Parked-l.Counted())
+	return uint64(rest)
 }
 
 func (s *Standing) wait(f Failure) {

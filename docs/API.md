@@ -1183,7 +1183,8 @@ one. Do not use a loop index that may change on retry.
 
 - A failed event parks its stream. The later events of that stream wait, in
   order, and the group goes on with the other streams. `WithMaxParked(n)`
-  bounds the parked streams per shard (default 16). At the bound, the shard
+  bounds the parked streams per shard (default 16), without those that wait for a
+  later release. At the bound, the shard
   waits at the next failing event of another stream. With 0, every failure
   makes its shard wait.
 - The event is retried after 100 milliseconds, then after twice the last

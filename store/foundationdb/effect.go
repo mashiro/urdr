@@ -121,10 +121,10 @@ func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l la
 		return 0, l, out, gap()
 	}
 	after, end := ticket.Start, ticket.Stop
-	if ticket.CatchUp != nil {
+	if ticket.Retry {
 		after, end = "", l.Position
 	}
-	out = cellstate.Granted{Subscriber: name, ContractID: l.ContractID, Paused: l.Paused, Effects: l.Effects, CatchUp: ticket.CatchUp}
+	out = cellstate.Granted{Subscriber: name, ContractID: l.ContractID, Paused: l.Paused, Effects: l.Effects, CatchUps: l.Active.CatchUps}
 	if out.Event, err = g.grantReader(tx, j, nil, after, end)(pos); err != nil {
 		return 0, l, out, err
 	}
@@ -132,7 +132,7 @@ func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l la
 	if err != nil {
 		return 0, l, out, err
 	}
-	failure, err := g.readState(tx, j, []string{cellstate.Settlement{Name: name, CatchUp: ticket.CatchUp}.Key()})
+	failure, err := g.readState(tx, j, []string{cellstate.FailureKey(name, out.CatchUps, out.Event)})
 	if err != nil {
 		return 0, l, out, err
 	}

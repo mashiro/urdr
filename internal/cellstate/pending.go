@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -126,7 +127,24 @@ func (p PendingEffects) Forget(ref store.StreamRef) (PendingEffects, []string) {
 // checkEffects lets an Ack park an unresolved event, or an earlier event
 // of its stream, and still make progress on other streams.
 func (s Settlement) checkEffects() error {
-	if len(s.Effects) == 0 || !s.Moved && s.CatchUp == nil {
+	if len(s.Effects) == 0 || !s.Moved && len(s.CatchUps) == 0 {
+		return nil
+	}
+	if len(s.CatchUps) > 0 {
+		streams, err := s.caughtUp()
+		if err != nil {
+			return err
+		}
+		for _, e := range s.Effects {
+			if e.Sends == 0 || e.Version == 0 {
+				return damagedEffects()
+			}
+			if slices.ContainsFunc(streams, func(c caughtUp) bool {
+				return c.Stream == e.Stream && c.From <= e.Version && e.Version <= c.through
+			}) {
+				return unresolvedEffect()
+			}
+		}
 		return nil
 	}
 	parked := map[store.StreamRef]uint64{}
@@ -139,31 +157,11 @@ func (s Settlement) checkEffects() error {
 			parked[recordStream(rec)] = rec.GetVersion()
 		}
 	}
-	through := uint64(math.MaxUint64)
-	if s.CatchUp != nil {
-		through = s.CatchUp.Through
-		// A new park determines where the next grant starts. A shorter
-		// acknowledged prefix does not override that boundary.
-		if pos := s.Request.GetThroughPosition(); pos != "" && len(parked) == 0 {
-			rec, err := s.Read(pos)
-			if err != nil {
-				return err
-			}
-			if rec == nil {
-				return unresolvedEffect()
-			}
-			through = rec.GetVersion()
-		}
-	}
 	for pos, e := range s.Effects {
 		if e.Sends == 0 || e.Version == 0 {
 			return damagedEffects()
 		}
-		if s.CatchUp != nil {
-			if e.Stream != s.CatchUp.Stream || e.Version < s.CatchUp.From || e.Version > through {
-				continue
-			}
-		} else if passed, err := s.passes(pos); err != nil {
+		if passed, err := s.passes(pos); err != nil {
 			return err
 		} else if !passed {
 			continue

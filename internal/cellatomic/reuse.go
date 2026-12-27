@@ -3,6 +3,8 @@ package cellatomic
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
@@ -68,24 +70,89 @@ func IsViewRestored(err error) bool { return HasReason(err, viewRestoredReason) 
 // WithReason adds a detail that tells err from others of its code, also
 // across an RPC.
 func WithReason(err *connect.Error, reason string) *connect.Error {
-	if d, e := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: reasonDomain, Reason: reason}); e == nil {
+	return withInfo(err, reason, nil)
+}
+
+func withInfo(err *connect.Error, reason string, more map[string]string) *connect.Error {
+	if d, e := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: reasonDomain, Reason: reason, Metadata: more}); e == nil {
 		return err.WithDetail(d)
 	}
 	return err
 }
 
 // HasReason reports whether err carries the reason of WithReason.
-func HasReason(err error, reason string) bool { return reason != "" && reasonOf(err, reason) != "" }
+func HasReason(err error, reason string) bool {
+	return reason != "" && infoOf(err, reason).GetReason() != ""
+}
 
 // ReasonOf returns the first reason that err carries, or "".
-func ReasonOf(err error) string { return reasonOf(err, "") }
+func ReasonOf(err error) string { return infoOf(err, "").GetReason() }
 
-// reasonOf finds a specific detail, or the first one when want is empty.
+// EventUnknown marks an error that comes from an event which the release does not know.
+// need.Other stays unset, because only the caller knows. id is the stream that has the
+// event, or empty for a list. source is of the Cell.
+func EventUnknown(err *connect.Error, need EventNeed, id, source string) *connect.Error {
+	return withInfo(err, EventUnknownReason, map[string]string{"event": need.String(), "stream": id, "source": source})
+}
+
+// UnknownEvent returns what EventUnknown added to err.
+func UnknownEvent(err error) (need EventNeed, id, source string) {
+	more := infoOf(err, EventUnknownReason).GetMetadata()
+	need, _ = ParseEventNeed(more["event"])
+	return need, more["stream"], more["source"]
+}
+
+// EventNeed is what an event of a group waits for: a worker that knows another event, of
+// this stream type and with this number.
+type EventNeed struct {
+	Type   string
+	Number int32
+	// Code says that the worker has to handle the event itself. It is not enough that a
+	// decision may leave out the event.
+	Code bool
+	// Other says that another stream has the event.
+	Other bool
+}
+
+const (
+	needCode  = "/code"
+	needOther = "/other"
+)
+
+// String returns the name of the need (ParkedEvent.needs).
+func (n EventNeed) String() string {
+	name := n.Type + "/" + strconv.Itoa(int(n.Number))
+	if n.Code {
+		name += needCode
+	}
+	if n.Other {
+		name += needOther
+	}
+	return name
+}
+
+// ParseEventNeed reads the name of a need. It can be of a release with other names.
+func ParseEventNeed(name string) (n EventNeed, ok bool) {
+	name, n.Other = strings.CutSuffix(name, needOther)
+	name, n.Code = strings.CutSuffix(name, needCode)
+	i := strings.LastIndexByte(name, '/')
+	if i < 0 {
+		return EventNeed{}, false
+	}
+	number, err := strconv.ParseInt(name[i+1:], 10, 32)
+	if err != nil {
+		return EventNeed{}, false
+	}
+	n.Type, n.Number = name[:i], int32(number)
+	return n, true
+}
+
+// infoOf finds a specific detail, or the first one when want is empty.
 // A refusal of a View can also say that it predates a restore.
-func reasonOf(err error, want string) string {
+func infoOf(err error, want string) *errdetails.ErrorInfo {
 	var ce *connect.Error
 	if !errors.As(err, &ce) {
-		return ""
+		return nil
 	}
 	for _, detail := range ce.Details() {
 		if detail.Type != string((*errdetails.ErrorInfo)(nil).ProtoReflect().Descriptor().FullName()) {
@@ -93,10 +160,10 @@ func reasonOf(err error, want string) string {
 		}
 		info := new(errdetails.ErrorInfo)
 		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == reasonDomain && (want == "" || info.GetReason() == want) {
-			return info.GetReason()
+			return info
 		}
 	}
-	return ""
+	return nil
 }
 
 // RestoredReason marks the error of Restored.

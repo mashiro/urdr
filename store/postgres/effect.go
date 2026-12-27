@@ -158,7 +158,7 @@ func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j 
 	}
 	j = int32(shard)
 	if raw != nil {
-		if json.Unmarshal(raw, &out.CatchUp) != nil || out.CatchUp == nil {
+		if json.Unmarshal(raw, &out.CatchUps) != nil || len(out.CatchUps) == 0 {
 			return 0, out, connect.NewError(connect.CodeDataLoss, "invalid grant")
 		}
 		after, end = 0, after
@@ -166,7 +166,7 @@ func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j 
 	if out.Event, err = c.eventReader(ctx, tx, shard, after, end)(pos); err != nil {
 		return 0, out, err
 	}
-	contract, failure := cellstate.ContractKey(name), cellstate.Settlement{Name: name, CatchUp: out.CatchUp}.Key()
+	contract, failure := cellstate.ContractKey(name), cellstate.FailureKey(name, out.CatchUps, out.Event)
 	stored, err := readState(ctx, tx, 0, []string{contract})
 	if err != nil {
 		return 0, out, err

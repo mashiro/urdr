@@ -325,7 +325,7 @@ func (t *emissionTx) Drop(name string) error {
 	for j := range shards {
 		shards[j] = int16(j)
 	}
-	if _, err := t.tx.Exec(t.ctx, clearLanes, shards, leftBehind(name)); err != nil {
+	if err := clearLanes(t.ctx, t.tx, shards, name); err != nil {
 		return err
 	}
 	if _, err := t.tx.Exec(t.ctx, `DELETE FROM urdr_cell_state WHERE shard=0 AND key=ANY($1::text[])`, cellstate.SubscriberKeys(name)); err != nil {

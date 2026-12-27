@@ -66,7 +66,7 @@ func TestPendingEffectsCountSendsNotAttempts(t *testing.T) {
 func TestPendingEffectCannotMoveTheParkPastItself(t *testing.T) {
 	ref := store.StreamRef{Type: "cart", ID: "a"}
 	s := Settlement{Effects: PendingEffects{"2": {Stream: ref, Version: 2, Sends: 1}},
-		CatchUp: &CatchUp{Stream: ref, From: 1, Through: 3}, Read: func(pos string) (*v.ClusterRecord, error) {
+		CatchUps: []CatchUp{{Stream: ref, From: 1, Through: 3}}, Read: func(pos string) (*v.ClusterRecord, error) {
 			return v.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: uint64(pos[0] - '0')}.Build(), nil
 		}}
 	for _, test := range []struct {

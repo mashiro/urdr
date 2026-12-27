@@ -1,11 +1,14 @@
 package cellstate
 
 import (
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // DeliveryChange describes the effect of a state transaction on one
@@ -14,19 +17,25 @@ type DeliveryChange struct {
 	Revoke     bool
 	ActionSkip string
 	Failed     *bool
-	// BlockedUntil comes with Failed and is zero when nothing waits.
+	// BlockedUntil and BlockedNeeds come with Failed. See Lane.
 	BlockedUntil time.Time
-	// Parked changes the number of parked streams. No written one is due
-	// before RetryAt. It is zero when none is due.
-	Parked  int
-	RetryAt time.Time
-	// LaterAt is RetryAt of the streams that wait for a later release, and
-	// BlockedLater tells that the shard does.
-	LaterAt      time.Time
-	BlockedLater bool
+	BlockedNeeds string
+	// Parked changes the number of parked streams.
+	Parked int
+	// Needs changes how many of them wait for a worker that knows an event.
+	Needs map[string]int
+	// Drop and Add change the index of the parked streams. Drop comes first.
+	Drop, Add []Slot
+	// Damaged are parked streams whose entry goes away and cannot be read. The Cell looks
+	// for their slots and calls Repair.
+	Damaged []store.StreamRef
 	// Known tells that one of the entries was stored before.
 	Known bool
 }
+
+// Reindex tells whether the first stream to retry can be another one now
+// (Lane.RetryAt).
+func (d DeliveryChange) Reindex() bool { return len(d.Drop) > 0 || len(d.Add) > 0 }
 
 // Lane is the part of a subscriber's lane that these changes keep.
 type Lane struct {
@@ -34,19 +43,20 @@ type Lane struct {
 	Failed  bool           `json:",omitempty"`
 	// BlockedUntil delays the shard, but not its parked streams.
 	BlockedUntil time.Time `json:",omitzero"`
-	// BlockedLater tells that the shard waits for a worker of a later release.
-	BlockedLater bool `json:",omitempty"`
-	// Parked is never less than the number of parked streams. The deletion of
-	// one on FoundationDB leaves it too high. A pull corrects it when there is a
-	// new event, a retry is due or a resume made all of them due. Without any
-	// of these it stays too high forever. Zero means that no stream is parked.
-	// Read the entries wherever another number would decide something.
+	// BlockedNeeds names the event for which the shard waits. A worker that knows it
+	// goes on at once, and any other one after BlockedUntil, or never if that is zero.
+	BlockedNeeds string `json:",omitempty"`
+	// Parked is the number of parked streams. On FoundationDB the deletion of one
+	// counts it apart from the lane, and the next pull that reads one takes it off.
 	Parked int `json:",omitempty"`
-	// RetryAt is zero when no parked stream is retried.
+	// Needs counts the ones among Parked that wait for a worker that knows an event, by
+	// the name of the event (ParkedEvent.needs). They do not count for ParkLimit,
+	// because no other event of the lane waits for the same reason, and the worker with
+	// the lane can do nothing about them.
+	Needs map[string]int `json:",omitempty"`
+	// RetryAt is when the first of the other parked streams is due, or zero without one.
 	RetryAt time.Time `json:",omitzero"`
-	// LaterAt is RetryAt of the streams that wait for a worker of a later release.
-	LaterAt time.Time `json:",omitzero"`
-	// ParkLimit is how many parked streams the worker with the last grant of the
+	// ParkLimit is how many counted streams the worker with the last grant of the
 	// shard allows, and FullSince since when there are as many. It is zero while
 	// there are fewer.
 	ParkLimit uint32    `json:",omitempty"`
@@ -54,6 +64,32 @@ type Lane struct {
 	// OperatorSkips counts the events that an operator skipped and an
 	// acknowledgement has passed.
 	OperatorSkips uint64 `json:",omitempty"`
+}
+
+// Counted returns how many parked streams count for the limit.
+func (l Lane) Counted() int {
+	n := l.Parked
+	for _, waiting := range l.Needs {
+		n -= waiting
+	}
+	return max(0, n)
+}
+
+// Known returns those of the events that something on the lane waits for.
+func (l Lane) Known(knows []string) []string {
+	return slices.DeleteFunc(slices.Clone(knows), func(name string) bool { return l.Needs[name] == 0 })
+}
+
+// Unmet adds the events that something on the lane waits for and that are not in knows.
+func (l Lane) Unmet(needs map[string]bool, knows []string) {
+	for name := range l.Needs {
+		if !slices.Contains(knows, name) {
+			needs[name] = true
+		}
+	}
+	if l.BlockedNeeds != "" && !slices.Contains(knows, l.BlockedNeeds) {
+		needs[l.BlockedNeeds] = true
+	}
 }
 
 // Limited returns the lane with the limit of the worker that gets a grant.
@@ -65,7 +101,7 @@ func (l Lane) Limited(limit uint32, now time.Time) Lane {
 // Filled returns the lane after a change of its parked streams or their limit.
 func (l Lane) Filled(now time.Time) Lane {
 	switch {
-	case l.ParkLimit == 0 || l.Parked < int(l.ParkLimit):
+	case l.ParkLimit == 0 || l.Counted() < int(l.ParkLimit):
 		l.FullSince = time.Time{}
 	case l.FullSince.IsZero():
 		l.FullSince = now.UTC()
@@ -73,36 +109,50 @@ func (l Lane) Filled(now time.Time) Lane {
 	return l
 }
 
-// Ready reports whether a new event, or a retry, may be due for a worker. The
-// parked streams themselves tell whether one is.
-func (l Lane) Ready(unread bool, now time.Time, behind bool) (fresh, retry bool) {
-	blocked, later := l.BlockedUntil, l.LaterAt
-	if l.BlockedLater {
-		blocked = blocked.Add(LaterGrace(behind))
+// Ready reports whether a new event, or a retry, may be due for a worker that knows
+// these events. The index of the parked streams tells whether a retry is.
+func (l Lane) Ready(unread bool, now time.Time, knows []string) (fresh, retry bool) {
+	blocked := now.Before(l.BlockedUntil)
+	if l.BlockedNeeds != "" {
+		blocked = !slices.Contains(knows, l.BlockedNeeds) && (blocked || l.BlockedUntil.IsZero())
 	}
-	if !later.IsZero() {
-		later = later.Add(LaterGrace(behind))
+	retry = l.Parked > 0 && !l.RetryAt.IsZero() && !now.Before(l.RetryAt)
+	for _, name := range knows {
+		retry = retry || l.Needs[name] > 0
 	}
-	at := Earlier(l.RetryAt, later)
-	return unread && !now.Before(blocked), l.Parked > 0 && !at.IsZero() && !now.Before(at)
+	return unread && !blocked, retry
 }
 
-// Apply returns the lane after the change.
+// Apply returns the lane after the change. The Cell sets RetryAt from the index.
 func (d DeliveryChange) Apply(l Lane, now time.Time) Lane {
 	if d.Failed != nil {
-		l.Failed, l.BlockedUntil, l.BlockedLater = *d.Failed, d.BlockedUntil, d.BlockedLater
+		l.Failed, l.BlockedUntil, l.BlockedNeeds = *d.Failed, d.BlockedUntil, d.BlockedNeeds
 	}
 	l.Parked += d.Parked
-	l.RetryAt, l.LaterAt = Earlier(l.RetryAt, d.RetryAt), Earlier(l.LaterAt, d.LaterAt)
-	if l.Parked == 0 {
-		l.RetryAt, l.LaterAt = time.Time{}, time.Time{}
-	}
+	l.Needs = Counted(l.Needs, d.Needs)
 	return l.Filled(now)
+}
+
+// Counted returns the counts after a change. It leaves out what is zero.
+func Counted(counts, change map[string]int) map[string]int {
+	out := maps.Clone(counts)
+	for name, n := range change {
+		if out == nil {
+			out = map[string]int{}
+		}
+		if out[name] += n; out[name] <= 0 {
+			delete(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Restart makes a lane retry everything at once, for a new generation.
 func (l Lane) Restart(now time.Time) Lane {
-	l.BlockedUntil, l.BlockedLater, l.LaterAt = time.Time{}, false, time.Time{}
+	l.BlockedUntil, l.BlockedNeeds = time.Time{}, ""
 	if l.Parked > 0 {
 		l.RetryAt = now
 	}
@@ -137,23 +187,61 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 		delta.Revoke = delta.Revoke || f.Reserved()
 		if key == Failing(name) {
 			failed := e != nil
-			delta.Failed, delta.BlockedUntil, delta.BlockedLater = &failed, f.RetryAt, f.waitsForLater()
+			delta.Failed, delta.BlockedUntil, delta.BlockedNeeds = &failed, f.RetryAt, f.needs()
 		} else {
 			if e != nil {
-				delta.Parked++
-				switch {
-				case f.Stopped:
-				case f.waitsForLater():
-					delta.LaterAt = Earlier(delta.LaterAt, f.RetryAt)
-				default:
-					delta.RetryAt = Earlier(delta.RetryAt, f.RetryAt)
-				}
+				delta.park(f, 1)
+				delta.Add = append(delta.Add, f.slots()...)
 			}
 			if current[key].GetVersion() != 0 {
-				delta.Parked--
+				var old Failure
+				err := Decode(current[key], &old)
+				ref, ok := parkedStream(rest)
+				switch {
+				case err == nil:
+					delta.park(old, -1)
+					delta.Drop = append(delta.Drop, old.slots()...)
+				case e == nil && ok:
+					delta.Damaged = append(delta.Damaged, ref)
+				default:
+					return nil, err
+				}
 			}
 		}
 		changes[name] = delta
 	}
 	return changes, nil
+}
+
+// parkedStream reads a ParkedKey without its root.
+func parkedStream(key string) (ref store.StreamRef, ok bool) {
+	parts := strings.Split(key, "/")
+	if len(parts) != 3 {
+		return ref, false
+	}
+	return store.StreamRef{Type: ComponentValue(parts[1]), ID: ComponentValue(parts[2])}, true
+}
+
+// Repair completes the change for the streams of Damaged with their slots.
+func (d *DeliveryChange) Repair(slots []Slot) {
+	d.Drop = append(d.Drop, slots...)
+	d.Parked -= len(d.Damaged)
+	for _, s := range slots {
+		if s.Group != "" && s.Group != reservedGroup {
+			if d.Needs == nil {
+				d.Needs = map[string]int{}
+			}
+			d.Needs[s.Group]--
+		}
+	}
+}
+
+func (d *DeliveryChange) park(f Failure, n int) {
+	d.Parked += n
+	if needs := f.needs(); needs != "" {
+		if d.Needs == nil {
+			d.Needs = map[string]int{}
+		}
+		d.Needs[needs] += n
+	}
 }

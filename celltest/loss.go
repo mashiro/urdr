@@ -134,8 +134,8 @@ func (w *writer) checkFailures(want func(shard int) bool, fresh bool) {
 		}
 	}
 	w.failOn(left, "new", func(d *v.PullDeliveryResponse, at string) {
-		if d.HasFailure() {
-			w.t.Errorf("a failure from before counts at %s: %v", at, d.GetFailure())
+		if len(d.GetFailures()) > 0 {
+			w.t.Errorf("a failure from before counts at %s: %v", at, failureOf(d))
 		}
 		if got := w.generation(); d.GetGeneration() != got {
 			w.t.Errorf("a delivery has generation %d, the marker %d", d.GetGeneration(), got)
@@ -399,7 +399,7 @@ func checkFormerRange(t *testing.T, s Storage, when string, loss Loss) {
 		}
 	}
 	d, err = w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list", HandlerVersion: generationVersion, MaxParked: 9}.Build())
-	if err != nil || d.HasFailure() || len(d.GetSkipped()) != 0 || !slices.Equal(positions(d.GetGrant().GetRecords()), []string{first, second}) {
+	if err != nil || (len(d.GetFailures()) > 0) || len(d.GetSkipped()) != 0 || !slices.Equal(positions(d.GetGrant().GetRecords()), []string{first, second}) {
 		t.Errorf("a pull after the start: %v, %v", d, err)
 	}
 }

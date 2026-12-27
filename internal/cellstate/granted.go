@@ -1,6 +1,8 @@
 package cellstate
 
 import (
+	"slices"
+
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -19,11 +21,11 @@ type Granted struct {
 	Paused bool
 	// Effects are the sends that the lane waits for.
 	Effects PendingEffects
-	// Failure is the entry of Settlement.Key.
+	// Failure is the entry of FailureKey.
 	Failure *v.StateEntry
 	// Event is nil once it was deleted.
-	Event   *v.ClusterRecord
-	CatchUp *CatchUp
+	Event    *v.ClusterRecord
+	CatchUps []CatchUp
 }
 
 // skipped refuses the work of an event that an operator or WithGiveUpAfter
@@ -48,7 +50,9 @@ func (g Granted) handler(processingID string) (*v.GroupHandler, error) {
 	if g.Event == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "the triggering event was deleted")
 	}
-	if c := g.CatchUp; c != nil && (c.Stream != recordStream(g.Event) || g.Event.GetVersion() < c.From || g.Event.GetVersion() > c.Through) {
+	if len(g.CatchUps) > 0 && !slices.ContainsFunc(g.CatchUps, func(c CatchUp) bool {
+		return c.Stream == recordStream(g.Event) && c.From <= g.Event.GetVersion() && g.Event.GetVersion() <= c.Through
+	}) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "position outside the parked grant")
 	}
 	contract, err := readContract(g.Subscriber, g.Contract)

@@ -86,8 +86,9 @@ func CheckExpiredGrants(t *testing.T, c urdr.Cell, forward func(time.Duration)) 
 	p.progress(0, 0)
 }
 
-// CheckOverdueForLater leaves an event that waits for a later release to nobody but
-// a worker that is behind. It gets the event after a while. forward moves the clock by
+// CheckOverdueForLater leaves an event that waits for one of another stream, which only a
+// later release knows, to nobody but a worker of a former one. That one gets it after a
+// while, because the other stream can be gone. forward moves the clock by
 // which the Cell retries events.
 func CheckOverdueForLater(t *testing.T, c urdr.Cell, forward func(time.Duration)) {
 	t.Helper()
@@ -101,11 +102,14 @@ func CheckOverdueForLater(t *testing.T, c urdr.Cell, forward func(time.Duration)
 		want := fmt.Sprint("a", i+1)
 		later := p.fails(a, i+1)
 		later.SetWaiting(true)
-		later.SetLaterRelease(true)
+		later.SetNeeds(laterEvent)
+		later.SetElsewhere(i == 0) // A shard that waits goes on without that.
+		p.acked(p.granted(1, want), ack(later))
+		// A worker that knows the event needs no such time.
 		p.acked(p.granted(1, want), ack(later))
 		behind := func(want string) *v.PullDeliveryResponse {
 			t.Helper()
-			d, err := p.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 1, Behind: true}.Build())
+			d, err := p.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: p.sub, MaxParked: 1}.Build())
 			if err != nil {
 				t.Fatal(err)
 			}

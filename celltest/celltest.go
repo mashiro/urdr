@@ -72,7 +72,10 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("park-pair", func(t *testing.T) { checkParkedPair(t, open(t)) })
 	t.Run("park-unread-step", func(t *testing.T) { checkParkUnreadStep(t, open(t)) })
 	t.Run("park-later-release", func(t *testing.T) { checkParkLaterRelease(t, open(t)) })
+	t.Run("park-later-room", func(t *testing.T) { checkParkLaterRoom(t, open(t)) })
 	t.Run("park-many", func(t *testing.T) { checkParkMany(t, open(t)) })
+	t.Run("park-gone", func(t *testing.T) { checkParkGone(t, open(t)) })
+	t.Run("park-streams", func(t *testing.T) { checkParkStreams(t, open(t)) })
 	t.Run("park-random", func(t *testing.T) {
 		c := open(t)
 		for seed := range uint64(12) {

@@ -781,7 +781,7 @@ func (s *database) recordedNow() time.Time {
 // Every transaction that writes several of these tables takes them in this
 // order: a worker its lane before its state, and a deletion both before the
 // stream.
-const lockOutWriters = `LOCK TABLE urdr_grants, urdr_cell_state, urdr_streams IN EXCLUSIVE MODE`
+const lockOutWriters = `LOCK TABLE urdr_grants, urdr_cell_state, urdr_waits, urdr_streams IN EXCLUSIVE MODE`
 
 // deleteStream can conflict with every change of a lane or of handler state and
 // with events on the same index page, so a shard that is never idle could fail

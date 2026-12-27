@@ -192,7 +192,7 @@ type heldViewRetry struct {
 
 func (c *heldViewRetry) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
 	d, err := c.Cell.PullDelivery(ctx, r)
-	if err == nil && d.GetGrant().GetGrantId() != "" && d.GetFailure().GetPosition() != "" {
+	if err == nil && d.GetGrant().GetGrantId() != "" && len(d.GetFailures()) > 0 {
 		select {
 		case c.retry <- d:
 		case <-ctx.Done():

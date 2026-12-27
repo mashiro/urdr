@@ -691,7 +691,9 @@ func (t *emissionTx) Drained(r *v.DeleteStreamRequest) error {
 func (t *emissionTx) Unpark(ref store.StreamRef) error {
 	names, err := t.Followers(ref)
 	for _, name := range names {
-		t.g.unpark(t.tx, name, ref)
+		if err := t.g.unpark(t.tx, name, ref); err != nil {
+			return err
+		}
 	}
 	return err
 }

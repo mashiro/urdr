@@ -1491,6 +1491,27 @@ func TestOverdueForALaterReleaseOnFoundationDB(t *testing.T) {
 	celltest.CheckOverdueForLater(t, g.client(), clk.Add)
 }
 
+func TestAParkedStreamDoesNotReadTheOthersOnFoundationDB(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	domain := rand.Text()
+	g, err := openGateway("/tmp/4501.cluster", domain, domain, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	celltest.CheckParkedApart(t, g.client(), func(key string) {
+		t.Helper()
+		if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+			entries, err := g.readState(tx, 0, []string{key})
+			if err != nil || entries[0].GetVersion() == 0 {
+				return nil, fmt.Errorf("no entry: %v", err)
+			}
+			return nil, g.writeState(tx, 0, key, entries[0], v.StateEntry_builder{Key: key, Version: entries[0].GetVersion(), Value: []byte("{")}.Build())
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestRenewGrantMaxAgeCap(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()

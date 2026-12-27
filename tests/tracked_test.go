@@ -729,6 +729,30 @@ func wantFailure(t *testing.T, view interface{ Err() error }) {
 	}
 }
 
+// wantWaitForRelease checks that an operator sees one stream of the group wait for a
+// later release, and for which event. It is no failure of this process.
+func wantWaitForRelease(t *testing.T, app *urdr.App, group ops.Group, event string) {
+	t.Helper()
+	var parked []ops.Parked
+	eventually(t, "a stream of the group waits", func() bool {
+		var err error
+		if parked, _, err = ops.ListParked(t.Context(), group, "", 10); err != nil {
+			t.Fatal(err)
+		}
+		return len(parked) > 0
+	})
+	if p := parked[0]; len(parked) != 1 || !p.Waiting || p.Failures != 0 || p.Since.IsZero() || !strings.Contains(p.Error, event) || !strings.Contains(p.Error, "upgrade the processes") {
+		t.Errorf("the parked streams are %+v, want one that waits for a release with %q", parked, event)
+	}
+	status, err := ops.ReadStatus(t.Context(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Groups) != 1 || status.Groups[0].Waiting != 1 || status.Groups[0].WaitingSince.IsZero() || status.Groups[0].Behind == 0 {
+		t.Errorf("the status is %+v, want one stream that waits", status.Groups)
+	}
+}
+
 // heldViewAck lets a test remove the evidence before the Cell records progress.
 type heldViewAck struct {
 	urdr.Cell
@@ -1313,10 +1337,13 @@ func TestANewerCaseWaitsForItsReaders(t *testing.T) {
 		stored  string
 		options []urdr.ProjectOption[*testv1.AccountEvent]
 		upcast  bool
+		// fails is set when the event contradicts what this release knows. No later
+		// release explains that.
+		fails bool
 	}{
-		"every case":                     {"email_changed", nil, false},
-		"an upcaster could convert it":   {"email_changed", movements(), true},
-		"the stored name is a known one": {"deposited", movements(), false},
+		"every case":                     {"email_changed", nil, false, false},
+		"an upcaster could convert it":   {"email_changed", movements(), true, false},
+		"the stored name is a known one": {"deposited", movements(), false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1342,7 +1369,11 @@ func TestANewerCaseWaitsForItsReaders(t *testing.T) {
 				token = storeNewerCase(t, cell, "1", extendAccountEvents(t, cell, false))
 			}
 			urdrtest.Run(t, f.app)
-			wantFailure(t, view)
+			if c.fails {
+				wantFailure(t, view)
+			} else {
+				wantWaitForRelease(t, f.app, view, "email_changed")
+			}
 			_, err := view.Applied(t.Context(), token)
 			wantCode(t, err, connect.CodeFailedPrecondition)
 		})

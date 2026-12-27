@@ -3163,14 +3163,15 @@ func (b0 AckRequest_builder) Build() *AckRequest {
 
 // ParkedEvent is an event whose handler failed or has to wait.
 type ParkedEvent struct {
-	state                   protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Position     string                 `protobuf:"bytes,1,opt,name=position,proto3"`
-	xxx_hidden_Error        string                 `protobuf:"bytes,2,opt,name=error,proto3"`
-	xxx_hidden_Waiting      bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
-	xxx_hidden_UnreadStep   bool                   `protobuf:"varint,71,opt,name=unread_step,json=unreadStep,proto3"`
-	xxx_hidden_LaterRelease bool                   `protobuf:"varint,72,opt,name=later_release,json=laterRelease,proto3"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Position   string                 `protobuf:"bytes,1,opt,name=position,proto3"`
+	xxx_hidden_Error      string                 `protobuf:"bytes,2,opt,name=error,proto3"`
+	xxx_hidden_Waiting    bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
+	xxx_hidden_UnreadStep bool                   `protobuf:"varint,71,opt,name=unread_step,json=unreadStep,proto3"`
+	xxx_hidden_Needs      string                 `protobuf:"bytes,72,opt,name=needs,proto3"`
+	xxx_hidden_Elsewhere  bool                   `protobuf:"varint,73,opt,name=elsewhere,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *ParkedEvent) Reset() {
@@ -3226,9 +3227,16 @@ func (x *ParkedEvent) GetUnreadStep() bool {
 	return false
 }
 
-func (x *ParkedEvent) GetLaterRelease() bool {
+func (x *ParkedEvent) GetNeeds() string {
 	if x != nil {
-		return x.xxx_hidden_LaterRelease
+		return x.xxx_hidden_Needs
+	}
+	return ""
+}
+
+func (x *ParkedEvent) GetElsewhere() bool {
+	if x != nil {
+		return x.xxx_hidden_Elsewhere
 	}
 	return false
 }
@@ -3249,8 +3257,12 @@ func (x *ParkedEvent) SetUnreadStep(v bool) {
 	x.xxx_hidden_UnreadStep = v
 }
 
-func (x *ParkedEvent) SetLaterRelease(v bool) {
-	x.xxx_hidden_LaterRelease = v
+func (x *ParkedEvent) SetNeeds(v string) {
+	x.xxx_hidden_Needs = v
+}
+
+func (x *ParkedEvent) SetElsewhere(v bool) {
+	x.xxx_hidden_Elsewhere = v
 }
 
 type ParkedEvent_builder struct {
@@ -3265,9 +3277,15 @@ type ParkedEvent_builder struct {
 	// cannot read. The failure is not of the event, so it neither ends its retries
 	// (AckRequest.max_retries) nor counts for giving up on it.
 	UnreadStep bool
-	// With waiting: the event waits for a process of a later release, which knows an
-	// event that this one does not. Others get it before a worker that is behind.
-	LaterRelease bool
+	// With waiting: the event waits for a process that knows an event which this one does
+	// not. This names it, and whether the event is of another stream. The Cell does not
+	// read the name. Only a worker with it in PullDeliveryRequest.knows gets the event
+	// again.
+	Needs string
+	// The unknown event is of another stream. That one can be deleted, so every worker
+	// gets the event again after a while. The more events of the lane wait with the
+	// same name, the longer that is.
+	Elsewhere bool
 }
 
 func (b0 ParkedEvent_builder) Build() *ParkedEvent {
@@ -3278,7 +3296,8 @@ func (b0 ParkedEvent_builder) Build() *ParkedEvent {
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_Waiting = b.Waiting
 	x.xxx_hidden_UnreadStep = b.UnreadStep
-	x.xxx_hidden_LaterRelease = b.LaterRelease
+	x.xxx_hidden_Needs = b.Needs
+	x.xxx_hidden_Elsewhere = b.Elsewhere
 	return m0
 }
 
@@ -4154,6 +4173,7 @@ type DeliveryFailure struct {
 	xxx_hidden_RetryMicros   int64                  `protobuf:"varint,9,opt,name=retry_micros,json=retryMicros,proto3"`
 	xxx_hidden_Waiting       bool                   `protobuf:"varint,70,opt,name=waiting,proto3"`
 	xxx_hidden_CountedMicros int64                  `protobuf:"varint,71,opt,name=counted_micros,json=countedMicros,proto3"`
+	xxx_hidden_Needs         string                 `protobuf:"bytes,72,opt,name=needs,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -4260,6 +4280,13 @@ func (x *DeliveryFailure) GetCountedMicros() int64 {
 	return 0
 }
 
+func (x *DeliveryFailure) GetNeeds() string {
+	if x != nil {
+		return x.xxx_hidden_Needs
+	}
+	return ""
+}
+
 func (x *DeliveryFailure) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -4304,6 +4331,10 @@ func (x *DeliveryFailure) SetCountedMicros(v int64) {
 	x.xxx_hidden_CountedMicros = v
 }
 
+func (x *DeliveryFailure) SetNeeds(v string) {
+	x.xxx_hidden_Needs = v
+}
+
 type DeliveryFailure_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4330,6 +4361,8 @@ type DeliveryFailure_builder struct {
 	// Since when the failures count for giving up on the event, without the time
 	// that it waited. Zero while the last one does not (ParkedEvent.unread_step) and while the event waits.
 	CountedMicros int64
+	// ParkedEvent.needs of the event.
+	Needs string
 }
 
 func (b0 DeliveryFailure_builder) Build() *DeliveryFailure {
@@ -4347,6 +4380,7 @@ func (b0 DeliveryFailure_builder) Build() *DeliveryFailure {
 	x.xxx_hidden_RetryMicros = b.RetryMicros
 	x.xxx_hidden_Waiting = b.Waiting
 	x.xxx_hidden_CountedMicros = b.CountedMicros
+	x.xxx_hidden_Needs = b.Needs
 	return m0
 }
 
@@ -4853,7 +4887,7 @@ type PullDeliveryRequest struct {
 	xxx_hidden_MaxParked      uint32                 `protobuf:"varint,3,opt,name=max_parked,json=maxParked,proto3"`
 	xxx_hidden_ContractId     string                 `protobuf:"bytes,4,opt,name=contract_id,json=contractId,proto3"`
 	xxx_hidden_RequestId      string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3"`
-	xxx_hidden_Behind         bool                   `protobuf:"varint,6,opt,name=behind,proto3"`
+	xxx_hidden_Knows          []string               `protobuf:"bytes,6,rep,name=knows,proto3"`
 	xxx_hidden_Emission       *EmissionPermit        `protobuf:"bytes,30,opt,name=emission,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
@@ -4919,11 +4953,11 @@ func (x *PullDeliveryRequest) GetRequestId() string {
 	return ""
 }
 
-func (x *PullDeliveryRequest) GetBehind() bool {
+func (x *PullDeliveryRequest) GetKnows() []string {
 	if x != nil {
-		return x.xxx_hidden_Behind
+		return x.xxx_hidden_Knows
 	}
-	return false
+	return nil
 }
 
 func (x *PullDeliveryRequest) GetEmission() *EmissionPermit {
@@ -4953,8 +4987,8 @@ func (x *PullDeliveryRequest) SetRequestId(v string) {
 	x.xxx_hidden_RequestId = v
 }
 
-func (x *PullDeliveryRequest) SetBehind(v bool) {
-	x.xxx_hidden_Behind = v
+func (x *PullDeliveryRequest) SetKnows(v []string) {
+	x.xxx_hidden_Knows = v
 }
 
 func (x *PullDeliveryRequest) SetEmission(v *EmissionPermit) {
@@ -4984,10 +5018,9 @@ type PullDeliveryRequest_builder struct {
 	// A random ID that the caller uses for this call alone. With it, the caller can
 	// release a grant that it never learned of.
 	RequestId string
-	// The worker has met an event that its release does not know. It gets what waits
-	// for a later release (ParkedEvent.later_release) only when nobody else has taken
-	// it for 30 seconds.
-	Behind bool
+	// Those of the names in PullDeliveryResponse.needs whose event the worker knows, or of
+	// which it has handled one. It gets what waits for them.
+	Knows []string
 	// Aborted when the contract has another version or the source another epoch.
 	Emission *EmissionPermit
 }
@@ -5001,7 +5034,7 @@ func (b0 PullDeliveryRequest_builder) Build() *PullDeliveryRequest {
 	x.xxx_hidden_MaxParked = b.MaxParked
 	x.xxx_hidden_ContractId = b.ContractId
 	x.xxx_hidden_RequestId = b.RequestId
-	x.xxx_hidden_Behind = b.Behind
+	x.xxx_hidden_Knows = b.Knows
 	x.xxx_hidden_Emission = b.Emission
 	return m0
 }
@@ -5010,11 +5043,12 @@ type PullDeliveryResponse struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Grant      *PullResponse          `protobuf:"bytes,1,opt,name=grant,proto3"`
 	xxx_hidden_Generation uint64                 `protobuf:"varint,2,opt,name=generation,proto3"`
-	xxx_hidden_Failure    *DeliveryFailure       `protobuf:"bytes,3,opt,name=failure,proto3"`
+	xxx_hidden_Failures   *[]*DeliveryFailure    `protobuf:"bytes,3,rep,name=failures,proto3"`
 	xxx_hidden_Skipped    []uint32               `protobuf:"varint,4,rep,packed,name=skipped,proto3"`
 	xxx_hidden_Superseded bool                   `protobuf:"varint,5,opt,name=superseded,proto3"`
 	xxx_hidden_ParkRoom   uint32                 `protobuf:"varint,6,opt,name=park_room,json=parkRoom,proto3"`
 	xxx_hidden_Undecided  []uint32               `protobuf:"varint,7,rep,packed,name=undecided,proto3"`
+	xxx_hidden_Needs      []string               `protobuf:"bytes,8,rep,name=needs,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -5058,9 +5092,11 @@ func (x *PullDeliveryResponse) GetGeneration() uint64 {
 	return 0
 }
 
-func (x *PullDeliveryResponse) GetFailure() *DeliveryFailure {
+func (x *PullDeliveryResponse) GetFailures() []*DeliveryFailure {
 	if x != nil {
-		return x.xxx_hidden_Failure
+		if x.xxx_hidden_Failures != nil {
+			return *x.xxx_hidden_Failures
+		}
 	}
 	return nil
 }
@@ -5093,6 +5129,13 @@ func (x *PullDeliveryResponse) GetUndecided() []uint32 {
 	return nil
 }
 
+func (x *PullDeliveryResponse) GetNeeds() []string {
+	if x != nil {
+		return x.xxx_hidden_Needs
+	}
+	return nil
+}
+
 func (x *PullDeliveryResponse) SetGrant(v *PullResponse) {
 	x.xxx_hidden_Grant = v
 }
@@ -5101,8 +5144,8 @@ func (x *PullDeliveryResponse) SetGeneration(v uint64) {
 	x.xxx_hidden_Generation = v
 }
 
-func (x *PullDeliveryResponse) SetFailure(v *DeliveryFailure) {
-	x.xxx_hidden_Failure = v
+func (x *PullDeliveryResponse) SetFailures(v []*DeliveryFailure) {
+	x.xxx_hidden_Failures = &v
 }
 
 func (x *PullDeliveryResponse) SetSkipped(v []uint32) {
@@ -5121,6 +5164,10 @@ func (x *PullDeliveryResponse) SetUndecided(v []uint32) {
 	x.xxx_hidden_Undecided = v
 }
 
+func (x *PullDeliveryResponse) SetNeeds(v []string) {
+	x.xxx_hidden_Needs = v
+}
+
 func (x *PullDeliveryResponse) HasGrant() bool {
 	if x == nil {
 		return false
@@ -5128,19 +5175,8 @@ func (x *PullDeliveryResponse) HasGrant() bool {
 	return x.xxx_hidden_Grant != nil
 }
 
-func (x *PullDeliveryResponse) HasFailure() bool {
-	if x == nil {
-		return false
-	}
-	return x.xxx_hidden_Failure != nil
-}
-
 func (x *PullDeliveryResponse) ClearGrant() {
 	x.xxx_hidden_Grant = nil
-}
-
-func (x *PullDeliveryResponse) ClearFailure() {
-	x.xxx_hidden_Failure = nil
 }
 
 type PullDeliveryResponse_builder struct {
@@ -5148,9 +5184,9 @@ type PullDeliveryResponse_builder struct {
 
 	Grant      *PullResponse
 	Generation uint64
-	// The failure this grant retries, on the shard or on a parked stream. Unset
-	// when it was skipped or belongs to an earlier generation.
-	Failure *DeliveryFailure
+	// The failures that this grant retries: one of the shard, or one for each parked
+	// stream. Without those that were skipped or belong to an earlier generation.
+	Failures []*DeliveryFailure
 	// Zero-based indexes in grant.records of the events that SkipFailure gave up
 	// on. The worker leaves them out and acknowledges them with the others.
 	Skipped []uint32
@@ -5164,6 +5200,9 @@ type PullDeliveryResponse_builder struct {
 	// has no recorded decision (EffectRecord). The Cell does not let an Ack pass
 	// them before every one has.
 	Undecided []uint32
+	// What events of the subscriber wait for (ParkedEvent.needs) and the request does not
+	// name in knows. A worker that knows one of them names it from then on.
+	Needs []string
 }
 
 func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
@@ -5172,11 +5211,12 @@ func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
 	_, _ = b, x
 	x.xxx_hidden_Grant = b.Grant
 	x.xxx_hidden_Generation = b.Generation
-	x.xxx_hidden_Failure = b.Failure
+	x.xxx_hidden_Failures = &b.Failures
 	x.xxx_hidden_Skipped = b.Skipped
 	x.xxx_hidden_Superseded = b.Superseded
 	x.xxx_hidden_ParkRoom = b.ParkRoom
 	x.xxx_hidden_Undecided = b.Undecided
+	x.xxx_hidden_Needs = b.Needs
 	return m0
 }
 
@@ -12290,14 +12330,15 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vmax_retries\x18\a \x01(\rH\x00R\n" +
 	"maxRetries\x88\x01\x01\x12,\n" +
 	"\x12max_backoff_millis\x18\b \x01(\x03R\x10maxBackoffMillisB\x0e\n" +
-	"\f_max_retries\"\x9f\x01\n" +
+	"\f_max_retries\"\xae\x01\n" +
 	"\vParkedEvent\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\tR\bposition\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x18\n" +
 	"\awaiting\x18F \x01(\bR\awaiting\x12\x1f\n" +
 	"\vunread_step\x18G \x01(\bR\n" +
-	"unreadStep\x12#\n" +
-	"\rlater_release\x18H \x01(\bR\flaterRelease\"\r\n" +
+	"unreadStep\x12\x14\n" +
+	"\x05needs\x18H \x01(\tR\x05needs\x12\x1c\n" +
+	"\telsewhere\x18I \x01(\bR\telsewhere\"\r\n" +
 	"\vAckResponse\"E\n" +
 	"\rPassedRequest\x12\x1e\n" +
 	"\n" +
@@ -12347,7 +12388,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x12ReadReplayResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12#\n" +
 	"\rnext_position\x18\x02 \x01(\tR\fnextPosition\x12\x12\n" +
-	"\x04done\x18\x03 \x01(\bR\x04done\"\xe5\x02\n" +
+	"\x04done\x18\x03 \x01(\bR\x04done\"\xfb\x02\n" +
 	"\x0fDeliveryFailure\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -12360,7 +12401,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x0eupdated_micros\x18\b \x01(\x03R\rupdatedMicros\x12!\n" +
 	"\fretry_micros\x18\t \x01(\x03R\vretryMicros\x12\x18\n" +
 	"\awaiting\x18F \x01(\bR\awaiting\x12%\n" +
-	"\x0ecounted_micros\x18G \x01(\x03R\rcountedMicros\"U\n" +
+	"\x0ecounted_micros\x18G \x01(\x03R\rcountedMicros\x12\x14\n" +
+	"\x05needs\x18H \x01(\tR\x05needs\"U\n" +
 	"\x12ReadFailureRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -12390,7 +12432,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\fsource_epoch\x18\x1e \x01(\tR\vsourceEpochB\r\n" +
 	"\v_generation\"1\n" +
 	"\x13SkipFailureResponse\x12\x1a\n" +
-	"\bposition\x18\x01 \x01(\tR\bposition\"\x8a\x02\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\"\x88\x02\n" +
 	"\x13PullDeliveryRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -12401,21 +12443,22 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vcontract_id\x18\x04 \x01(\tR\n" +
 	"contractId\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x05 \x01(\tR\trequestId\x12\x16\n" +
-	"\x06behind\x18\x06 \x01(\bR\x06behind\x123\n" +
-	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\x8c\x02\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x12\x14\n" +
+	"\x05knows\x18\x06 \x03(\tR\x05knows\x123\n" +
+	"\bemission\x18\x1e \x01(\v2\x17.urdr.v1.EmissionPermitR\bemission\"\xa4\x02\n" +
 	"\x14PullDeliveryResponse\x12+\n" +
 	"\x05grant\x18\x01 \x01(\v2\x15.urdr.v1.PullResponseR\x05grant\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
-	"generation\x122\n" +
-	"\afailure\x18\x03 \x01(\v2\x18.urdr.v1.DeliveryFailureR\afailure\x12\x18\n" +
+	"generation\x124\n" +
+	"\bfailures\x18\x03 \x03(\v2\x18.urdr.v1.DeliveryFailureR\bfailures\x12\x18\n" +
 	"\askipped\x18\x04 \x03(\rR\askipped\x12\x1e\n" +
 	"\n" +
 	"superseded\x18\x05 \x01(\bR\n" +
 	"superseded\x12\x1b\n" +
 	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\x12\x1c\n" +
-	"\tundecided\x18\a \x03(\rR\tundecided\"\xd9\x02\n" +
+	"\tundecided\x18\a \x03(\rR\tundecided\x12\x14\n" +
+	"\x05needs\x18\b \x03(\tR\x05needs\"\xd9\x02\n" +
 	"\x16StartSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -12989,7 +13032,7 @@ var file_urdr_v1_cluster_proto_depIdxs = []int32{
 	40,  // 25: urdr.v1.ListParkedResponse.streams:type_name -> urdr.v1.DeliveryFailure
 	116, // 26: urdr.v1.PullDeliveryRequest.emission:type_name -> urdr.v1.EmissionPermit
 	22,  // 27: urdr.v1.PullDeliveryResponse.grant:type_name -> urdr.v1.PullResponse
-	40,  // 28: urdr.v1.PullDeliveryResponse.failure:type_name -> urdr.v1.DeliveryFailure
+	40,  // 28: urdr.v1.PullDeliveryResponse.failures:type_name -> urdr.v1.DeliveryFailure
 	117, // 29: urdr.v1.StartSubscriberRequest.contract:type_name -> urdr.v1.GroupContract
 	118, // 30: urdr.v1.ReadAuditResponse.audit:type_name -> urdr.v1.AuditStatus
 	13,  // 31: urdr.v1.ReadEventResponse.record:type_name -> urdr.v1.ClusterRecord

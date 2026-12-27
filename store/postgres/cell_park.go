@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -16,68 +18,86 @@ import (
 )
 
 // restartLane retries everything at once, for a new generation.
-const restartLane = `blocked_until=NULL,blocked_later=false,later_at=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
+const restartLane = `blocked_until=NULL,blocked_needs='',retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
 
-// fullSince is cellstate.Lane.Filled.
-func fullSince(limit, parked string) string {
-	return `CASE WHEN ` + limit + `>0 AND ` + parked + `>=` + limit + ` THEN coalesce(full_since,clock_timestamp()) END`
+// firstRetry is cellstate.RetryAt for a lane g.
+const firstRetry = `(SELECT CASE WHEN w.generation<g.epoch THEN clock_timestamp() ELSE w.at END FROM urdr_waits w
+ WHERE w.shard=g.shard AND w.name=g.name AND w.grp='' ORDER BY w.generation,w.at LIMIT 1)`
+
+// fullSince is cellstate.Lane.Filled for the limit $4. It counts the streams only
+// when some are parked.
+const fullSince = `CASE WHEN $4::int8>0 AND parked>=$4::int8 AND parked-(SELECT coalesce(sum(n::int8),0) FROM jsonb_each_text(needs) e(k,n))>=$4::int8
+ THEN coalesce(full_since,clock_timestamp()) END`
+
+// waits reads the first slots of a group of the index.
+func waits(ctx context.Context, db stateReader, j int16, name, group string, n int) ([]cellstate.Slot, error) {
+	rows, err := db.Query(ctx, `SELECT grp,generation,at,stream_type,stream_id FROM urdr_waits WHERE shard=$1 AND name=$2 AND grp=$3
+ ORDER BY generation,at,stream_type,stream_id LIMIT $4`, j, name, group, n)
+	return slots(rows, err)
 }
 
-func readParks(ctx context.Context, db stateReader, j int16, name string) (cellstate.Parks, error) {
-	root := cellstate.ParkedRoot(name)
-	// The root ends in a slash, and '0' is the next character.
-	rows, err := db.Query(ctx, `SELECT key,version,value FROM urdr_cell_state WHERE shard=$1 AND key>$2 AND key<$3`, j, root, root[:len(root)-1]+"0")
-	if err != nil {
-		return cellstate.Parks{}, err
-	}
-	defer rows.Close()
-	var entries []*v.StateEntry
-	for rows.Next() {
-		var e v.StateEntry_builder
-		if err := rows.Scan(&e.Key, &e.Version, &e.Value); err != nil {
-			return cellstate.Parks{}, err
-		}
-		entries = append(entries, e.Build())
-	}
-	if err := rows.Err(); err != nil {
-		return cellstate.Parks{}, err
-	}
-	return cellstate.ReadParks(entries)
+// allWaits reads the index of a lane.
+func allWaits(ctx context.Context, db stateReader, j int32, name string) ([]cellstate.Slot, error) {
+	rows, err := db.Query(ctx, `SELECT grp,generation,at,stream_type,stream_id FROM urdr_waits WHERE shard=$1 AND name=$2`, j, name)
+	return slots(rows, err)
 }
 
-// pullParked grants the held events of a stream that is due.
-func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, r *v.PullDeliveryRequest, lane grantRow, parks cellstate.Parks, ref store.StreamRef) (*v.PullDeliveryResponse, error) {
-	from := parks.Next(ref)
-	rows, err := tx.Query(ctx, `SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
- command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at), epoch
- FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND version>=$4 AND seq<=$5 ORDER BY version LIMIT 257`, lane.shard, ref.Type, ref.ID, from, lane.checkpoint)
+func slots(rows pgx.Rows, err error) ([]cellstate.Slot, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	catchUp := cellstate.CatchUp{Stream: ref, From: from}
-	var records []*v.ClusterRecord
-	var budget cellatomic.PageBudget
-	for rows.Next() {
-		rec, err := c.db.scanRecord(rows)
-		if err != nil {
-			return nil, err
-		}
-		e := c.clusterRecord(rec)
-		if len(records) == 256 || !budget.Add(e) {
-			catchUp.More = true
-			break
-		}
-		records, catchUp.Through = append(records, e), rec.Version
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s cellstate.Slot, err error) {
+		err = row.Scan(&s.Group, &s.Generation, &s.At, &s.Stream.Type, &s.Stream.ID)
+		return s, err
+	})
+}
+
+// parkedStreams returns the first streams of the index, those that anybody retries
+// before the others.
+func parkedStreams(ctx context.Context, db stateReader, j int16, name string, n int) ([]store.StreamRef, error) {
+	rows, err := db.Query(ctx, `SELECT stream_type,stream_id FROM urdr_waits WHERE shard=$1 AND name=$2
+ ORDER BY grp,generation,at,stream_type,stream_id LIMIT $3`, j, name, n)
+	if err != nil {
 		return nil, err
 	}
-	if len(records) == 0 || records[0].GetVersion() != from {
-		return nil, connect.NewError(connect.CodeDataLoss, "parked stream has no unread events")
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ref store.StreamRef, err error) {
+		err = row.Scan(&ref.Type, &ref.ID)
+		return ref, err
+	})
+}
+
+// readParks looks up which of the streams are parked.
+func readParks(ctx context.Context, db stateReader, j int16, name string, streams []store.StreamRef) (cellstate.Parks, error) {
+	keys := make([]string, len(streams))
+	for i, ref := range streams {
+		keys[i] = cellstate.ParkedKey(name, ref)
 	}
-	raw, err := json.Marshal(catchUp)
+	entries, err := readState(ctx, db, int32(j), keys)
+	if err != nil {
+		return cellstate.Parks{}, err
+	}
+	return cellstate.ReadParks(slices.Collect(maps.Values(entries)))
+}
+
+// pullParked grants the held events of the streams that are due. It grants nothing when
+// none is due after all.
+func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, r *v.PullDeliveryRequest, lane grantRow) (*v.PullDeliveryResponse, error) {
+	name := r.GetSubscriber()
+	streams, err := cellstate.Retry(cellstate.Lane{Needs: lane.needs}.Known(r.GetKnows()), lane.epoch, lane.now, func(group string, n int) ([]cellstate.Slot, error) {
+		return waits(ctx, tx, lane.shard, name, group, n)
+	})
+	if err != nil || len(streams) == 0 {
+		return nil, err
+	}
+	parks, err := readParks(ctx, tx, lane.shard, name, streams)
+	if err != nil {
+		return nil, err
+	}
+	records, catchUps, err := c.heldEvents(ctx, tx, lane, parks.Page(streams), parks)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(catchUps)
 	if err != nil {
 		return nil, err
 	}
@@ -85,16 +105,80 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, r *v.PullDeliveryReque
 	var pending cellstate.PendingEffects
 	if err := tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=coalesce(nullif($4,''),gen_random_uuid()::text),
  issued_at=clock_timestamp(),expires_at=clock_timestamp()+interval '10 seconds',end_seq=checkpoint,shard_turn=true,catch_up=$3
- WHERE name=$1 AND shard=$2 RETURNING grant_id,pending_effects`, r.GetSubscriber(), lane.shard, raw, r.GetRequestId()).Scan(&id, &pending); err != nil {
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,pending_effects`, name, lane.shard, raw, r.GetRequestId()).Scan(&id, &pending); err != nil {
 		return nil, err
 	}
+	entries := make([]*v.StateEntry, len(catchUps))
+	for i, c := range catchUps {
+		entries[i] = parks.Entry(c.Stream)
+	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), pending)
+	d, err := cellstate.Delivery(grant, lane.epoch, entries, pending)
 	if err != nil {
 		return nil, err
 	}
-	d.SetParkRoom(1) // Its own.
+	d.SetParkRoom(uint32(len(catchUps))) // Their own.
 	return d, nil
+}
+
+// heldEvents reads the unread events of the streams up to the checkpoint, one stream after
+// the other, as far as they fit into one grant.
+func (c *cell) heldEvents(ctx context.Context, tx pgx.Tx, lane grantRow, streams []store.StreamRef, parks cellstate.Parks) ([]*v.ClusterRecord, []cellstate.CatchUp, error) {
+	const most = 256
+	var types, ids []string
+	var from []int64
+	for _, ref := range streams {
+		types, ids, from = append(types, ref.Type), append(ids, ref.ID), append(from, int64(parks.Next(ref)))
+	}
+	// One more event than a grant takes tells that there are others.
+	rows, err := tx.Query(ctx, `WITH held AS (
+ SELECT p.n,e.seq,e.version FROM unnest($2::text[],$3::text[],$4::int8[]) WITH ORDINALITY p(type,id,version,n)
+ CROSS JOIN LATERAL (SELECT seq,version FROM urdr_events WHERE shard=$1 AND stream_type=p.type AND stream_id=p.id AND version>=p.version AND seq<=$5
+ ORDER BY version LIMIT $6) e ORDER BY p.n,e.version LIMIT $6
+)
+SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
+ e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at), e.epoch
+ FROM held h JOIN urdr_events e ON e.shard=$1 AND e.seq=h.seq ORDER BY h.n,h.version`, lane.shard, types, ids, from, lane.checkpoint, most+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var records []*v.ClusterRecord
+	var catchUps []cellstate.CatchUp
+	var budget cellatomic.PageBudget
+	for rows.Next() {
+		rec, err := c.db.scanRecord(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		e, n := c.clusterRecord(rec), len(catchUps)
+		again := n > 0 && catchUps[n-1].Stream == rec.Stream
+		if len(records) == most || !budget.Add(e) {
+			if again {
+				catchUps[n-1].More = true
+			}
+			break
+		}
+		if !again {
+			if n == len(streams) || rec.Stream != streams[n] || rec.Version != uint64(from[n]) {
+				return nil, nil, heldMissing()
+			}
+			catchUps, n = append(catchUps, cellstate.CatchUp{Stream: rec.Stream, From: rec.Version}), n+1
+		}
+		records, catchUps[n-1].Through = append(records, e), rec.Version
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(records) == 0 {
+		return nil, nil, heldMissing()
+	}
+	return records, catchUps, nil
+}
+
+func heldMissing() error {
+	return connect.NewError(connect.CodeDataLoss, "parked stream has no unread events")
 }
 
 // settleGrant ends a grant and records what the acknowledgement says about
@@ -109,8 +193,8 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		var j int16
 		var checkpoint, end uint64
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),pending_effects FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
-			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Effects)
+		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),pending_effects,needs FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
+			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Effects, &s.Needs)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return connect.NewError(connect.CodeAborted, "stale or expired grant")
 		}
@@ -120,7 +204,7 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		s.Now = s.Now.UTC()
 		through := end
 		if raw != nil {
-			if err := json.Unmarshal(raw, &s.CatchUp); err != nil {
+			if err := json.Unmarshal(raw, &s.CatchUps); err != nil || len(s.CatchUps) == 0 {
 				return connect.NewError(connect.CodeDataLoss, "invalid grant")
 			}
 			s.Read = c.eventReader(ctx, tx, j, 0, checkpoint)
@@ -146,11 +230,9 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 			s.Pending = c.eventReader(ctx, tx, j, through, end)
 			s.Moved = through > checkpoint
 		}
-		current, err := readState(ctx, tx, int32(j), []string{s.Key()})
-		if err != nil {
+		if s.Current, err = readState(ctx, tx, int32(j), s.Keys()); err != nil {
 			return err
 		}
-		s.Current = current[s.Key()]
 		changes, err := s.Changes()
 		if err != nil {
 			return err
@@ -221,11 +303,15 @@ func holds(ctx context.Context, tx pgx.Tx, name string, key eventKey) (bool, err
 
 // addHeld counts the unread events of parked streams, and shows the first of each.
 func (c *cell) addHeld(ctx context.Context, tx pgx.Tx, name string, l *laneStanding, s *cellstate.Standing) error {
-	parks, err := readParks(ctx, tx, l.shard, name)
+	streams, err := parkedStreams(ctx, tx, l.shard, name, cellstate.MaxStanding(c.Shards()))
 	if err != nil {
 		return err
 	}
-	s.Parks(parks)
+	parks, err := readParks(ctx, tx, l.shard, name, streams)
+	if err != nil {
+		return err
+	}
+	l.behind += s.Parks(parks, l.Lane)
 	var types, ids []string
 	var next []int64
 	_ = parks.Each(func(ref store.StreamRef, version uint64) error {
