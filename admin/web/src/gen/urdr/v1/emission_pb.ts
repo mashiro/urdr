@@ -1329,7 +1329,7 @@ export type RetireListsRequest = Message<"urdr.v1.RetireListsRequest"> & {
   declared?: EmissionContract | undefined;
 
   /**
-   * How long nobody has used a list that goes. Zero for all others at once.
+   * How long nobody has used a list that goes.
    *
    * @generated from field: google.protobuf.Duration unused_for = 3;
    */

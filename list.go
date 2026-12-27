@@ -82,7 +82,7 @@ type listOptions[R proto.Message] struct {
 // WithListVersion names what the rows are. Change it whenever the function of
 // NewList, a function of By or of the order, or Apply gives something else for
 // the stored events. If you forget it, the list keeps former rows until their
-// streams change, and ops.CheckLists and a running App report that.
+// streams change, and a running App reports that.
 // An index that is added or removed, a new event of the stream, and another
 // version of its upcaster or snapshots are a new version by themselves.
 func WithListVersion[R proto.Message](version string) ListOption[R] {
@@ -133,7 +133,7 @@ func sorted[R proto.Message, V SortValue](value func(R) V, descending bool) List
 // stored events while commands go on. urdr.Run waits for them before it serves.
 // Elsewhere App.Run makes them, or ops.PrepareLists, and until then a page is
 // Unavailable. The rows of the former release stay until none of its processes has
-// used them for 24 hours, or until ops.RetireLists.
+// used them for 24 hours.
 func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name string, row func(state S, id string) R, opts ...ListOption[R]) *List[R] {
 	app := stream.app
 	app.register("registering list " + name)

@@ -889,7 +889,7 @@ hidden one.
   row, a new event of the stream and another version of the upcaster or of
   the snapshots make a new version by themselves. Pass
   `urdr.WithListVersion[*shopv1.Order]("2")` when a function returns something else for the
-  same events. If you forget it, `ops.CheckLists` fails and a running App
+  same events. If you forget it, a running App
   logs an error once it finds a row that differs. Commands go on while the rows of the
   stored events are made. `urdr.Run` waits for them before it serves. With
   `App.Serve`, `App.Run` makes them in the background, and a page is
@@ -1907,7 +1907,7 @@ need them — never in `urdr` or `store`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `BeginSwitch`, `BeginRebuild`, and the records and lookups that a restore needs: `RecordTimers`, `RecordWork`, `RecordSkips`, `ReconcileSend`, `ConfirmWork`. `CheckRemotes` tells whether a release can leave out a `RemoteCommand` |
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |

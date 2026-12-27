@@ -339,7 +339,7 @@ message RetireListsRequest {
   string source_epoch = 1;
   // The lists that stay, of the stream types it has.
   EmissionContract declared = 2;
-  // How long nobody has used a list that goes. Zero for all others at once.
+  // How long nobody has used a list that goes.
   google.protobuf.Duration unused_for = 3;
 }
 // ListUses has when a version of a list was used last, by its number.
