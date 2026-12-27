@@ -125,6 +125,7 @@ func TestAListHasEveryCommandThatReturned(t *testing.T) {
 		for name, read := range map[string]func() error{
 			"a negative size": func() error { _, err := list.Page(ctx, "", -1); return err },
 			"another token":   func() error { _, err := list.Page(ctx, "bm8", 1); return err },
+			"no token":        func() error { _, err := list.Page(ctx, "bnVsbA", 1); return err }, // null
 			"a long value":    func() error { _, err := byEmail.Page(ctx, strings.Repeat("x", 513), "", 1); return err },
 		} {
 			if err := read(); connect.CodeOf(err) != connect.CodeInvalidArgument {

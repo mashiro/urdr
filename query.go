@@ -1,18 +1,12 @@
 package urdr
 
 import (
-	"bytes"
 	"context"
-	"encoding"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
-	"strings"
-	"sync"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -118,14 +112,14 @@ func codeChosen(err error) bool {
 	return !wrapped
 }
 
-// Page is a page of a list (Paginate).
+// Page is a page of a List or an Index.
 type Page[T any] struct {
 	Items []T
 	// Next is the token of the next page, empty after the last page.
 	Next string
 }
 
-// PageOption configures Paginate.
+// PageOption configures the pages of a list.
 type PageOption func(*pageOptions)
 
 type pageOptions struct {
@@ -143,43 +137,8 @@ func WithPageSize(size, most int32) PageOption {
 	return func(o *pageOptions) { o.size, o.max = size, most }
 }
 
-// Paginate reads one page of a list ordered by a key that tells its items
-// apart (keyset pagination), for a list RPC with a page token and a page
-// size (as Google's AIP-158 names them page_token, page_size and
-// next_page_token). fetch reads up to limit items, in the list's order,
-// whose keys come after the key given (nil for the first page): e.g. with
-// WHERE id > $1 ORDER BY id LIMIT $2. key gives an item's key, which the
-// next page's token holds, encoded as JSON; for an order by several
-// columns, it is a struct of them, with exported fields. A key type that
-// JSON would not carry whole (an unexported or omitted field, two fields
-// of one JSON name, a pointer, an interface, a map or a func, or a type
-// encoding itself that does not decode itself) panics, and a key holding
-// a string that is not valid UTF-8 is Internal. An empty token asks for the
-// first page, and a size of 0 for the default (WithPageSize); a negative
-// size, or a token that is not a key of type K, is InvalidArgument. Items added or
-// removed between pages do not shift the pages after them.
-func Paginate[T, K any](ctx context.Context, token string, size int32, fetch func(ctx context.Context, after *K, limit int) ([]T, error), key func(T) K, opts ...PageOption) (Page[T], error) {
-	checkKey[K]()
-	after, size, err := pageAfter[K](token, size, opts)
-	if err != nil {
-		return Page[T]{}, err
-	}
-	items, err := fetch(ctx, after, int(size)+1)
-	if err != nil {
-		return Page[T]{}, queryFailure(err)
-	}
-	page := Page[T]{Items: items}
-	if len(items) > int(size) {
-		page.Items = items[:size]
-		if page.Next, err = encodeToken(key(page.Items[size-1])); err != nil {
-			return Page[T]{}, engine.Failure(err)
-		}
-	}
-	return page, nil
-}
-
-// pageAfter returns the key that a page comes after and how many items it has.
-func pageAfter[K any](token string, size int32, opts []PageOption) (*K, int32, error) {
+// pageAfter returns the row that a page comes after and how many rows it has.
+func pageAfter(token string, size int32, opts []PageOption) (*place, int32, error) {
 	o := pageOptions{size: 50, max: 1000}
 	for _, opt := range opts {
 		opt(&o)
@@ -195,161 +154,34 @@ func pageAfter[K any](token string, size int32, opts []PageOption) (*K, int32, e
 	if token == "" {
 		return nil, size, nil
 	}
-	k, err := decodeToken[K](token)
+	after, err := decodePlace(token)
 	if err != nil {
 		return nil, 0, connect.NewError(connect.CodeInvalidArgument, "invalid page token").WithCause(err)
 	}
-	return &k, size, nil
+	return &after, size, nil
 }
 
-func encodeToken[K any](k K) (string, error) {
-	if !validUTF8(reflect.ValueOf(k)) {
-		return "", errors.New("the key holds a string that is not valid UTF-8, which JSON would change")
-	}
-	b, err := json.Marshal(k)
-	if err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+// place is the last row of a page, in the token of the next one.
+type place struct{ Sort, ID string }
+
+func (p place) token() (string, error) {
+	b, err := json.Marshal(p)
+	return base64.RawURLEncoding.EncodeToString(b), err
 }
 
-func decodeToken[K any](token string) (K, error) {
-	var k K
+func decodePlace(token string) (place, error) {
+	var p place
 	b, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return k, err
+		return p, err
 	}
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&k); err != nil {
-		return k, err
+	if err := json.Unmarshal(b, &p); err != nil {
+		return p, err
 	}
-	if d.More() {
-		return k, errors.New("more than a key")
+	if p.ID == "" {
+		return p, errors.New("no stream")
 	}
-	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		return k, errors.New("no key")
-	}
-	return k, nil
-}
-
-// keyTypes are the key types checkKey checked.
-var keyTypes sync.Map
-
-// checkKey panics unless JSON carries every value of K whole: its own
-// JSON or text encoding, or a basic kind, or arrays, slices and structs of
-// such, a struct's fields exported and not omitted.
-func checkKey[K any]() {
-	t := reflect.TypeFor[K]()
-	if _, ok := keyTypes.Load(t); ok {
-		return
-	}
-	if err := keyType(t); err != nil {
-		panic(fmt.Sprintf("urdr: Paginate's key %s: %v", t, err))
-	}
-	keyTypes.Store(t, true)
-}
-
-// basicKinds are the kinds JSON carries whole.
-var basicKinds = map[reflect.Kind]bool{
-	reflect.Bool: true, reflect.String: true,
-	reflect.Int: true, reflect.Int8: true, reflect.Int16: true, reflect.Int32: true, reflect.Int64: true,
-	reflect.Uint: true, reflect.Uint8: true, reflect.Uint16: true, reflect.Uint32: true, reflect.Uint64: true,
-	reflect.Float32: true, reflect.Float64: true,
-}
-
-var (
-	jsonMarshaler   = reflect.TypeFor[json.Marshaler]()
-	jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
-	textMarshaler   = reflect.TypeFor[encoding.TextMarshaler]()
-	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
-)
-
-func keyType(t reflect.Type) error {
-	pt := reflect.PointerTo(t)
-	if t.Kind() == reflect.Struct && t.NumField() > 1 {
-		for f := range t.Fields() {
-			if f.Anonymous && (f.Type.Implements(jsonMarshaler) || f.Type.Implements(textMarshaler) ||
-				reflect.PointerTo(f.Type).Implements(jsonMarshaler) || reflect.PointerTo(f.Type).Implements(textMarshaler)) {
-				return fmt.Errorf("its embedded %s encodes the whole key as itself, leaving out its other fields", f.Name)
-			}
-		}
-	}
-	switch {
-	case t.Implements(jsonMarshaler):
-		if !pt.Implements(jsonUnmarshaler) {
-			return errors.New("it encodes itself as JSON but does not decode itself")
-		}
-		return nil
-	case t.Implements(textMarshaler):
-		if !pt.Implements(textUnmarshaler) && !pt.Implements(jsonUnmarshaler) {
-			return errors.New("it encodes itself as text but does not decode itself")
-		}
-		return nil
-	}
-	switch k := t.Kind(); {
-	case basicKinds[k]:
-		return nil
-	case k == reflect.Array || k == reflect.Slice:
-		return keyType(t.Elem())
-	case k == reflect.Struct:
-		return structKey(t, map[string]string{})
-	}
-	return fmt.Errorf("JSON does not carry a %s whole", t.Kind())
-}
-
-// structKey checks a struct's fields, and those of the structs it embeds,
-// whose JSON names (in any case, as decoding matches them) seen holds.
-func structKey(t reflect.Type, seen map[string]string) error {
-	for f := range t.Fields() {
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name == "-" {
-			return fmt.Errorf("JSON leaves out its field %s", f.Name)
-		}
-		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct &&
-			!f.Type.Implements(jsonMarshaler) && !f.Type.Implements(textMarshaler) {
-			if err := structKey(f.Type, seen); err != nil {
-				return fmt.Errorf("%s: %w", f.Name, err)
-			}
-			continue
-		}
-		if !f.IsExported() {
-			return fmt.Errorf("JSON leaves out its unexported field %s", f.Name)
-		}
-		if name == "" {
-			name = f.Name
-		}
-		if other, ok := seen[strings.ToLower(name)]; ok {
-			return fmt.Errorf("its fields %s and %s have the same JSON name", other, f.Name)
-		}
-		seen[strings.ToLower(name)] = f.Name
-		if err := keyType(f.Type); err != nil {
-			return fmt.Errorf("%s: %w", f.Name, err)
-		}
-	}
-	return nil
-}
-
-// validUTF8 reports whether the strings in a key are valid UTF-8, which
-// JSON would otherwise change.
-func validUTF8(v reflect.Value) bool {
-	switch k := v.Kind(); {
-	case k == reflect.String:
-		return utf8.ValidString(v.String())
-	case k == reflect.Array || k == reflect.Slice:
-		for i := range v.Len() {
-			if !validUTF8(v.Index(i)) {
-				return false
-			}
-		}
-	case k == reflect.Struct && !v.Type().Implements(jsonMarshaler) && !v.Type().Implements(textMarshaler):
-		for i := range v.NumField() {
-			if !validUTF8(v.Field(i)) {
-				return false
-			}
-		}
-	}
-	return true
+	return p, nil
 }
 
 // Awaiter waits for a group or relay to handle everything that a command wrote.

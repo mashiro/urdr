@@ -270,22 +270,6 @@ func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[
 	return registered
 }
 
-// OnWithState is On for a handler that also takes the stream's state after the
-// event, without the events that came later. Upcasters and snapshots apply as
-// for a command. A state that cannot be read is retried, like an error of fn.
-func OnWithState[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, S, V) error, opts ...ActionOption) {
-	if fn == nil {
-		panic("urdr: invalid action handler")
-	}
-	On(action, stream, get, processingID, func(ctx context.Context, a ActionContext, event V) error {
-		state, err := stream.stateAfter(ctx, a)
-		if err != nil {
-			return err
-		}
-		return fn(ctx, a, state, event)
-	}, opts...)
-}
-
 // selectedCase returns the one case of a union that get returns.
 func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get func(E) V) protoreflect.FieldDescriptor {
 	var selected protoreflect.FieldDescriptor
