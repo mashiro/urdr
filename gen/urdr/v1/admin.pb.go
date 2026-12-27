@@ -3853,8 +3853,7 @@ type Request_builder struct {
 	// The reactor's name, the key of the scheduled command or the View that it was
 	// about. Empty for a change of the emission contract.
 	Name string
-	// The opaque position of the event that a skip gave up on, or that the
-	// reconciled send belongs to.
+	// The opaque position of the event that a skip gave up on.
 	Position string
 	// What that event last failed with.
 	Error string

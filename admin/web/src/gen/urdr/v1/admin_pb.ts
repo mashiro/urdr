@@ -1401,8 +1401,7 @@ export type Request = Message<"urdr.v1.Request"> & {
   name: string;
 
   /**
-   * The opaque position of the event that a skip gave up on, or that the
-   * reconciled send belongs to.
+   * The opaque position of the event that a skip gave up on.
    *
    * @generated from field: string position = 4;
    */

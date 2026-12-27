@@ -840,7 +840,6 @@ release wait in the same way before activation.
   A `RemoteCommand.Send` with an unknown outcome first looks up the command.
   An unanswered lookup stops the send. A decision supplies the result and only
   a successful lookup without a decision allows a retry under the same ID.
-  The stricter lookup-only rules for restores and reconciliation still apply.
   Individual input failures still use the parking rules. A restart clears
   the budget. Delivery and deduplication must tolerate a repeated attempt.
 
