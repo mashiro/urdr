@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -12,7 +13,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 )
 
@@ -26,7 +26,7 @@ import (
 // without the CommandService answers Unimplemented and decides nothing. Every
 // call then looks for another server for up to three seconds. It does so for up to
 // ten when a server does not know an event that a later release has stored
-// (ReasonEventUnknown), unless the server says that no running process does. A client in the server's own process does not.
+// (ReasonEventUnknown). A client in the server's own process does not.
 //
 // A request is prepared for the server's contract: the database, its epoch, how
 // the server chooses streams and how long it remembers outcomes. By default
@@ -160,13 +160,15 @@ func contractFrom(fixed *v.CommandContract, now time.Time) *v.CommandContract {
 
 // A client looks for a server that serves the command for up to servedWithin, and
 // for one that knows every event of its streams for up to knownWithin. The first
-// pause is servedPause. At the start of a deployment one server of many knows the
-// event, and nothing tells the client which.
+// pauses are short, from servedPause on, because many servers do either during most
+// of a deployment. They grow up to servedMaxPause, or up to knownMaxPause, so that
+// commands which no server can decide do not slow down the others.
 const (
 	servedWithin   = 3 * time.Second
 	knownWithin    = 10 * time.Second
 	servedPause    = 5 * time.Millisecond
 	servedMaxPause = 50 * time.Millisecond
+	knownMaxPause  = 250 * time.Millisecond
 )
 
 // served repeats a call until it reaches a server that serves the command with
@@ -177,17 +179,19 @@ func served[T any](ctx context.Context, local bool, call func() (T, error)) (T, 
 	if local {
 		return call()
 	}
-	start, pause, within := time.Now(), servedPause, time.Duration(0)
+	start, most := time.Now(), servedPause
+	var within, longest time.Duration
 	for {
 		out, err := call()
 		switch {
 		case isElsewhere(err):
-			within = knownWithin
+			within, longest = knownWithin, knownMaxPause
 		case isUnserved(err):
-			within = max(within, servedWithin)
+			within, longest = max(within, servedWithin), servedMaxPause
 		default:
 			return out, err
 		}
+		pause := most/2 + rand.N(most/2+1)
 		if time.Since(start)+pause > within {
 			return out, err
 		}
@@ -196,7 +200,7 @@ func served[T any](ctx context.Context, local bool, call func() (T, error)) (T, 
 			return out, err
 		case <-time.After(pause):
 		}
-		pause = min(2*pause, servedMaxPause)
+		most = min(2*most, longest)
 	}
 }
 
@@ -211,10 +215,8 @@ func isUnserved(err error) bool {
 }
 
 // isElsewhere reports whether a process of a later release can decide the command
-// that this one did not. Then one runs that knows the event.
-func isElsewhere(err error) bool {
-	return isEventUnknown(err) && !cellatomic.HasReason(err, cellatomic.EventKnownNowhereReason) && !decision.Rejected(err)
-}
+// that this one did not.
+func isElsewhere(err error) bool { return isEventUnknown(err) && !decision.Rejected(err) }
 
 // unserved explains that a server has no CommandService.
 func (c *CommandClient[C, R]) unserved(err error) error {

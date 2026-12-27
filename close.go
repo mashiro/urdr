@@ -69,7 +69,6 @@ func (a *App) close() error {
 	a.life.mu.Unlock()
 	a.life.stop()
 	a.life.active.Wait()
-	a.removeProcess(context.Background())
 	var errs []error
 	if a.life.status != nil {
 		errs = append(errs, a.life.status.Unregister())

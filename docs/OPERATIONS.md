@@ -100,7 +100,6 @@ other error, `urdr.ReasonOf` says what to do:
 | `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller. It does not prove that the refused request never ran, because an earlier outcome can have been forgotten and the id taken by another request since |
 | `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
 | `EVENT_UNKNOWN` | A later release has stored an event that this process does not know. This process cannot decide it | Finish the deployment, or see [Adding an event case](#adding-an-event-case) |
-| `EVENT_KNOWN_NOWHERE` | The same, and no running process knows the event | Deploy a release that has the event, and send the same request again |
 
 During a rolling deployment that changes the target rules, both versions
 refuse the prepared requests of the other. A new request is prepared by the
@@ -781,19 +780,16 @@ in two steps:
 2. Remove `ReadsOnly`, and release the commands that store it.
 
 Run `ops.CheckEmission` with the code of each release before you deploy it. It fails
-with `FailedPrecondition` if the first step is missing or if a process from before it
-still runs. A process that crashed counts for another minute. One that uses neither
-`urdr.App.Run`, `Serve` nor `Handler` counts for a minute after each command. A
-process that serves requests by itself has to call `App.Close` last when it stops.
-Otherwise it counts for another minute, too. An event with `urdr.Ignorable` needs only
-one release.
+with `FailedPrecondition` if the first step is missing. It cannot see whether
+processes from before the first step still run. An event with `urdr.Ignorable` needs
+only one release.
 
 Only these two steps make sure that no command fails. If you store the case in one step
 anyway, clients of the generated code look for a process that knows it for at most ten
-seconds, and then fail as well. They fail at once if no such process runs, as after a
-return to the former release. At the start of the deployment few processes know it. If
-one of 100 does and each attempt goes to any of them, about one command in eight that
-depends on the event finds none in 200 attempts. Other clients see
+seconds, and then fail as well. That is about 50 attempts. At the start of the deployment
+few processes know it. If one of ten does and each attempt goes to any of them, about one
+command in a hundred that depends on the event finds none. If one of 100 does, more than
+half of them find none. Other clients see
 `Unavailable` with `EVENT_UNKNOWN` and have to send the command again. Commands that
 decide on a list of the stream type can also be `Aborted` or `Unavailable` more often
 until the former release has stopped, because the two no longer share the rows. The

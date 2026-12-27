@@ -2,15 +2,12 @@ package celltest
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
-
-	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -287,7 +284,6 @@ type Deadline struct {
 func RunDeadline(t *testing.T, open func(t *testing.T, clock func() time.Time) Deadline) {
 	t.Helper()
 	t.Run("firing", func(t *testing.T) { checkFiringKept(t, open) })
-	t.Run("processes", func(t *testing.T) { checkProcesses(t, open) })
 	for _, shape := range Shapes {
 		for _, asks := range []string{"lookup", "commit"} {
 			t.Run(shape.Name+"-"+asks, func(t *testing.T) {
@@ -500,87 +496,4 @@ func (c *stoppingClock) ahead(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.offset = d
-}
-
-// checkProcesses records processes, some of which stop, crash or are silent for a
-// while.
-func checkProcesses(t *testing.T, open func(t *testing.T, clock func() time.Time) Deadline) {
-	clock := &stoppingClock{}
-	d := open(t, clock.now)
-	ctx := t.Context()
-	if err := d.Cell.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	record := func(id string, stopped bool) {
-		t.Helper()
-		p := v.Process_builder{Id: id, Version: "v1", Knows: []*v.KnownCases{v.KnownCases_builder{StreamType: "cart", Numbers: []int32{1, 3}}.Build()}}.Build()
-		if _, err := d.Cell.RecordProcess(ctx, v.RecordProcessRequest_builder{SourceEpoch: d.Cell.Epoch(), Process: p, Stopped: stopped}.Build()); err != nil {
-			t.Fatal(id, err)
-		}
-	}
-	has := func(want ...string) {
-		t.Helper()
-		out, err := d.Cell.ListProcesses(ctx, &v.ListProcessesRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, p := range out.GetProcesses() {
-			got = append(got, p.GetId())
-			if k := p.GetKnows(); p.GetVersion() != "v1" || !p.HasSeenAt() || len(k) != 1 || k[0].GetStreamType() != "cart" || !slices.Equal(k[0].GetNumbers(), []int32{1, 3}) {
-				t.Errorf("the record is %v", p)
-			}
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("the processes are %q, want %q", got, want)
-		}
-	}
-	at := func(after time.Duration) {
-		clock.ahead(after)
-		if d.Ahead != nil {
-			d.Ahead(after)
-		}
-	}
-	has()
-	record("a", false)
-	record("b", false)
-	record("c", false)
-	has("a", "b", "c")
-	record("b", true)
-	record("b", true)
-	has("a", "c")
-	at(40 * time.Second)
-	record("a", false)
-	has("a", "c")
-	at(70 * time.Second)
-	has("a") // Nobody has heard of c for more than a minute.
-	record("c", false)
-	has("a", "c")
-	at(3 * time.Minute)
-	record("d", false)
-	has("d")
-	if _, err := d.Cell.ListProcesses(ctx, v.ListProcessesRequest_builder{Forget: true}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	has("d")
-	entries, err := d.Cell.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "process/", Limit: 10}.Build())
-	if err != nil || len(entries.GetEntries()) != 1 {
-		t.Errorf("the Cell keeps the records %v, %v", entries, err)
-	}
-	// A process that comes back is not removed with its former record.
-	for i := range 20 {
-		at(3*time.Minute + time.Duration(2*i+2)*time.Minute)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			if _, err := d.Cell.ListProcesses(ctx, v.ListProcessesRequest_builder{Forget: true}.Build()); err != nil {
-				t.Error(err)
-			}
-		})
-		record("d", false)
-		wg.Wait()
-		has("d")
-	}
-	if _, err := d.Cell.RecordProcess(ctx, v.RecordProcessRequest_builder{SourceEpoch: d.Cell.Epoch(), Process: &v.Process{}}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Errorf("a process without an ID: %v", err)
-	}
 }

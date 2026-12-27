@@ -51,9 +51,6 @@ const (
 	// EventUnknownReason is of a command that a release did not decide, because it
 	// does not know a stored event that the decision depends on.
 	EventUnknownReason = "EVENT_UNKNOWN"
-	// EventKnownNowhereReason comes before EventUnknownReason if no running process
-	// knows the event.
-	EventKnownNowhereReason = "EVENT_KNOWN_NOWHERE"
 	// ClosedReason: an operation keeps the event closed for now.
 	ClosedReason = "EMISSION_CLOSED"
 )

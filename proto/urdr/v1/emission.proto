@@ -386,37 +386,6 @@ message ListUses {
   map<uint64, google.protobuf.Timestamp> used_at = 1;
   map<uint64, google.protobuf.Timestamp> decided_at = 2;
 }
-message RecordProcessRequest {
-  string source_epoch = 1;
-  Process process = 2;
-  // The process stops. The Cell forgets it at once.
-  bool stopped = 3;
-}
-message RecordProcessResponse {}
-message ListProcessesRequest {
-  // Remove the records of processes that are gone without having stopped.
-  bool forget = 1;
-}
-message ListProcessesResponse {
-  // In the order of their IDs.
-  repeated Process processes = 1;
-}
-// Process is one running App.
-message Process {
-  // A new one for every start.
-  string id = 1;
-  // The module version of the application.
-  string version = 2;
-  repeated KnownCases knows = 3;
-  // When the Cell last heard of it. The Cell sets this.
-  google.protobuf.Timestamp seen_at = 4;
-}
-// KnownCases are the event cases of a stream type that a release has in its proto.
-message KnownCases {
-  string stream_type = 1;
-  // Field numbers in the event union.
-  repeated int32 numbers = 2;
-}
 message RetireListsResponse {
   // Rows of forgotten lists are left. Call it again to remove more.
   bool more = 1;
