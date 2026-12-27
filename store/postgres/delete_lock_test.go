@@ -515,13 +515,8 @@ type tableWriter struct {
 }
 
 func tableWriters() map[string]tableWriter {
-	claiming := func(namespace string) *v.EmissionContract {
-		cart := v.EmissionType_builder{StreamType: "cart", EventUnion: "test.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build()
-		if namespace != "" {
-			cart.SetClaims([]*v.ClaimRule{v.ClaimRule_builder{Namespace: namespace, Version: "1"}.Build()})
-		}
-		return v.EmissionContract_builder{Types: []*v.EmissionType{cart}}.Build()
-	}
+	declared := v.EmissionContract_builder{Types: []*v.EmissionType{v.EmissionType_builder{StreamType: "cart", EventUnion: "test.Event",
+		Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build()}}.Build()
 	contract := v.GroupContract_builder{Handlers: []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "test.Event", Cases: []string{"added"}, ProcessingId: "carts"}.Build()}}.Build()
 	remove := func(id string) func(*busyShard, urdr.Cell) error {
 		return func(b *busyShard, c urdr.Cell) error {
@@ -532,28 +527,10 @@ func tableWriters() map[string]tableWriter {
 	return map[string]tableWriter{
 		"the emission contract grows": {
 			other: func(b *busyShard, c urdr.Cell) error {
-				_, err := c.ExtendEmission(b.t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: c.Epoch(), Declared: claiming("")}.Build())
+				_, err := c.ExtendEmission(b.t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: c.Epoch(), Declared: declared}.Build())
 				if cellatomic.IsRestored(err) {
 					return nil // The restore came between its two transactions.
 				}
-				return err
-			},
-		},
-		"an emission change rebuilds the claims": {
-			prepare: func(b *busyShard) error {
-				_, err := b.ExtendEmission(b.t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: b.Epoch(), Declared: claiming("")}.Build())
-				if err != nil {
-					return err
-				}
-				_, err = b.BeginEmissionChange(b.t.Context(), v.BeginEmissionChangeRequest_builder{SourceEpoch: b.Epoch(), OperationId: "claims", Declared: claiming("carts")}.Build())
-				return err
-			},
-			other: func(b *busyShard, c urdr.Cell) error {
-				_, err := c.RebuildClaims(b.t.Context(), v.RebuildClaimsRequest_builder{
-					Stage:  v.EmissionStage_builder{SourceEpoch: c.Epoch(), OperationId: "claims", Number: 1}.Build(),
-					Claims: []*v.StreamClaims{v.StreamClaims_builder{StreamType: "cart", StreamId: "good", Namespace: "carts", Values: []string{"good"}}.Build()},
-					Done:   true,
-				}.Build())
 				return err
 			},
 		},

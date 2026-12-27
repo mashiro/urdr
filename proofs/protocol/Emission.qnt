@@ -1,8 +1,7 @@
 // Two writers follow rules 1 and 2 for one stream type on two shards. Each
 // shard has a control record with the version of the emission contract and the
-// audit stop. An operation closes the type, finds the end of the shards,
-// rebuilds claims, waits for the required processing and makes the other rules
-// active, or aborts. A client also asks again for a recorded outcome.
+// audit stop. An operation closes the type, finds the end of the shards, waits for
+// the required processing and makes the other rules active, or aborts. A client also asks again for a recorded outcome.
 module Emission {
   pure val fault = "normal"
 
@@ -21,7 +20,6 @@ module Emission {
   // The rules that made each event.
   var log: int -> List[int]
   var handled: int -> int
-  var rebuilt: int -> int
   var cut: int -> int
   var stage: str
   var number: int
@@ -41,7 +39,6 @@ module Emission {
     view' = writers.mapBy(_ => idle),
     log' = shards.mapBy(_ => []),
     handled' = shards.mapBy(_ => 0),
-    rebuilt' = none,
     cut' = none,
     stage' = "open",
     number' = 0,
@@ -61,7 +58,7 @@ module Emission {
     control' = control, definitions' = definitions, stage' = stage, number' = number, stopped' = stopped, own' = own,
   }
   action keepWork = all { log' = log, handled' = handled, view' = view }
-  action keepOperation = all { cut' = cut, rebuilt' = rebuilt }
+  action keepOperation = all { cut' = cut }
   action keepReplay = all { hint' = hint, erased' = erased, valid' = valid }
 
   action read(w: int, j: int): bool = all {
@@ -113,7 +110,6 @@ module Emission {
     stage' = "closing",
     number' = number + 1,
     cut' = if (fault == "cut") cut else none,
-    rebuilt' = if (fault == "rebuild") rebuilt else none,
     own' = own,
     keepWork, keepReplay,
   }
@@ -126,7 +122,6 @@ module Emission {
     cut == none,
     cut' = ends,
     stage' = if (stage == "closing") "closed" else stage,
-    rebuilt' = rebuilt,
     control' = control, definitions' = definitions, number' = number, stopped' = stopped, own' = own,
     keepWork, keepReplay,
   }
@@ -141,20 +136,10 @@ module Emission {
     keepOperation, keepWork, keepReplay,
   }
 
-  action rebuild = all {
-    not(halted),
-    stage == "closed" or (fault == "rebuild" and stage == "open"),
-    rebuilt == none,
-    rebuilt' = ends,
-    cut' = cut,
-    keepControl, keepWork, keepReplay,
-  }
-
   // A request names its operation. It can arrive while another one runs.
   action activate(n: int): bool = all {
     stage == "closed",
     n == number or fault == "number",
-    rebuilt != none,
     shards.forall(j => handled.get(j) >= cut.get(j)) or fault == "drain",
     install({ rules: 3 - active.rules, closed: false }),
     stage' = "activated",
@@ -209,7 +194,7 @@ module Emission {
     { nondet w = writers.oneOf() write(w) },
     { nondet j = shards.oneOf() handle(j) },
     { nondet n = Set(1, 2).oneOf() any { activate(n), abort(n) } },
-    begin, capture, captured, rebuild, halt, erase, readAhead, replay,
+    begin, capture, captured, halt, erase, readAhead, replay,
     all { keepControl, keepOperation, keepWork, keepReplay },
   }
 
@@ -218,9 +203,8 @@ module Emission {
   val separated = cut == none or stage == "open" or stage == "closing" or shards.forall(j =>
     if (active.closed) log.get(j).length() == cut.get(j)
     else log.get(j).indices().forall(i => i >= cut.get(j) implies log.get(j)[i] == active.rules))
-  // The new rules start with the work and the claims of all former events.
-  val complete = stage == "activated" implies shards.forall(j =>
-    handled.get(j) >= cut.get(j) and rebuilt.get(j) == cut.get(j))
+  // The new rules start with the work of all former events.
+  val complete = stage == "activated" implies shards.forall(j => handled.get(j) >= cut.get(j))
   // Nothing changes on any shard after the audit stop.
   val still = halted implies (log == stopped.log and handled == stopped.handled)
   val answers = valid

@@ -128,34 +128,6 @@ func (e emissionStore) Update(ctx context.Context, fn func(emission.Tx) error) e
 	return err
 }
 
-func (e emissionStore) DropClaims(ctx context.Context, namespace string) (bool, error) {
-	more := false
-	for j := range e.g.shards {
-		page, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
-			if err := e.g.checkRunning(tx, j)(); err != nil {
-				return nil, err
-			}
-			rows := tx.GetRange(tupleChildren(e.g.key(j, "unique", namespace)), fdb.RangeOptions{Limit: widePageSize}).GetSliceOrPanic()
-			for _, row := range rows {
-				o, err := unpackOwner(row.Value)
-				fields, e2 := tuple.Unpack(row.Key)
-				if err != nil || e2 != nil || len(fields) != 5 {
-					return nil, gap()
-				}
-				value, _ := fields[4].(string)
-				tx.Clear(row.Key)
-				tx.Clear(e.g.ownerKey(o, cellatomic.Key{Namespace: namespace, Value: value}))
-			}
-			return new(len(rows) == widePageSize), nil
-		})
-		if err != nil {
-			return false, err
-		}
-		more = more || *page
-	}
-	return more, nil
-}
-
 type emissionTx struct {
 	// late is set after a few attempts that had a conflict.
 	late bool
@@ -549,14 +521,6 @@ func (t *emissionTx) ShardOf(position string) (int, error) {
 }
 
 func (t *emissionTx) ComparePositions(a, b string) (int, bool) { return t.g.log.ComparePositions(a, b) }
-
-// Claim conflicts with the deletion of the stream.
-func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
-	if gone(t.tx.Get(t.g.streamKey("head", cellatomic.Ref(r.GetDecisions()[0]))).MustGet()) {
-		return nil
-	}
-	return t.g.stageClaims(t.tx, r)
-}
 
 // admission is what one transaction reads to check decisions against the
 // emission contract: the control record of every shard that it writes to.

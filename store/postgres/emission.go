@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 )
@@ -93,17 +92,6 @@ func emissionError(err error) error {
 		return err
 	}
 	return storageError(err)
-}
-
-func (e *emissionStore) DropClaims(ctx context.Context, namespace string) (more bool, err error) {
-	const page = 1024
-	err = e.update(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM urdr_unique WHERE ctid IN (
- SELECT ctid FROM urdr_unique WHERE namespace=$1 LIMIT $2 FOR UPDATE)`, namespace, page)
-		more = tag.RowsAffected() == page
-		return err
-	})
-	return more && err == nil, err
 }
 
 type emissionTx struct {
@@ -377,25 +365,6 @@ func (t *emissionTx) ShardOf(position string) (int, error) {
 }
 
 func (t *emissionTx) ComparePositions(a, b string) (int, bool) { return t.c.ComparePositions(a, b) }
-
-// Claim updates the stream row without a change, so that a deletion of the
-// stream runs either before it or again after it, and finds the claims.
-func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
-	ref := cellatomic.Ref(r.GetDecisions()[0])
-	tag, err := t.tx.Exec(t.ctx, "UPDATE urdr_streams SET version=version WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID)
-	if err != nil || tag.RowsAffected() == 0 {
-		return err
-	}
-	batch := new(pgx.Batch)
-	batch.Queue("SELECT set_config('urdr.append','true',true)")
-	queueUniques(batch, uniqueOps(r))
-	if err := t.tx.SendBatch(t.ctx, batch).Close(); t.c.db.IsUniqueViolation(err) {
-		return connect.NewError(connect.CodeAlreadyExists, "value already claimed")
-	} else if err != nil {
-		return err
-	}
-	return nil
-}
 
 // current runs fn with the newest definition that this process knows, and with
 // the active one after fn has found another version in the control rows.

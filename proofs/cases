@@ -133,10 +133,9 @@ Emission-cut separated
 Emission-drain complete
 Emission-halt still
 Emission-hint answers
-Emission-normal 211056 separated complete still answers named
+Emission-normal 144624 separated complete still answers named
 Emission-number named
 Emission-partial separated
-Emission-rebuild complete
 Emission-rules separated
 Emission-snapshot separated
 EpochRegistry-normal 12 reserved once exclusive recorded
@@ -298,9 +297,6 @@ OutcomeKeys-head independent
 OutcomeKeys-missing final
 OutcomeKeys-normal 17 final independent retained
 OutcomeKeys-replace retained
-Pages-gone released
-Pages-normal 966 complete released
-Pages-skip complete
 Parking-held ordered
 Parking-mark covered
 Parking-normal 1058 covered ordered

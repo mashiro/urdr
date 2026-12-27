@@ -45,8 +45,10 @@ type Stream[S State[S, E], E proto.Message] struct {
 	marshal         func(S) ([]byte, error)
 	unmarshal       func([]byte) (S, error)
 
-	uniques []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
-	lists   []func(state S, id string) (*v.RowChange, error)
+	// namespaces are the ones of uniques.
+	namespaces []string
+	uniques    []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
+	lists      []func(state S, id string) (*v.RowChange, error)
 }
 
 // NewStream registers a stream type. typ is part of every stored event, so
@@ -69,7 +71,6 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	app.readables = append(app.readables, s)
 	app.emits = append(app.emits, s.declared)
 	app.eventProblem = append(app.eventProblem, s.eventProblem)
-	app.claims[typ] = s.held
 	app.appenders[typ] = s.append
 	return s
 }
@@ -138,7 +139,7 @@ func unionOf(desc protoreflect.MessageDescriptor) protoreflect.OneofDescriptor {
 // that has today's shape.
 //
 // Change version whenever fn returns something else for a stored event. A
-// Cell keeps to one version per stream type, because states, claims and
+// Cell keeps to one version per stream type, because states and
 // required processing follow from it: with events stored, a new version takes
 // effect by ops.BeginEmissionChange, and snapshots of another one are not used.
 //

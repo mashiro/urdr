@@ -222,14 +222,6 @@ func (c *Cluster) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	contract, err := c.contract()
-	if err != nil {
-		return nil, err
-	}
-	namespace, err := contract.LookupNamespace(r.GetNamespace())
-	if err != nil {
-		return nil, err
-	}
-	owner := c.owner(cellatomic.Key{Namespace: namespace, Value: r.GetValue()})
+	owner := c.owner(cellatomic.Key{Namespace: r.GetNamespace(), Value: r.GetValue()})
 	return v.LookupUniqueResponse_builder{StreamType: owner.Type, StreamId: owner.ID}.Build(), nil
 }

@@ -479,7 +479,6 @@ func retireLists(t *testing.T, cell urdr.Cell, version string) {
 	}
 	declared := proto.CloneOf(at.GetContract())
 	declared.SetListNumber(0)
-	declared.SetGenerations(nil)
 	declared.SetLists(slices.DeleteFunc(declared.GetLists(), func(l *v.ListVersion) bool {
 		return version == "" || !strings.HasPrefix(l.GetVersion(), version+"#")
 	}))

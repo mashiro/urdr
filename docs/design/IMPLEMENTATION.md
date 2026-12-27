@@ -49,8 +49,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   cover a query that is waiting when its evidence becomes invalid. The
   generation also records the [conversion version](../../tests/tracked_test.go).
 - [x] §§3.2–3.3. [Emission checks](../../internal/emission/check.go) cover
-  new decisions, including rejections, and [changes](../../emission_change.go)
-  can rebuild claims. [Cell tests](../../celltest/emission.go) and
+  new decisions, including rejections, and [changes](../../emission_change.go).
+  [Cell tests](../../celltest/emission.go) and
   [packet tests](../../store/foundationdb/emission_test.go) exercise stale
   writers, audit halts and mixed packets. [Handovers](../../internal/emission/handover.go)
   move required processing to new owners, and leave its events closed when the

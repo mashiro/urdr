@@ -525,7 +525,7 @@ audit.
 ### Operating fixed groups
 
 Upgrade every process before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 59. On
+checks. Use a fresh FoundationDB domain and source for layout 60. On
 PostgreSQL, start with a new database.
 
 Run `App.Migrate` to check the deployment. Each group registers atomically.
@@ -856,8 +856,8 @@ So for the second kind deploy the readers before anybody writes the case:
 
 ### Changing the emission contract
 
-A release needs an operation when it changes the version of an upcaster or a
-claim rule, or the required processing, of a stream type that has events.
+A release needs an operation when it changes the version of an upcaster or
+the required processing of a stream type that has events.
 `ops.CheckEmission` returns what is missing. The operation closes events, so
 plan it for a time when commands of these types may fail for a while.
 
@@ -985,9 +985,7 @@ them, for example one that schedules the command for later. Then change the
 upcaster in the release after it.
 
 The time that events are closed grows with the backlog of the required
-processing. If claim rules changed, it also grows with the number of stored
-events of the stream types with those claims, because each is read once.
-Lookups in the namespace fail for that time. Other stream types go on.
+processing. Other stream types go on.
 
 | What happens | What to do |
 | --- | --- |
@@ -996,19 +994,15 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change, or it has a parked stream, which can also be for a later event. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
 | `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
 | `ops.BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its damaged records. [Repair those](#repairing-the-records-of-a-subscriber) and no others, also a lane without events, or abort the change |
-| `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
-| `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
 | `ops.BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
-| `ops.BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
+| `ops.BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). Nothing was closed |
 
-An ID belongs to its change for good. The rebuilt claims
-replace the old ones, which the Cell removes after the activation. If the
-process stops before that, some unused keys remain. They have no effect.
+An ID belongs to its change for good.
 
 **Going back.** After activation, going back to the old rules is another
 operation with a new ID. The old release can start it only if it knows every
-event case of the stream types whose upcaster or claim rules change. If the new
+event case of the stream types whose upcaster changes. If the new
 release has added a case to one of them, `ops.BeginEmissionChange` of the old
 release returns `FailedPrecondition` and closes nothing, also when no such event
 is stored: the old release cannot tell what these events hold or how to
@@ -1136,8 +1130,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 55 requires a
-new database. FoundationDB layout 59 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 56 requires a
+new database. FoundationDB layout 60 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1207,7 +1201,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 55 and refuses a database of any other schema
+This version needs schema 56 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

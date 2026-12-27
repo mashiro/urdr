@@ -414,21 +414,9 @@ func (c *cell) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*v.L
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	var owner store.StreamRef
-	err := c.emission.current(ctx, func(d *emission.Definition) error {
-		namespace, refusal := d.LookupNamespace(r.GetNamespace())
-		ref, version, err := c.db.LookupUnique(ctx, namespace, r.GetValue())
-		if err != nil {
-			return storageError(err)
-		}
-		if version != d.Version() {
-			return errEmissionChanged
-		}
-		owner = ref
-		return refusal
-	})
+	owner, err := c.db.LookupUnique(ctx, r.GetNamespace(), r.GetValue())
 	if err != nil {
-		return nil, err
+		return nil, storageError(err)
 	}
 	return v.LookupUniqueResponse_builder{StreamType: owner.Type, StreamId: owner.ID}.Build(), nil
 }

@@ -341,10 +341,8 @@ bytes and the fixed conversion version. State restoration, `Unique`, delivery
 and checks of application each decode their own input and convert it exactly
 once. An `Upcast` that destroys its input is allowed, and a pointer that has
 already been converted is never passed to another conversion. The contract at
-commit includes the command side's conversion version and claim rules. A change
-invalidates caches and snapshots that do not match. For a change that affects
-existing claims, stop emission for its targets and use of the claims. Do not
-activate the change until rebuilding and the conflict check have finished.
+commit includes the command side's conversion version. A change
+invalidates caches and snapshots that do not match.
 
 ### 3.3 Keeping the ordinary path
 

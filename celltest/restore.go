@@ -757,10 +757,6 @@ func checkStale(t *testing.T, c *writer, old staleCalls) {
 			_, err := c.BeginEmissionChange(ctx, v.BeginEmissionChangeRequest_builder{SourceEpoch: c.Epoch(), OperationId: "stale", Declared: declare(orders())}.Build())
 			return err
 		},
-		"RebuildClaims": func() error {
-			_, err := c.RebuildClaims(ctx, v.RebuildClaimsRequest_builder{Stage: stage, Done: true}.Build())
-			return err
-		},
 		"ActivateEmission": func() error {
 			_, err := c.ActivateEmission(ctx, v.ActivateEmissionRequest_builder{Stage: stage}.Build())
 			return err

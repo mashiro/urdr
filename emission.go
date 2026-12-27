@@ -30,7 +30,6 @@ type eventRules struct {
 	// becomes lists the cases that the upcaster changes, by field number. It is
 	// nil when the upcaster may turn any case into any other.
 	becomes map[int32][]int32
-	claims  []*v.ClaimRule
 	// ignorable and readsOnly have the field numbers of the events that Ignorable
 	// and ReadsOnly name.
 	ignorable, readsOnly []int32
@@ -52,7 +51,7 @@ func (r eventRules) allows(from, to protoreflect.FieldDescriptor) bool {
 
 func (s *Stream[S, E]) declared() *v.EmissionType {
 	t := v.EmissionType_builder{StreamType: s.typ, EventUnion: string(s.oneof.Parent().FullName()),
-		Conversion: s.rules.conversion, AnyCase: s.rules.conversion != "" && s.rules.becomes == nil, Claims: s.rules.claims}
+		Conversion: s.rules.conversion, AnyCase: s.rules.conversion != "" && s.rules.becomes == nil}
 	fields := s.oneof.Fields()
 	for i := range fields.Len() {
 		n := int32(fields.Get(i).Number())
