@@ -866,17 +866,16 @@ func scanOutcome(row pgx.Row) (o outcome, err error) {
 
 // LookupUnique resolves a claimed value in namespace to its owning stream, if
 // any, with the version of the emission contract at the time.
-func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, uint64, error) {
+func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, error) {
 	var typ, id *string
-	var version int64
-	err := s.pool.QueryRow(ctx, `SELECT e.version, u.stream_type, u.stream_id FROM urdr_emission e
+	err := s.pool.QueryRow(ctx, `SELECT u.stream_type, u.stream_id FROM urdr_emission e
  LEFT JOIN urdr_unique u ON u.namespace = $1 AND u.value = $2 AND NOT `+staleClaim+` WHERE e.shard = 0 AND `+s.inEpoch(),
 		namespace, value,
-	).Scan(&version, &typ, &id)
+	).Scan(&typ, &id)
 	if err != nil || typ == nil {
-		return store.StreamRef{}, uint64(version), err
+		return store.StreamRef{}, err
 	}
-	return store.StreamRef{Type: *typ, ID: *id}, uint64(version), nil
+	return store.StreamRef{Type: *typ, ID: *id}, nil
 }
 
 // outcomeClaimSQL reserves a key inside the outcome's transaction. An insert

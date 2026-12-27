@@ -265,7 +265,6 @@ has to process them. It holds, for each stream type:
 
 - the event union and the stored cases by number and name,
 - the version of the upcaster and the cases it can turn each case into,
-- the version of the claim rules in each namespace,
 - the [required processing](#6-reacting-to-events) and its owner.
 
 **Checking.** Every shard has a small control record with the epoch and the
@@ -278,10 +277,9 @@ right to write.
 
 The Cell refuses a decision of another epoch or contract version, an event
 case that the contract does not have, a case whose name and number disagree,
-data that is not one message under the number of its case, a claim without a
-rule, and a writer whose upcaster or claim rules have another version. A
-refusal stores nothing, not even an outcome. A saved outcome is still returned
-to a retried command of the same epoch. Work is granted, acknowledged and
+data that is not one message under the number of its case, and a writer whose
+upcaster has another version. A refusal stores nothing, not even an outcome. A
+saved outcome is still returned to a retried command of the same epoch. Work is granted, acknowledged and
 recorded only on a shard that a halt has not stopped. An App reads the
 contract again when the Cell refuses its version, and sends the decision once
 more if its own rules still hold.
@@ -354,35 +352,22 @@ Every other change is an operation with an ID that the caller chooses:
 1. *Begin* closes the affected events for all writers. Only then does it
    record the end of every shard as the cut. An event that a slow writer
    stored in time is at or before the cut.
-2. *Rebuild* applies the new claim rules to the stored events, if they
-   changed. The new claims are kept apart from the active ones. Two streams
-   with one value end the operation without a change. Until activation nobody
-   can claim, release or look up a value in the namespace. The rebuild goes
-   in pages. A stream that is deleted between two of them loses only its own
-   claims.
-3. *Activate* requires that the owners of required processing have handled
+2. *Activate* requires that the owners of required processing have handled
    the events up to the cut, if the upcaster of their stream type changes or
    their obligation ends. An owner that has a parked stream on a shard with
    events up to the cut is not done, also when the stream is parked for an event
    after it. An owner with a halted lane has to be repaired first, on whatever
    shard, because the Cell no longer knows its position there. *Activate* then
    makes the new contract the active one on all shards in one transaction.
-4. *Abort* opens the events again under the former contract. It also gives
+3. *Abort* opens the events again under the former contract. It also gives
    groups that are changing hands back to their former owner. It is possible
    until activation. It is also the way out when an owner has to store a
    closed event before it is done, which the Cell cannot foresee. The change
    reports the failure of the owner while it waits.
 
-The release that begins an operation has to know every stream type with claims
-in a namespace that it rebuilds, and every case of that type that may have been
-stored. The Cell refuses the operation otherwise, before it closes an event. A
-stored event that the release cannot read during the rebuild ends the
-operation without a change.
-
 The Cell stores the definition of a version before any control record names
-it. A version never changes. A change of the upcaster or the claim rules
-closes the stream type. A change of required processing closes only the
-stored cases that can turn into a required one. When the upcaster does not
+it. A version never changes. A change of the upcaster closes the stream type. A
+change of required processing closes only the stored cases that can turn into a required one. When the upcaster does not
 say which cases it changes, that is the whole stream type. Repeating a step
 returns the state of the operation. A step of another epoch, operation or
 number changes nothing, and the ID of an ended operation never starts
@@ -437,7 +422,7 @@ obligation without an owner. Its events are closed until an operation gives
 the work to a registration that has the handler, or ends it by name. No release
 can pass such an event as out of scope.
 
-A new version of an upcaster changes which state, claims and work follow from
+A new version of an upcaster changes which state and work follow from
 the stored events. Processes of the former release cannot store events of the
 type afterwards, nor receive work with them. Processes of the new
 release wait in the same way before activation.
@@ -548,8 +533,8 @@ release wait in the same way before activation.
   Cleanup runs in bounded pages and cannot revoke a newer claim.
   Collisions return `AlreadyExists`. `Lookup` checks a bounded number of
   keys to resolve a value to its current stream ID. A stream type has one
-  claim rule per namespace, with a version. Stored events have claims only
-  under the version of the [emission contract](#emission-contract).
+  function per namespace, which works on the events that are stored from then
+  on. Another function changes no claim of a stored event.
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
 - **Queries** read stream state or call application handlers. Generated

@@ -3,12 +3,10 @@ package urdr_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -22,141 +20,7 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// pagingCell calls between after each page of claims that is not the last.
-type pagingCell struct {
-	urdr.Cell
-	pages   int
-	between func(page int)
-}
-
-func (c *pagingCell) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) (*v.RebuildClaimsResponse, error) {
-	out, err := c.Cell.RebuildClaims(ctx, r)
-	if err == nil && !r.GetDone() {
-		c.pages++
-		c.between(c.pages)
-	}
-	return out, err
-}
-
-// parts claims every part of an email that commas separate.
-func (r *deployment) parts(opts ...urdr.ClaimOption) *urdr.Unique {
-	u := urdr.NewUnique(r.app, "email")
-	urdr.ClaimUnique(u, r.accounts, claimParts, opts...)
-	return u
-}
-
-func claimParts(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
-	if o := e.Event.GetOpened(); o != nil {
-		for part := range strings.SplitSeq(o.GetEmail(), ",") {
-			tx.Claim(part)
-		}
-	}
-}
-
-// A stream can be deleted while its claims are rebuilt, wherever the page ends
-// in it. All other streams keep every claim, also when another process goes on
-// or the answers get lost.
-func TestDeletingAStreamBetweenPagesOfClaims(t *testing.T) {
-	const page, size = 256, 3
-	values := func(id string, n int) []string {
-		out := make([]string, n)
-		for i := range out {
-			out[i] = fmt.Sprintf("%s-%03d", id, i)
-		}
-		return out
-	}
-	for _, c := range []struct {
-		name string
-		// first is how many claims the stream before the deleted one has.
-		first, deleted int
-		after          int
-	}{
-		{"before its first claim", page, size, 1},
-		{"after its first claim", page - 1, size, 1},
-		{"before its last claim", page - size + 1, size, 1},
-		{"after its last claim", page - size, size, 1},
-		{"in its second page", page - 1, 2 * page, 2},
-	} {
-		for _, how := range []string{"one process", "another process", "lost answers"} {
-			t.Run(c.name+"/"+how, func(t *testing.T) {
-				t.Parallel()
-				onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-					ctx := awaitCtx(t)
-					old := open(nil)
-					old.migrate(t)
-					streams := map[string][]string{"a": values("a", c.first), "b": values("b", c.deleted),
-						"c": values("c", size), "d": values("d", page+size), "e": values("e", size)}
-					for id, claims := range streams {
-						if _, err := old.open.Execute(ctx, openReq(id, strings.Join(claims, ","))); err != nil {
-							t.Fatal(err)
-						}
-					}
-
-					first, stop := context.WithCancel(ctx)
-					defer stop()
-					next := open(func(cell urdr.Cell) urdr.Cell {
-						paging := &pagingCell{Cell: cell, between: func(page int) {
-							if page != c.after {
-								return
-							}
-							if err := old.accounts.Delete(ctx, "b"); err != nil {
-								t.Error(err)
-							}
-							if how == "another process" {
-								stop()
-							}
-						}}
-						if how == "lost answers" {
-							return &forgetfulCell{Cell: paging}
-						}
-						return paging
-					})
-					owners := next.parts()
-					change := func(ctx context.Context, r *deployment) error {
-						var last error
-						for {
-							op, err := ops.BeginEmissionChange(ctx, r.app, "parts")
-							if err == nil {
-								return op.Complete(ctx)
-							}
-							if connect.CodeOf(err) != connect.CodeUnavailable {
-								return errors.Join(err, last)
-							}
-							last = err
-							select {
-							case <-ctx.Done():
-								return errors.Join(ctx.Err(), last)
-							case <-time.After(50 * time.Millisecond):
-							}
-						}
-					}
-					err := change(first, next)
-					if how == "another process" {
-						if err == nil {
-							t.Fatal("the first process did not stop")
-						}
-						other := open(nil)
-						owners = other.parts()
-						err = change(ctx, other)
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					for id, claims := range streams {
-						for _, value := range claims {
-							owner, ok, err := owners.Lookup(ctx, value)
-							if err != nil || ok != (id != "b") || ok && owner != id {
-								t.Fatalf("%s belongs to %q %v %v", value, owner, ok, err)
-							}
-						}
-					}
-				})
-			})
-		}
-	}
-}
-
-// open tells whether the Cell takes the events of the accounts.
+// wantOpen tells whether the Cell takes the events of the accounts.
 func (r *deployment) wantOpen(t *testing.T, id string) {
 	t.Helper()
 	if _, err := r.open.Execute(t.Context(), openReq(id, id+"@x")); err != nil {
@@ -166,38 +30,6 @@ func (r *deployment) wantOpen(t *testing.T, id string) {
 	if err != nil || at.GetState().GetOperationId() != "" || len(at.GetState().GetClosed()) != 0 {
 		t.Fatal(at, err)
 	}
-}
-
-// A release cannot rebuild the claims of a stream type that it does not
-// register. It learns that before anything closes.
-func TestRebuildNeedsEveryStreamTypeOfTheNamespace(t *testing.T) {
-	t.Parallel()
-	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		others := func(r *deployment, u *urdr.Unique, opts ...urdr.ClaimOption) *deployment {
-			urdr.ClaimUnique(u, urdr.NewStream[Account, *testv1.AccountEvent](r.app, "other"), claimParts, opts...)
-			return r
-		}
-		old := open(nil)
-		others(old, old.parts())
-		old.migrate(t)
-		old.wantOpen(t, "a")
-
-		next := open(nil)
-		next.parts(urdr.WithClaimVersion("2"))
-		_, err := ops.BeginEmissionChange(ctx, next.app, "2")
-		wantCode(t, err, connect.CodeFailedPrecondition)
-		if !strings.Contains(err.Error(), `"other"`) {
-			t.Error("the error does not name the stream type:", err)
-		}
-		old.wantOpen(t, "b")
-
-		// The same operation works for a release that has the stream type.
-		whole := open(nil)
-		others(whole, whole.parts(urdr.WithClaimVersion("2")), urdr.WithClaimVersion("2"))
-		changeEmission(t, whole.app, "2")
-		whole.wantOpen(t, "c")
-	})
 }
 
 // emailChanged is an event of a release that this one does not know.
@@ -227,79 +59,6 @@ func extendAccountEvents(t *testing.T, cell urdr.Cell, ignorable bool) *v.Emissi
 	}
 	permits := emission.Permits(at.GetSourceEpoch(), out.GetState(), later)
 	return permits["account"]
-}
-
-// A release that went back does not know a case that a later one has stored. It
-// cannot tell which values that case claims, and closes nothing.
-func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
-	t.Parallel()
-	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		old := open(nil)
-		old.migrate(t)
-		permit := extendAccountEvents(t, old.cell, false)
-		if _, err := old.cell.CommitDecision(ctx, emailChanged("later", permit)); err != nil {
-			t.Fatal(err)
-		}
-
-		next := open(nil)
-		next.emails()
-		_, err := ops.BeginEmissionChange(ctx, next.app, "emails")
-		wantCode(t, err, connect.CodeFailedPrecondition)
-		if !strings.Contains(err.Error(), `"email_changed"`) {
-			t.Error("the error does not name the case:", err)
-		}
-		old.wantOpen(t, "b")
-	})
-}
-
-// Events that a client stored without the contract can have a case that nobody
-// has declared. The rebuild finds it, and the change ends without effect.
-func TestRebuildFindsAnUnknownStoredCase(t *testing.T) {
-	t.Parallel()
-	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
-		ctx := awaitCtx(t)
-		next := open(nil)
-		next.emails()
-		body := emailChanged("", nil).GetEvents()[0]
-		renamed := v.DecidedEvent_builder{EventCase: "opened", Data: body.GetData()}.Build()
-		opened, err := proto.Marshal(testv1.Opened_builder{Email: "other@x"}.AccountEvent())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for id, event := range map[string]*v.DecidedEvent{
-			"case": body,
-			"body": renamed,
-			"name": v.DecidedEvent_builder{EventCase: "deposited", Data: opened}.Build(),
-		} {
-			stored := emailChanged(id, nil)
-			stored.SetEvents([]*v.DecidedEvent{event})
-			if _, err := next.cell.CommitDecision(ctx, stored); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for _, id := range []string{"body", "case", "name"} {
-			change, err := ops.BeginEmissionChange(ctx, next.app, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = change.Complete(ctx)
-			wantCode(t, err, connect.CodeFailedPrecondition)
-			if !strings.Contains(err.Error(), "account-"+id) {
-				t.Errorf("the error does not name the event of %s: %v", id, err)
-			}
-			at, err := next.cell.ReadEmission(ctx, v.ReadEmissionRequest_builder{OperationId: id}.Build())
-			if err != nil || at.GetState().GetOperationId() != "" || at.GetOperation().GetStage() != v.EmissionOperation_STAGE_ABORTED {
-				t.Fatal("the failed change keeps the events closed:", at, err)
-			}
-			if err := next.accounts.Delete(ctx, id); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// Without those events, a new operation succeeds.
-		changeEmission(t, next.app, "again")
-		next.wantOpen(t, "a")
-	})
 }
 
 // endingRead ends the context of its caller at the first read of the contract
@@ -398,18 +157,8 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 // answering replaces answers of the Cell to ActivateEmission.
 type answering struct {
 	urdr.Cell
-	// rebuild fails the first call to RebuildClaims, whose repetition succeeds.
-	rebuild error
-	calls   atomic.Int32
-	answer  func(ctx context.Context, call int32, ask func() error) error
-}
-
-func (c *answering) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) (*v.RebuildClaimsResponse, error) {
-	if err := c.rebuild; err != nil {
-		c.rebuild = nil
-		return nil, err
-	}
-	return c.Cell.RebuildClaims(ctx, r)
+	calls  atomic.Int32
+	answer func(ctx context.Context, call int32, ask func() error) error
 }
 
 func (c *answering) ActivateEmission(ctx context.Context, r *v.ActivateEmissionRequest) (out *v.ActivateEmissionResponse, err error) {
@@ -424,7 +173,7 @@ func (c *answering) ActivateEmission(ctx context.Context, r *v.ActivateEmissionR
 // both count the same deadline or because of its own. The error is the same
 // then as when the context of the caller ends.
 func TestEndOfACompleteInTheServer(t *testing.T) {
-	const waits, noAnswer, contention, former = "has not handled every event before the change", "did not answer", "storage outcome unresolved", "the former step"
+	const waits, noAnswer, contention = "has not handled every event before the change", "did not answer", "storage outcome unresolved"
 	after := func(n int32, last func(context.Context) error) func(context.Context, int32, func() error) error {
 		return func(ctx context.Context, call int32, ask func() error) error {
 			if call <= n {
@@ -472,10 +221,9 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 			if err := old.moneyIn()(ctx, "a"); err != nil {
 				t.Fatal(err)
 			}
-			next := open(&answering{Cell: another(), answer: test.answer, rebuild: connect.NewError(connect.CodeUnavailable, former)})
+			next := open(&answering{Cell: another(), answer: test.answer})
 			next.onMoney()
 			next.accounts.Upcast("v1", centsInPlace)
-			next.emails() // Its claims are rebuilt before the wait.
 			change, err := ops.BeginEmissionChange(ctx, next.app, "v1")
 			if err != nil {
 				t.Fatal(err)
@@ -493,9 +241,6 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 				if strings.Contains(err.Error(), what) {
 					t.Errorf("%q says %q", err, what)
 				}
-			}
-			if strings.Contains(err.Error(), former) {
-				t.Errorf("%q says why a step waited that is done", err)
 			}
 			if err := ops.AbortEmissionChange(ctx, old.app, "v1"); err != nil {
 				t.Error("the change has ended:", err)

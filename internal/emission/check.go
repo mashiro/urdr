@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"connectrpc.com/connect/v2"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -91,12 +90,9 @@ func IsDraining(err error) bool {
 
 // Definition answers for one version of the contract. It never changes.
 type Definition struct {
-	State      *v.EmissionState
-	Contract   *v.EmissionContract
-	types      map[string]*typeRules
-	namespaces map[string]bool
-	closed     map[string]bool
-	generation map[string]uint64
+	State    *v.EmissionState
+	Contract *v.EmissionContract
+	types    map[string]*typeRules
 	// lists has the versions that the Cell keeps for each stream type, and
 	// listsID identifies them.
 	lists   map[string][]*v.ListVersion
@@ -108,7 +104,6 @@ type typeRules struct {
 	governed  bool
 	rules     string
 	cases     map[int32]string
-	claims    map[string]bool
 	allClosed bool
 	closed    map[int32]bool
 	// ownerless names the work that nobody can do for a case.
@@ -117,16 +112,11 @@ type typeRules struct {
 
 // Compile prepares a stored version for the checks of every write.
 func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
-	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{},
-		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}}
+	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{}}
 	for _, t := range contract.GetTypes() {
-		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
+		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
 		for _, c := range t.GetCases() {
 			r.cases[c.GetNumber()] = c.GetName()
-		}
-		for _, c := range t.GetClaims() {
-			r.claims[c.GetNamespace()] = true
-			d.namespaces[c.GetNamespace()] = true
 		}
 		d.types[t.GetStreamType()] = r
 	}
@@ -152,12 +142,6 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 		for _, n := range c.GetNumbers() {
 			r.closed[n] = true
 		}
-	}
-	for _, ns := range state.GetClosedNamespaces() {
-		d.closed[ns] = true
-	}
-	for _, g := range contract.GetGenerations() {
-		d.generation[g.GetNamespace()] = g.GetGeneration()
 	}
 	d.lists, d.listsID = byType(contract.GetLists())
 	return d
@@ -193,21 +177,10 @@ func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
 			return err
 		}
 	}
-	for _, u := range r.GetUniques() {
-		ns := u.GetNamespace()
-		w := r.GetDecisions()[u.GetStreamIndex()]
-		t := d.types[w.GetStreamType()]
-		if d.closed[ns] {
-			return closed("the namespace of unique values")
-		}
-		if governed := t != nil && t.governed; governed && !t.claims[ns] || !governed && d.namespaces[ns] {
-			return Refused("the emission contract has no claim rule of the stream type %q for this namespace", w.GetStreamType())
-		}
-	}
 	return nil
 }
 
-// CheckDecision is Check for one stream without unique values.
+// CheckDecision is Check for one stream.
 func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) error {
 	if r.GetMoved() {
 		return nil // It decides nothing about the stream.
@@ -243,34 +216,18 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 	return nil
 }
 
-// Stored returns the request with the namespaces of the active generations and
-// where the rows are, without the lists that the contract does not have. The
-// caller records the outdated ones in the same transaction.
+// Stored returns the request with where the rows are, without the lists that the
+// contract does not have. The caller records the outdated ones in the same
+// transaction.
 func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, []Outdated) {
 	stored := &v.CommitAtomicRequest{}
 	// The events are not copied, so take the fields and not a clone.
 	for field, value := range r.ProtoReflect().Range {
 		stored.ProtoReflect().Set(field, value)
 	}
-	if slices.ContainsFunc(r.GetUniques(), func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
-		uniques := make([]*v.UniqueChange, len(r.GetUniques()))
-		for i, u := range r.GetUniques() {
-			uniques[i] = proto.CloneOf(u)
-			uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
-		}
-		stored.SetUniques(uniques)
-	}
 	rows, outdated := d.Rows(r.GetDecisions(), r.GetRows())
 	stored.SetRows(rows)
 	return stored, outdated
-}
-
-// LookupNamespace returns where to look up a value of the namespace.
-func (d *Definition) LookupNamespace(namespace string) (string, error) {
-	if d.closed[namespace] {
-		return "", closed("the namespace of unique values")
-	}
-	return cellatomic.StoredNamespace(namespace, d.generation[namespace]), nil
 }
 
 // Permits returns what an App sends with its writes of each stream type.
@@ -324,9 +281,6 @@ func follows(active, mine *v.EmissionType) error {
 	}
 	if err := sameEvents(active, mine); err != nil {
 		return err
-	}
-	if !slices.EqualFunc(active.GetClaims(), mine.GetClaims(), func(a, b *v.ClaimRule) bool { return proto.Equal(a, b) }) {
-		return Refused("the stream type %q claims unique values by other rules in this Cell", typ)
 	}
 	if err := sameCases(active, mine); err != nil {
 		return Refused("%s", message(err))

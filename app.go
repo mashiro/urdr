@@ -20,7 +20,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/operator"
@@ -55,9 +54,7 @@ type App struct {
 	emits []func() *v.EmissionType
 	// eventProblem say what is wrong with the events of a stream type.
 	eventProblem []func(*v.EmissionContract) error
-	// claims read what a stream holds under the rules of this release.
-	claims  map[string]func(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error)
-	emitted emissionKnown
+	emitted      emissionKnown
 
 	extensions     []Extension
 	tracerProvider trace.TracerProvider
@@ -114,7 +111,6 @@ func New(cell Cell, opts ...Option) *App {
 		remotes:      map[remoteID]registeredRemote{},
 		uniques:      map[string]bool{},
 		lists:        map[string]*listRows{},
-		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},
 		cache:        newStateCache(defaultStateCache),
 		emitted:      emissionKnown{turn: make(chan struct{}, 1)},
 	}

@@ -943,16 +943,48 @@ urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent]
   Neither operation waits for background removal of obsolete claims.
 - A stream type has one function per namespace. Registering another one
   panics. The function gets events as the upcaster returns them.
-- Pass `urdr.WithClaimVersion("2")` after the function when it claims other
-  values than before for a stored event. The Cell then needs a
-  [change of the emission contract](#emission-contract), which rebuilds the
-  claims. This includes the first `ClaimUnique` for a stream type that has
-  events. The Cell cannot see a change inside the function.
+- The function works on the events that are stored from now on. The Cell keeps
+  the values it returned, does not read stored events again and does not see
+  that the function has changed. See [changing the
+  function](#changing-what-a-stream-claims).
 - `id, ok, err := emails.Lookup(ctx, "a@example.com")` and
   `ref, ok, err := emails.LookupStream(ctx, "a@example.com")` resolve an
   owner in O(1). `LookupStream` returns an `urdr.StreamRef` with the owner's
   `Type` and `ID`. When there is no owner, the reference is empty and `ok`
   is false.
+
+#### Changing what a stream claims
+
+Change the function and deploy it as a rolling update. No operation is needed.
+This release ignores the case of an address:
+
+```go
+urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent], tx *urdr.UniqueTx) {
+	switch e.Event.WhichEvent() {
+	case accountv1.AccountEvent_Opened_case:
+		tx.Claim(strings.ToLower(e.Event.GetOpened().GetEmail()))
+	case accountv1.AccountEvent_EmailChanged_case:
+		tx.ReleaseAll() // also the value that the former function claimed
+		tx.Claim(strings.ToLower(e.Event.GetEmailChanged().GetNewEmail()))
+	case accountv1.AccountEvent_Closed_case:
+		tx.ReleaseAll()
+	}
+})
+```
+
+- A value that both functions return is refused as before, also while both
+  releases run. If an account claimed `Ada@x` under the former function, another
+  one can still open with `Ada@x`, because the new function claims `ada@x`. To
+  refuse the exact former value too, claim both: the address and its lower case.
+- Release with `ReleaseAll`. `Release` with the new form of a value does not
+  release the former one.
+- The first `ClaimUnique` of a stream type works in the same way. The Cell does not
+  know the values of streams from before: another stream can claim them, and
+  `Lookup` does not find their owner.
+- To claim the values of existing streams, stop the former release first. Then send a
+  command of your own once to every stream. It stores an event for which the function
+  claims the value. The command fails with `AlreadyExists` for a stream whose
+  value another one has, which shows you the duplicates.
 
 ### `Envelope` and `Metadata`
 
@@ -1328,28 +1360,24 @@ A release without the event then decides beside it, and its states and rows lack
 event. The Cell keeps the declaration for good. It is also the way to remove an event
 from the proto: declare it ignorable in one release and drop it in the next. The
 release that drops it makes new snapshots, as after a change of `stateVersion`. An
-event that decisions depend on has to stay as long as a stream has it. So does one
-that has claimed a [unique value](#unique-cross-stream-uniqueness), because a
-new version of a claim rule in its namespace or of the upcaster reads all events
-again.
+event that decisions depend on has to stay as long as a stream has it.
 `ops.CheckEmission` returns an error for a release that lacks one.
 
 ### Emission contract
 
 A Cell keeps an [emission contract](SPEC.md#emission-contract): the event
-cases, upcaster versions, claim rules and required processing that all
+cases, upcaster versions and required processing that all
 writers agree on. It refuses a write that does not follow the contract. urdr
 fills it from what your App registers, so most Apps need no code for it.
 `Migrate`, `Run` and the first command add new stream types, new event cases
 and [lists](#lists).
 
-The first four of these changes need an operation if the stream type has
+The first three of these changes need an operation if the stream type has
 events, and the last one always does:
 
 | Change | Declared by |
 | --- | --- |
 | Another version of the upcaster | `Upcast(version, …)` |
-| Another version of a claim rule, or a new or removed rule | `ClaimUnique(…, urdr.WithClaimVersion(…))` |
 | A new handler that the contract requires | `urdr.WithRequiredProcessing()` on the View or Action |
 | The end of such an obligation | `ops.WithEndedProcessing(…)` on the operation |
 | Another registration of a View or an Action, or a split of an Action | `ops.WithReplace(…)` or `ops.WithSplit(…)` on the operation |
@@ -1375,7 +1403,7 @@ return change.Complete(ctx)
 - `ops.BeginEmissionChange` closes the affected events for every writer.
   Commands that would store them fail with `Unavailable` and can be retried.
   All other events stay open.
-- `Complete` rebuilds the claims that change and activates the contract. If
+- `Complete` activates the contract. If
   the upcaster changes or an obligation ends, it first waits until the
   required processing has handled the events stored before. A stream that this
   processing has parked holds it back too, also when it is parked for a [later
@@ -1386,16 +1414,11 @@ return change.Complete(ctx)
 - The ID names the change for good. A job that restarts calls both functions
   again with the same ID.
 - `ops.AbortEmissionChange(ctx, app, id)` goes back to the former contract until
-  the change is active. `Complete` does so itself in three cases. It returns
-  `AlreadyExists` if two streams claim one value under the new rules, and
-  `FailedPrecondition` if this release cannot read a stored event that may
-  have claims, or if another group has taken a name or a processing ID that a
+  the change is active. `Complete` does so itself and returns `FailedPrecondition`
+  if another group has taken a name or a processing ID that a
   [handover](#handing-a-group-over) needs.
 - Each stage is in the [history](OPERATIONS.md#what-operators-did). Name who
   runs it with `urdr.WithActor(ctx, actor)`.
-- To change a claim rule, the App registers every stream type that claims in
-  the namespace and knows all of their event cases that may have been stored. `ops.BeginEmissionChange`
-  fails otherwise and closes nothing.
 
 See [changing the emission
 contract](OPERATIONS.md#changing-the-emission-contract) for the order of a

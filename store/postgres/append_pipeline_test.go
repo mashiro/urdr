@@ -336,7 +336,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 			t.Errorf("%s: stream is at version %d, want %d", step.name, stored, want)
 		}
 	}
-	if ref, _, err := s.LookupUnique(ctx, "sku", "a"); err != nil || ref.ID != "1" {
+	if ref, err := s.LookupUnique(ctx, "sku", "a"); err != nil || ref.ID != "1" {
 		t.Errorf("unique owner = %v, %v", ref, err)
 	}
 }

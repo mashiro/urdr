@@ -2,23 +2,18 @@ package urdr
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/operator"
-	"github.com/mashiro/urdr/store"
 )
 
 // emissionChange is an operation that makes the emission contract of the Cell
@@ -102,7 +97,7 @@ func (c *emissionChange) Complete(ctx context.Context) (err error) {
 			return wait.end(ended, false)
 		}
 		switch code := connect.CodeOf(err); {
-		case code == connect.CodeAlreadyExists || errors.As(err, new(unreadable)) || emission.IsBlocked(err):
+		case emission.IsBlocked(err):
 			if abortErr := (appOperator{c.app}).AbortEmissionChange(ctx, c.op.GetId()); abortErr != nil {
 				return fmt.Errorf("%w (and aborting the change: %w)", err, abortErr)
 			}
@@ -217,17 +212,6 @@ func (w *changeWait) end(ctxErr error, answered bool) error {
 
 // advance does the next step of the operation.
 func (c *emissionChange) advance(ctx context.Context) error {
-	if !c.op.GetRebuilt() {
-		page, err := c.claims(ctx)
-		if err != nil {
-			return err
-		}
-		out, err := c.app.cell.RebuildClaims(ctx, page)
-		if err == nil {
-			c.op = out.GetOperation()
-		}
-		return err
-	}
 	handover := len(c.op.GetGroups()) > 0
 	if handover && c.op.GetStage() != v.EmissionOperation_STAGE_FROZEN {
 		out, err := c.app.cell.FreezeGroups(ctx, v.FreezeGroupsRequest_builder{Stage: c.stage(ctx)}.Build())
@@ -291,145 +275,4 @@ func (a appOperator) AbortEmissionChange(ctx context.Context, operationID string
 	}
 	_, err = a.readEmission(ctx, a.emitted.latest.Load())
 	return err
-}
-
-// claimCursor is where the rebuild goes on. The events are closed meanwhile, so
-// that a stream has the same claims each time.
-type claimCursor struct {
-	// Type and After are the last stream that is done.
-	Type  string `json:"type,omitempty"`
-	After string `json:"after,omitempty"`
-	// Stream is the next one if the page ended in it, and Skip counts its claims
-	// that are done. It can be deleted before the next page.
-	Stream string `json:"stream,omitempty"`
-	Skip   int    `json:"skip,omitempty"`
-}
-
-// unreadable is the error of a stored event that this release cannot read. No
-// further attempt can rebuild its claims.
-type unreadable struct{ error }
-
-func (e unreadable) Unwrap() error { return e.error }
-
-// claimPage keeps a page of the rebuild within one transaction.
-const claimPage = cellatomic.MaxClaims
-
-// claims reads the stored events of the next streams and returns the values
-// that they hold under this App's rules.
-func (c *emissionChange) claims(ctx context.Context) (*v.RebuildClaimsRequest, error) {
-	var at claimCursor
-	if s := c.op.GetRebuildCursor(); s != "" {
-		if err := json.Unmarshal([]byte(s), &at); err != nil {
-			return nil, connect.NewError(connect.CodeDataLoss, "the cursor of the claims is damaged").WithCause(err)
-		}
-	}
-	req := v.RebuildClaimsRequest_builder{Stage: c.stage(ctx), Cursor: c.op.GetRebuildCursor()}.Build()
-	left, streams := claimPage, 0
-	next := func() (*v.RebuildClaimsRequest, error) {
-		data, err := json.Marshal(at)
-		req.SetNextCursor(string(data))
-		return req, err
-	}
-	for _, typ := range c.op.GetClaimingTypes() {
-		if typ < at.Type {
-			continue
-		}
-		if typ != at.Type {
-			at = claimCursor{Type: typ}
-		}
-		held := c.app.claims[typ]
-		if held == nil {
-			return nil, connect.Errorf(connect.CodeFailedPrecondition, "this App does not register the stream type %q, whose claims the change rebuilds", typ)
-		}
-		for {
-			page, err := c.app.cell.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: typ, AfterId: at.After, Limit: claimPage}.Build())
-			if err != nil {
-				return nil, err
-			}
-			for _, s := range page.GetStreams() {
-				values, err := held(ctx, s.GetStreamId(), c.op.GetNamespaces())
-				if err != nil {
-					return nil, err
-				}
-				if s.GetStreamId() != at.Stream {
-					at.Stream, at.Skip = "", 0
-				}
-				values = values[min(at.Skip, len(values)):]
-				if len(values) > left {
-					addClaims(req, typ, s.GetStreamId(), values[:left])
-					at.Stream, at.Skip = s.GetStreamId(), at.Skip+left
-					return next()
-				}
-				addClaims(req, typ, s.GetStreamId(), values)
-				left -= len(values)
-				at = claimCursor{Type: typ, After: s.GetStreamId()}
-				// Streams without a claim take time to read as well.
-				if streams++; left == 0 || streams == claimPage {
-					return next()
-				}
-			}
-			if page.GetNextId() == "" {
-				break
-			}
-			at.After = page.GetNextId()
-		}
-	}
-	req.SetDone(true)
-	return req, nil
-}
-
-// addClaims adds values, which are sorted by namespace, of one stream.
-func addClaims(req *v.RebuildClaimsRequest, typ, id string, values []cellatomic.Key) {
-	for len(values) > 0 {
-		ns := values[0].Namespace
-		claim := v.StreamClaims_builder{StreamType: typ, StreamId: id, Namespace: ns}.Build()
-		for len(values) > 0 && values[0].Namespace == ns {
-			claim.SetValues(append(claim.GetValues(), values[0].Value))
-			values = values[1:]
-		}
-		req.SetClaims(append(req.GetClaims(), claim))
-	}
-}
-
-// held returns what a stream has claimed in the namespaces after all of its
-// events, in a fixed order.
-func (s *Stream[S, E]) held(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error) {
-	ref := s.ref(id)
-	held := map[cellatomic.Key]bool{}
-	for after := uint64(0); ; {
-		page, err := s.app.cell.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: after, Limit: 256}.Build())
-		if err != nil {
-			return nil, err
-		}
-		for _, rec := range page.GetRecords() {
-			after = rec.GetVersion()
-			name, data := rec.GetEvent().GetEventCase(), rec.GetEvent().GetData()
-			field := s.oneof.Fields().ByName(protoreflect.Name(name))
-			if field == nil || !cellatomic.HoldsOnly(data, field.Number()) {
-				return nil, unreadable{connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the event %q of %s version %d, which may claim unique values", name, ref, after)}
-			}
-			ops, err := s.uniqueOps(ref, after, []store.NewEvent{{Case: name, Data: data}})
-			if err != nil {
-				return nil, unreadable{connect.Errorf(connect.CodeFailedPrecondition, "the claims of %s version %d: %v", ref, after, err)}
-			}
-			for _, op := range ops {
-				if !slices.Contains(namespaces, op.Namespace) {
-					continue
-				}
-				if op.ReleaseAll {
-					maps.DeleteFunc(held, func(k cellatomic.Key, _ bool) bool { return k.Namespace == op.Namespace })
-				}
-				for _, value := range op.Release {
-					delete(held, cellatomic.Key{Namespace: op.Namespace, Value: value})
-				}
-				for _, value := range op.Claim {
-					held[cellatomic.Key{Namespace: op.Namespace, Value: value}] = true
-				}
-			}
-		}
-		if !page.GetMore() || len(page.GetRecords()) == 0 {
-			break
-		}
-	}
-	return slices.SortedFunc(maps.Keys(held), cellatomic.Key.Compare), nil
 }

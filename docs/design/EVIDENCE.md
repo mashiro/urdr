@@ -431,7 +431,7 @@ mixed.
 | Actual cost of the control records | The same placement, load, shards, workers and serial delivery | Take the difference between the baseline and the proposal, and then separate the effects of the additional conflict reads and of contract changes within the proposal. A comparison build with the checks disabled is not a candidate for adoption. |
 | Parallelism within one grant | The proposal's commands, placement, audits, input and handlers | Serial and parallel handling of different streams. Include 64/256 shards × 64/256 workers, 0/10 ms and no load. |
 | Points of contention | Number of machines, total input and event size | Even load, many carts concentrated on the same shard, and all load on one cart. In a separate test, concentrate load on the aggregate row of a popular SKU. |
-| Contention on Unique | A dedicated generated Connect path, the claim rules, the number of requests and different owning streams | Only the claimed value, either spread out or concentrated on one. |
+| Contention on Unique | A dedicated generated Connect path, the claimed values, the number of requests and different owning streams | Only the claimed value, either spread out or concentrated on one. |
 | Recovery | The same stop duration and submission sequence | No failure, one failure, counts just below and above the parking limit, and a stop of the whole destination. Enable and disable the attempt limit, and measure renewed concentration right after recovery. |
 | Added capacity | FoundationDB version, redundancy, log configuration, load generator and destinations | Increase and decrease only App, then only storage. Keep the two axes separate also when studying their interaction, and record both stable placement and data movement. |
 

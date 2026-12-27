@@ -7,7 +7,6 @@ import (
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 )
@@ -56,21 +55,6 @@ func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
 	c.emission = tx.version
 	maps.Copy(c.emissionRecords, tx.records)
 	return nil
-}
-
-func (e emissions) DropClaims(ctx context.Context, namespace string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if err := e.c.lock(); err != nil {
-		return false, err
-	}
-	defer e.c.mu.Unlock()
-	maps.DeleteFunc(e.c.claims, func(k cellatomic.Key, _ *claimGroup) bool { return k.Namespace == namespace })
-	for _, groups := range e.c.groups {
-		delete(groups, namespace)
-	}
-	return false, nil
 }
 
 // emissionTx holds the records back until the transaction succeeds.
@@ -197,13 +181,6 @@ func (tx *emissionTx) ShardOf(position string) (int, error) {
 }
 
 func (tx *emissionTx) ComparePositions(a, b string) (int, bool) { return tx.c.ComparePositions(a, b) }
-
-func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
-	if tx.c.deleted[cellatomic.Ref(r.GetDecisions()[0])] {
-		return nil
-	}
-	return tx.c.applyClaims(r)
-}
 
 func (tx *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error) {
 	return tx.c.scanState(int32(shard), prefix, after, limit), nil

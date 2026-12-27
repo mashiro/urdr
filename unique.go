@@ -76,47 +76,26 @@ func NewUnique(app *App, namespace string) *Unique {
 	return &Unique{app: app, namespace: namespace}
 }
 
-// ClaimOption configures ClaimUnique.
-type ClaimOption func(*claimOptions)
-
-type claimOptions struct{ version string }
-
-// WithClaimVersion names what the function of ClaimUnique claims and releases.
-// Change it whenever the function does something else for an event. The Cell
-// keeps to one version, because every stream has to claim by the same rules.
-func WithClaimVersion(version string) ClaimOption {
-	if !cellatomic.ValidName(version) || len(version) > maxVersionName {
-		panic(fmt.Sprintf("urdr: WithClaimVersion requires a version (1-%d UTF-8 bytes)", maxVersionName))
-	}
-	return func(o *claimOptions) { o.version = version }
-}
-
 // ClaimUnique has fn say, for each event a command appends to stream, which
 // values to claim or release in the same transaction. The event is not stored
 // yet: only Type, ID, Version and Event of its Envelope are set. A stream type
 // has one function for each namespace.
 //
-// When stream has events, a new namespace, another version (WithClaimVersion)
-// or another version of Upcast takes effect by ops.BeginEmissionChange, which runs
-// fn on the stored events and rebuilds the claims.
+// fn works on events that are stored from now on. Another fn changes nothing about
+// the values that streams have claimed already.
 func ClaimUnique[S State[S, E], E proto.Message](
 	u *Unique,
 	stream *Stream[S, E],
 	fn func(e Envelope[E], tx *UniqueTx),
-	opts ...ClaimOption,
 ) {
 	if stream.app != u.app {
 		panic("urdr: the unique namespace and stream must belong to the same App")
 	}
 	u.app.register("binding unique namespace " + u.namespace + " on stream " + stream.typ)
-	var o claimOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	if slices.ContainsFunc(stream.rules.claims, func(r *v.ClaimRule) bool { return r.GetNamespace() == u.namespace }) {
+	if slices.Contains(stream.namespaces, u.namespace) {
 		panic(fmt.Sprintf("urdr: the stream type %q already claims in the unique namespace %q: use one function for all of its events", stream.typ, u.namespace))
 	}
-	stream.rules.claims = append(stream.rules.claims, v.ClaimRule_builder{Namespace: u.namespace, Version: o.version}.Build())
+	stream.namespaces = append(stream.namespaces, u.namespace)
 	stream.uniques = append(stream.uniques, func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error) {
 		msg, err := stream.decode(store.Record{Stream: ref, Version: version, Case: ev.Case, Data: ev.Data, Decoded: ev.Decoded})
 		if err != nil {

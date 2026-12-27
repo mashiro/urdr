@@ -48,10 +48,6 @@ func Rules(t *v.EmissionType) string {
 	}
 	text(t.GetEventUnion())
 	text(t.GetConversion())
-	for _, c := range t.GetClaims() {
-		text(c.GetNamespace())
-		text(c.GetVersion())
-	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
@@ -105,15 +101,6 @@ func find(c *v.EmissionContract, typ string) *v.EmissionType {
 	return c.GetTypes()[i]
 }
 
-func claimVersion(t *v.EmissionType, namespace string) (string, bool) {
-	for _, c := range t.GetClaims() {
-		if c.GetNamespace() == namespace {
-			return c.GetVersion(), true
-		}
-	}
-	return "", false
-}
-
 // normalize sorts a contract, so that equal ones have equal IDs.
 func normalize(c *v.EmissionContract) {
 	for _, t := range c.GetTypes() {
@@ -121,7 +108,6 @@ func normalize(c *v.EmissionContract) {
 		for _, k := range t.GetCases() {
 			slices.Sort(k.GetBecomes())
 		}
-		slices.SortFunc(t.GetClaims(), func(a, b *v.ClaimRule) int { return cmp.Compare(a.GetNamespace(), b.GetNamespace()) })
 	}
 	slices.SortFunc(c.GetTypes(), func(a, b *v.EmissionType) int { return cmp.Compare(a.GetStreamType(), b.GetStreamType()) })
 	for _, r := range c.GetRequired() {
@@ -133,7 +119,6 @@ func normalize(c *v.EmissionContract) {
 			cmp.Compare(a.GetUntilOperation(), b.GetUntilOperation()), cmp.Compare(a.GetContractId(), b.GetContractId()))
 	})
 	slices.SortFunc(c.GetLists(), compareLists)
-	slices.SortFunc(c.GetGenerations(), func(a, b *v.ClaimGeneration) int { return cmp.Compare(a.GetNamespace(), b.GetNamespace()) })
 }
 
 func invalid(format string, args ...any) error {
@@ -149,9 +134,6 @@ func Normalize(declared *v.EmissionContract) (*v.EmissionContract, error) {
 	normalize(c)
 	if len(c.GetTypes()) > maxTypes || len(c.GetRequired()) > maxTypes {
 		return nil, invalid("a contract holds at most %d stream types and %d required handlers", maxTypes, maxTypes)
-	}
-	if len(c.GetGenerations()) > 0 {
-		return nil, invalid("only the Cell numbers the generations of claims")
 	}
 	for i, t := range c.GetTypes() {
 		if i > 0 && c.GetTypes()[i-1].GetStreamType() == t.GetStreamType() {
@@ -207,14 +189,6 @@ func checkType(t *v.EmissionType) error {
 			if !numbers[to] {
 				return invalid("the case %q of %q becomes a case that does not exist", c.GetName(), t.GetStreamType())
 			}
-		}
-	}
-	for i, c := range t.GetClaims() {
-		if !cellatomic.ValidNamespace(c.GetNamespace()) || c.GetVersion() != "" && !cellatomic.ValidName(c.GetVersion()) {
-			return invalid("the stream type %q has an invalid claim rule", t.GetStreamType())
-		}
-		if i > 0 && t.GetClaims()[i-1].GetNamespace() == c.GetNamespace() {
-			return invalid("the stream type %q has two claim rules for the namespace %q", t.GetStreamType(), c.GetNamespace())
 		}
 	}
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -65,9 +64,6 @@ type Tx interface {
 	// Owner returns the group of a processing ID, or nothing. SetOwner changes it.
 	Owner(processingID string) (string, error)
 	SetOwner(processingID, name string) error
-	// Claim records the claims of one stream in the namespaces as they are. It
-	// leaves out a stream that is deleted.
-	Claim(*v.CommitAtomicRequest) error
 	// StoreRows replaces the row of each stream unless a newer one is there. The
 	// row is not outdated any more if the stream has its version. If it has a
 	// later one, fill records that the row is outdated. Storage that detects
@@ -88,8 +84,6 @@ type Store interface {
 	Read(ctx context.Context, fn func(Get) error) error
 	// Update runs fn in one transaction, again if needed.
 	Update(ctx context.Context, fn func(Tx) error) error
-	// DropClaims removes a page of the claims in a stored namespace.
-	DropClaims(ctx context.Context, namespace string) (more bool, err error)
 	// DropRows removes a page of a stored list.
 	DropRows(ctx context.Context, list string) (more bool, err error)
 	// Identity returns the source and its epoch.
@@ -472,10 +466,10 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 				return err
 			}
 			next := v.EmissionState_builder{Version: state.GetVersion() + 1, ContractId: state.GetContractId(),
-				Closed: p.closed, ClosedNamespaces: p.rebuild, OperationNumber: state.GetOperationNumber() + 1, OperationId: id}.Build()
+				Closed: p.closed, OperationNumber: state.GetOperationNumber() + 1, OperationId: id}.Build()
 			op = v.EmissionOperation_builder{Id: id, Number: next.GetOperationNumber(), Stage: v.EmissionOperation_STAGE_CLOSING,
-				ContractId: prepared, Closed: p.closed, Namespaces: p.rebuild, ClaimingTypes: p.claiming,
-				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Groups: p.groups, Version: next.GetVersion(), BegunAt: timestamppb.Now()}.Build()
+				ContractId: prepared, Closed: p.closed,
+				Draining: p.draining, Groups: p.groups, Version: next.GetVersion(), BegunAt: timestamppb.Now()}.Build()
 			if err := save(tx, operationKey+id, op); err != nil {
 				return err
 			}
@@ -620,55 +614,6 @@ func (s *Service) stage(ctx context.Context, at *v.EmissionStage, fn func(Tx, *v
 	return op, nil
 }
 
-// RebuildClaims records a page in the generations that the operation made.
-func (s *Service) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) (*v.RebuildClaimsResponse, error) {
-	total := 0
-	for _, c := range r.GetClaims() {
-		total += len(c.GetValues())
-		if !cellatomic.ValidStream(c.GetStreamType(), c.GetStreamId()) || len(c.GetValues()) == 0 ||
-			slices.ContainsFunc(c.GetValues(), func(value string) bool { return !cellatomic.ValidName(value) }) {
-			return nil, invalid("a claim needs a stream and values")
-		}
-	}
-	if total > cellatomic.MaxClaims {
-		return nil, cellatomic.ClaimLimit()
-	}
-	if len(r.GetNextCursor()) > 4096 || !r.GetDone() && (r.GetNextCursor() == "" || r.GetNextCursor() == r.GetCursor()) {
-		return nil, invalid("a page of claims needs a new cursor")
-	}
-	op, err := s.stage(ctx, r.GetStage(), func(tx Tx, _ *v.EmissionState, op *v.EmissionOperation) error {
-		if op.GetStage() != v.EmissionOperation_STAGE_CLOSED {
-			return conflict("the operation %q is not rebuilding claims", op.GetId())
-		}
-		if op.GetRebuildCursor() != r.GetCursor() || op.GetRebuilt() {
-			// Another process went on, or the answer to this page got lost.
-			return connect.NewError(connect.CodeAborted, "the rebuild of the claims has moved on")
-		}
-		for _, c := range r.GetClaims() {
-			if !slices.Contains(op.GetNamespaces(), c.GetNamespace()) || !slices.Contains(op.GetClaimingTypes(), c.GetStreamType()) {
-				return invalid("the operation %q does not rebuild the namespace %q for the stream type %q", op.GetId(), c.GetNamespace(), c.GetStreamType())
-			}
-			req := v.CommitAtomicRequest_builder{
-				Decisions: []*v.CommitDecisionRequest{v.CommitDecisionRequest_builder{StreamType: c.GetStreamType(), StreamId: c.GetStreamId()}.Build()},
-				Uniques:   []*v.UniqueChange{v.UniqueChange_builder{Namespace: cellatomic.StoredNamespace(c.GetNamespace(), op.GetNumber()), Claim: c.GetValues()}.Build()},
-			}.Build()
-			if err := tx.Claim(req); connect.CodeOf(err) == connect.CodeAlreadyExists {
-				return connect.Errorf(connect.CodeAlreadyExists, "the stream %s-%s claims a value in the namespace %q that another stream has: change the data or the rule, and abort this operation",
-					c.GetStreamType(), c.GetStreamId(), c.GetNamespace())
-			} else if err != nil {
-				return err
-			}
-		}
-		op.SetRebuildCursor(r.GetNextCursor())
-		op.SetRebuilt(r.GetDone())
-		return save(tx, operationKey+op.GetId(), op)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return v.RebuildClaimsResponse_builder{Operation: op}.Build(), nil
-}
-
 // ActivateEmission changes the contract and opens the events in one transaction.
 func (s *Service) ActivateEmission(ctx context.Context, r *v.ActivateEmissionRequest) (*v.ActivateEmissionResponse, error) {
 	op, err := s.end(ctx, r.GetStage(), v.EmissionOperation_STAGE_ACTIVATED)
@@ -688,9 +633,7 @@ func (s *Service) AbortEmission(ctx context.Context, r *v.AbortEmissionRequest) 
 }
 
 func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionOperation_Stage) (*v.EmissionOperation, error) {
-	var drop []string
 	op, err := s.stage(ctx, at, func(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
-		drop = nil
 		if op.GetStage() == last {
 			return nil // The answer got lost.
 		}
@@ -727,16 +670,8 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 				return err
 			}
 			next.SetContractId(id)
-			for _, ns := range op.GetNamespaces() {
-				drop = append(drop, cellatomic.StoredNamespace(ns, generationOf(active, ns)))
-			}
-		} else {
-			if err := undo(tx, op); err != nil {
-				return err
-			}
-			for _, ns := range op.GetNamespaces() {
-				drop = append(drop, cellatomic.StoredNamespace(ns, op.GetNumber()))
-			}
+		} else if err := undo(tx, op); err != nil {
+			return err
 		}
 		op.SetStage(last)
 		op.SetVersion(next.GetVersion())
@@ -748,17 +683,7 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 	if err != nil {
 		return nil, err
 	}
-	s.dropClaims(ctx, drop)
 	return op, nil
-}
-
-func generationOf(c *v.EmissionContract, namespace string) uint64 {
-	for _, g := range c.GetGenerations() {
-		if g.GetNamespace() == namespace {
-			return g.GetGeneration()
-		}
-	}
-	return 0
 }
 
 // ready checks everything that the new contract relies on once more, in the
@@ -780,11 +705,8 @@ func ready(tx Tx, op *v.EmissionOperation, moves handover, active, next *v.Emiss
 }
 
 // drained checks that the former owners are done with everything before the
-// cut, and that the claims are rebuilt.
+// cut.
 func drained(tx Tx, op *v.EmissionOperation, active *v.EmissionContract) error {
-	if !op.GetRebuilt() {
-		return conflict("the claims in %s are not rebuilt", strings.Join(op.GetNamespaces(), ", "))
-	}
 	ends := make([]string, len(op.GetCut()))
 	for _, c := range op.GetCut() {
 		ends[c.GetShard()] = c.GetPosition()
@@ -816,17 +738,4 @@ func drained(tx Tx, op *v.EmissionOperation, active *v.EmissionContract) error {
 		}
 	}
 	return nil
-}
-
-// dropClaims frees the space of claims that no version refers to. It is
-// optional: a namespace never comes back under the same generation.
-func (s *Service) dropClaims(ctx context.Context, namespaces []string) {
-	for _, ns := range namespaces {
-		for {
-			more, err := s.store.DropClaims(ctx, ns)
-			if err != nil || !more {
-				break
-			}
-		}
-	}
 }

@@ -3,12 +3,15 @@ package urdr_test
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/ops"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func TestUniqueOwnerIsAnApplicationType(t *testing.T) {
@@ -235,4 +238,56 @@ func TestUniqueInTwoStreamCommand(t *testing.T) {
 	if owner, ok, err := claims.Lookup(ctx, "amt-30"); err != nil || !ok || owner != "to" {
 		t.Errorf("Lookup(amt-30) = %q, %v, %v; want to", owner, ok, err)
 	}
+}
+
+// The function of ClaimUnique works on new events only. Two releases with other
+// functions run beside each other, and a value that both give has one owner.
+func TestAnotherClaimFunctionWorksOnNewEvents(t *testing.T) {
+	t.Parallel()
+	onDeployments(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		claims := func(value func(string) string) (*deployment, *urdr.Unique) {
+			r := open(nil)
+			emails := urdr.NewUnique(r.app, "email")
+			urdr.ClaimUnique(emails, r.accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
+				if o := e.Event.GetOpened(); o != nil {
+					tx.ReleaseAll() // Also what another function has claimed.
+					tx.Claim(value(o.GetEmail()))
+				}
+			})
+			return r, emails
+		}
+		opens := func(r *deployment, id, email string, want connect.Code) {
+			t.Helper()
+			_, err := r.open.Execute(ctx, openReq(id, email))
+			if want == 0 && err != nil || want != 0 && connect.CodeOf(err) != want {
+				t.Fatalf("%s opens with %s: %v, want %v", id, email, err, want)
+			}
+		}
+		owns := func(emails *urdr.Unique, value, want string) {
+			t.Helper()
+			if id, _, err := emails.Lookup(ctx, value); err != nil || id != want {
+				t.Fatalf("%s belongs to %q, %v, want %q", value, id, err, want)
+			}
+		}
+		former := open(nil)
+		opens(former, "0", "ada@x", 0)
+
+		old, _ := claims(func(s string) string { return s })
+		if err := ops.CheckEmission(ctx, old.app); err != nil {
+			t.Fatal("the first function of a stream type with events:", err)
+		}
+		opens(old, "1", "ada@x", 0) // Nothing tells of the account from before.
+		opens(old, "2", "Bob@x", 0)
+
+		next, emails := claims(strings.ToLower)
+		opens(next, "3", "Ada@x", connect.CodeAlreadyExists)
+		opens(next, "3", "Bob@x", 0) // The claim is of another value.
+		opens(old, "4", "bob@x", connect.CodeAlreadyExists)
+		owns(emails, "Bob@x", "2")
+		urdrtest.Given(t, next.app, testv1.AccountStreamType, "2", testv1.Opened_builder{Email: "Eve@x"}.AccountEvent())
+		owns(emails, "Bob@x", "")
+		owns(emails, "eve@x", "2")
+		opens(old, "4", "Bob@x", 0)
+	})
 }

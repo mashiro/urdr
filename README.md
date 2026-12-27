@@ -55,7 +55,7 @@ You can also pass a Cell directly to `urdr.New`.
 - **Unique** enforces cross-stream claims in the command transaction.
 - **[Emission contract](docs/API.md#emission-contract)**: the Cell checks in
   the command transaction that a writer agrees with the other releases on
-  event cases, upcaster versions, claim rules and required processing.
+  event cases, upcaster versions and required processing.
 - **Any web framework**: commands and queries are plain Go functions that a
   handler of Echo, Gin, chi or `net/http` can call. The Connect server also
   answers plain JSON.

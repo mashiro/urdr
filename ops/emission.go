@@ -11,10 +11,8 @@ import (
 // EmissionChange is an operation that makes the emission contract of the Cell
 // follow this release. Complete or AbortEmissionChange ends it.
 type EmissionChange interface {
-	// Complete rebuilds the unique claims that the change affects from the
-	// stored events, waits until the required processing under the former
-	// contract has handled everything before the change, and then activates the
-	// new contract. A stream that it parked for a later event can make it wait
+	// Complete waits until the required processing under the former contract has
+	// handled everything before the change, and then activates the new contract. A stream that it parked for a later event can make it wait
 	// too. It returns nil at once when the operation was activated before.
 	//
 	// It hands each group of WithReplace and WithSplit over once the former
@@ -31,11 +29,8 @@ type EmissionChange interface {
 	// deadline, the events stay closed: call Complete again, or
 	// AbortEmissionChange. The error is DeadlineExceeded or Canceled then,
 	// matches the one of the context, and says what the Cell answered last.
-	// Complete aborts the operation when the stored events do not allow it: it
-	// returns AlreadyExists when two streams claim one value under the new
-	// rules, and FailedPrecondition when this release cannot read an event that
-	// may have claims, or when another group has taken a name or processing ID
-	// meanwhile.
+	// Complete aborts the operation and returns FailedPrecondition when another
+	// group has taken a name or processing ID meanwhile.
 	Complete(ctx context.Context) error
 }
 
@@ -83,7 +78,7 @@ func WithSplit(from *urdr.Action, into ...*urdr.Action) EmissionChangeOption {
 }
 
 // BeginEmissionChange starts the change of the emission contract to what app
-// registers: another version of Upcast or of ClaimUnique, required
+// registers: another version of Upcast, required
 // processing for a stream type that has events, the end of an obligation, or
 // another owner of a View or an Action (WithReplace, WithSplit). Commands that
 // store the events that the change affects fail with Unavailable until Complete

@@ -13,11 +13,8 @@ import (
 type plan struct {
 	contract *v.EmissionContract
 	closed   []*v.ClosedEvents
-	// rebuild lists the namespaces whose claims do not follow from the new
-	// rules, and claiming the stream types that have claims there.
-	rebuild, claiming []string
-	draining          []string
-	groups            []*v.GroupMove
+	draining []string
+	groups   []*v.GroupMove
 }
 
 // written tells whether the Cell has an event of a stream type.
@@ -104,7 +101,6 @@ func replaceType(c *v.EmissionContract, t *v.EmissionType) {
 func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, moves handover, has written, number uint64) (*plan, error) {
 	p := &plan{contract: proto.CloneOf(active)}
 	whole := func(typ string) { p.shut(v.ClosedEvents_builder{StreamType: typ}.Build()) }
-	rebuild := map[string]bool{}
 	for _, t := range declared.GetTypes() {
 		typ := t.GetStreamType()
 		a := find(active, typ)
@@ -120,9 +116,6 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 			// Nobody has checked the stored events of this type.
 			whole(typ)
 			replaceType(p.contract, t)
-			for _, c := range t.GetClaims() {
-				rebuild[c.GetNamespace()] = true
-			}
 			continue
 		}
 		if a.GetEventUnion() != t.GetEventUnion() {
@@ -134,18 +127,7 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		converted := a.GetConversion() != t.GetConversion()
 		if converted {
 			whole(typ)
-			for _, c := range slices.Concat(a.GetClaims(), t.GetClaims()) {
-				rebuild[c.GetNamespace()] = true
-			}
 			p.drain(active, func(r *v.RequiredProcessing) bool { return r.GetStreamType() == typ })
-		}
-		for _, c := range slices.Concat(a.GetClaims(), t.GetClaims()) {
-			before, had := claimVersion(a, c.GetNamespace())
-			after, has := claimVersion(t, c.GetNamespace())
-			if had != has || before != after {
-				whole(typ)
-				rebuild[c.GetNamespace()] = true
-			}
 		}
 		// Stored events never lose their case, also when the code no longer
 		// has it. Without this release's word on it, such a case may become any.
@@ -198,12 +180,6 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		}
 		p.drain(active, func(r *v.RequiredProcessing) bool { return sameWork(r, want) })
 	}
-	p.regenerate(active, rebuild, number, whole)
-	for _, typ := range p.claiming {
-		if err := readable(find(p.contract, typ), find(declared, typ)); err != nil {
-			return nil, err
-		}
-	}
 	normalize(p.contract)
 	for _, c := range p.closed {
 		if n := len(find(p.contract, c.GetStreamType()).GetCases()); n == len(c.GetNumbers()) {
@@ -217,20 +193,6 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		return 1
 	})
 	return p, nil
-}
-
-// readable tells whether the release that declares mine can find the claims in
-// the stored events of a stream type. It runs before anything closes.
-func readable(t, mine *v.EmissionType) error {
-	if mine == nil {
-		return conflict("this release does not register the stream type %q, which claims unique values in a namespace that the change rebuilds", t.GetStreamType())
-	}
-	for _, c := range t.GetCases() {
-		if !slices.ContainsFunc(mine.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
-			return conflict("this release does not know the case %q of the stream type %q, which may claim unique values that the change rebuilds: keep the case in %s", c.GetName(), t.GetStreamType(), t.GetEventUnion())
-		}
-	}
-	return nil
 }
 
 // shut adds events to those that nobody may store until the operation ends.
@@ -283,28 +245,6 @@ func (p *plan) drain(active *v.EmissionContract, of func(*v.RequiredProcessing) 
 	for _, r := range active.GetRequired() {
 		if r.GetUntilOperation() == 0 && r.GetContractId() != "" && of(r) {
 			p.wait(r.GetSubscriber())
-		}
-	}
-}
-
-// regenerate numbers the claims to rebuild and closes every stream type that
-// has some in the same namespaces, before or after the change.
-func (p *plan) regenerate(active *v.EmissionContract, namespaces map[string]bool, number uint64, whole func(string)) {
-	generations := slices.DeleteFunc(slices.Clone(p.contract.GetGenerations()), func(g *v.ClaimGeneration) bool { return namespaces[g.GetNamespace()] })
-	for ns := range namespaces {
-		p.rebuild = append(p.rebuild, ns)
-		generations = append(generations, v.ClaimGeneration_builder{Namespace: ns, Generation: number}.Build())
-	}
-	p.contract.SetGenerations(generations)
-	slices.Sort(p.rebuild)
-	for _, t := range p.contract.GetTypes() {
-		claims := slices.ContainsFunc(t.GetClaims(), func(c *v.ClaimRule) bool { return namespaces[c.GetNamespace()] })
-		if claims {
-			p.claiming = append(p.claiming, t.GetStreamType())
-		}
-		before := slices.ContainsFunc(find(active, t.GetStreamType()).GetClaims(), func(c *v.ClaimRule) bool { return namespaces[c.GetNamespace()] })
-		if claims || before {
-			whole(t.GetStreamType())
 		}
 	}
 }

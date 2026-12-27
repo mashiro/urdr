@@ -1,7 +1,6 @@
 package celltest
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -38,9 +37,6 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"stages":         checkEmissionStages,
 		"conversion":     checkEmissionConversion,
 		"pull":           checkEmissionPull,
-		"claims":         checkEmissionClaims,
-		"claims-abort":   checkEmissionClaimConflict,
-		"claims-delete":  checkEmissionClaimDeleted,
 		"rows":           checkRows,
 		"rows-pages":     checkRowPages,
 		"rows-order":     checkRowOrder,
@@ -365,7 +361,6 @@ func checkEmissionExtend(t *testing.T, e *emissionCell) {
 	version = e.state.GetVersion()
 	converted := orders(func(o *v.EmissionType) { o.SetConversion("v2") })
 	e.extend(declare(converted))
-	e.extend(declare(orders(func(o *v.EmissionType) { o.SetClaims([]*v.ClaimRule{v.ClaimRule_builder{Namespace: "sku"}.Build()}) })))
 	e.extend(declare(orders(), e.shipping("shipping", "paid")))
 	if e.state.GetVersion() != version {
 		t.Fatal(e.contract)
@@ -389,36 +384,23 @@ func checkEmissionDropped(t *testing.T, e *emissionCell) {
 	small := func(edit func(*v.EmissionType)) *v.EmissionContract {
 		return declare(orders(func(o *v.EmissionType) { o.SetCases(o.GetCases()[:1]); edit(o) }))
 	}
-	change := func(id string, declared *v.EmissionContract, rebuilds bool) {
+	change := func(id string, declared *v.EmissionContract) {
 		t.Helper()
-		op := e.mustBegin(id, declared)
-		if rebuilds {
-			op, err := e.rebuild(op, "", "", true, nil)
-			e.must(err)
-			e.must(e.activate(op))
-			return
-		}
-		e.must(e.activate(op))
+		e.must(e.activate(e.mustBegin(id, declared)))
 	}
 	e.extend(small(func(*v.EmissionType) {}))
 	e.extend(declare(orders()))
 	e.must(e.commit(e.order(orders(), "a", 0, placed)))
-	claims := v.ClaimRule_builder{Namespace: "sku", Version: "1"}.Build()
 	v3 := func(o *v.EmissionType) { o.SetConversion("v3") }
-	v2 := orders(func(o *v.EmissionType) { o.SetConversion("v2"); o.SetClaims([]*v.ClaimRule{claims}) })
-	change("claimed", declare(v2), true)
+	v2 := orders(func(o *v.EmissionType) { o.SetConversion("v2") })
+	change("converted", declare(v2))
 	e.read()
 	e.must(e.commit(e.order(v2, "a", 1, paid)))
 	_, err := e.begin("stored", small(v3))
 	e.want("a converter of a release that lacks a case", err, code(connect.CodeFailedPrecondition))
 	v2.GetCases()[1].SetIgnorable(true)
 	e.extend(declare(v2))
-	// The stored event may still have claims, which a rebuild would lose.
-	_, err = e.begin("claims", small(func(o *v.EmissionType) { v3(o); o.SetClaims([]*v.ClaimRule{claims}) }))
-	e.want("claim rules of a release that lacks a case", err, code(connect.CodeFailedPrecondition))
-	without := orders(func(o *v.EmissionType) { v3(o); o.GetCases()[1].SetIgnorable(true) })
-	change("rebuild", declare(without), false)
-	change("ignorable", small(func(o *v.EmissionType) { o.SetConversion("v4") }), false)
+	change("ignorable", small(v3))
 	e.read()
 	if !emission.Case(e.contract, "order", paid).GetIgnorable() {
 		t.Fatal(e.contract)
@@ -794,171 +776,21 @@ func checkEmissionPull(t *testing.T, e *emissionCell) {
 	}
 }
 
-func skus(version string) *v.EmissionType {
-	return orders(func(o *v.EmissionType) {
-		o.SetClaims([]*v.ClaimRule{v.ClaimRule_builder{Namespace: "sku", Version: version}.Build()})
-	})
-}
-
-// offers shares the namespace of the orders.
-func offers(version string) *v.EmissionType {
-	o := skus(version)
-	o.SetStreamType("offer")
-	return o
-}
-
-func (e *emissionCell) claim(t *v.EmissionType, id string, version uint64, values ...string) error {
-	_, err := e.CommitAtomic(e.t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{e.order(t, id, version, placed)},
-		Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: "sku", Claim: values}.Build()}}.Build())
-	return err
-}
-
-func (e *emissionCell) wantOwner(value, want string) {
-	e.t.Helper()
-	out, err := e.LookupUnique(e.t.Context(), v.LookupUniqueRequest_builder{Namespace: "sku", Value: value}.Build())
-	if err != nil || out.GetStreamId() != want {
-		e.t.Fatalf("%q belongs to %q, %v, want %q", value, out.GetStreamId(), err, want)
-	}
-}
-
-func (e *emissionCell) rebuild(op *v.EmissionOperation, from, to string, done bool, claims map[string][]string) (*v.EmissionOperation, error) {
-	r := v.RebuildClaimsRequest_builder{Stage: e.at(op), Cursor: from, NextCursor: to, Done: done}.Build()
-	for id, values := range claims {
-		r.SetClaims(append(r.GetClaims(), v.StreamClaims_builder{StreamType: "order", StreamId: id, Namespace: "sku", Values: values}.Build()))
-	}
-	out, err := e.RebuildClaims(e.t.Context(), r)
-	return out.GetOperation(), err
-}
-
-// checkEmissionClaims changes how events claim values.
-func checkEmissionClaims(t *testing.T, e *emissionCell) {
-	e.extend(declare(skus("")))
-	e.must(e.claim(skus(""), "a", 0, "Tea"))
-	e.must(e.claim(skus(""), "b", 0, "Milk"))
-	e.want("a namespace that the stream type does not declare", func() error {
-		_, err := e.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{e.order(skus(""), "a", 1, placed)},
-			Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: "email", Claim: []string{"x"}}.Build()}}.Build())
-		return err
-	}(), emission.IsRefused)
-
-	// A release has to know every case that can have a claim, and every stream
-	// type with claims in the namespace. Nothing closes until then.
-	e.extend(v.EmissionContract_builder{Types: []*v.EmissionType{skus(""), offers("")}}.Build())
-	for what, declared := range map[string]*v.EmissionContract{
-		"a release without a case": v.EmissionContract_builder{Types: []*v.EmissionType{offers("lower"), func() *v.EmissionType {
-			o := skus("lower")
-			o.SetCases(o.GetCases()[:1])
-			return o
-		}()}}.Build(),
-		"a release without a stream type": declare(skus("lower")),
-	} {
-		_, err := e.begin("unknown", declared)
-		e.want(what, err, code(connect.CodeFailedPrecondition))
-		e.must(e.claim(skus(""), what, 0, what))
-	}
-
-	op := e.mustBegin("lower", v.EmissionContract_builder{Types: []*v.EmissionType{skus("lower"), offers("lower")}}.Build())
-	if !slices.Equal(op.GetNamespaces(), []string{"sku"}) || !slices.Equal(op.GetClaimingTypes(), []string{"offer", "order"}) || op.GetRebuilt() {
-		t.Fatal(op)
-	}
-	e.want("a claim during the rebuild", e.claim(skus(""), "c", 0, "Rice"), emission.IsClosed)
-	_, err := e.LookupUnique(t.Context(), v.LookupUniqueRequest_builder{Namespace: "sku", Value: "Tea"}.Build())
-	e.want("a lookup during the rebuild", err, emission.IsClosed)
-	e.want("activating before the rebuild", e.activate(op), code(connect.CodeFailedPrecondition))
-	_, err = e.rebuild(op, "", "1", false, map[string][]string{"a": {"tea"}})
-	e.must(err)
-	_, err = e.rebuild(op, "", "1", false, map[string][]string{"a": {"tea"}})
-	e.want("a page that is already recorded", err, code(connect.CodeAborted))
-	_, err = e.rebuild(op, "1", "", true, map[string][]string{"b": {"milk"}})
-	e.must(err)
-	e.must(e.activate(op))
-	e.read()
-	e.wantOwner("tea", "a")
-	e.wantOwner("milk", "b")
-	e.wantOwner("Tea", "")
-	e.want("the former rule", e.claim(skus(""), "c", 0, "Rice"), emission.IsRefused)
-	if err := e.claim(skus("lower"), "c", 0, "tea"); connect.CodeOf(err) != connect.CodeAlreadyExists {
-		t.Fatal(err)
-	}
-	e.must(e.claim(skus("lower"), "c", 0, "rice"))
-	e.wantOwner("rice", "c")
-	// Another change starts from claims of its own.
-	op = e.mustBegin("back", v.EmissionContract_builder{Types: []*v.EmissionType{skus(""), offers("")}}.Build())
-	_, err = e.rebuild(op, "", "", true, nil)
-	e.must(err)
-	e.must(e.activate(op))
-	e.read()
-	e.wantOwner("tea", "")
-	e.wantOwner("Tea", "")
-}
-
-// checkEmissionClaimConflict finds that the new rule gives one value to two
-// streams, and goes back to the former claims.
-func checkEmissionClaimConflict(t *testing.T, e *emissionCell) {
-	e.extend(declare(skus("")))
-	e.must(e.claim(skus(""), "a", 0, "Tea"))
-	e.must(e.claim(skus(""), "b", 0, "tea"))
-	op := e.mustBegin("lower", declare(skus("lower")))
-	_, err := e.rebuild(op, "", "1", false, map[string][]string{"a": {"tea"}})
-	e.must(err)
-	_, err = e.rebuild(op, "1", "", true, map[string][]string{"b": {"tea"}})
-	e.want("two streams with one value", err, code(connect.CodeAlreadyExists))
-	e.want("activating with a conflict", e.activate(op), code(connect.CodeFailedPrecondition))
-	e.must(e.abort(op))
-	_, err = e.rebuild(op, "1", "", true, nil)
-	e.want("a page after the end", err, code(connect.CodeFailedPrecondition))
-	e.read()
-	e.wantOwner("Tea", "a")
-	e.wantOwner("tea", "b")
-	e.must(e.claim(skus(""), "a", 1, "Rice"))
-	// The next attempt does not see what the first one recorded.
-	op = e.mustBegin("lower-again", declare(skus("lower")))
-	_, err = e.rebuild(op, "", "", true, map[string][]string{"b": {"tea"}})
-	e.must(err)
-	e.must(e.activate(op))
-	e.read()
-	e.wantOwner("tea", "b")
-}
-
-// checkEmissionClaimDeleted deletes a stream while its claims move. A late page
-// must not claim a value for a stream that is gone.
-func checkEmissionClaimDeleted(t *testing.T, e *emissionCell) {
-	e.extend(declare(skus("")))
-	e.must(e.claim(skus(""), "a", 0, "Tea"))
-	e.must(e.claim(skus(""), "b", 0, "Milk"))
-	op := e.mustBegin("lower", declare(skus("lower")))
-	remove := func(id string) {
-		t.Helper()
-		if _, err := e.DeleteStream(context.WithoutCancel(t.Context()), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: id}.Build()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, err := e.rebuild(op, "", "1", false, map[string][]string{"a": {"tea"}})
-	e.must(err)
-	remove("a")
-	remove("b")
-	_, err = e.rebuild(op, "1", "", true, map[string][]string{"b": {"milk"}})
-	e.must(err)
-	e.must(e.activate(op))
-	e.read()
-	for _, value := range []string{"tea", "milk", "Tea", "Milk"} {
-		e.wantOwner(value, "")
-	}
-	e.must(e.claim(skus("lower"), "c", 0, "tea", "milk"))
-}
-
 // checkRestoredEmission restores a Cell while the contract changes. The former
 // process gets no answer about a contract that its commands must not rely on.
 // The change goes on in the new epoch, where work of the former one is refused.
 func checkRestoredEmission(t *testing.T, s Storage) {
+	converted := func(version string) *v.EmissionType {
+		return orders(func(o *v.EmissionType) { o.SetConversion(version) })
+	}
 	r := restored{s, t}
 	old := &emissionCell{Cell: r.open().Cell, t: t}
 	old.read()
-	old.extend(declare(skus("")))
-	old.must(old.claim(skus(""), "a", 0, "Tea"))
-	ended := old.mustBegin("ended", declare(skus("upper")))
+	old.extend(declare(orders()))
+	old.must(old.commit(old.order(orders(), "a", 0, placed)))
+	ended := old.mustBegin("ended", declare(converted("v1")))
 	old.must(old.abort(ended))
-	op := old.mustBegin("lower", declare(skus("lower")))
+	op := old.mustBegin("next", declare(converted("v2")))
 	state := old.state
 
 	report, epoch := r.restart()
@@ -966,21 +798,16 @@ func checkRestoredEmission(t *testing.T, s Storage) {
 		t.Fatal("a change that was running is a problem:", report.Problems)
 	}
 	e := &emissionCell{Cell: r.open().Cell, t: t}
-	rebuild := func(e *emissionCell) error {
-		_, err := e.rebuild(op, "", "", true, map[string][]string{"a": {"tea"}})
-		return err
-	}
 	extend := func(declared *v.EmissionContract) error {
 		_, err := old.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: old.epoch, Declared: declared}.Build())
 		return err
 	}
 	for what, call := range map[string]func() error{
-		"declaring the same again":      func() error { return extend(declare(skus(""))) },
-		"declaring another stream type": func() error { return extend(declare(offers(""))) },
-		"beginning the open change":     func() error { _, err := old.begin("lower", declare(skus("lower"))); return err },
-		"beginning the ended change":    func() error { _, err := old.begin("ended", declare(skus("upper"))); return err },
-		"beginning another change":      func() error { _, err := old.begin("next", declare(skus("next"))); return err },
-		"rebuilding claims":             func() error { return rebuild(old) },
+		"declaring the same again":      func() error { return extend(declare(orders())) },
+		"declaring another stream type": func() error { return extend(declare(orders(func(o *v.EmissionType) { o.SetStreamType("offer") }))) },
+		"beginning the open change":     func() error { _, err := old.begin("next", declare(converted("v2"))); return err },
+		"beginning the ended change":    func() error { _, err := old.begin("ended", declare(converted("v1"))); return err },
+		"beginning another change":      func() error { _, err := old.begin("other", declare(converted("v3"))); return err },
 		"activating":                    func() error { return old.activate(op) },
 		"aborting":                      func() error { return old.abort(op) },
 		"aborting once more":            func() error { return old.abort(ended) },
@@ -996,11 +823,10 @@ func checkRestoredEmission(t *testing.T, s Storage) {
 	// process sends it.
 	former := &emissionCell{Cell: e.Cell, t: t, epoch: old.epoch, state: state}
 	e.want("a stage of the former epoch", former.activate(op), code(connect.CodeAborted))
-	e.want("a write of the former epoch", former.commit(former.order(skus(""), "b", 0, placed)), emission.IsChanged)
+	e.want("a write of the former epoch", former.commit(former.order(orders(), "b", 0, placed)), emission.IsChanged)
 	_, err := e.ApplyState(t.Context(), v.ApplyStateRequest_builder{SourceEpoch: old.epoch, Changes: []*v.StateChange{cellstate.Put("late", 1, cellstate.Any)}}.Build())
 	e.want("the state of a handler of the former epoch", err, emission.IsRestored)
-	e.must(rebuild(e))
 	e.must(e.activate(op))
 	e.read()
-	e.wantOwner("tea", "a")
+	e.must(e.commit(e.order(converted("v2"), "a", 1, placed)))
 }

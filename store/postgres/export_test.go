@@ -64,12 +64,6 @@ func NextSweep(opened urdr.Cell) time.Time {
 	return time.Unix(0, opened.(*cell).nextSweep.Swap(0))
 }
 
-// DropTestClaims drops a page of claims like the end of a contract change.
-func DropTestClaims(ctx context.Context, c urdr.Cell, namespace string) error {
-	_, err := c.(*cell).emission.DropClaims(ctx, namespace)
-	return err
-}
-
 // OwnerGroup asks for the owner of required processing like a contract change.
 func OwnerGroup(ctx context.Context, c urdr.Cell, name string) (g *v.GroupContract, err error) {
 	err = c.(*cell).emission.Update(ctx, func(tx emission.Tx) error {

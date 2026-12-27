@@ -139,9 +139,6 @@ type CellEmission interface {
 	// BeginEmissionChange closes the events that the change affects. The other
 	// events of the Cell stay open. Repeating a call returns the operation.
 	BeginEmissionChange(context.Context, *v.BeginEmissionChangeRequest) (*v.BeginEmissionChangeResponse, error)
-	// RebuildClaims records one page of the claims that the new rules make for
-	// stored events. AlreadyExists when two streams claim one value.
-	RebuildClaims(context.Context, *v.RebuildClaimsRequest) (*v.RebuildClaimsResponse, error)
 	// StoreRows stores rows of a list that no command has made, unless a newer one
 	// is there. The row of a stream that has another version by now stays
 	// outdated. All can stay so while commands change many of the streams. A

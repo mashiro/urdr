@@ -457,22 +457,22 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 	t.Parallel()
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := awaitCtx(t)
-		release := func(f *fixture, version string) (*deployment, *urdr.Unique) {
-			d := &deployment{fixture: f}
-			return d, d.emails(urdr.WithClaimVersion(version))
+		release := func(f *fixture, version string) *deployment {
+			f.accounts.Upcast(version, func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }, urdr.WithSameCases)
+			return &deployment{fixture: f}
 		}
-		old, _ := release(newFixtureFor(nil, func() urdr.Cell { return r.conn }), "1")
+		old := release(newFixtureFor(nil, func() urdr.Cell { return r.conn }), "1")
 		old.migrate(t)
 		if _, err := old.open.Execute(ctx, openReq("a", "a@x")); err != nil {
 			t.Fatal(err)
 		}
-		next, _ := release(r.fixture, "2")
+		next := release(r.fixture, "2")
 		change, err := ops.BeginEmissionChange(ctx, next.app, "2")
 		if err != nil {
 			t.Fatal(err)
 		}
 		cell := r.reopen().cell
-		opened := func(version string) (*deployment, *urdr.Unique) {
+		opened := func(version string) *deployment {
 			return release(newFixtureFor(nil, func() urdr.Cell { return cell }), version)
 		}
 		wantFormer(t, "Complete", change.Complete(ctx))
@@ -481,7 +481,7 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 		wantFormer(t, "AbortEmissionChange", ops.AbortEmissionChange(ctx, next.app, "2"))
 		wantFormer(t, "CheckEmission", ops.CheckEmission(ctx, next.app))
 
-		later, emails := opened("2")
+		later := opened("2")
 		if change, err = ops.BeginEmissionChange(ctx, later.app, "2"); err != nil {
 			t.Fatal(err)
 		}
@@ -489,10 +489,7 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		later.wantOpen(t, "b")
-		if id, ok, err := emails.Lookup(ctx, "a@x"); err != nil || !ok || id != "a" {
-			t.Errorf("a@x belongs to %q, %v, %v", id, ok, err)
-		}
-		third, _ := opened("3")
+		third := opened("3")
 		if _, err := ops.BeginEmissionChange(ctx, third.app, "3"); err != nil {
 			t.Fatal(err)
 		}
