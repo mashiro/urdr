@@ -92,9 +92,6 @@ func (r recoveryStorage) tx(ctx context.Context, fn func(pgx.Tx) error) error {
 	})
 }
 
-// approvalKey names the approval that opened the database in an epoch.
-func approvalKey(epoch string) string { return "restore/" + epoch }
-
 func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 	fresh, err := restore.Reserve(ctx, r.epochs, epoch)
 	if err != nil {
@@ -267,34 +264,26 @@ func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) 
 	return out, err
 }
 
-func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error {
+func (r recoveryStorage) Resume(ctx context.Context, epoch string) error {
 	// A serialization retry is part of this same opening attempt.
-	activate := sync.OnceValue(func() error { return restore.Activate(ctx, r.epochs, a.Epoch) })
+	activate := sync.OnceValue(func() error { return restore.Activate(ctx, r.epochs, epoch) })
 	return r.tx(ctx, func(tx pgx.Tx) error {
 		b, meta, err := r.identity(ctx, tx)
 		if err != nil {
 			return err
 		}
-		var stored []byte
-		if err := tx.QueryRow(ctx, `SELECT (SELECT value FROM urdr_meta WHERE key=$1)::bytea`, approvalKey(b.Epoch())).Scan(&stored); err != nil {
-			return err
-		}
 		isolated := meta["isolated"] != ""
-		if done, err := restore.Resumed(b.History(), isolated, stored, a); done || err != nil {
+		if done, err := restore.Resumed(b.History(), isolated, epoch); done || err != nil {
 			return err
 		}
 		report, err := r.inspect(ctx, tx, b, isolated)
 		if err != nil {
 			return err
 		}
-		approval, err := restore.Approve(report, a)
-		if err != nil {
+		if err := restore.Sound(report); err != nil {
 			return err
 		}
 		if err := activate(); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, setMeta, approvalKey(b.Epoch()), string(approval)); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM urdr_meta WHERE key='isolated'`)

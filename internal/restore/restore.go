@@ -3,9 +3,7 @@ package restore
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
-	"reflect"
 	"slices"
 
 	"connectrpc.com/connect/v2"
@@ -69,7 +67,7 @@ func NewReport(source string, h logposition.History, isolated bool) (*recovery.R
 	if !isolated || len(h) < 2 {
 		return nil, NotIsolated()
 	}
-	return &recovery.Report{Source: source, Epoch: h.Current(), Previous: h[len(h)-2].ID, Questions: recovery.Questions()}, nil
+	return &recovery.Report{Source: source, Epoch: h.Current(), Previous: h[len(h)-2].ID}, nil
 }
 
 // Damage turns a DataLoss that a check has found into a problem of the report.
@@ -82,28 +80,23 @@ func Damage(check string, err error) (recovery.Problem, error) {
 	return recovery.Problem{Check: check, Detail: e.Message()}, nil
 }
 
-// Resumed reports whether an earlier call with the same approval already opened
-// the storage. stored is the approval of the current epoch, if any.
-func Resumed(h logposition.History, isolated bool, stored []byte, a recovery.Approval) (bool, error) {
-	if isolated {
-		return false, nil
+// Resumed checks the epoch of a Resume call. It reports whether an earlier call
+// already opened the storage.
+func Resumed(h logposition.History, isolated bool, epoch string) (bool, error) {
+	switch {
+	case !isolated && (len(h) < 2 || epoch != h.Current()):
+		return false, NotIsolated()
+	case epoch != h.Current():
+		return false, refuse("the storage is isolated in another epoch")
 	}
-	var earlier recovery.Approval
-	if len(stored) > 0 {
-		if err := json.Unmarshal(stored, &earlier); err != nil {
-			return false, connect.NewError(connect.CodeDataLoss, "recovery: invalid stored approval").WithCause(err)
-		}
-		if a.Epoch == h.Current() && reflect.DeepEqual(earlier, a) {
-			return true, nil
-		}
-	}
-	return false, NotIsolated()
+	return !isolated, nil
 }
 
-// Approve checks the approval against a new report and encodes it for storage.
-func Approve(r *recovery.Report, a recovery.Approval) ([]byte, error) {
-	if err := a.Check(r); err != nil {
-		return nil, err
+// Sound refuses to open a storage with problems.
+func Sound(r *recovery.Report) error {
+	if len(r.Problems) == 0 {
+		return nil
 	}
-	return json.Marshal(a)
+	p := r.Problems[0]
+	return refuse("the storage has %d problems, first %s: %s", len(r.Problems), p.Check, p.Detail)
 }

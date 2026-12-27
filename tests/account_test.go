@@ -191,11 +191,7 @@ func resumeTestBackup(t *testing.T, s recovery.Storage) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-	for _, q := range report.Questions {
-		a.Evidence[q] = "nothing was lost"
-	}
-	if err := s.Resume(t.Context(), a); err != nil {
+	if err := s.Resume(t.Context(), report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 }

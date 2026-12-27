@@ -1433,25 +1433,22 @@ that lost the last commits.
    progress and the records of the [emission contract](API.md#emission-contract).
    `Resume` refuses a database with problems. Restore another backup then and
    start again with a new epoch.
-5. **Answer the questions** of the report from records outside the database.
-   urdr cannot answer them and does not keep such records. It stores the answers
-   that `Resume` gets, but it does not check that they are true.
+5. **Find out what happened after the backup** from records outside the database.
+   urdr cannot tell and does not keep such records. Leave the database isolated
+   until you know.
 
-   | Question | What to find out |
+   | About | What to find out |
    | --- | --- |
-   | `deletions` | Which streams were deleted after the backup? They are back. Look at your own records and delete them again in step 7. |
-   | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
-   | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
-   | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before you answer. |
+   | Deletions | Which streams were deleted after the backup? They are back. Look at your own records and delete them again in step 7. |
+   | Decisions | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
+   | Sends | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
+   | Read models | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before the next step. |
 
-6. **Resume** with the operator's name, the digest of the report and an answer
-   to each question. The database keeps the approval. `Resume` inspects again
-   and refuses when the storage changed since the report. If you cannot answer
-   a question, leave the database isolated. Once the approval checks pass,
-   the registry consumes the right to open that epoch. After an ambiguous
-   result, repeat the exact approval. If the database already opened, it
-   confirms the approval. If it stayed isolated but the registry consumed
-   the right, isolate in a new epoch and repeat all the checks.
+6. **Resume** with the epoch of step 3. `Resume` inspects again and refuses a
+   database with problems. If there are none, the registry consumes the right to
+   open that epoch. After an ambiguous result, repeat the call. It succeeds if the
+   database already opened. If the database stayed isolated but the registry
+   consumed the right, isolate in a new epoch and repeat all the checks.
 7. **Start the Apps** with new database credentials. Commands work again. Every
    subscriber stays paused, also one whose name the backup does not have.
    First call `Stream.Delete` again for the streams that were deleted after the
@@ -1484,11 +1481,9 @@ Keep all entries permanently. Do not replace the directory with an empty
 one or restore it with the Cell. If its history is missing, stop recovery.
 If these filesystem guarantees are unavailable, implement `EpochRegistry`
 with conditional, durable writes on a separate service. Its calls must
-be independent of the Cell, which may be locked during approval. The
-registry only tracks epochs. The answers to the recovery questions need
-their own evidence.
+be independent of the Cell, which may be locked during `Resume`.
 
-The [example](../recovery/example_test.go) shows the approval too. Nothing
+The [example](../recovery/example_test.go) shows all the calls. Nothing
 resumes by itself. The steps cover one event database. urdr does not coordinate
 them with other databases or with the systems that received effects.
 
@@ -1942,8 +1937,7 @@ consists of these tuple ranges, and all must come from the same version:
 
 - `(domain bytes, ...)`, which has the control records of the emission contract
 - `("dense", "layout", domain)`, `("dense", "identity", domain)`,
-  `("dense", "history", domain, ...)`, `("dense", "epoch", domain)` and
-  `("dense", "approval", domain, ...)`
+  `("dense", "history", domain, ...)` and `("dense", "epoch", domain)`
 - `("dense", "source", source)`
 
 Clear all of them in the destination before the restore.

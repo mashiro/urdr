@@ -151,11 +151,7 @@ func Restart(t *testing.T, s recovery.Storage) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := recovery.Approval{Epoch: r.Epoch, Digest: r.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-	for _, q := range r.Questions {
-		a.Evidence[q] = "no writes were lost"
-	}
-	if err := s.Resume(ctx, a); err != nil {
+	if err := s.Resume(ctx, r.Epoch); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -12,24 +12,18 @@
 //     Cell that was opened before, revokes the grants and pauses the
 //     subscribers. No Cell opens until Resume, and a subscriber that the backup
 //     does not have starts paused too.
-//  3. Inspect checks the storage. It also lists the questions that the storage
-//     cannot answer, such as which events were sent to other systems.
-//  4. Resume opens the storage, with an answer to each of those questions. The
-//     subscribers stay paused, and an operator resumes them one by one.
+//  3. Inspect checks the storage. It cannot tell what happened after the backup,
+//     such as which events were sent to other systems. Find that out before the
+//     next step.
+//  4. Resume opens the storage. The subscribers stay paused, and an operator
+//     resumes them one by one.
 //
 // Nothing here resumes by itself.
 package recovery
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"io"
-	"slices"
-	"strings"
-
-	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -46,9 +40,9 @@ type Storage interface {
 	Isolate(ctx context.Context, epoch string) error
 	// Inspect reads the whole storage. It refuses one that is not isolated.
 	Inspect(ctx context.Context) (*Report, error)
-	// Resume lets Cells open the storage again. It inspects the storage once
-	// more and refuses an approval of another report.
-	Resume(ctx context.Context, a Approval) error
+	// Resume lets Cells open the storage again. It takes the epoch of Isolate,
+	// inspects the storage once more and refuses one with problems.
+	Resume(ctx context.Context, epoch string) error
 }
 
 // NewEpoch returns a name for the history after a restore. Write it down
@@ -70,83 +64,7 @@ type Report struct {
 	Subscribers []string
 	// Problems stop Resume. Repair the storage or restore another backup.
 	Problems []Problem
-	// Questions need an answer from outside the storage.
-	Questions []Question
 }
 
 // Problem is a contradiction in the storage.
 type Problem struct{ Check, Detail string }
-
-// Question names a fact that the restored storage cannot prove.
-type Question string
-
-const (
-	// Deletions: the streams that were deleted after the backup are known. They
-	// can be read again as soon as the storage is open. Delete them again then.
-	Deletions Question = "deletions"
-	// Decisions: the skips, pauses and other operator decisions made after the
-	// backup are made again, or are no longer needed.
-	Decisions Question = "decisions"
-	// Sends: what was sent to other systems after the backup is known, also
-	// for the events that the restore removed.
-	Sends Question = "sends"
-	// ReadModels: every read model and other database of the application was
-	// restored to the same time, or is rebuilt.
-	ReadModels Question = "read-models"
-)
-
-// Questions returns the questions that every restore leaves open.
-func Questions() []Question { return []Question{Deletions, Decisions, Sends, ReadModels} }
-
-// Digest identifies the contents of the report.
-func (r *Report) Digest() string {
-	raw, err := json.Marshal(r)
-	if err != nil {
-		panic(err)
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-// Approval is an operator's decision to open the storage.
-type Approval struct {
-	// Epoch and Digest are those of the report that the operator read.
-	Epoch, Digest string
-	// Operator says who decided.
-	Operator string
-	// Evidence answers each question of the report, for example with the
-	// address of the reconciliation record. The storage keeps the answers, and
-	// nothing checks them.
-	Evidence map[Question]string
-}
-
-// Check reports why the approval does not open the storage of the report.
-func (a Approval) Check(r *Report) error {
-	refuse := func(format string, args ...any) error {
-		return connect.Errorf(connect.CodeFailedPrecondition, "recovery: "+format, args...)
-	}
-	if a.Epoch != r.Epoch {
-		return refuse("the approval is for another epoch")
-	}
-	if len(r.Problems) > 0 {
-		p := r.Problems[0]
-		return refuse("the storage has %d problems, first %s: %s", len(r.Problems), p.Check, p.Detail)
-	}
-	if a.Digest != r.Digest() {
-		return refuse("the storage does not match the approved report: inspect it again")
-	}
-	if strings.TrimSpace(a.Operator) == "" {
-		return refuse("the approval does not name its operator")
-	}
-	for _, q := range r.Questions {
-		if strings.TrimSpace(a.Evidence[q]) == "" {
-			return refuse("the approval has no evidence about %s", q)
-		}
-	}
-	for q := range a.Evidence {
-		if !slices.Contains(r.Questions, q) {
-			return refuse("the report does not ask about %q", q)
-		}
-	}
-	return nil
-}

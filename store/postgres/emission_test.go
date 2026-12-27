@@ -42,7 +42,7 @@ func TestDropClaimsOfFormerEpoch(t *testing.T) {
 	}
 	claim()
 	r, report := newPGStorage(t, pool).isolate(t)
-	if err := r.Resume(ctx, approval(report)); err != nil {
+	if err := r.Resume(ctx, report.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	if err := postgres.DropTestClaims(ctx, c, "sku"); !urdr.BeforeRestore(err) || connect.CodeOf(err) != connect.CodeFailedPrecondition || left() != 1 {

@@ -11,7 +11,7 @@ import (
 )
 
 // Open the storage with postgres.OpenRecovery or foundationdb.OpenRecovery. Run
-// each step by itself, because the answers take time outside this program.
+// Resume by itself, after you know what happened after the backup.
 func Example() {
 	ctx := context.Background()
 	// This example uses a temporary directory. In production, keep one
@@ -34,29 +34,13 @@ func Example() {
 		log.Fatal(err)
 	}
 	fmt.Println("problems:", len(report.Problems))
-	for _, question := range report.Questions {
-		fmt.Println("answer:", question)
-	}
 
-	// An operator answers the questions about the report that they read.
-	approval := recovery.Approval{
-		Epoch: epoch, Digest: report.Digest(), Operator: "alice",
-		Evidence: map[recovery.Question]string{
-			recovery.Deletions:  "ticket 12: no account was deleted after the backup",
-			recovery.Decisions:  "ticket 12: no skip or pause after the backup",
-			recovery.Sends:      "ticket 13: compared the payment provider's log",
-			recovery.ReadModels: "ticket 14: rebuilt the search index",
-		},
-	}
-	if err := storage.Resume(ctx, approval); err != nil {
+	// Before this step, find out what happened after the backup.
+	if err := storage.Resume(ctx, epoch); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("open")
 	// Output:
 	// problems: 0
-	// answer: deletions
-	// answer: decisions
-	// answer: sends
-	// answer: read-models
 	// open
 }
