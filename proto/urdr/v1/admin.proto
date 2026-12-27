@@ -140,12 +140,11 @@ message GetStatusRequest {}
 
 message GetStatusResponse {
   repeated Progress reactors = 1;
-  AuditStatus audit = 90;
   // The operations that began and have not ended, the oldest first. One whose
   // process stopped stays here until someone completes or aborts it.
-  repeated RunningOperation operations = 91;
+  repeated RunningOperation operations = 2;
   // The ledgers outside of every backup that the Cell requires.
-  repeated LedgerStatus ledgers = 92;
+  repeated LedgerStatus ledgers = 3;
 }
 
 // LedgerStatus is a ledger with the evidence that a restore needs. The Cell
@@ -174,29 +173,6 @@ message LedgerStatus {
   string id = 3;
   // The Actions and View generations that use it.
   repeated string reactors = 4;
-}
-
-// AuditStatus tells whether the log audit of a Cell lets it deliver events. It
-// says nothing about one damaged lane (Progress.stopped).
-message AuditStatus {
-  enum State {
-    STATE_UNSPECIFIED = 0;
-    // The storage needs no audit.
-    STATE_NOT_REQUIRED = 1;
-    // No audit has succeeded since the Cell was created or restored.
-    STATE_PENDING = 2;
-    STATE_FRESH = 3;
-    // The last success has expired. Delivery waits for another one.
-    STATE_STALE = 4;
-    // An audit found damage. The Cell stops until it is restored.
-    STATE_DAMAGED = 5;
-  }
-  State state = 1;
-  // When the last success was published, and until when it lets the Cell
-  // deliver, by the clock of the process that ran it. Unset when there is none,
-  // and when the Cell is damaged.
-  google.protobuf.Timestamp succeeded_at = 2;
-  google.protobuf.Timestamp expires_at = 3;
 }
 
 // RunningOperation is an operation on the deployment that has several stages.

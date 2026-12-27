@@ -105,78 +105,6 @@ func (s pgStorage) isolate(t *testing.T) (recovery.Storage, *recovery.Report) {
 	return r, report
 }
 
-// The marker of a subscriber outlives its lanes. An approved subscriber goes on
-// without them until another restore.
-func TestClearedLanesAfterRestore(t *testing.T) {
-	ctx := t.Context()
-	s := newPGStorage(t, postgrestest.Pool(t))
-	c, err := s.Open(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k",
-		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	start := func(t *testing.T, c urdr.Cell, name string) {
-		t.Helper()
-		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	clearLanes := func(t *testing.T) {
-		t.Helper()
-		if _, err := s.pool.Exec(ctx, `DELETE FROM urdr_grants`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reopen := func(t *testing.T, listed ...string) urdr.Cell {
-		t.Helper()
-		r, report := s.isolate(t)
-		if !slices.Equal(report.Subscribers, listed) || len(report.Problems) != 0 {
-			t.Fatalf("report %+v, want the subscribers %q", report, listed)
-		}
-		if err := r.Resume(ctx, approval(report)); err != nil {
-			t.Fatal(err)
-		}
-		c, err := s.Open(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	pulls := func(t *testing.T, c urdr.Cell, name string, want int) {
-		t.Helper()
-		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
-		if n := len(d.GetGrant().GetRecords()); err != nil || n != want {
-			t.Fatalf("%s got %d events, %v; want %d", name, n, err, want)
-		}
-	}
-	start(t, c, "list")
-	clearLanes(t)
-	pulls(t, c, "list", 1) // Nothing was ever restored.
-	clearLanes(t)
-
-	c = reopen(t)
-	start(t, c, "list")
-	pulls(t, c, "list", 0)
-	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list"}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	clearLanes(t)
-	ps, err := c.SubscriberProgress(ctx, []string{"list", "mail"})
-	if err != nil || ps[0].Paused || !ps[1].Paused {
-		t.Fatalf("progress without lanes %+v, %v", ps, err)
-	}
-	start(t, c, "list")
-	pulls(t, c, "list", 1)
-	clearLanes(t)
-
-	c = reopen(t, "list")
-	start(t, c, "list")
-	pulls(t, c, "list", 0)
-}
-
 // Isolate pauses a subscriber whose marker nobody can read.
 func TestIsolateWithADamagedMarker(t *testing.T) {
 	ctx := t.Context()
@@ -198,36 +126,31 @@ func TestIsolateWithADamagedMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{"bad", `"text"`, "\xff", ""} {
-		for _, cleared := range []bool{false, true} {
-			if err := errors.Join(pause(c, true), pause(c, false)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.pool.Exec(ctx, `UPDATE urdr_cell_state SET value=$1 WHERE key='generation/list'`, []byte(raw)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.pool.Exec(ctx, `DELETE FROM urdr_grants WHERE $1`, cleared); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
-				t.Fatalf("the marker %q outside a restore: %v", raw, err)
-			}
-			r, report := s.isolate(t)
-			if !slices.Equal(report.Subscribers, []string{"list"}) || len(report.Problems) != 0 {
-				t.Fatalf("report %+v", report)
-			}
-			if err := r.Resume(ctx, approval(report)); err != nil {
-				t.Fatal(err)
-			}
-			c = open()
-			if d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || d.GetGrant().GetGrantId() != "" {
-				t.Fatal("a grant before the resume:", d, err)
-			}
-			if err := pause(c, false); err != nil {
-				t.Fatal(err)
-			}
-			if d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || len(d.GetGrant().GetRecords()) != 1 {
-				t.Fatal("no grant after the resume:", d, err)
-			}
+		if err := errors.Join(pause(c, true), pause(c, false)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE urdr_cell_state SET value=$1 WHERE key='generation/list'`, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Fatalf("the marker %q outside a restore: %v", raw, err)
+		}
+		r, report := s.isolate(t)
+		if !slices.Equal(report.Subscribers, []string{"list"}) || len(report.Problems) != 0 {
+			t.Fatalf("report %+v", report)
+		}
+		if err := r.Resume(ctx, approval(report)); err != nil {
+			t.Fatal(err)
+		}
+		c = open()
+		if d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || d.GetGrant().GetGrantId() != "" {
+			t.Fatal("a grant before the resume:", d, err)
+		}
+		if err := pause(c, false); err != nil {
+			t.Fatal(err)
+		}
+		if d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || len(d.GetGrant().GetRecords()) != 1 {
+			t.Fatal("no grant after the resume:", d, err)
 		}
 	}
 }
@@ -480,8 +403,6 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 
 func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 
-func TestLostCopies(t *testing.T) { remotetest.CheckLostCopies(t, openLoss) }
-
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	s := newPGStorage(t, postgrestest.Pool(t))
 	exec := func(sql string, args ...any) {
@@ -493,7 +414,6 @@ func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	return s, celltest.Loss{
 		Marker: func() { exec(`DELETE FROM urdr_cell_state WHERE key='generation/list'`) },
 		Lane:   func(j int) { exec(`DELETE FROM urdr_grants WHERE name='list' AND shard=$1`, j) },
-		Source: func(j int) { exec(`DELETE FROM urdr_grants WHERE name='source' AND shard=$1`, j) },
 		Reach: func(generation uint64) {
 			if _, err := s.pool.Exec(t.Context(), `UPDATE urdr_grants SET epoch=$1`, generation); err != nil {
 				t.Fatal(err)
@@ -502,8 +422,38 @@ func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	}
 }
 
-// Inspect reports a contract that no process could start with. Lanes that are
-// lost are no damage, because the next start makes them again.
+// A worker of a group that has lost its lanes gets DataLoss. It must not take the
+// loss for another release that has the group, nor start the group again.
+func TestPullReportsALostLane(t *testing.T) {
+	for name, lost := range map[string]string{"one lane": "shard=0", "all lanes": "true"} {
+		t.Run(name, func(t *testing.T) {
+			s := newPGStorage(t, postgrestest.Pool(t))
+			c, err := s.Open(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			group := v.GroupContract_builder{Revision: 1, Handlers: []*v.GroupHandler{
+				v.GroupHandler_builder{ProcessingId: "list", StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()}}.Build()
+			out, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "list", Contract: group}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.pool.Exec(t.Context(), `DELETE FROM urdr_grants WHERE `+lost); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 { // The first pull leaves nothing behind that lets the second one go on.
+				d, err := c.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: "list", ContractId: out.GetContractId()}.Build())
+				if connect.CodeOf(err) != connect.CodeDataLoss {
+					t.Errorf("a pull = %v, %v", d, err)
+				}
+			}
+		})
+	}
+}
+
+// Inspect reports a contract that no process could start with, and a subscriber
+// that has lost its lanes. Without a contract, nothing tells one that lost all of
+// them from one that never started.
 func TestInspectChecksContracts(t *testing.T) {
 	const view, action = `key='contract/view'`, `key='contract/action'`
 	for _, c := range []struct {
@@ -519,10 +469,10 @@ func TestInspectChecksContracts(t *testing.T) {
 		{name: "lanes without one", damage: `UPDATE urdr_grants SET contract_id='' WHERE name='view'`, want: []string{`"view" does not belong to every lane`}, listed: "view"},
 		{name: "a relay with one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='list'`, want: []string{`"list" is missing`}, listed: "list"},
 		{name: "two", damage: `DELETE FROM urdr_cell_state WHERE ` + view + ` OR ` + action, want: []string{`"action" is missing`, `"view" is missing`}, listed: "action"},
-		{name: "damaged, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
-		{name: "lost, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) DELETE FROM urdr_cell_state WHERE ` + action, want: []string{`"action" is missing`}},
-		{name: "no lanes", damage: `DELETE FROM urdr_grants`},
-		{name: "no lane on a shard", damage: `DELETE FROM urdr_grants WHERE shard=0`},
+		{name: "damaged, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"action" has lost`, `"view" is damaged`}, listed: "view"},
+		{name: "lost, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) DELETE FROM urdr_cell_state WHERE ` + action, want: []string{`"action" is missing`, `"view" has lost`}},
+		{name: "no lanes", damage: `DELETE FROM urdr_grants`, want: []string{`"action" has lost`, `"view" has lost`}, listed: "view"},
+		{name: "no lane on a shard", damage: `DELETE FROM urdr_grants WHERE shard=0`, want: []string{`"action" has lost`, `"list" has lost`, `"view" has lost`}, listed: "list"},
 		// The unknown field 99 is from a newer version, which can go on.
 		{name: "of a newer version", damage: `UPDATE urdr_cell_state SET value=value||'\x980601'::bytea WHERE ` + view},
 	} {

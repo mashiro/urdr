@@ -128,36 +128,12 @@ an external application actually performed its work.
 
 ## Audit, repair and rollout
 
-Capture an immutable per-shard upper key and total in the same read.
-Periodic client renewal runs incrementally in parallel across shards from
-each shard's recorded `audit_cut` watermark (bounded to newly appended
-events) and renews proactively in the background with singleflight
-coalescing before the audit window expires so `Pull`, `RenewGrant`, and
-`Passed` do not block on history size. Call `foundationdb.Audit(ctx, client)`
-for an on-demand full scan from offset 0 to catch damage below an earlier
-cut. Both paths check shard counts, log row digests, log-to-history links,
-stream versions, and paginated subscriber `lane` checkpoints (`outcome` keys
-and unreferenced orphan heads are not scanned). Audit expiry updates
-monotonically (compare-and-max) so slower clients cannot roll back a fresher
-expiry. If audit renewal falls behind the 90-second window, delivery RPCs
-return retryable `Unavailable` until renewal completes. Use the original
-positions to reconcile application receipts through an independently captured
-acknowledged cut. The application owns SQL access. An audit over multiple
-reads assumes immutability and cannot promise instant detection.
-
-On a shard log or directory mismatch, write a halt to the cell's audit key
-and a stop mark to the control record of every shard in the same transaction,
-so `Check()` (`/readyz`), `CommitDecision`, `Pull`, `RenewGrant`, `Ack`,
-`Passed`, `CaptureReplay`, and `ReadReplay` all fail with `DataLoss`, and
-retain evidence. A corrupt subscriber `lane` marks only that subscriber lane
-`Halted` (returning `DataLoss` for that subscriber's delivery RPCs) without
-halting cell writes or healthy subscribers. A halted cell does not report
-healthy. Reconcile from a verified source, rebuild affected projections
-and account for irreversible external effects before reopening (see
-[OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)). Never
-silently adjust a count or skip a row. A lost cell can still stop all
-its lanes. Hot streams still serialize on their heads. Adding Gateways
-does not change shard mapping or existing positions.
+This design had periodic audits that compared the log with the stream directories
+and stopped the Cell or a lane when they differed. urdr no longer has them. A call
+that reads a damaged record fails with `DataLoss`, and a
+[restore](OPERATIONS.md#damaged-records) repairs it. Never silently adjust a count
+or skip a row. Hot streams still serialize on their heads. Adding Gateways does not
+change shard mapping or existing positions.
 
 Start on a fresh isolated source. For a future cutover, fence old writes,
 seal and drain each old lane, preserve old token resolution and receipts,

@@ -110,9 +110,6 @@ type total struct{ items, units, version uint64 }
 
 func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, error) {
 	out := drive.Audit{Unconfirmed: len(d.open), Unanswered: d.unanswered}
-	if err := d.store.Audit(ctx); err != nil {
-		return out, err
-	}
 	if err := d.checkDecisions(ctx, slices.Collect(maps.Keys(d.sent)), false); err != nil {
 		return out, err
 	}

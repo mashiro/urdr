@@ -3,7 +3,6 @@ package foundationdb
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"sync"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 )
 
 // closed reports an error that every other write of this process gets too.
-func closed(err error) bool { return errors.Is(err, errAuditHalted) || cellatomic.IsRestored(err) }
+func closed(err error) bool { return cellatomic.IsRestored(err) }
 
 // commitStampedGroup shares one stamp across a bounded FIFO prefix of
 // distinct streams. Each event retains a unique ordinal. A retry must
@@ -159,7 +158,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	results, err := run(groupCtx, g.db.Transact, stage)
 	// Only a commit with writes proves that nothing has changed since the hint.
 	// Replays alone, or a failure, may come from an old view: the stream could
-	// be deleted, and the Cell halted or restored since. Take a current one.
+	// be deleted, and the Cell restored since. Take a current one.
 	if hinted && (err == nil && !wrote || err != nil && connect.CodeOf(err) != connect.CodeUnavailable && groupCtx.Err() == nil) {
 		results, err = run(groupCtx, g.db.Transact, stage)
 	}
@@ -200,7 +199,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	}
 	// A stale member, bad encoding, or single-stream corruption aborts staging.
 	// Retry independently in parallel so unrelated streams can still progress.
-	// Leave uncertain commits and cell-wide halts to normal caller recovery.
+	// Leave uncertain commits and a restored Cell to normal caller recovery.
 	answers := make(groupResults, len(jobs))
 	if connect.CodeOf(err) == connect.CodeUnavailable || closed(err) {
 		for i := range jobs {

@@ -80,12 +80,9 @@ func TestGrantTransactionCount(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Keep periodic audit and its asynchronous purge out of the count.
+			// Keep the asynchronous purge out of the count.
 			deadline, _ := ctx.Deadline()
 			c.reads.nextPurgeAt.Store(deadline.UnixNano())
-			if err := c.reads.ensureAudit(ctx); err != nil {
-				t.Fatal(err)
-			}
 			c.reads.db = counter
 			urdrtest.Run(t, app)
 			select {

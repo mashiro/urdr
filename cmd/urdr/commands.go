@@ -52,19 +52,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if err := c.operations(res.GetOperations()); err != nil {
 		return err
 	}
-	if err := c.ledgers(res.GetLedgers()); err != nil {
-		return err
-	}
-	if a := res.GetAudit(); a.GetState() > urdrv1.AuditStatus_STATE_NOT_REQUIRED {
-		line := "\naudit: " + enumName(a.GetState(), "STATE_")
-		if a.HasSucceededAt() {
-			line += ", last success " + timeText(a.GetSucceededAt()) + ", valid until " + timeText(a.GetExpiresAt())
-		}
-		if _, err := fmt.Fprintln(c.stdout, line); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.ledgers(res.GetLedgers())
 }
 
 // unresolved prints the groups that have more to tell than their lag.

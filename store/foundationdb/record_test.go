@@ -120,9 +120,6 @@ func TestReadersCheckTheStoredEpoch(t *testing.T) {
 	s.restart(t)
 	g := s.gateway(t)
 	resumeList(t, g)
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	page, err := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: ref.Type, StreamId: ref.ID}.Build())
 	if err != nil || len(page.GetRecords()) != 3 {
 		t.Fatal(page, err)
@@ -163,12 +160,10 @@ func TestReadersCheckTheStoredEpoch(t *testing.T) {
 			}
 			return *out, nil
 		}},
-		// The last two change the domain when they succeed or fail.
 		{"delivery", func() ([]*v.ClusterRecord, error) {
 			out, err := pullGrant(ctx, g, "list")
 			return out.GetRecords(), err
 		}},
-		{"audit", func() ([]*v.ClusterRecord, error) { return []*v.ClusterRecord{last}, g.Audit(ctx) }},
 	}
 
 	key := g.key(j, "log", mustStamp(t, g, j, last.GetPosition()))
@@ -203,7 +198,7 @@ func TestReadersCheckTheStoredEpoch(t *testing.T) {
 		{name: "an unknown epoch", raw: with("unknown"), restored: true},
 	} {
 		s.edit(t, func(tx fdb.Transaction) { tx.Set(key, tc.raw) })
-		for _, r := range readers[:len(readers)-1] {
+		for _, r := range readers {
 			out, err := r.read()
 			if err == nil || cellatomic.IsRestored(err) != tc.restored || !tc.restored && connect.CodeOf(err) != connect.CodeDataLoss {
 				t.Errorf("%s with %s: %v, %v", r.name, tc.name, out, err)
@@ -222,13 +217,6 @@ func TestReadersCheckTheStoredEpoch(t *testing.T) {
 				t.Errorf("%s shows %q", r.name, unknown)
 			}
 		}
-	}
-	s.edit(t, func(tx fdb.Transaction) { tx.Set(key, with(g.log.Epoch())) })
-	if err := g.Audit(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Error("audit:", err)
-	}
-	if err := g.Check(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Error("the damaged domain is not halted:", err)
 	}
 }
 

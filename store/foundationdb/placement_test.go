@@ -23,9 +23,6 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 	if _, err := g.CommitDecision(ctx, decision("cart1", "k", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	page, err := pullGrant(ctx, g, "projection")
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +35,7 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"head", "outcome", "log", "counter", "lane", "audit"} {
+	for _, kind := range []string{"head", "outcome", "log", "counter", "lane", "epoch"} {
 		if owners[kind]["127.0.0.1:4500"] != 1 {
 			t.Fatalf("%s: %v", kind, owners)
 		}

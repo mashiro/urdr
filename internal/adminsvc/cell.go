@@ -120,12 +120,12 @@ func (s *Service) openWatch(ctx context.Context, req *v.WatchEventsRequest) ([]s
 
 // Message encodes a durable status snapshot for the admin service.
 func (s Status) Message() *v.GetStatusResponse {
-	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Audit: s.Audit, Operations: s.Operations, Ledgers: s.Ledgers}.Build()
+	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Operations: s.Operations, Ledgers: s.Ledgers}.Build()
 }
 
-// Halt marks a subscriber stopped by storage. A retrying handler failure
-// must never mask a storage halt.
-func (p *Progress) Halt(err error) {
+// Stop marks a subscriber stopped by storage. A retrying handler failure
+// must never mask that.
+func (p *Progress) Stop(err error) {
 	p.Failure = store.Failure{Name: p.Name, Stopped: true}
 	if err != nil {
 		p.Failure.Error = err.Error()
@@ -161,10 +161,6 @@ func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, pro
 		p.Failing = f.GetPosition()
 		p.Failure = store.Failure{Name: p.Name, Error: f.GetError(), Since: time.UnixMicro(f.GetSinceMicros()).UTC(), UpdatedAt: time.UnixMicro(f.GetUpdatedMicros()).UTC()}
 	}
-	audit, err := c.ReadAudit(ctx, &v.ReadAuditRequest{})
-	if err != nil {
-		return Status{}, err
-	}
 	operations, err := Operations(ctx, c)
 	if err != nil {
 		return Status{}, err
@@ -177,5 +173,5 @@ func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, pro
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{Reactors: ps, Audit: audit.GetAudit(), Operations: operations, Ledgers: required}, nil
+	return Status{Reactors: ps, Operations: operations, Ledgers: required}, nil
 }

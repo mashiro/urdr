@@ -1,7 +1,7 @@
 // A subscriber has a lane on each of two shards and one marker. Its deliveries
 // take the generation of the lane, and a failure counts only in the generation of
-// the marker. An operator can clear lanes, and a damaged backup can lose the
-// marker, several times and while the clock goes back.
+// the marker. A damaged backup can lose the marker, and lanes that have not
+// started, several times and while the clock goes back.
 //
 // Holds has the pause. Here a pause, a resume, a new handler version and Isolate
 // are one step, because each writes the marker and every lane at one moment.
@@ -16,6 +16,7 @@ module Generations {
   type State = {
     marker: int,
     lanes: int -> int,
+    started: bool,
     failures: int -> Failure,
     clock: int,
     changes: int,
@@ -34,6 +35,7 @@ module Generations {
   action init = s' = {
     marker: 0,
     lanes: shards.mapBy(_ => 0),
+    started: false,
     failures: shards.mapBy(_ => none),
     clock: 10,
     changes: 0,
@@ -61,26 +63,26 @@ module Generations {
     }
   }
 
-  // A lane that is missing starts as the marker says, or else the other lane. The
-  // failures of the former lane describe a position that is lost.
+  // A lane that is missing starts as the marker says, or else the other lane.
   action start = all {
-    shards.exists(j => s.lanes.get(j) < 0),
+    not(s.started),
     s' = { ...s,
+      started: true,
       lanes: shards.mapBy(j =>
         if (s.lanes.get(j) >= 0) s.lanes.get(j)
         else if (fault == "fresh") 0
         else if (s.marker > 0) s.marker
-        else larger(reached, 0)),
-      failures: shards.mapBy(j =>
-        if (s.lanes.get(j) >= 0 or fault == "leftover") s.failures.get(j) else none) }
+        else larger(reached, 0)) }
   }
 
   action reject(j) = all {
-    s.lanes.get(j) >= 0,
+    s.started,
     s' = { ...s, failures: s.failures.set(j, { generation: s.lanes.get(j), change: s.changes }) }
   }
 
-  action clear(j) = all {
+  // The loss of a lane that has started ends the subscriber.
+  action take(j) = all {
+    not(s.started),
     s.losses < 3,
     s.lanes.get(j) >= 0,
     s' = { ...s, lanes: s.lanes.set(j, -1), losses: s.losses + 1 }
@@ -101,7 +103,7 @@ module Generations {
       change,
       start,
       reject(j),
-      clear(j),
+      take(j),
       lose,
       tick(time),
       s' = s

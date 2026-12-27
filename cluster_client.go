@@ -1216,17 +1216,6 @@ func (r *reactor) pull(ctx context.Context) error {
 		records = append(records, record)
 	}
 	r.withdrawErrs(ctx)
-	if delivery.GetSuperseded() && r.contract != nil {
-		handed, err := r.handedOver(ctx, id)
-		if err != nil {
-			return err
-		}
-		if !handed {
-			// An operator cleared its lane. Only a new start may choose the
-			// position. The caller retries soon, because the other shards go on.
-			return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
-		}
-	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
 			slog.WarnContext(ctx, "urdr: the group belongs to another release or handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
@@ -1325,19 +1314,6 @@ func (r *reactor) settled(ctx context.Context, grant *deliveryGrant, records []s
 		}
 	}
 	return nil
-}
-
-// handedOver tells whether an operation gave the group to another release, whose
-// contract is not the one with this ID.
-func (r *reactor) handedOver(ctx context.Context, id string) (bool, error) {
-	out, err := r.app.cell.GetState(ctx, v1.GetStateRequest_builder{Keys: []string{cellstate.ContractKey(r.name)}}.Build())
-	if err != nil {
-		return false, err
-	}
-	if len(out.GetEntries()) != 1 {
-		return false, connect.NewError(connect.CodeDataLoss, "missing contract entry")
-	}
-	return cellstate.HandedOver(r.name, id, out.GetEntries()[0])
 }
 
 func (r *reactor) ack(grant string, p cellProgress) *v1.AckRequest {

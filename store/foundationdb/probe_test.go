@@ -24,9 +24,6 @@ func TestBusyLaneProbes(t *testing.T) {
 	if _, err := g.CommitDecision(ctx, decision(id, "key", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	c := new(laneCursor)
 	g.turns.Store("reader", c)
 	check := func(want int) {

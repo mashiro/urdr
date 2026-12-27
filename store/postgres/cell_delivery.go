@@ -56,29 +56,20 @@ var createLanes = `WITH others AS (
 INSERT INTO urdr_grants(name,shard,unstarted,frozen,` + markedColumns + `)
  SELECT $1,s.shard,true,coalesce(o.frozen,false),` + markedLane("$2", "o.epoch,0", "o.version,0", "o.paused,$3") + ` FROM urdr_shards s CROSS JOIN others o
  WHERE NOT EXISTS (SELECT FROM urdr_grants g WHERE g.name=$1 AND g.shard=s.shard)
- ORDER BY s.shard ON CONFLICT DO NOTHING RETURNING shard`
+ ORDER BY s.shard ON CONFLICT DO NOTHING`
 
 // clearDelivery deletes the failures, parked streams and inherited streams of a
 // subscriber on some shards.
 const clearDelivery = `DELETE FROM urdr_cell_state s USING unnest($1::int2[]) c(shard), unnest($2::text[]) k(key)
  WHERE s.shard=c.shard AND (s.key=k.key OR s.key>k.key||'/' AND s.key<k.key||'0')` // '0' follows the slash.
 
-// createLanes also clears what a lost lane left behind. It describes a position
-// that is lost too, so a new lane must not count it. Steps stay, because their
-// effects took place. One statement for both would lock the state before the
-// lanes once its plan is cached, against the order of lockOutWriters.
 func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) error {
-	rows, err := tx.Query(ctx, createLanes, name, cellstate.GenerationKey(name), s.restored())
-	if err != nil {
-		return err
-	}
-	created, err := pgx.CollectRows(rows, pgx.RowTo[int16])
-	if err != nil || len(created) == 0 {
-		return err
-	}
-	return clearLanes(ctx, tx, created, name)
+	_, err := tx.Exec(ctx, createLanes, name, cellstate.GenerationKey(name), s.restored())
+	return err
 }
 
+// clearLanes deletes what the lanes of a subscriber leave behind. Steps stay,
+// because their effects took place.
 func clearLanes(ctx context.Context, tx pgx.Tx, shards []int16, name string) error {
 	if _, err := tx.Exec(ctx, clearDelivery, shards, []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}); err != nil {
 		return err
@@ -208,6 +199,12 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 				return err
 			}
 			if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted, &needs); err != nil {
+				return err
+			}
+		}
+		if contract == "" && r.GetContractId() != "" {
+			// No other release has the group. Its lane can be lost.
+			if err := c.checkLanes(ctx, tx, name); err != nil {
 				return err
 			}
 		}
@@ -706,6 +703,19 @@ func readOwners(ctx context.Context, tx pgx.Tx, name string) (owners []cellstate
 	return owners, started, err
 }
 
+// checkLanes reports a subscriber that has lost a lane.
+func (c *cell) checkLanes(ctx context.Context, tx pgx.Tx, name string) error {
+	stored, err := readState(ctx, tx, 0, []string{cellstate.ContractKey(name)})
+	if err != nil {
+		return err
+	}
+	owners, placed, err := readOwners(ctx, tx, name)
+	if err != nil {
+		return err
+	}
+	return cellstate.CheckLanes(name, stored[cellstate.ContractKey(name)], owners, placed, c.db.shards)
+}
+
 func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
 	name, version := r.GetSubscriber(), r.GetHandlerVersion()
 	if !validName(name) {
@@ -748,15 +758,20 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 		if err != nil {
 			return err
 		}
+		if err := cellstate.CheckLanes(name, stored[cellstate.ContractKey(name)], owners, started, c.db.shards); err != nil {
+			return err
+		}
 		var shards []int16
-		// A subscriber can also have lost only some of its lanes. Each one that
-		// starts takes the position of the source with what waits before it.
-		if from != "" && started < c.db.shards {
-			sources, _, err := readOwners(ctx, tx, from)
+		// The first start takes the position of the source with what waits before it.
+		if from != "" && started == 0 {
+			sources, placed, err := readOwners(ctx, tx, from)
 			if err != nil {
 				return err
 			}
 			if err := cellstate.CheckSource(r, stored[cellstate.ContractKey(from)], sources); err != nil {
+				return err
+			}
+			if err := cellstate.CheckLanes(from, stored[cellstate.ContractKey(from)], sources, placed, c.db.shards); err != nil {
 				return err
 			}
 			// Check the source and copy its position from one snapshot.
@@ -802,7 +817,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 				return err
 			}
 		}
-		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, r, started < c.db.shards); err != nil {
+		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, r, started == 0); err != nil {
 			return err
 		}
 		if len(shards) == 0 {
@@ -928,7 +943,10 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 		if err == nil && result.RowsAffected() == 0 {
 			// Without a lane only the marker tells the state. A refusal rolls the
 			// new lanes back.
-			if err = c.db.createLanes(ctx, tx, name); err == nil {
+			if err = c.checkLanes(ctx, tx, name); err == nil {
+				err = c.db.createLanes(ctx, tx, name)
+			}
+			if err == nil {
 				result, err = update()
 			}
 		}

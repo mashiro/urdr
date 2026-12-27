@@ -529,29 +529,20 @@ func TestMigratePlacesTheOthersWhileOneWaits(t *testing.T) {
 	})
 }
 
-// clearedCell answers a worker as a Cell does whose healthy shards have nothing
-// to deliver while another shard waits for a registration.
-type clearedCell struct {
+// damagedCell answers a worker as a Cell does whose healthy shards have nothing
+// to deliver while the lane of another shard is damaged.
+type damagedCell struct {
 	*urdrtest.Cluster
-	idle, starts atomic.Int64
+	idle atomic.Int64
 }
 
-func (c *clearedCell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	c.starts.Add(1)
-	return c.Cluster.StartSubscriber(ctx, r)
-}
-
-func (c *clearedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+func (c *damagedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
 	d, err := c.Cluster.PullDelivery(ctx, r)
 	if err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
 		return d, err
 	}
 	c.idle.Add(1)
-	if r.GetContractId() == "" {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on a shard", r.GetSubscriber())
-	}
-	d.SetSuperseded(true)
-	return d, nil
+	return nil, connect.NewError(connect.CodeDataLoss, "the lane is damaged")
 }
 
 // publisher calls a function for each batch.
@@ -567,9 +558,9 @@ func (l *logged) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A lane that waits for its registration must not hold back the other shards,
-// and asking again must neither spin, fill the log nor register the subscriber.
-func TestClearedLaneDoesNotDelayOtherShards(t *testing.T) {
+// A damaged lane must not hold back the other shards, and asking again must
+// neither spin nor fill the log.
+func TestDamagedLaneDoesNotDelayOtherShards(t *testing.T) {
 	const longestRetry = 120 * time.Millisecond
 	for kind, register := range map[string]func(*urdr.App, *taskStream, func()){
 		"view": func(app *urdr.App, s *taskStream, got func()) {
@@ -596,7 +587,7 @@ func TestClearedLaneDoesNotDelayOtherShards(t *testing.T) {
 				slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 				t.Cleanup(func() { slog.SetDefault(previous) })
 
-				cell := &clearedCell{Cluster: urdrtest.NewCluster()}
+				cell := &damagedCell{Cluster: urdrtest.NewCluster()}
 				app, s := taskApp(cell)
 				delivered := make(chan time.Time, 1)
 				register(app, s, func() { delivered <- time.Now() })
@@ -623,9 +614,6 @@ func TestClearedLaneDoesNotDelayOtherShards(t *testing.T) {
 				synctest.Wait()
 				if got, most := log.lines.Load(), int64(time.Since(began)/(10*time.Second))+1; got == 0 || got > most {
 					t.Errorf("the worker logged %d lines, want 1 to %d", got, most)
-				}
-				if got := cell.starts.Load(); got != 1 {
-					t.Errorf("%d registrations, want the one of the start", got)
 				}
 			})
 		})

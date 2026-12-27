@@ -201,9 +201,6 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.CommitDecision(ctx, decision("cart", "next", 256, 1)); e != nil {
 		t.Fatal(e)
 	}
-	if e = g.Audit(ctx); e != nil {
-		t.Fatal(e)
-	}
 	const reader = "copy"
 	ack := func(p *v.PullResponse) *v.AckRequest {
 		return v.AckRequest_builder{Subscriber: "copy", GrantId: p.GetGrantId()}.Build()
@@ -325,9 +322,6 @@ func TestSourceScope(t *testing.T) {
 		if _, e = g.CommitDecision(ctx, decision("same", "same", 0, 1)); e != nil {
 			t.Fatal(e)
 		}
-		if e = g.Audit(ctx); e != nil {
-			t.Fatal(e)
-		}
 		p, e := pullGrant(ctx, g, "copy")
 		if e != nil || len(p.GetRecords()) != 1 {
 			t.Fatal(p, e)
@@ -341,106 +335,6 @@ func TestSourceScope(t *testing.T) {
 		}
 		if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "copy", GrantId: p.GetGrantId()}.Build()); e != nil {
 			t.Fatal(e)
-		}
-	}
-}
-
-func TestAuditRenewal(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	g, err := openGateway("/tmp/4500.cluster", "renew", "renew", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clk := newTestClock(time.Now())
-	g.setClock(clk.Now)
-	c := g.client()
-	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build()
-	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_WAITING {
-		t.Fatal(passed, err)
-	}
-	clk.Add(auditLifetime + time.Second)
-	page, err := pullGrant(ctx, c, "reader")
-	if err != nil || len(page.GetRecords()) != 1 {
-		t.Fatal(page, err)
-	}
-	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	clk.Add(auditLifetime + time.Second)
-	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_PASSED {
-		t.Fatal(passed, err)
-	}
-}
-
-// After a restart, any of these calls can come before the first pull. Clearing
-// the steps of acknowledged events starts with PassedEvent.
-func TestFirstCallRenewsTheAudit(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	name := rand.Text()
-	clk := newTestClock(time.Now())
-	restart := func() *client {
-		t.Helper()
-		g, err := openGateway("/tmp/4500.cluster", name, name, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.setClock(clk.Now)
-		return g.client()
-	}
-	c := restart()
-	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := pullGrant(ctx, c, "reader")
-	if err != nil || len(page.GetRecords()) != 1 {
-		t.Fatal(page, err)
-	}
-	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	position := tokens.End(t, out.GetToken())
-	calls := map[string]func(c *client) (bool, error){
-		"PassedEvent": func(c *client) (bool, error) {
-			p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "reader", Position: position}.Build())
-			return p.GetPassed(), err
-		},
-		"Passed": func(c *client) (bool, error) {
-			p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build())
-			return p.GetStatus() == v.PassedResponse_STATUS_PASSED, err
-		},
-		"CaptureReplay": func(c *client) (bool, error) {
-			r, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{})
-			return len(r.GetCuts()) == 1, err
-		},
-		"ReadReplay": func(c *client) (bool, error) {
-			r, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{Source: name, EndPosition: position}.Build())
-			return len(r.GetRecords()) == 1, err
-		},
-	}
-	for call, first := range calls {
-		clk.Add(auditLifetime + time.Second)
-		if ok, err := first(restart()); err != nil || !ok {
-			t.Errorf("%s as the first call = %v, %v", call, ok, err)
-		}
-	}
-	// An audit that fails lets none of them answer.
-	if _, err := c.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(c.key(0, "counter"), []byte("corrupt"))
-		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for call, first := range calls {
-		clk.Add(auditLifetime + time.Second)
-		if ok, err := first(restart()); connect.CodeOf(err) != connect.CodeDataLoss || ok {
-			t.Errorf("%s after a failed audit = %v, %v, want DataLoss", call, ok, err)
 		}
 	}
 }
@@ -469,9 +363,6 @@ func TestTypedPacket(t *testing.T) {
 		t.Fatal(sa, sb, ea, eb)
 	}
 	peer := open()
-	if err := peer.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	const reader = "reader"
 	page, e := pullGrant(ctx, peer, reader)
 	if e != nil || len(page.GetRecords()) != 5 {
@@ -501,25 +392,6 @@ func TestTypedPacket(t *testing.T) {
 	}
 	if p, e := pullGrant(ctx, open(), reader); e != nil || p.GetGrantId() != "" {
 		t.Fatal(p, e)
-	}
-	// Replace only the task directory with the cart's head. The log is intact.
-	if _, e = g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(g.streamKey("head", streamRef(b)), tx.Get(g.streamKey("head", streamRef(a))).MustGet())
-		return nil, nil
-	}); e != nil {
-		t.Fatal(e)
-	}
-	if e = peer.Audit(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
-		t.Fatal("foreign head accepted", e)
-	}
-	if _, e = pullGrant(ctx, open(), reader); connect.CodeOf(e) != connect.CodeDataLoss {
-		t.Fatal("audit halt lost", e)
-	}
-	if e = open().Check(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
-		t.Fatal("Check did not surface audit halt", e)
-	}
-	if _, e = open().CommitDecision(ctx, decision("after-halt", "key", 0, 1)); connect.CodeOf(e) != connect.CodeDataLoss {
-		t.Fatal("CommitDecision did not surface audit halt", e)
 	}
 }
 
@@ -556,9 +428,6 @@ func TestShardBoundary(t *testing.T) {
 		if _, e = g.stamp(j, tokens.End(t, out.GetToken())); e != nil {
 			t.Fatal(j, e)
 		}
-	}
-	if e = g.Audit(ctx); e != nil {
-		t.Fatal(e)
 	}
 	for _, j := range []int{255, 0} {
 		d, e := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "reader", MaxParked: 0}.Build(), j)
@@ -618,133 +487,6 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 	badCause.SetCausedBy(store.Position{Source: "remote", Epoch: "elsewhere", Shard: store.MaxShards - 1, Key: "any key"}.String())
 	if _, err := g.CommitDecision(ctx, badCause); err != nil {
 		t.Fatalf("opaque caused_by: %v", err)
-	}
-}
-
-func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	base := time.Now().Truncate(time.Microsecond)
-	clk := newTestClock(base)
-	open := func() *gateway {
-		g, err := openGateway("/tmp/4501.cluster", "inc-audit", "inc-audit", 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.setClock(clk.Now)
-		return g
-	}
-	g := open()
-	if err := g.Check(ctx); err != nil {
-		t.Fatalf("Check on fresh cell = %v", err)
-	}
-
-	var lastTok string
-	for i := range 5 {
-		out, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		lastTok = out.GetToken()
-	}
-	exp1, err := g.auditIncremental(ctx)
-	if err != nil {
-		t.Fatalf("first incremental audit = %v", err)
-	}
-	j := g.shard(store.StreamRef{Type: "cart", ID: "s1"})
-	cutCount, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-		n, _, e := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
-		return n, e
-	})
-	if err != nil || cutCount.(uint64) != 5 {
-		t.Fatalf("audit_cut after 5 events = %v, %v; want 5", cutCount, err)
-	}
-
-	// A slower client with an earlier clock must not roll back the published audit expiry.
-	slower := open()
-	slower.setClock(func() time.Time { return base.Add(-30 * time.Second) })
-	if _, err := slower.auditIncremental(ctx); err != nil {
-		t.Fatalf("slower incremental audit = %v", err)
-	}
-	rawExp, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-		return tx.Get(g.auditKey()).MustGet(), nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := g.auditIn(rawExp.([]byte)); err != nil || got.until != exp1.UnixNano() {
-		t.Fatalf("audit expiry rolled back: got %v, %v, want %d", got, err, exp1.UnixNano())
-	}
-
-	// Appending more events advances the watermark incrementally.
-	for i := 5; i < 8; i++ {
-		out, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		lastTok = out.GetToken()
-	}
-	clk.Set(base.Add(10 * time.Second))
-	if _, err := g.auditIncremental(ctx); err != nil {
-		t.Fatalf("second incremental audit = %v", err)
-	}
-	cutCount, err = g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-		n, _, e := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
-		return n, e
-	})
-	if err != nil || cutCount.(uint64) != 8 {
-		t.Fatalf("audit_cut after 8 events = %v, %v; want 8", cutCount, err)
-	}
-
-	// A corrupt subscriber lane is isolated to that subscriber without halting cell-wide writes.
-	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(g.key(j, "lane", "broken"), encodeLane(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
-		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.auditIncremental(ctx); err != nil {
-		t.Fatalf("audit with corrupt subscriber lane = %v, want isolated lane halt without cell halt", err)
-	}
-	if _, err := pullGrant(ctx, g, "broken"); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("Pull on halted subscriber lane = %v, want DataLoss", err)
-	}
-	if _, err := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "broken", Token: lastTok}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("Passed on halted subscriber lane = %v, want DataLoss", err)
-	}
-	if err := g.Check(ctx); err != nil {
-		t.Fatalf("Check after single-lane halt = %v, want healthy cell", err)
-	}
-	if p, err := pullGrant(ctx, g, "healthy"); err != nil || len(p.GetRecords()) == 0 {
-		t.Fatalf("healthy subscriber Pull after broken-lane halt = %v, %v", p, err)
-	}
-	if _, err := g.CommitDecision(ctx, decision("s2", "after-lane-halt", 0, 1)); err != nil {
-		t.Fatalf("CommitDecision after single-lane halt = %v, want success", err)
-	}
-
-	// Corrupting the shard log itself triggers cell-wide audit halt and blocks Check and CommitDecision.
-	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		s, e := g.stamp(j, tokens.End(t, lastTok))
-		if e != nil {
-			return nil, e
-		}
-		tx.Set(g.key(j, "log", s), []byte("corrupted-log-row"))
-		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.auditIncremental(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("corrupt log audit = %v, want DataLoss", err)
-	}
-	if err := g.Check(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("Check after cell halt = %v, want DataLoss", err)
-	}
-	if _, err := g.CommitDecision(ctx, decision("s2", "after-halt", 1, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("CommitDecision after cell halt = %v, want DataLoss", err)
-	}
-	c := g.client()
-	if _, err := c.CommitDecision(ctx, decision("s3", "after-halt-client", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("Client.CommitDecision after cell halt = %v, want DataLoss", err)
 	}
 }
 
@@ -1440,96 +1182,23 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	}
 }
 
-// TestAuditStatus has the four things an operator has to tell apart.
-func TestAuditStatus(t *testing.T) {
+// The lifetime total does not depend on the log ranges being readable.
+func TestActivityTotalNeedsNoLog(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := openCart("/tmp/4500.cluster", "audit-status", "audit-status")
+	g, err := openCart("/tmp/4500.cluster", "activity-total", "activity-total")
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := newTestClock(time.Now())
-	g.setClock(clock.Now)
-	want := func(state v.AuditStatus_State, succeeded time.Time) {
-		t.Helper()
-		out, err := g.ReadAudit(ctx, &v.ReadAuditRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := out.GetAudit()
-		if a.GetState() != state || a.HasSucceededAt() == succeeded.IsZero() || a.HasExpiresAt() == succeeded.IsZero() {
-			t.Fatalf("audit = %v, want %v", a, state)
-		}
-		if !succeeded.IsZero() && (!a.GetSucceededAt().AsTime().Equal(succeeded) || !a.GetExpiresAt().AsTime().Equal(succeeded.Add(auditLifetime))) {
-			t.Fatalf("audit = %v, want one of %v", a, succeeded)
-		}
-	}
-	want(v.AuditStatus_STATE_PENDING, time.Time{})
-	at := clock.Now()
-	if err := g.Audit(ctx); err != nil {
+	if _, err := g.CommitDecision(ctx, decision("one", "one", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	clock.Add(auditLifetime - 1)
-	want(v.AuditStatus_STATE_FRESH, at)
-	clock.Add(1)
-	want(v.AuditStatus_STATE_STALE, at)
-	if err := g.halt(); err != nil {
-		t.Fatal(err)
-	}
-	want(v.AuditStatus_STATE_DAMAGED, time.Time{})
-	if _, err := g.ReadOperations(ctx, &v.ReadOperationsRequest{}); err != nil {
-		t.Fatal("the operations of a halted Cell:", err)
-	}
-}
-
-func TestOperatorReadsDuringAuditHalt(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	g, err := openCart("/tmp/4500.cluster", "audit-inspection", "audit-inspection")
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := g.CommitDecision(ctx, decision("one", "one", 0, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := g.halt(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = g.CaptureReplay(ctx, &v.CaptureReplayRequest{}); !errors.Is(err, errAuditHalted) {
-		t.Fatal(err)
-	}
-	latest, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 1}.Build())
-	if err != nil || len(latest.GetCuts()) != 1 {
-		t.Fatal(latest, err)
-	}
-	cut := latest.GetCuts()[0]
-	req := v.ReadReplayRequest_builder{Source: g.source, Shard: cut.GetShard(), EndPosition: cut.GetEndPosition()}.Build()
-	if _, err = g.ReadReplay(ctx, req); !errors.Is(err, errAuditHalted) {
-		t.Fatal(err)
-	}
-	page, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: req}.Build())
-	if err != nil || len(page.GetPage().GetRecords()) != 1 {
-		t.Fatal(page, err)
-	}
-	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = g.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart"}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	// The lifetime total does not depend on the log ranges being readable.
-	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
 		for j := range g.shards {
-			rng, e := fdb.PrefixRange(g.key(j, "log"))
-			if e != nil {
-				return nil, e
-			}
-			tx.ClearRange(rng)
+			tx.ClearRange(tupleRange(g.key(j, "log")))
 		}
 		return nil, nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	a, err := g.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Minute)}.Build())

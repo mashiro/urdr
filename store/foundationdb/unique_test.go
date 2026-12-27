@@ -31,8 +31,7 @@ func (c *pollCounter) Transact(f func(fdb.Transaction) (any, error)) (any, error
 	return c.Transactor.Transact(f)
 }
 
-// Observe the real conflict sets before commit. Snapshot reads (the
-// audit flag) are intentionally absent from the read conflict set.
+// Observe the real conflict sets before commit. Snapshot reads are intentionally absent from the read conflict set.
 type claimCounts struct {
 	*pollCounter
 	reads, writes int

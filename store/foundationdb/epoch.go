@@ -78,64 +78,29 @@ func readHistory(tx fdb.ReadTransaction, domain, current string) (logposition.Hi
 	return append(h, logposition.Epoch{ID: current}), nil
 }
 
-// auditState is the state of the log audit in one epoch.
-type auditState struct {
-	epoch string
-	// until is when the audit expires, in Unix nanoseconds, or one of the
-	// constants below.
-	until int64
-}
+// domainEpochKey holds the current epoch alone. It changes only when a restore starts
+// another one, so a write can conflict with it.
+func (g *gateway) domainEpochKey() fdb.Key { return tuple.Tuple{"dense", "epoch", g.domain}.Pack() }
 
-const (
-	auditPending int64 = 0
-	auditHalted  int64 = -1
-)
-
-func (a auditState) pack() []byte { return tuple.Tuple{a.epoch, a.until}.Pack() }
-
-func decodeAudit(raw []byte) (auditState, error) {
-	fields, err := tuple.Unpack(raw)
-	if err != nil || len(fields) != 2 {
-		return auditState{}, gap()
-	}
-	epoch, named := fields[0].(string)
-	until, ok := fields[1].(int64)
-	if !named || !ok || epoch == "" || until < auditHalted {
-		return auditState{}, gap()
-	}
-	return auditState{epoch, until}, nil
-}
-
-// auditIn refuses the state of another epoch. This process then knows an
+// inEpoch refuses the epoch of a later restore. This process then knows an
 // outdated history and must neither write nor answer a query.
-func (g *gateway) auditIn(raw []byte) (auditState, error) {
-	a, err := decodeAudit(raw)
-	if err == nil && a.epoch != g.log.Epoch() {
-		return a, cellatomic.Restored()
+func (g *gateway) inEpoch(raw []byte) error {
+	switch string(raw) {
+	case "":
+		return gap()
+	case g.log.Epoch():
+		return nil
 	}
-	return a, err
+	return cellatomic.Restored()
 }
 
-// fenceKey changes only when a restore starts another epoch. The audit's own
-// key changes with every renewal, which must not conflict with the writes.
-func (g *gateway) fenceKey() fdb.Key { return tuple.Tuple{"dense", "fence", g.domain}.Pack() }
-
-// guard makes tx conflict with a restore that starts later than its read
-// version. The caller also checks the epoch at that version.
-func (g *gateway) guard(tx fdb.Transaction) {
-	if err := tx.AddReadConflictKey(g.fenceKey()); err != nil {
-		panic(err)
-	}
-}
-
-// mutate runs a write in the current epoch, also in a halted domain. The check
-// runs beside the reads of fn, and its refusal wins over what fn found.
+// mutate runs a write in the current epoch. The check runs beside the reads of
+// fn, and its refusal wins over what fn found.
 func mutate[T any](ctx context.Context, g *gateway, fn func(fdb.Transaction) (*T, error)) (*T, error) {
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*T, error) {
-		g.guard(tx)
-		raw := tx.Snapshot().Get(g.auditKey())
+		raw := tx.Get(g.domainEpochKey())
 		out, err := fn(tx)
-		if _, stale := g.auditIn(raw.MustGet()); stale != nil {
+		if stale := g.inEpoch(raw.MustGet()); stale != nil {
 			return nil, stale
 		}
 		return out, err
@@ -147,9 +112,9 @@ func mutate[T any](ctx context.Context, g *gateway, fn func(fdb.Transaction) (*T
 // process from before a restore can find anything, or nothing.
 func read[T any](ctx context.Context, g *gateway, fn func(fdb.ReadTransaction) (*T, error)) (*T, error) {
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*T, error) {
-		raw := tx.Get(g.auditKey())
+		raw := tx.Get(g.domainEpochKey())
 		out, err := fn(tx)
-		if _, stale := g.auditIn(raw.MustGet()); stale != nil {
+		if stale := g.inEpoch(raw.MustGet()); stale != nil {
 			return nil, stale
 		}
 		return out, err

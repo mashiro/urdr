@@ -7,9 +7,6 @@ import (
 	"encoding/binary"
 	"math"
 	random "math/rand/v2"
-	"slices"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -19,17 +16,8 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
-	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
-
-const (
-	auditLifetime         = 90 * time.Second
-	auditShardConcurrency = 8
-	auditLanePageSize     = 256
-)
-
-var errAuditHalted = connect.NewError(connect.CodeDataLoss, "log audit halted")
 
 func (g *gateway) total(raw []byte) (uint64, error) {
 	if raw == nil {
@@ -70,8 +58,7 @@ func committedStamp(key string) bool {
 	return len(key) == stampBytes && key[:len(unset)] != string(unset[:]) && key[:len(zero)] != string(zero[:])
 }
 
-// refuse returns the error for a token or a position that err refused. A halted
-// domain still answers it.
+// refuse returns the error for a token or a position that err refused.
 func (g *gateway) refuse(ctx context.Context, err error) error {
 	return cellatomic.Refusal(ctx, err, func(ctx context.Context) error {
 		_, err := read(ctx, g, func(fdb.ReadTransaction) (*struct{}, error) { return nil, nil })
@@ -246,7 +233,7 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 		r.Begin = append(g.key(j, "log", stamp), 0)
 	}
 	// Keep the previous response budget for large records. Stop reading
-	// before materializing a full wide grant. Audits always verify all n rows.
+	// before materializing a full wide grant. An inspection verifies all n rows.
 	iter := tx.GetRange(r, fdb.RangeOptions{Limit: n, Mode: fdb.StreamingModeLarge}).Iterator()
 	rows := make([]fdb.KeyValue, 0, n)
 	size := 0
@@ -289,7 +276,7 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 	}
 	for ref, group := range byStream {
 		after := group[0].GetVersion() - 1
-		head, err := g.auditHead(tx, ref, heads[ref].MustGet())
+		head, err := g.frozenHead(tx, ref, heads[ref].MustGet())
 		if err != nil {
 			return nil, err
 		}
@@ -322,339 +309,6 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 		return tuple.Versionstamp{}, gap()
 	}
 	return decodeStamp(suffix[1:]), g.checkEpoch(j, suffix[1:], epoch)
-}
-
-func (g *gateway) auditKey() fdb.Key { return tuple.Tuple{"audit", g.domain, g.source}.Pack() }
-
-func (g *gateway) auditShardKey(j int) fdb.Key {
-	return tuple.Tuple{"audit_cut", g.domain, g.source, j}.Pack()
-}
-
-func decodeAuditCut(raw []byte) (uint64, tuple.Versionstamp, error) {
-	if raw == nil {
-		return 0, tuple.Versionstamp{}, nil
-	}
-	if len(raw) != 20 {
-		return 0, tuple.Versionstamp{}, gap()
-	}
-	n := binary.BigEndian.Uint64(raw[:8])
-	if n == 0 || n > math.MaxInt64 {
-		return 0, tuple.Versionstamp{}, gap()
-	}
-	return n, decodeStamp(raw[8:20]), nil
-}
-
-func encodeAuditCut(n uint64, s tuple.Versionstamp) []byte {
-	buf := make([]byte, 20)
-	binary.BigEndian.PutUint64(buf[:8], n)
-	copy(buf[8:20], s.Bytes())
-	return buf
-}
-
-func (g *gateway) audited(tx fdb.ReadTransaction) error {
-	a, err := g.auditIn(tx.Snapshot().Get(g.auditKey()).MustGet())
-	switch {
-	case err != nil:
-		return err
-	case a.until == auditHalted:
-		return errAuditHalted
-	case a.until == auditPending:
-		return connect.NewError(connect.CodeUnavailable, "log audit pending")
-	case a.until <= g.clockNow().UnixNano():
-		return connect.NewError(connect.CodeUnavailable, "log audit expired")
-	}
-	return nil
-}
-
-// Audit performs a full verification of all shard prefixes and subscriber lanes
-// and renews delivery eligibility.
-func (g *gateway) Audit(ctx context.Context) error {
-	if err := g.auditShards(ctx, false); err != nil {
-		return err
-	}
-	_, err := g.publishAudit(ctx)
-	return err
-}
-
-// auditIncremental verifies only events appended after each shard's recorded
-// audit watermark, plus subscriber lane invariants, and renews delivery
-// eligibility monotonically.
-func (g *gateway) auditIncremental(ctx context.Context) (time.Time, error) {
-	if err := g.auditShards(ctx, true); err != nil {
-		return time.Time{}, err
-	}
-	return g.publishAudit(ctx)
-}
-
-func (g *gateway) auditShards(ctx context.Context, incremental bool) error {
-	workers := min(g.shards, auditShardConcurrency)
-	offset := random.IntN(g.shards)
-	auditCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	var next atomic.Int64
-	var errMu sync.Mutex
-	var firstErr error
-	recordErr := func(err error) {
-		errMu.Lock()
-		if firstErr == nil || (connect.CodeOf(firstErr) != connect.CodeDataLoss && connect.CodeOf(err) == connect.CodeDataLoss) {
-			firstErr = err
-		}
-		errMu.Unlock()
-		cancel()
-	}
-
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			for {
-				idx := int(next.Add(1) - 1)
-				if idx >= g.shards || auditCtx.Err() != nil {
-					return
-				}
-				j := (offset + idx) % g.shards
-				if err := g.auditShard(auditCtx, j, incremental); err != nil {
-					recordErr(err)
-					return
-				}
-				if err := g.auditLanes(auditCtx, j); err != nil {
-					recordErr(err)
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return firstErr
-	}
-	return ctx.Err()
-}
-
-func (g *gateway) auditShard(ctx context.Context, j int, incremental bool) error {
-	type cut struct {
-		n         uint64
-		last      string
-		prevCount uint64
-		prevStamp tuple.Versionstamp
-	}
-	c, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*cut, error) {
-		prefix := g.key(j, "log")
-		r, e := fdb.PrefixRange(prefix)
-		if e != nil {
-			return nil, e
-		}
-		counterF := tx.Get(g.key(j, "counter"))
-		var cutF fdb.FutureByteSlice
-		if incremental {
-			cutF = tx.Get(g.auditShardKey(j))
-		}
-		rows := tx.GetRange(r, fdb.RangeOptions{Limit: 1, Reverse: true}).GetSliceOrPanic()
-		counter := counterF.MustGet()
-		if deleting(counter) {
-			if _, err := g.deletingRef(tx, j, counter); err != nil {
-				return nil, err
-			}
-		}
-		n, e := g.total(counter)
-		if e != nil {
-			return nil, e
-		}
-		var prevCount uint64
-		var prevStamp tuple.Versionstamp
-		if incremental {
-			prevCount, prevStamp, e = decodeAuditCut(cutF.MustGet())
-			if e != nil {
-				return nil, e
-			}
-		}
-		if len(rows) == 0 && n == 0 {
-			if prevCount != 0 {
-				return nil, gap()
-			}
-			return &cut{}, nil
-		}
-		if len(rows) != 1 || n == 0 {
-			return nil, gap()
-		}
-		last := string(rows[0].Key)
-		if prevCount > n {
-			return nil, gap()
-		}
-		if prevCount > 0 {
-			prevKey := g.key(j, "log", prevStamp)
-			prevVal := tx.Get(prevKey).MustGet()
-			if prevVal == nil {
-				return nil, gap()
-			}
-			if _, e := g.decodeLogRow(j, prefix, fdb.KeyValue{Key: prevKey, Value: prevVal}, new(v.ClusterRecord)); e != nil {
-				return nil, e
-			}
-			if prevCount == n {
-				if string(prevKey) != last {
-					return nil, gap()
-				}
-			} else if bytes.Compare(prevKey, rows[0].Key) >= 0 {
-				return nil, gap()
-			}
-		}
-		return &cut{n: n, last: last, prevCount: prevCount, prevStamp: prevStamp}, nil
-	})
-	if err != nil {
-		return g.auditError(err)
-	}
-	if c.n == 0 || (incremental && c.prevCount == c.n) {
-		return nil
-	}
-	after := ""
-	verified := uint64(0)
-	if incremental && c.prevCount > 0 {
-		after = g.position(j, c.prevStamp.Bytes())
-		verified = c.prevCount
-	}
-	left := c.n - verified
-	pagesSinceSave := 0
-	for left > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n := int(min(left, 256))
-		page, e := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]*v.ClusterRecord, error) {
-			recs, err := g.stampedPage(tx, j, after, n, true)
-			if err != nil {
-				return nil, err
-			}
-			return &recs, nil
-		})
-		if e != nil {
-			return g.auditError(e)
-		}
-		after = (*page)[n-1].GetPosition()
-		verified += uint64(n)
-		left -= uint64(n)
-		pagesSinceSave++
-		if pagesSinceSave >= 16 && left > 0 {
-			s, e := g.stamp(j, after)
-			if e != nil {
-				return g.auditError(gap())
-			}
-			if e := g.saveAuditCut(ctx, j, verified, s); e != nil {
-				return e
-			}
-			pagesSinceSave = 0
-		}
-	}
-	s, e := g.stamp(j, after)
-	if e != nil || string(g.key(j, "log", s)) != c.last {
-		return g.auditError(gap())
-	}
-	return g.saveAuditCut(ctx, j, c.n, s)
-}
-
-func (g *gateway) saveAuditCut(ctx context.Context, j int, count uint64, s tuple.Versionstamp) error {
-	if g.inspecting {
-		return nil
-	}
-	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		if err := g.checkRunning(tx, j)(); err != nil {
-			return nil, err
-		}
-		curCount, _, err := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
-		if err != nil {
-			return nil, err
-		}
-		if curCount >= count {
-			return &struct{}{}, nil
-		}
-		tx.Set(g.auditShardKey(j), encodeAuditCut(count, s))
-		return &struct{}{}, nil
-	})
-	return err
-}
-
-func (g *gateway) auditLanes(ctx context.Context, j int) error {
-	fullRange, err := fdb.PrefixRange(g.key(j, "lane"))
-	if err != nil {
-		return err
-	}
-	begin := fullRange.Begin
-	type pageResult struct {
-		corrupt []fdb.Key
-		names   []string // Of the subscribers of these lanes.
-		lastKey fdb.Key
-		count   int
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		page, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*pageResult, error) {
-			tail := tx.Get(g.key(j, "counter"))
-			rng := fdb.KeyRange{Begin: begin, End: fullRange.End}
-			rows := tx.GetRange(rng, fdb.RangeOptions{Limit: auditLanePageSize, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
-			count, err := g.total(tail.MustGet())
-			if err != nil {
-				return nil, err
-			}
-			res := &pageResult{count: len(rows)}
-			for _, kv := range rows {
-				res.lastKey = slices.Clone(kv.Key)
-				parts, e := tuple.Unpack(kv.Key)
-				if e != nil || len(parts) != 4 {
-					return nil, gap()
-				}
-				name, ok := parts[3].(string)
-				if !ok || !valid(name) {
-					return nil, gap()
-				}
-				if g.damaged(j, kv.Value, count) {
-					res.corrupt, res.names = append(res.corrupt, slices.Clone(kv.Key)), append(res.names, name)
-				}
-			}
-			return res, nil
-		})
-		if err != nil {
-			return g.auditError(err)
-		}
-		if len(page.corrupt) > 0 && !g.inspecting {
-			// Isolate corrupt subscriber lanes without halting cell-wide writes.
-			// The page may be old by now, so judge what is stored again.
-			if _, err := mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
-				tail := tx.Snapshot().Get(g.key(j, "counter"))
-				rows := make([]fdb.FutureByteSlice, len(page.corrupt))
-				for i, key := range page.corrupt {
-					rows[i] = tx.Get(key)
-				}
-				count, err := g.total(tail.MustGet())
-				if err != nil {
-					return nil, err
-				}
-				for i, row := range rows {
-					if raw := row.MustGet(); raw != nil && g.damaged(j, raw, count) {
-						g.setBack(tx, j, page.names[i])
-						tx.Set(page.corrupt[i], encodeLane(halted(raw)))
-					}
-				}
-				return &struct{}{}, nil
-			}); err != nil {
-				return err
-			}
-		}
-		if page.count < auditLanePageSize {
-			return nil
-		}
-		begin = append(page.lastKey, 0)
-	}
-}
-
-// damaged reports a lane that no write of the Cell leaves behind, unless it is
-// halted already.
-func (g *gateway) damaged(j int, raw []byte, tail uint64) bool {
-	l, err := readLane(raw)
-	if err != nil {
-		return true
-	}
-	return !l.Halted && !g.soundLane(j, l, tail)
 }
 
 // soundLane also decodes the positions that validLane leaves to later reads.
@@ -692,60 +346,6 @@ func (g *gateway) laneStart(j int, l lane) (tuple.Versionstamp, error) {
 	return start, nil
 }
 
-func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
-	expiry := g.clockNow().Add(auditLifetime)
-	want := expiry.UnixNano()
-	var published time.Time
-	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		// This read conflicts with a restore, a halt and another renewal.
-		cur, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
-		if err != nil {
-			return nil, err
-		}
-		if cur.until == auditHalted {
-			return nil, errAuditHalted
-		}
-		if cur.until >= want {
-			published = time.Unix(0, cur.until)
-			return &struct{}{}, nil
-		}
-		tx.Set(g.auditKey(), auditState{cur.epoch, want}.pack())
-		published = expiry
-		return &struct{}{}, nil
-	})
-	return published, err
-}
-
-// halt stops the Cell. A transaction that has read the control record of its
-// shard before cannot commit any more. A process from before a restore can
-// misread the log, and must not halt it.
-func (g *gateway) halt() error {
-	_, err := run(context.Background(), g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		cur, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
-		if err != nil {
-			return nil, err
-		}
-		tx.Set(g.auditKey(), auditState{cur.epoch, auditHalted}.pack())
-		return new(struct{}), g.eachControl(tx, func(c control, err error) (control, error) {
-			if err != nil {
-				c = control{epoch: cur.epoch, version: emission.FirstVersion}
-			}
-			c.halted = true
-			return c, nil
-		})
-	})
-	return err
-}
-
-func (g *gateway) auditError(err error) error {
-	if connect.CodeOf(err) == connect.CodeDataLoss && !g.inspecting {
-		if e := g.halt(); e != nil {
-			return e
-		}
-	}
-	return err
-}
-
 // readLast returns the event at stamp s, which the stream's directory must
 // name too. A deleted event has no body.
 func (g *gateway) readLast(tx fdb.ReadTransaction, j int, s tuple.Versionstamp) (*v.ClusterRecord, error) {
@@ -780,9 +380,6 @@ func (g *gateway) laneAt(j int, raw, counter fdb.FutureByteSlice, s tuple.Versio
 	if err != nil || e != nil {
 		return l, false, gap()
 	}
-	if l.Halted {
-		return l, false, errLaneHalted
-	}
 	if !g.soundLane(j, l, n) {
 		return l, false, gap()
 	}
@@ -810,9 +407,6 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
 		if len(ranges) == 0 {
 			return cellstate.PassedStatus(ranges, reached)
-		}
-		if err := g.audited(tx); err != nil {
-			return nil, err
 		}
 		for i, events := range ranges {
 			if gone(tx.Get(g.streamKey("head", events.Stream)).MustGet()) {
@@ -881,9 +475,6 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 		return nil, g.refuse(ctx, err)
 	}
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
-		if err := g.audited(tx); err != nil {
-			return nil, err
-		}
 		rec, err := g.readLast(tx, j, s)
 		if err != nil {
 			return nil, err

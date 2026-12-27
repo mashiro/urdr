@@ -1,7 +1,6 @@
 package foundationdb
 
 import (
-	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/testutil/permit"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
-	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -27,7 +25,6 @@ type mailCell struct {
 	stage *v.EmissionStage
 	next  *v.EmissionContract
 	notes int
-	saved []byte
 }
 
 func mailGroup(revision uint64) *v.GroupContract {
@@ -40,7 +37,6 @@ func mailGroup(revision uint64) *v.GroupContract {
 func openMailCell(t *testing.T) *mailCell {
 	t.Helper()
 	c := &mailCell{emissionCell: openEmissionCell(t)}
-	c.must(c.Audit(t.Context()))
 	c.must(c.start(mailGroup(1)))
 	c.owner = v.RequiredProcessing_builder{Subscriber: "mail", ContractId: cellstate.ContractID(mailGroup(1)),
 		ProcessingId: "mail-cart", StreamType: "cart", Cases: []string{"added"}}.Build()
@@ -57,13 +53,6 @@ func (c *mailCell) pause(paused bool) {
 	c.t.Helper()
 	_, err := c.other.PauseSubscriber(c.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "mail", Paused: paused, Actor: "test"}.Build())
 	c.must(err)
-}
-
-// save keeps the marker of the subscriber as a backup does.
-func (c *mailCell) save() {
-	c.raw(func(tx fdb.Transaction) {
-		c.saved = tx.Get(c.key(0, "state", cellstate.GenerationKey("mail"))).MustGet()
-	})
 }
 
 func (c *mailCell) contract(conversion string, required ...*v.RequiredProcessing) *v.EmissionContract {
@@ -153,7 +142,7 @@ func (c *mailCell) activate() error {
 	return err
 }
 
-// raw changes what is stored without the Cell, as an operator or damage does.
+// raw changes what is stored without the Cell, as damage does.
 func (c *mailCell) raw(change func(tx fdb.Transaction)) {
 	c.t.Helper()
 	_, err := c.other.db.Transact(func(tx fdb.Transaction) (any, error) { change(tx); return nil, nil })
@@ -245,49 +234,17 @@ func TestChangeGoesOnBesideDelivery(t *testing.T) {
 // commit has to keep it from committing.
 func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 	ctx := t.Context()
-	corrupt := func(c *mailCell) { c.raw(func(tx fdb.Transaction) { tx.Set(c.laneKey(), []byte("corrupt")) }) }
-	halt := func(c *mailCell) {
-		corrupt(c)
-		c.must(c.other.Audit(ctx))
-	}
-	clearAll := func(c *mailCell) {
-		c.raw(func(tx fdb.Transaction) {
-			for j := range c.shards {
-				tx.Clear(c.key(j, "lane", "mail"))
-			}
-		})
+	lose := func(c *mailCell) {
+		c.raw(func(tx fdb.Transaction) { tx.Clear(c.key(0, "state", cellstate.ContractKey("mail"))) })
 	}
 	for _, tc := range []struct {
 		name string
 		do   func(*mailCell)
 		want connect.Code // Of the next attempt.
 	}{
-		{"an audit halts a lane", halt, connect.CodeDataLoss},
-		{"a halted lane is cleared", func(c *mailCell) {
-			halt(c)
-			c.raw(func(tx fdb.Transaction) { tx.Clear(c.laneKey()) })
-		}, connect.CodeFailedPrecondition},
-		{"the subscriber starts again", func(c *mailCell) { clearAll(c); c.must(c.start(mailGroup(1))) }, connect.CodeFailedPrecondition},
-		{"the subscriber starts with another contract", func(c *mailCell) {
-			clearAll(c)
-			c.raw(func(tx fdb.Transaction) {
-				tx.Clear(c.key(0, "started", "mail"))
-				tx.Clear(c.key(0, "state", cellstate.ContractKey("mail")))
-				tx.ClearRange(tupleChildren(c.key(0, "processor")))
-			})
-			c.must(c.start(mailGroup(2)))
-		}, connect.CodeFailedPrecondition},
-		{"the contract of the group is lost", func(c *mailCell) {
-			c.raw(func(tx fdb.Transaction) { tx.Clear(c.key(0, "state", cellstate.ContractKey("mail"))) })
-		}, connect.CodeDataLoss},
+		{"the contract of the group is lost", lose, connect.CodeDataLoss},
 		{"an event is parked", func(c *mailCell) { c.note(park) }, connect.CodeFailedPrecondition},
-		{"the Cell halts", func(c *mailCell) { c.must(c.other.halt()) }, connect.CodeDataLoss},
-		{"the Cell is restored", func(c *mailCell) {
-			storage, err := OpenDomainRecovery(ctx, baseCluster, c.domain, c.source, c.shards, recovery.EpochDirectory(t.TempDir()))
-			c.must(err)
-			defer func() { c.must(storage.Close()) }()
-			c.must(storage.Isolate(ctx, recovery.NewEpoch()))
-		}, connect.CodeFailedPrecondition},
+		{"the Cell is restored", (*mailCell).isolate, connect.CodeFailedPrecondition},
 		{"another process aborts", func(c *mailCell) {
 			_, err := c.other.AbortEmission(ctx, v.AbortEmissionRequest_builder{Stage: c.stage}.Build())
 			c.must(err)
@@ -321,7 +278,7 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 		c.store("cart", "a", 0)
 		c.drain()
 		c.mid.run = func() { // After the contract is stored.
-			c.mid.run = func() { halt(c) }
+			c.mid.run = func() { lose(c) }
 		}
 		if err := c.begin(c.contract("", c.owner)); connect.CodeOf(err) != connect.CodeDataLoss {
 			t.Fatal(err)
@@ -331,79 +288,6 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 			t.Fatal(out.GetState(), err)
 		}
 	})
-}
-
-// An operator can put back a marker from another time than the healthy lanes,
-// for example from before a resume. A lane that starts again takes its state
-// from the marker, and nothing can tell that the others have another one. One
-// pause and one resume give all of them, and the marker, the same state again.
-func TestPausingAfterARepairAlignsTheLanes(t *testing.T) {
-	type state struct {
-		paused  bool
-		version uint64
-		lanes   uint64 // The generation.
-	}
-	for name, change := range map[string]func(c *mailCell){
-		"an older marker":                 func(c *mailCell) { c.pause(true); c.save(); c.pause(false) },
-		"the marker of the healthy lanes": func(c *mailCell) { c.pause(true); c.pause(false); c.save() },
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := openMailCell(t)
-			c.extend(c.contract("", c.owner))
-			at := c.store("cart", "a", 0)
-			c.drain()
-			change(c)
-			key := c.key(0, "state", cellstate.GenerationKey("mail"))
-			lost := (c.shard(store.StreamRef{Type: "cart", ID: "a"}) + 1) % c.shards
-			c.raw(func(tx fdb.Transaction) {
-				tx.Set(key, []byte("corrupt"))
-				tx.Set(c.key(lost, "lane", "mail"), []byte("corrupt"))
-			})
-			c.must(c.other.Audit(t.Context()))
-			c.raw(func(tx fdb.Transaction) {
-				tx.Set(key, c.saved)
-				tx.Clear(c.key(lost, "lane", "mail"))
-			})
-			c.must(c.start(mailGroup(1)))
-			states := func() (all []state, marker state) {
-				c.raw(func(tx fdb.Transaction) {
-					all = nil
-					for j := range c.shards {
-						l, err := readLane(tx.Get(c.key(j, "lane", "mail")).MustGet())
-						if err != nil || l.Halted {
-							t.Fatalf("shard %d: %+v, %v", j, l, err)
-						}
-						all = append(all, state{l.Paused, l.HandlerVersion, l.Epoch})
-					}
-				})
-				out, err := c.other.GetState(t.Context(), v.GetStateRequest_builder{Subscriber: "mail"}.Build())
-				c.must(err)
-				return all, state{out.GetPaused(), out.GetHandlerVersion(), out.GetGeneration()}
-			}
-			before, _ := states()
-			if mixed := before[0] != before[1]; mixed != (name == "an older marker") {
-				t.Fatalf("the lanes are %+v after the repair", before)
-			}
-			c.pause(true)
-			c.pause(false)
-			after, marker := states()
-			if after[0] != after[1] || after[0] != marker || marker.paused || marker.lanes <= max(before[0].lanes, before[1].lanes) {
-				t.Errorf("the lanes are %+v and the marker is %+v, want one state in a later generation than %+v", after, marker, before)
-			}
-			// The healthy lane keeps its position, and all of them run.
-			next := c.store("cart", "a", 1)
-			for _, position := range []string{at, next} {
-				out, err := c.other.PassedEvent(t.Context(), v.PassedEventRequest_builder{Subscriber: "mail", Position: position}.Build())
-				if err != nil || out.GetPassed() != (position == at) {
-					t.Errorf("handled = %v, %v before the next delivery", out, err)
-				}
-			}
-			c.drain()
-			if out, err := c.other.PassedEvent(t.Context(), v.PassedEventRequest_builder{Subscriber: "mail", Position: next}.Build()); err != nil || !out.GetPassed() {
-				t.Errorf("the lanes do not go on: %v, %v", out, err)
-			}
-		})
-	}
 }
 
 // What is open at or before the cut keeps the change waiting, also when the
@@ -486,8 +370,7 @@ func TestChangeLooksForParkedStreams(t *testing.T) {
 }
 
 // A damaged record of the subscriber stops the change, also on a shard without
-// events. The error has to name every damaged record and no healthy one:
-// clearing a healthy lane loses its position.
+// events. The error names every damaged record and no healthy one.
 func TestChangeNamesTheDamagedRecord(t *testing.T) {
 	const (
 		contract = `the contract of subscriber "mail"`
@@ -526,12 +409,8 @@ func TestChangeNamesTheDamagedRecord(t *testing.T) {
 				{c.key(0, "started", "mail"), tc.start},
 				{c.key(shard, "lane", "mail"), tc.lane},
 			}
-			healthy := make([][]byte, len(records))
-			var position []byte
 			c.raw(func(tx fdb.Transaction) {
-				position = tx.Get(c.laneKey()).MustGet()
-				for i, r := range records {
-					healthy[i] = tx.Get(r.key).MustGet()
+				for _, r := range records {
 					switch {
 					case r.damaged == nil:
 					case len(r.damaged) == 0:
@@ -541,13 +420,12 @@ func TestChangeNamesTheDamagedRecord(t *testing.T) {
 					}
 				}
 			})
-			c.must(c.other.Audit(t.Context()))
 			err := c.activate()
 			if connect.CodeOf(err) != connect.CodeDataLoss {
 				t.Fatal(err)
 			}
 			_, reason, found := strings.Cut(err.Error(), "or abort the change: ")
-			if !found || !strings.HasSuffix(reason, " is damaged") && !strings.HasSuffix(reason, " or use a new name") && !strings.HasSuffix(reason, " is healthy") {
+			if !found || !strings.HasSuffix(reason, " is damaged") && !strings.HasSuffix(reason, " or use a new name") {
 				t.Errorf("%v: does not end with the reason", err)
 			}
 			for _, text := range []string{marker, contract, start, both, lane} {
@@ -558,46 +436,6 @@ func TestChangeNamesTheDamagedRecord(t *testing.T) {
 			if tc.lane != nil && !strings.Contains(reason, fmt.Sprint(lane, shard, " is damaged")) {
 				t.Errorf("%q does not name shard %d", reason, shard)
 			}
-
-			// The recovery in docs/OPERATIONS.md keeps the healthy lanes.
-			c.raw(func(tx fdb.Transaction) {
-				for i, r := range records {
-					switch isLane, isStart := i == 3, i == 2; {
-					case r.damaged == nil:
-					case isLane, isStart && tc.lane == nil, healthy[i] == nil:
-						tx.Clear(r.key)
-					default:
-						tx.Set(r.key, healthy[i])
-					}
-				}
-			})
-			c.must(c.start(mailGroup(1)))
-			c.raw(func(tx fdb.Transaction) {
-				if !bytes.Equal(tx.Get(c.laneKey()).MustGet(), position) || !bytes.Equal(tx.Get(records[2].key).MustGet(), healthy[2]) {
-					t.Error("the recovery changed the healthy lane or did not bring the start record back")
-				}
-			})
-			c.must(c.activate())
 		})
 	}
-}
-
-// Whether the lane or the counter is wrong is for the audit to find out. The
-// error must not send anybody to clear the lane, which is healthy here.
-func TestChangeNamesTheEventCounter(t *testing.T) {
-	c := openMailCell(t)
-	c.closed(true)
-	counter := c.key(c.shard(store.StreamRef{Type: "cart", ID: "a"}), "counter")
-	var healthy []byte
-	c.raw(func(tx fdb.Transaction) {
-		healthy = tx.Get(counter).MustGet()
-		tx.Set(counter, []byte("corrupt"))
-	})
-	err := c.activate()
-	if connect.CodeOf(err) != connect.CodeDataLoss || !strings.Contains(err.Error(), `the lane of subscriber "mail" on shard `) || !strings.HasSuffix(err.Error(), "does not fit the event counter of the shard") ||
-		!strings.Contains(err.Error(), "run the audit before you repair anything") || strings.Contains(err.Error(), "repair only") {
-		t.Fatal(err)
-	}
-	c.raw(func(tx fdb.Transaction) { tx.Set(counter, healthy) })
-	c.must(c.activate())
 }

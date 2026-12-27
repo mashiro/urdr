@@ -282,8 +282,7 @@ case that the contract does not have, a case whose name and number disagree,
 data that is not one message under the number of its case, a claim without a
 rule, and a writer whose upcaster or claim rules have another version. A
 refusal stores nothing, not even an outcome. A saved outcome is still returned
-to a retried command of the same epoch. Work is granted, acknowledged and
-recorded only on a shard that a halt has not stopped. An App reads the
+to a retried command of the same epoch. An App reads the
 contract again when the Cell refuses its version, and sends the decision once
 more if its own rules still hold.
 
@@ -380,8 +379,8 @@ Every other change is an operation with an ID that the caller chooses:
    the events up to the cut, if the upcaster of their stream type changes or
    their obligation ends. An owner that has a parked stream on a shard with
    events up to the cut is not done, also when the stream is parked for an event
-   after it. An owner with a halted lane has to be repaired first, on whatever
-   shard, because the Cell no longer knows its position there. *Activate* then
+   after it. An owner with a damaged lane, on whatever shard, keeps the operation
+   from going on, because the Cell no longer knows its position there. *Activate* then
    makes the new contract the active one on all shards in one transaction.
 4. *Abort* opens the events again under the former contract. It also gives
    groups that are changing hands back to their former owner. It is possible
@@ -938,14 +937,12 @@ for the next grant in shard order. A stale grant cannot advance progress. A
 skipped event is marked in the grant, and the worker leaves it out. A step
 result commits before Ack under a deterministic key. The standalone console discovers stream, command and
 group descriptions through the Cell registry on shard zero.
-The operator can inspect a log even when a FoundationDB audit has stopped
-delivery. A watch reads a bounded initial selection and continues after
-the same shard cuts. External subscribers go through the replay audit
-gate. Stream listings use storage order, which can group IDs by shard.
+A watch reads a bounded initial selection and continues after
+the same shard cuts. Stream listings use storage order, which can group IDs by shard.
 
 The experimental [stamped layout](FDB_DELIVERY.md) assumes the writer
 preserves all committed events. Its wait checks the target and subscriber
-checkpoint. Damage to an earlier event can go undetected until audit.
+checkpoint. Damage to an earlier event can go undetected.
 This layout is opt-in and does not change PostgreSQL delivery.
 
 ## Independent cells

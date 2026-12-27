@@ -88,8 +88,8 @@ func (s fdbStorage) edit(t *testing.T, fn func(fdb.Transaction)) {
 // ranges are everything that belongs to the domain.
 func (s fdbStorage) ranges() []fdb.KeyRange {
 	out := []fdb.KeyRange{tupleRange(tuple.Tuple{"dense", "source", s.domain}.Pack())}
-	for _, prefix := range []tuple.Tuple{{[]byte(s.domain)}, {"audit", s.domain}, {"audit_cut", s.domain}, {"dense", "layout", s.domain}, {"dense", "identity", s.domain},
-		{"dense", "history", s.domain}, {"dense", "fence", s.domain}, {"dense", "approval", s.domain}} {
+	for _, prefix := range []tuple.Tuple{{[]byte(s.domain)}, {"dense", "layout", s.domain}, {"dense", "identity", s.domain},
+		{"dense", "history", s.domain}, {"dense", "epoch", s.domain}, {"dense", "approval", s.domain}} {
 		out = append(out, tupleRange(prefix.Pack()))
 	}
 	return out
@@ -255,9 +255,6 @@ func TestInterruptedIsolate(t *testing.T) {
 func (s fdbStorage) pulls(t *testing.T, name string, want int) {
 	t.Helper()
 	g := s.gateway(t)
-	if err := g.Audit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	d, err := g.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: name}.Build())
 	if n := len(d.GetGrant().GetRecords()); err != nil || n != want {
 		t.Fatalf("%s got %d events, %v; want %d", name, n, err, want)
@@ -276,48 +273,6 @@ func resumeList(t *testing.T, g *gateway) {
 	if _, err := g.PauseSubscriber(t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "list"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// The start record and the marker of a subscriber outlive its lanes. An approved
-// subscriber goes on without them until another restore.
-func TestClearedLanesAfterRestore(t *testing.T) {
-	s := newFDBStorage(t, 1)
-	g := s.gateway(t)
-	if _, err := g.CommitDecision(t.Context(), decision("a", "one", 0, 1)); err != nil {
-		t.Fatal(err)
-	}
-	clearLane := func() { s.edit(t, func(tx fdb.Transaction) { tx.Clear(g.key(0, "lane", "list")) }) }
-	reopen := func() {
-		t.Helper()
-		r, report := s.isolate(t)
-		if !slices.Equal(report.Subscribers, []string{"list"}) || len(report.Problems) != 0 {
-			t.Fatalf("report %+v", report)
-		}
-		if err := r.Resume(t.Context(), approval(report)); err != nil {
-			t.Fatal(err)
-		}
-		g = s.gateway(t)
-		startList(t, g)
-		s.pulls(t, "list", 0)
-	}
-	startList(t, g)
-	clearLane()
-	startList(t, g)
-	s.pulls(t, "list", 1) // Nothing was ever restored.
-	clearLane()
-
-	reopen()
-	resumeList(t, g)
-	clearLane()
-	ps, err := g.SubscriberProgress(t.Context(), []string{"list", "mail"})
-	if err != nil || ps[0].Paused || !ps[1].Paused {
-		t.Fatalf("progress without lanes %+v, %v", ps, err)
-	}
-	startList(t, g)
-	s.pulls(t, "list", 1)
-	clearLane()
-
-	reopen()
 }
 
 // A damaged start record must not keep the subscriber running or the storage
@@ -339,17 +294,6 @@ func TestIsolateWithADamagedStartRecord(t *testing.T) {
 	if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal("resumed:", err)
 	}
-	// The repair that the report names.
-	s.edit(t, func(tx fdb.Transaction) { tx.Clear(key) })
-	report, err := r.Inspect(ctx)
-	if err != nil || len(report.Problems) != 0 {
-		t.Fatalf("report %+v, %v", report, err)
-	}
-	if err := r.Resume(ctx, approval(report)); err != nil {
-		t.Fatal(err)
-	}
-	startList(t, s.gateway(t))
-	s.pulls(t, "list", 0)
 }
 
 // Isolate must not stay between two states when it cannot read what a subscriber
@@ -370,85 +314,76 @@ func TestIsolateWithDamagedControl(t *testing.T) {
 		"a marker without its end": {key: marker, raw: header(maxValue, strings.Repeat("x", stateInline))},
 		"a contract":               {key: contract, raw: []byte("bad"), problem: `subscriber "list"`},
 	} {
-		for _, cleared := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/cleared lanes %v", name, cleared), func(t *testing.T) {
-				t.Parallel()
-				s := newFDBStorage(t, 2)
-				ctx := t.Context()
-				g := s.gateway(t)
-				if _, err := g.CommitDecision(ctx, decision("a", "one", 0, 1)); err != nil {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newFDBStorage(t, 2)
+			ctx := t.Context()
+			g := s.gateway(t)
+			if _, err := g.CommitDecision(ctx, decision("a", "one", 0, 1)); err != nil {
+				t.Fatal(err)
+			}
+			startList(t, g)
+			if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); err != nil {
+				t.Fatal(err)
+			}
+			resumeList(t, g)
+			version := func(n uint64) {
+				t.Helper()
+				if _, err := g.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: n}.Build()); err != nil {
 					t.Fatal(err)
 				}
-				startList(t, g)
-				if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); err != nil {
-					t.Fatal(err)
+			}
+			version(3)
+			key, rest := g.key(0, "state", c.key), g.key(0, "state", []byte(c.key), 0)
+			s.edit(t, func(tx fdb.Transaction) {
+				tx.Set(key, c.raw)
+				if len(c.raw) > stateInline {
+					tx.Set(rest, []byte("too short"))
 				}
-				resumeList(t, g)
-				version := func(n uint64) {
-					t.Helper()
-					if _, err := g.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: n}.Build()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				version(3)
-				key, rest := g.key(0, "state", c.key), g.key(0, "state", []byte(c.key), 0)
-				s.edit(t, func(tx fdb.Transaction) {
-					tx.Set(key, c.raw)
-					if len(c.raw) > stateInline {
-						tx.Set(rest, []byte("too short"))
-					}
-					for j := range g.shards {
-						if cleared {
-							tx.Clear(g.key(j, "lane", "list"))
-						}
-					}
-				})
-				if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
-					t.Fatal("a pause outside a restore:", err)
-				}
-				r, report := s.isolate(t)
-				if !slices.Equal(report.Subscribers, []string{"list"}) {
-					t.Fatalf("subscribers %q", report.Subscribers)
-				}
-				if c.problem != "" {
-					if len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Detail, c.problem) {
-						t.Fatalf("problems %+v", report.Problems)
-					}
-					if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-						t.Fatal("resumed:", err)
-					}
-					return
-				}
-				if len(report.Problems) != 0 {
+			})
+			if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+				t.Fatal("a pause outside a restore:", err)
+			}
+			r, report := s.isolate(t)
+			if !slices.Equal(report.Subscribers, []string{"list"}) {
+				t.Fatalf("subscribers %q", report.Subscribers)
+			}
+			if c.problem != "" {
+				if len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Detail, c.problem) {
 					t.Fatalf("problems %+v", report.Problems)
 				}
-				if err := r.Resume(ctx, approval(report)); err != nil {
-					t.Fatal(err)
+				if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+					t.Fatal("resumed:", err)
 				}
-				g = s.gateway(t)
-				startList(t, g)
-				s.pulls(t, "list", 0)
-				state, err := g.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build())
-				if err != nil || !state.GetPaused() || !cleared && state.GetHandlerVersion() != 3 {
-					t.Fatal(state, err)
+				return
+			}
+			if len(report.Problems) != 0 {
+				t.Fatalf("problems %+v", report.Problems)
+			}
+			if err := r.Resume(ctx, approval(report)); err != nil {
+				t.Fatal(err)
+			}
+			g = s.gateway(t)
+			startList(t, g)
+			s.pulls(t, "list", 0)
+			state, err := g.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build())
+			if err != nil || !state.GetPaused() || state.GetHandlerVersion() != 3 {
+				t.Fatal(state, err)
+			}
+			if valueOf(t, s, rest) != nil {
+				t.Fatal("a part of the damaged marker is left")
+			}
+			for j := range g.shards {
+				l, err := readLane(valueOf(t, s, g.key(j, "lane", "list")))
+				// A failure from before the damage must not look current.
+				if err != nil || l.Epoch != state.GetGeneration() || l.Epoch <= 7 {
+					t.Fatalf("generation %d on shard %d, %d in the marker, %v", l.Epoch, j, state.GetGeneration(), err)
 				}
-				if valueOf(t, s, rest) != nil {
-					t.Fatal("a part of the damaged marker is left")
-				}
-				for j := range g.shards {
-					l, err := readLane(valueOf(t, s, g.key(j, "lane", "list")))
-					// A failure from before the damage must not look current.
-					if err != nil || l.Epoch != state.GetGeneration() || l.Epoch <= 7 {
-						t.Fatalf("generation %d on shard %d, %d in the marker, %v", l.Epoch, j, state.GetGeneration(), err)
-					}
-				}
-				if !cleared {
-					version(0)
-				}
-				resumeList(t, g)
-				s.pulls(t, "list", 1)
-			})
-		}
+			}
+			version(0)
+			resumeList(t, g)
+			s.pulls(t, "list", 1)
+		})
 	}
 }
 
@@ -663,82 +598,6 @@ func TestOldHintAfterRestore(t *testing.T) {
 	}
 }
 
-// The new epoch verifies the whole log again, and a process from before the
-// restore can neither renew its audit nor halt it.
-func TestAuditAfterRestore(t *testing.T) {
-	s := newFDBStorage(t, 1)
-	ctx := t.Context()
-	old := s.gateway(t)
-	if _, err := old.CommitDecision(ctx, decision("a", "one", 0, 3)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.auditIncremental(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s.restart(t)
-	g := s.gateway(t)
-	read := func() (state auditState, cut uint64) {
-		t.Helper()
-		if _, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-			var err error
-			if state, err = g.auditIn(tx.Get(g.auditKey()).MustGet()); err == nil {
-				cut, _, err = decodeAuditCut(tx.Get(g.auditShardKey(0)).MustGet())
-			}
-			return nil, err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return state, cut
-	}
-	if state, cut := read(); state.until != auditPending || cut != 0 {
-		t.Fatalf("the audit of the old epoch counts: %+v, %d", state, cut)
-	}
-	if _, err := pullGrant(ctx, g, "list"); connect.CodeOf(err) != connect.CodeUnavailable {
-		t.Fatal("delivered before the audit:", err)
-	}
-	if out, err := g.CommitDecision(ctx, decision("a", "two", 3, 2)); err != nil || out.GetVersion() != 5 {
-		t.Fatal(out, err)
-	}
-	for name, audit := range map[string]func() error{
-		"full":        func() error { return old.Audit(ctx) },
-		"incremental": func() error { _, err := old.auditIncremental(ctx); return err },
-		"halting":     func() error { return old.auditError(gap()) },
-	} {
-		if err := audit(); !cellatomic.IsRestored(err) {
-			t.Errorf("a %s audit of the old epoch: %v", name, err)
-		}
-	}
-	if state, cut := read(); state.until != auditPending || cut != 0 {
-		t.Fatalf("a process of the old epoch wrote %+v, %d", state, cut)
-	}
-	for range 2 {
-		if _, err := g.auditIncremental(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if state, cut := read(); state.until <= 0 || cut != 5 {
-		t.Fatalf("audit %+v, %d", state, cut)
-	}
-}
-
-// A halt belongs to the log of its epoch. The new one gets an audit of its own,
-// and takes writes until that finds damage.
-func TestRestoreOfAHaltedDomain(t *testing.T) {
-	s := newFDBStorage(t, 2)
-	ctx := t.Context()
-	old := s.gateway(t)
-	if err := old.halt(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.CommitDecision(ctx, decision("a", "one", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatal("a halted domain stored a command:", err)
-	}
-	s.restart(t)
-	if out, err := s.gateway(t).CommitDecision(ctx, decision("a", "one", 0, 1)); err != nil || out.GetVersion() != 1 {
-		t.Fatal(out, err)
-	}
-}
-
 // A packet, a pair of streams and the pages of a block directory must keep the
 // epoch of each event.
 func TestEpochsOfAPacket(t *testing.T) {
@@ -763,9 +622,6 @@ func TestEpochsOfAPacket(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := g.CommitDecision(ctx, decision("c", fmt.Sprint("one", i), n+10, 1)); err != nil {
-			t.Fatal(err)
-		}
-		if err := g.Audit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		var got []string
@@ -858,8 +714,11 @@ func TestInspectFindsDamage(t *testing.T) {
 		},
 		"log count": func(tx fdb.Transaction) { tx.Clear(g.key(j, "counter")) },
 		"streams":   func(tx fdb.Transaction) { tx.Set(g.streamKey("head", ref), []byte("bad")) },
-		"outcomes":  func(tx fdb.Transaction) { tx.Set(g.streamKey("outcome", ref, "one"), []byte("bad")) },
-		"progress":  func(tx fdb.Transaction) { tx.Set(g.key(j, "lane", "list"), []byte("bad")) },
+		"streams with the end of another": func(tx fdb.Transaction) {
+			tx.Set(g.streamKey("head", ref), tx.Get(g.streamKey("head", store.StreamRef{Type: "cart", ID: "b"})).MustGet())
+		},
+		"outcomes": func(tx fdb.Transaction) { tx.Set(g.streamKey("outcome", ref, "one"), []byte("bad")) },
+		"progress": func(tx fdb.Transaction) { tx.Set(g.key(j, "lane", "list"), []byte("bad")) },
 		"outcomes of another stream": func(tx fdb.Transaction) {
 			from, to := g.streamKey("outcome", ref, "one"), g.streamKey("outcome", ref, "copy")
 			raw := tx.Get(from).MustGet()
@@ -910,6 +769,12 @@ func TestInspectFindsDamage(t *testing.T) {
 		},
 		"progress of a contract alone": func(tx fdb.Transaction) {
 			tx.Set(g.key(0, "state", cellstate.ContractKey("gone")), []byte("bad"))
+		},
+		"progress of a lost lane": func(tx fdb.Transaction) { tx.Clear(g.key(j, "lane", "list")) },
+		"progress of no lanes": func(tx fdb.Transaction) {
+			for j := range g.shards {
+				tx.Clear(g.key(j, "lane", "list"))
+			}
 		},
 		"progress ": func(tx fdb.Transaction) {
 			key := g.key(j, "lane", "list")
@@ -1204,8 +1069,6 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 
 func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 
-func TestLostCopies(t *testing.T) { remotetest.CheckLostCopies(t, openLoss) }
-
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	s := newFDBStorage(t, 3)
 	clear := func(key func(g *gateway) fdb.Key) {
@@ -1218,7 +1081,6 @@ func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 	return s, celltest.Loss{
 		Marker: func() { clear(func(g *gateway) fdb.Key { return g.key(0, "state", cellstate.GenerationKey("list")) }) },
 		Lane:   func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "list") }) },
-		Source: func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "source") }) },
 		Reach: func(generation uint64) {
 			g := s.gateway(t)
 			s.edit(t, func(tx fdb.Transaction) {

@@ -102,7 +102,7 @@ func openFoundationDB(t *testing.T, retention time.Duration) urdr.Cell {
 	return c
 }
 
-func TestFoundationDBAtomicAudit(t *testing.T) {
+func TestFoundationDBAtomicOrder(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	name := urdr.NewID()
 	c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 4)
@@ -110,9 +110,6 @@ func TestFoundationDBAtomicAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	celltest.CheckAtomicOrder(t, c)
-	if err := foundationdb.Audit(t.Context(), c); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestFoundationDBCellPauseBounded(t *testing.T) {

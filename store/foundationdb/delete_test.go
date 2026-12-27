@@ -14,11 +14,11 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func TestDeleteTombstoneAudit(t *testing.T) {
+func TestDeleteTombstone(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
-		g, err := openCart("/tmp/4500.cluster", "delete-audit", "delete-audit")
+		g, err := openCart("/tmp/4500.cluster", "delete-tombstone", "delete-tombstone")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,9 +36,6 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 		}
 		pos = tokens.End(t, out.GetToken())
 	}
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	// Lose the caller after the durable mark, before rewriting the first page.
 	if _, err := g.beginDelete(ctx, cellatomic.Ref(r), g.checkDelete(r)); err != nil {
 		t.Fatal(err)
@@ -53,16 +50,7 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 	if got, err := pullGrant(ctx, g, "late"); err != nil || len(got.GetRecords()) != 0 {
 		t.Fatal(got, err)
 	}
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := g.DeleteStream(ctx, r); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.auditIncremental(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.CommitDecision(ctx, decision(ref.ID, "again", 0, 1)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -77,14 +65,10 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 		if !isTombstone(k, tx.Get(k).MustGet()) || tx.Get(g.key(j, "deleting")).MustGet() != nil {
 			t.Fatal("unfinished deletion")
 		}
-		tx.Clear(k)
 		return nil, nil
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err := g.Audit(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("missing tombstone: %v", err)
 	}
 }
 

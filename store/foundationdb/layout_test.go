@@ -2,7 +2,6 @@ package foundationdb
 
 import (
 	"bytes"
-	"fmt"
 	"testing"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -35,7 +34,7 @@ func TestLayoutRejectsOlderBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	layout, _, _ := binding(g.domain, g.source, g.shards)
-	for _, version := range []int{18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57} {
+	for _, version := range []int{18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58} {
 		_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
 			tx.Set(layout, tuple.Tuple{version, g.source, g.shards}.Pack())
 			return nil, nil
@@ -46,45 +45,6 @@ func TestLayoutRejectsOlderBindings(t *testing.T) {
 		if _, err := openGateway(file, g.domain, g.source, g.shards); err == nil || err.Error() != "layout mismatch" {
 			t.Fatalf("reopened layout %d: %v", version, err)
 		}
-	}
-}
-
-func TestLayoutAuditLanePages(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	g, err := openGateway("/tmp/4500.cluster", "lane-pages", "lane-pages", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := func(j, i int) fdb.Key {
-		return tuple.Tuple{[]byte(g.domain), j, "lane", fmt.Sprintf("reader-%03d", i)}.Pack()
-	}
-	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		for j := range g.shards {
-			for i := 0; i <= auditLanePageSize; i++ {
-				tx.Set(key(j, i), encodeLane(lane{Generation: 1, Checkpoint: 1, Position: "bad"}))
-			}
-		}
-		return nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := g.Audit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-		for j := range g.shards {
-			for _, i := range []int{0, auditLanePageSize - 1, auditLanePageSize} {
-				l, e := readLane(tx.Get(key(j, i)).MustGet())
-				if e != nil || !l.Halted {
-					return nil, fmt.Errorf("shard %d lane %d: %+v, %v", j, i, l, e)
-				}
-			}
-		}
-		return nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 

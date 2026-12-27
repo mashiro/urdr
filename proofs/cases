@@ -32,10 +32,6 @@ Applied-refused accepted
 Applied-separate together
 Applied-unpublished truthful
 Applied-wait truthful
-AuditAge-age damage
-AuditAge-expiry age
-AuditAge-normal 40 damage age
-AuditAge-renewal damage
 Checkpoint-early processed
 Checkpoint-normal 496 processed
 ClaimAudit-absent won
@@ -116,12 +112,10 @@ EffectOutcomes-sender once
 EffectOutcomes-silent told
 EffectOutcomes-taken taken
 EffectOutcomes-target once
-Emission-ack still
 Emission-cut separated
 Emission-drain complete
-Emission-halt still
 Emission-hint answers
-Emission-normal 211056 separated complete still answers named
+Emission-normal 80296 separated complete answers named
 Emission-number named
 Emission-partial separated
 Emission-rebuild complete
@@ -156,8 +150,7 @@ Generations-apart agree
 Generations-clock outdated
 Generations-count outdated
 Generations-fresh agree
-Generations-leftover outdated
-Generations-normal 12766 agree outdated
+Generations-normal 5366 agree outdated
 Grants-contract fenced
 Grants-discard covered
 Grants-early covered
@@ -166,13 +159,6 @@ Grants-normal 30754 fenced covered
 Grants-other fenced
 Grants-pause fenced
 Grants-release fenced
-Halts-clear owned
-Halts-lane owned
-Halts-lost owned
-Halts-normal 1500 owned kept reported
-Halts-order reported
-Halts-stale kept
-Halts-waits reported
 Handover-decide kept
 Handover-drop returned
 Handover-early kept
@@ -187,7 +173,6 @@ Handover-recheck finished
 Handover-release returned
 Handover-required finished
 Handover-wait alone
-Holds-clear going
 Holds-copy held
 Holds-default held
 Holds-inplace held
@@ -195,13 +180,12 @@ Holds-late going
 Holds-normal 11850 held going
 Holds-strict going
 Holds-unlisted held
-Lanes-clear relied
+Holds-unread going
 Lanes-control relied
 Lanes-count goesOn
 Lanes-entries relied
 Lanes-grown relied
-Lanes-halt relied
-Lanes-normal 2510 relied goesOn
+Lanes-normal 287 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
@@ -319,6 +303,12 @@ RecoverOmissions-uncertain decided
 RecoverOmissions-unknown known
 RecoverOmissions-unmarked guarded
 RecoverOmissions-waiting reachable
+Registrations-again stays
+Registrations-lane owned
+Registrations-lost owned
+Registrations-normal 66 owned stays reported
+Registrations-order reported
+Registrations-waits reported
 Relay-ack prefix
 Relay-batch ordered
 Relay-normal 16 ordered prefix
@@ -413,13 +403,10 @@ Switches-open left
 Switches-unlimited compared
 Tokens-forget inRange
 Tokens-last inRange
-Tokens-leftover covered
-Tokens-normal 5264 covered inRange settled complete
+Tokens-normal 1684 covered inRange settled complete
 Tokens-parked covered
-Tokens-partly complete
 Tokens-side covered
 Tokens-start covered
-Tokens-uncounted covered
 UnknownEvents-blind informed
 UnknownEvents-converted informed
 UnknownEvents-kept clean

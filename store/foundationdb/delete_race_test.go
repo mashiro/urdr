@@ -78,9 +78,6 @@ func newRaceCell(t *testing.T) *raceCell {
 	}
 	c := &raceCell{gateway: g, t: t, versions: map[string]uint64{}}
 	c.position = c.add("gone")
-	if err := g.Audit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	c.ack(c.pull("reader"))
 	c.ack(c.pull("mail"), "gone")
 	return c
@@ -270,9 +267,6 @@ func (c *raceCell) gone(others ...string) {
 		if l := c.lane(name); l.Parked != 0 || !l.RetryAt.IsZero() {
 			c.t.Errorf("lane of %s = %+v, want no parked stream", name, l)
 		}
-	}
-	if err := c.Audit(ctx); err != nil {
-		c.t.Error(err)
 	}
 }
 
@@ -603,9 +597,6 @@ func TestDeletionGoesOnAfterAnUnknownResult(t *testing.T) {
 		if err != nil || d != nil {
 			t.Fatalf("unfinished deletion = %+v, %v", d, err)
 		}
-		if err := c.Audit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
 	})
 }
 
@@ -635,9 +626,6 @@ func TestDeletionLeavesNoStep(t *testing.T) {
 		}
 		if n := len(page.GetEntries()); n != want {
 			c.t.Errorf("%d steps are left, want %d", n, want)
-		}
-		if err := c.Audit(c.t.Context()); err != nil {
-			c.t.Error(err)
 		}
 	}
 	t.Run("during the deletion", func(t *testing.T) {
@@ -738,9 +726,6 @@ func TestARestoreStopsADeletion(t *testing.T) {
 			if n := step(c, next); n != 1 {
 				t.Fatalf("%d steps, want the refused deletion to leave 1", n)
 			}
-			if err := next.Audit(t.Context()); err != nil {
-				t.Fatal(err)
-			}
 			if _, err := next.DeleteStream(t.Context(), goneRequest()); err != nil {
 				t.Fatal(err)
 			}
@@ -752,9 +737,6 @@ func TestARestoreStopsADeletion(t *testing.T) {
 			}
 			if n := step(c, next); n != 0 {
 				t.Errorf("%d steps are left", n)
-			}
-			if err := next.Audit(t.Context()); err != nil {
-				t.Error(err)
 			}
 		})
 	}
@@ -864,29 +846,4 @@ func TestDeletionRemovesALongFailure(t *testing.T) {
 		t.Errorf("%d rows of the failure are left", n)
 	}
 	c.gone("index")
-}
-
-// An operator clears the lane of a subscriber that has read the stream, and it
-// starts again before the deletion commits. That equals a deletion before both,
-// so it may succeed. The new start then gets nothing of the stream.
-func TestDeletionBesideAClearedLane(t *testing.T) {
-	c := newRaceCell(t)
-	g, other := c.other(), c.other()
-	g.db = &rival{Transactor: g.db, action: func(attempt int) error {
-		if attempt > 1 {
-			return nil
-		}
-		if _, err := other.db.Transact(func(tx fdb.Transaction) (any, error) {
-			tx.Clear(other.key(0, "lane", "reader"))
-			return nil, nil
-		}); err != nil {
-			return err
-		}
-		_, err := other.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "reader"}.Build())
-		return err
-	}}
-	if _, err := g.DeleteStream(t.Context(), goneRequest()); err != nil {
-		t.Fatal(err)
-	}
-	c.gone()
 }

@@ -622,7 +622,7 @@ func checkEmissionOwnerRecord(t *testing.T, e *emissionCell) {
 			{"unreadable", put([]byte("corrupt")), connect.CodeDataLoss, "is damaged"},
 			{"empty", put(nil), connect.CodeDataLoss, "is damaged"},
 			{"missing", cellstate.Delete(key, cellstate.Any), connect.CodeDataLoss, "is missing"},
-			{"another", put(another), connect.CodeDataLoss, "either can be damaged"},
+			{"another", put(another), connect.CodeDataLoss, "does not belong to every lane"},
 			{"newer", put(newer), connect.CodeFailedPrecondition, "a newer urdr version"},
 		} {
 			e.must(cellstate.Apply(t.Context(), e.Cell, 0, tc.to))

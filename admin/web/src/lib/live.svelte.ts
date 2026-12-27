@@ -1,7 +1,6 @@
 // live keeps what every page shows of the application up to date: its
 // status, polled while the tab is visible, and what it registered.
 import {
-	AuditStatus_State,
 	LedgerStatus_State,
 	type Application,
 	type GetStatusResponse,
@@ -138,7 +137,7 @@ export function done(p: Progress): number {
 
 // Health is how the application's background work is: "ok" when all of it
 // runs, "warn" when some retries, "bad"
-// when a reactor stopped, or the log or a ledger is not what it has to be.
+// when a reactor stopped, or a ledger is not what it has to be.
 export type Health = 'ok' | 'warn' | 'bad' | 'unknown';
 
 export function healthOf(status: GetStatusResponse | undefined): Health {
@@ -155,9 +154,6 @@ export type Trouble = { title: string; text: string; bad: boolean };
 
 export function troubles(status: GetStatusResponse): Trouble[] {
 	const out: Trouble[] = [];
-	if (status.audit?.state === AuditStatus_State.DAMAGED) {
-		out.push({ title: 'The log is damaged', text: 'The Cell has stopped. Restore it from a backup.', bad: true });
-	}
 	for (const l of status.ledgers) {
 		const title = 'The ledger of the skips';
 		if (l.state === LedgerStatus_State.OTHER) {

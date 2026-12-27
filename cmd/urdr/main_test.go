@@ -38,7 +38,6 @@ type fakeAdmin struct {
 	// statusErr is GetStatus's error, if any.
 	statusErr error
 	// GetStatus has them too.
-	audit      *urdrv1.AuditStatus
 	operations []*urdrv1.RunningOperation
 	ledgers    []*urdrv1.LedgerStatus
 	unresolved []*urdrv1.Progress
@@ -68,7 +67,6 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 			urdrv1.Progress_builder{Name: "mailer", TotalEvents: 15, Lag: durationpb.New(0)}.Build(),
 			urdrv1.Progress_builder{Name: "biller", TotalEvents: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
 		}, f.unresolved...),
-		Audit:      f.audit,
 		Operations: f.operations,
 		Ledgers:    f.ledgers,
 	}.Build(), nil
@@ -264,7 +262,6 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 	addr := serve(t, &fakeAdmin{
 		unresolved: []*urdrv1.Progress{urdrv1.Progress_builder{Name: "list", TotalEvents: 15, Behind: 2, Lag: durationpb.New(time.Second),
 			Oldest: "p1", OldestAt: at, FullShards: 1, FullSince: at, Waiting: 2, WaitingSince: at, UnknownSends: 3, UnknownSince: at, OperatorSkips: 4, Frozen: true}.Build()},
-		audit: urdrv1.AuditStatus_builder{State: urdrv1.AuditStatus_STATE_STALE, SucceededAt: at, ExpiresAt: at}.Build(),
 		operations: []*urdrv1.RunningOperation{urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_VIEW_SWITCH, Id: "s1",
 			Stage: urdrv1.RunningOperation_STAGE_PREPARED, Number: 7, View: "list", BegunAt: at}.Build(),
 			urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_GROUP_HANDOVER, Id: "h1", Stage: urdrv1.RunningOperation_STAGE_FROZEN,
@@ -294,8 +291,6 @@ func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
 		"LEDGER STATE ID REACTORS",
 		"skips other ledger-1 list",
 		"skips ready ledger-2 mail,stock",
-		"",
-		"audit: stale, last success " + when + ", valid until " + when,
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

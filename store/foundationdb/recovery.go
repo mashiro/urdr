@@ -9,6 +9,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -179,13 +181,10 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string, fresh bool) (*boo
 		return &done, err
 	}
 	tx.Set(identityKey(g.domain), identity{epoch: epoch, key: b.id.key, state: domainFenced, previous: b.id.epoch}.pack())
-	tx.Set(g.auditKey(), auditState{epoch: epoch}.pack())
-	tx.Set(g.fenceKey(), []byte(epoch))
+	tx.Set(g.domainEpochKey(), []byte(epoch))
 	g.restartControls(tx, epoch)
 	// Wake the sweeps that sleep. They answer without a read until then.
 	tx.Set(g.key(0, "wake", sweepQueue), []byte(rand.Text()[:8]))
-	// The new epoch verifies the whole log before the first delivery.
-	tx.ClearRange(tupleChildren(tuple.Tuple{"audit_cut", g.domain, g.source}.Pack()))
 	return &done, nil
 }
 
@@ -216,19 +215,26 @@ func (g *gateway) endEpoch(tx fdb.Transaction, b *bound) error {
 	return nil
 }
 
+const (
+	// inspectPage is how many rows one transaction of an inspection reads.
+	inspectPage = 256
+	// inspectWorkers is how many shards an inspection reads at once.
+	inspectWorkers = 8
+)
+
 // eachPage reads a range in pages of their own transactions. The caller knows
 // that nothing writes to it.
 func (g *gateway) eachPage(ctx context.Context, rng fdb.KeyRange, visit func(fdb.ReadTransaction, []fdb.KeyValue) error) error {
 	begin := rng.Begin.FDBKey()
 	for {
 		page, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]fdb.KeyValue, error) {
-			rows := tx.GetRange(fdb.KeyRange{Begin: begin, End: rng.End}, fdb.RangeOptions{Limit: auditLanePageSize}).GetSliceOrPanic()
+			rows := tx.GetRange(fdb.KeyRange{Begin: begin, End: rng.End}, fdb.RangeOptions{Limit: inspectPage}).GetSliceOrPanic()
 			return &rows, visit(tx, rows)
 		})
 		if err != nil {
 			return err
 		}
-		if len(*page) < auditLanePageSize {
+		if len(*page) < inspectPage {
 			return nil
 		}
 		begin = append(slices.Clone((*page)[len(*page)-1].Key), 0)
@@ -236,9 +242,9 @@ func (g *gateway) eachPage(ctx context.Context, rng fdb.KeyRange, visit func(fdb
 }
 
 // subscribers returns the names that have a lane on any shard, a start record, a
-// marker or a contract. The others stay when an operator clears the lanes, and a
-// marker can then still say that the subscriber runs. A key without a valid name comes
-// back as damage beside the names, because no process can run under it.
+// marker or a contract. When the lanes are lost, a marker can still say that the
+// subscriber runs. A key without a valid name comes back as damage beside the
+// names, because no process can run under it.
 func (g *gateway) subscribers(ctx context.Context) (names []string, damaged, err error) {
 	found := map[string]bool{}
 	collect := func(rng fdb.KeyRange, name func(string) string) error {
@@ -274,11 +280,10 @@ func (g *gateway) subscribers(ctx context.Context) (names []string, damaged, err
 	return slices.Sorted(maps.Keys(found)), damaged, nil
 }
 
-// holdSubscriber pauses a subscriber and revokes its grants. A lane that an
-// operator cleared stays so, and takes the pause from the marker. Damage must
-// not keep the domain between two states, so a marker that nobody can read or
-// that is behind the lanes gets replaced. Inspect reports a damaged start record
-// or contract.
+// holdSubscriber pauses a subscriber and revokes its grants. Damage must not
+// keep the domain between two states, so a marker that nobody can read or that
+// is behind the lanes gets replaced. A lost or damaged lane stays so, and Inspect
+// reports it.
 func (g *gateway) holdSubscriber(tx fdb.Transaction, name string) error {
 	lanes := subscriberLanes(g.readLanes(tx, name), nil)
 	var reached, version uint64
@@ -366,8 +371,7 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 	if behind != "" {
 		report.Problems = append(report.Problems, recovery.Problem{Check: "version", Detail: behind})
 	}
-	// The audit reads every event, its place in its stream and every lane.
-	if err := found("log", g.auditShards(ctx, false)); err != nil {
+	if err := found("log", g.inspectLogs(ctx)); err != nil {
 		return err
 	}
 	if err := found("shards", g.inspectShards(ctx)); err != nil {
@@ -419,7 +423,77 @@ func damage(format string, args ...any) error {
 	return connect.Errorf(connect.CodeDataLoss, format, args...)
 }
 
-// inspectShards finds data that no process of this layout reads or audits.
+// inspectLogs reads every event and its place in its stream.
+func (g *gateway) inspectLogs(ctx context.Context) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(g.shards, inspectWorkers) {
+		wg.Go(func() {
+			for j := int(next.Add(1) - 1); j < g.shards && ctx.Err() == nil; j = int(next.Add(1) - 1) {
+				if err := g.inspectLog(ctx, j); err != nil {
+					cancel(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+func (g *gateway) inspectLog(ctx context.Context, j int) error {
+	type end struct {
+		n    uint64
+		last string
+	}
+	e, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*end, error) {
+		counterF, rows := tx.Get(g.key(j, "counter")), g.lastRow(tx, j).GetSliceOrPanic()
+		counter := counterF.MustGet()
+		if deleting(counter) {
+			if _, err := g.deletingRef(tx, j, counter); err != nil {
+				return nil, err
+			}
+		}
+		n, err := g.total(counter)
+		if err != nil {
+			return nil, err
+		}
+		if (n == 0) != (len(rows) == 0) {
+			return nil, gap()
+		}
+		if n == 0 {
+			return new(end), nil
+		}
+		return &end{n, string(rows[0].Key)}, nil
+	})
+	if err != nil {
+		return err
+	}
+	after := ""
+	for left := e.n; left > 0; {
+		n := int(min(left, inspectPage))
+		page, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]*v.ClusterRecord, error) {
+			records, err := g.stampedPage(tx, j, after, n, true)
+			return &records, err
+		})
+		if err != nil {
+			return err
+		}
+		after = (*page)[n-1].GetPosition()
+		left -= uint64(n)
+	}
+	if e.n == 0 {
+		return nil
+	}
+	s, err := g.stamp(j, after)
+	if err != nil || string(g.key(j, "log", s)) != e.last {
+		return gap()
+	}
+	return nil
+}
+
+// inspectShards finds data that no process of this layout reads.
 func (g *gateway) inspectShards(ctx context.Context) error {
 	all, last := tupleChildren(tuple.Tuple{[]byte(g.domain)}.Pack()), fdb.Key(tuple.Tuple{[]byte(g.domain), g.shards}.Pack())
 	first := fdb.Key(tuple.Tuple{[]byte(g.domain), 0}.Pack())
@@ -453,8 +527,8 @@ func (g *gateway) inspectSubscriber(ctx context.Context, name string, report *re
 	return err
 }
 
-// inspectHeads finds a stream that names an event the log does not have. The
-// audit only looks from the log to the streams.
+// inspectHeads finds a stream that names an event the log does not have.
+// inspectLogs only looks from the log to the streams.
 func (g *gateway) inspectHeads(ctx context.Context, j int) error {
 	return g.eachPage(ctx, tupleChildren(g.key(j, "head")), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
 		type last struct {
@@ -554,7 +628,7 @@ func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 				if raw == nil {
 					return damage("a command outcome of stream %s/%s names an event that is not in the log", s.ref.Type, s.ref.ID)
 				}
-				// The audit reports a damaged row. A deleted event has none.
+				// inspectLogs reports a damaged row. A deleted event has none.
 				j := g.shard(s.ref)
 				if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: s.key, Value: raw}, rec); err == nil && rec.HasEvent() && (streamRef(rec) != s.ref || rec.GetVersion() != s.version) {
 					return damage("a command outcome of stream %s/%s names another event", s.ref.Type, s.ref.ID)
@@ -589,8 +663,8 @@ func (g *gateway) inspectLanes(ctx context.Context, j int) error {
 				return gap()
 			}
 			switch name := fields[3]; {
-			case err != nil || l.Halted || !g.soundLane(j, l, tail):
-				return damage("shard %d of subscriber %q is damaged: clear its lane and start it again", j, name)
+			case err != nil || !g.soundLane(j, l, tail):
+				return damage("shard %d of subscriber %q is damaged: restore another backup", j, name)
 			case !l.Paused || l.Active != nil:
 				return damage("shard %d of subscriber %q runs or holds a grant", j, name)
 			}

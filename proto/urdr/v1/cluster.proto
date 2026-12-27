@@ -560,20 +560,12 @@ message SetHandlerVersionRequest {
 }
 message SetHandlerVersionResponse {}
 
-// CellInspectService is for operators. External event consumers use audited replay.
+// CellInspectService is for operators. External event consumers use replay.
 service CellInspectService {
   rpc ReadEvent(ReadEventRequest) returns (ReadEventResponse);
   rpc ReadLatest(ReadLatestRequest) returns (ReadLatestResponse);
   rpc ListStreams(Inspection.ListStreamsRequest) returns (Inspection.ListStreamsResponse);
   rpc ReadActivity(ReadActivityRequest) returns (ReadActivityResponse);
-  // ReadAudit also answers while the audit is missing, has expired or stopped
-  // the Cell.
-  rpc ReadAudit(ReadAuditRequest) returns (ReadAuditResponse);
-}
-
-message ReadAuditRequest {}
-message ReadAuditResponse {
-  AuditStatus audit = 1;
 }
 
 message Inspection {

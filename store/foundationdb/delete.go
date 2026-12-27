@@ -196,8 +196,7 @@ func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, 
 // write could hold back the deletion forever. The lanes are read as they were
 // at the read version, which decides correctly for the commit too:
 //   - A lane never moves back, and it parks only events after its checkpoint.
-//     Once it has read the stream it stays so. An operator can clear a lane and
-//     start it again, which is then the same as doing so after the deletion.
+//     Once it has read the stream it stays so.
 //   - A handover gives a frozen lane the parked streams of another one, so it
 //     conflicts with their entries.
 //   - Only a lane that is new or has not started can become unread. These
@@ -230,7 +229,9 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 		}
 		l, err := readLane(row.Value)
 		if err != nil {
-			return err
+			// Nobody can tell what a damaged lane has read.
+			unread[name] = true
+			continue
 		}
 		if err := l.Effects.CanDelete(ref); err != nil {
 			return err
@@ -460,9 +461,9 @@ func (g *gateway) stepEvents(tx fdb.ReadTransaction, j int, r *v.ApplyStateReque
 	return out
 }
 
-// auditHead verifies live rows against the frozen directory even between
+// frozenHead verifies live rows against the frozen directory even between
 // cleanup transactions. A remaining live row after cleanup is corruption.
-func (g *gateway) auditHead(tx fdb.ReadTransaction, ref store.StreamRef, raw []byte) ([]byte, error) {
+func (g *gateway) frozenHead(tx fdb.ReadTransaction, ref store.StreamRef, raw []byte) ([]byte, error) {
 	if !gone(raw) {
 		return raw, nil
 	}

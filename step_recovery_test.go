@@ -17,26 +17,26 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// haltedShard answers about one shard as a Cell with a halted lane does.
-type haltedShard struct {
+// damagedShard answers about one shard as a Cell with a damaged lane does.
+type damagedShard struct {
 	*urdrtest.Cluster
-	shard int // allShards halts every one
+	shard int // allShards is every one
 }
 
 const allShards = -1
 
-func (c haltedShard) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
+func (c damagedShard) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
 	if j, err := c.ShardOf(r.GetPosition()); err != nil || j == c.shard || c.shard == allShards {
-		return nil, connect.NewError(connect.CodeDataLoss, "subscriber lane halted")
+		return nil, connect.NewError(connect.CodeDataLoss, "the lane is damaged")
 	}
 	return c.Cluster.PassedEvent(ctx, r)
 }
 
 // The steps that a crash left on the other shards must not wait for an operator.
-func TestStepRecoveryGoesOnBesideAHaltedLane(t *testing.T) {
+func TestStepRecoveryGoesOnBesideADamagedLane(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		c := haltedShard{Cluster: urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 4})}
+		c := damagedShard{Cluster: urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 4})}
 		// steps runs an App until nothing is left to do.
 		steps := func(cell urdr.Cell, work func(create func() string)) {
 			app, s := taskApp(cell)
@@ -58,12 +58,12 @@ func TestStepRecoveryGoesOnBesideAHaltedLane(t *testing.T) {
 				}
 				return tokens.End(t, out.Token)
 			})
-			// A halted shard delays the next grant of the group.
+			// A damaged lane delays the next grant of the group.
 			time.Sleep(time.Minute)
 			synctest.Wait()
 		}
 		shards := map[int]bool{}
-		steps(haltedShard{c.Cluster, allShards}, func(create func() string) {
+		steps(damagedShard{c.Cluster, allShards}, func(create func() string) {
 			for len(shards) < 4 {
 				j, err := c.ShardOf(create())
 				if err != nil {

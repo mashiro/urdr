@@ -10,9 +10,8 @@ import (
 	"github.com/mashiro/urdr/internal/emission"
 )
 
-// OperationsCell reads the audit and the running operations of a Cell.
+// OperationsCell reads the running operations of a Cell.
 type OperationsCell interface {
-	ReadAudit(context.Context, *v.ReadAuditRequest) (*v.ReadAuditResponse, error)
 	ReadOperations(context.Context, *v.ReadOperationsRequest) (*v.ReadOperationsResponse, error)
 }
 

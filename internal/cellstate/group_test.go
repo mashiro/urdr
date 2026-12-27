@@ -119,8 +119,7 @@ func TestRegisterReportsADamagedContract(t *testing.T) {
 }
 
 // The record of the first start and the lanes tell different things when one of
-// them is damaged. The error names the one that stands alone, because repairing
-// another one could move a healthy position.
+// them is damaged. The error names the one that stands alone.
 func TestGroupNamesTheDamagedRecord(t *testing.T) {
 	g := testContract()
 	data, err := proto.Marshal(g)
@@ -131,7 +130,7 @@ func TestGroupNamesTheDamagedRecord(t *testing.T) {
 	id := ContractID(g)
 	lane := func(id string) Owner { return Owner{ContractID: id, Started: true} }
 	start := func(id string) Owner { return Owner{ContractID: id, Started: true, Start: true} }
-	halted := Owner{Started: true, Damaged: true}
+	damaged := Owner{Started: true, Damaged: true}
 	for _, tc := range []struct {
 		name   string
 		stored *v.StateEntry
@@ -144,21 +143,21 @@ func TestGroupNamesTheDamagedRecord(t *testing.T) {
 		{"unregistered", nil, nil, false, false, 0, ""},
 		{"paused before the start", nil, []Owner{{}}, false, false, 0, ""},
 		{"complete", stored, []Owner{start(id), lane(id)}, true, true, 0, ""},
-		{"a halted lane without its contract", stored, []Owner{start(id), halted, lane(id)}, true, true, 0, ""},
-		{"a cleared lane", stored, []Owner{start(id), lane(id)}, false, false, 0, ""},
-		{"all lanes cleared", stored, []Owner{start(id)}, false, false, 0, ""},
+		{"a damaged lane without its contract", stored, []Owner{start(id), damaged, lane(id)}, true, true, 0, ""},
+		{"a lost lane", stored, []Owner{start(id), lane(id)}, false, false, 0, ""},
+		{"all lanes lost", stored, []Owner{start(id)}, false, false, 0, ""},
 		{"no start record", stored, []Owner{lane(id)}, true, true, 0, ""},
 		{"a Relay", nil, []Owner{start(""), lane("")}, true, false, connect.CodeFailedPrecondition, "is a Relay"},
-		{"a Relay with cleared lanes", nil, []Owner{start("")}, false, false, connect.CodeFailedPrecondition, "is a Relay"},
+		{"a Relay without lanes", nil, []Owner{start("")}, false, false, connect.CodeFailedPrecondition, "is a Relay"},
 		{"the start record of another", stored, []Owner{start("other"), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
 		{"the start record of a relay", stored, []Owner{start(""), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
 		{"a Relay with the start record of a group", nil, []Owner{start(id), lane("")}, true, false, connect.CodeDataLoss, "the start record of"},
 		// Nothing tells which side is damaged, even if most records agree.
-		{"the contract of another", stored, []Owner{start("other"), lane("other")}, true, false, connect.CodeDataLoss, "either can be damaged"},
-		{"one lane of another", stored, []Owner{start(id), lane(id), lane("other"), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
-		{"one lane of a relay", stored, []Owner{start(id), lane(id), lane("")}, true, false, connect.CodeDataLoss, "either can be damaged"},
-		{"a Relay with one lane of a group", nil, []Owner{start(""), lane(""), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
-		{"a contract without lanes that agree", stored, []Owner{start("other"), halted}, false, false, connect.CodeDataLoss, "the contract and the start record of"},
+		{"the contract of another", stored, []Owner{start("other"), lane("other")}, true, false, connect.CodeDataLoss, "does not belong to every lane"},
+		{"one lane of another", stored, []Owner{start(id), lane(id), lane("other"), lane(id)}, true, false, connect.CodeDataLoss, "does not belong to every lane"},
+		{"one lane of a relay", stored, []Owner{start(id), lane(id), lane("")}, true, false, connect.CodeDataLoss, "does not belong to every lane"},
+		{"a Relay with one lane of a group", nil, []Owner{start(""), lane(""), lane(id)}, true, false, connect.CodeDataLoss, "does not belong to every lane"},
+		{"a contract without lanes that agree", stored, []Owner{start("other"), damaged}, false, false, connect.CodeDataLoss, "the contract and the start record of"},
 		{"a lost contract", nil, []Owner{start(id), lane(id)}, true, false, connect.CodeDataLoss, "is missing"},
 		{"a lost contract without lanes", nil, []Owner{start(id)}, false, false, connect.CodeDataLoss, "is missing"},
 	} {
@@ -167,6 +166,30 @@ func TestGroupNamesTheDamagedRecord(t *testing.T) {
 			t.Errorf("%s = %v, %v, want %v", tc.name, got, err, tc.code)
 		} else if err != nil && !strings.Contains(err.Error(), tc.says) {
 			t.Errorf("%s = %v, want %q", tc.name, err, tc.says)
+		}
+	}
+}
+
+// Only a subscriber that never started may lack a position.
+func TestCheckLanes(t *testing.T) {
+	stored := v.StateEntry_builder{Version: 1}.Build()
+	started := []Owner{{Started: true}}
+	for _, tc := range []struct {
+		name   string
+		stored *v.StateEntry
+		owners []Owner
+		placed int
+		lost   bool
+	}{
+		{"never started", nil, nil, 0, false},
+		{"paused before the start", nil, []Owner{{}}, 0, false},
+		{"complete", stored, started, 2, false},
+		{"without one lane", nil, started, 1, true},
+		{"with the start record alone", nil, started, 0, true},
+		{"with the contract alone", stored, nil, 0, true},
+	} {
+		if err := CheckLanes("list", tc.stored, tc.owners, tc.placed, 2); (err != nil) != tc.lost || err != nil && connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Errorf("%s = %v, want lost %v", tc.name, err, tc.lost)
 		}
 	}
 }
@@ -215,37 +238,6 @@ func TestFrozenSubscriberTakesNoDecision(t *testing.T) {
 	}
 	if err := check(true); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "changes hands") {
 		t.Fatal(err)
-	}
-}
-
-// Only another contract tells a worker that an operation gave its group away.
-func TestHandedOver(t *testing.T) {
-	g := testContract()
-	entry := func(g *v.GroupContract) *v.StateEntry {
-		data, err := proto.Marshal(g)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v.StateEntry_builder{Version: 1, Value: data}.Build()
-	}
-	other, newer := testContract(), testContract()
-	other.SetRevision(g.GetRevision() + 1)
-	newer.ProtoReflect().SetUnknown([]byte{0x98, 0x06, 0x01})
-	for what, tc := range map[string]struct {
-		stored *v.StateEntry
-		want   bool
-		code   connect.Code
-	}{
-		"a cleared lane":             {entry(g), false, 0},
-		"a lost contract":            {nil, false, 0},
-		"another release":            {entry(other), true, 0},
-		"a newer version of urdr":    {entry(newer), true, 0},
-		"a contract that is damaged": {v.StateEntry_builder{Version: 1, Value: []byte("corrupt")}.Build(), false, connect.CodeDataLoss},
-	} {
-		got, err := HandedOver("notices", ContractID(g), tc.stored)
-		if got != tc.want || err != nil && connect.CodeOf(err) != tc.code || err == nil && tc.code != 0 {
-			t.Errorf("%s = %v, %v", what, got, err)
-		}
 	}
 }
 
