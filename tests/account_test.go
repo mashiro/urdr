@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
@@ -145,13 +144,12 @@ func openDatabase(t *testing.T, shards int, retention time.Duration, opts ...poo
 		t.Cleanup(pool.Close)
 	}
 	var err error
-	epochs := sync.OnceValue(func() recovery.EpochDirectory { return recovery.EpochDirectory(t.TempDir()) })
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
 		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention})
 		c = m
 		reopen = func(d time.Duration) (urdr.Cell, error) { return m.ReopenWithRetention(d) }
-		storage = func() (recovery.Storage, error) { return m.Recovery(epochs()), nil }
+		storage = func() (recovery.Storage, error) { return m.Recovery(), nil }
 	case "foundationdb":
 		id := "test-" + rand.Text()
 		file := os.Getenv("URDR_TEST_FDB_CLUSTER_FILE")
@@ -159,14 +157,14 @@ func openDatabase(t *testing.T, shards int, retention time.Duration, opts ...poo
 			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention))
 		}
 		storage = func() (recovery.Storage, error) {
-			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards, epochs())
+			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards)
 		}
 		c, err = reopen(retention)
 	case "postgres", "":
 		reopen = func(retention time.Duration) (urdr.Cell, error) {
 			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
 		}
-		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool, epochs()) }
+		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool) }
 		c, err = reopen(retention)
 	default:
 		t.Fatal("unknown URDR_TEST_CELL")

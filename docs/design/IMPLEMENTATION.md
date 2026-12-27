@@ -37,10 +37,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   IDs of retained events and invalidates old connections, grants, tokens and
   cursors. [Restore tests](../../celltest/restore.go) cover two restores of
   one backup with distinct epochs. [Application tests](../../tests/restore_test.go)
-  compare delivery, replay and subscription IDs. The [external epoch
-  registry](../../recovery/epochs.go) blocks reuse of a name and reopening
-  of an isolated backup. [Concurrent claims](../../recovery/epochs_test.go)
-  check both operations.
+  compare delivery, replay and subscription IDs.
 - [x] §§3.2, 4.2. [Tracked Views](../../tracked.go) now claim positions
   in the same transaction as the projection. [Applied](../../applied.go)
   reads evidence for each target. [Cell scenarios](../../tests/tracked_test.go)

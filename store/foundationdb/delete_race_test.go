@@ -17,7 +17,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
-	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -702,7 +701,7 @@ func TestARestoreStopsADeletion(t *testing.T) {
 		return len(out.GetEntries())
 	}
 	storage := func(c *raceCell) fdbStorage {
-		return fdbStorage{t: c.t, file: baseCluster, domain: c.domain, shards: 1, copies: new(int), epochs: recovery.EpochDirectory(c.t.TempDir())}
+		return fdbStorage{t: c.t, file: baseCluster, domain: c.domain, shards: 1, copies: new(int)}
 	}
 	for stage, name := range []string{"check", "events", "steps"} {
 		t.Run(name, func(t *testing.T) {

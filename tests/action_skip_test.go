@@ -178,7 +178,7 @@ func TestDurableActionSkip(t *testing.T) {
 				t.Fatal(err, saved)
 			}
 			restored := backup()
-			resumeTestBackup(t, restored.Recovery(recovery.EpochDirectory(t.TempDir())))
+			resumeTestBackup(t, restored.Recovery())
 			after, err := restored.Reopen()
 			if err != nil {
 				t.Fatal(err)

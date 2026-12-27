@@ -30,8 +30,7 @@ import (
 
 // Storage gives an operator access to the storage of one Cell. It works while
 // no Cell can open the storage. Its calls are safe to repeat after a lost
-// answer. A registry write can survive a failed storage transaction. If the
-// name was consumed without the corresponding change, isolate in a new epoch.
+// answer.
 type Storage interface {
 	io.Closer
 	// Isolate ends the current epoch at the last event of each shard and starts
@@ -47,9 +46,8 @@ type Storage interface {
 
 // NewEpoch returns a name for the history after a restore. Write it down
 // outside the restored storage before Isolate, to repeat the call with the same
-// value. Use the same external EpochRegistry on every recovery host so that
-// a backup cannot reuse a later name. Give the application's own
-// databases the same epoch.
+// value. Make a new one for every restore, also of the same backup. Give the
+// application's own databases the same epoch.
 func NewEpoch() string { return store.NewEpoch() }
 
 // Report is what Inspect found.

@@ -1419,12 +1419,11 @@ that lost the last commits.
    [FoundationDB](#restoring-a-foundationdb-domain). Do not combine tables or
    ranges from different times.
 3. **Isolate** the restored database. Choose an epoch with `recovery.NewEpoch`
-   and record it outside the database. Every recovery host must use the
-   same `recovery.EpochRegistry` for this source. It reserves the name before
-   the database changes. Repeat an interrupted call with the same name.
-   Only a database already in that isolation can finish it. If the registry
-   spent the name before the database changed, repeat with a fresh name.
-   Never change the registry to get past a refusal.
+   and record it outside the database, to repeat an interrupted call with the
+   same name. Use a new name for every restore, also when you restore the same
+   backup again or one that was made while the database was isolated. Two copies
+   with one name could give different events the same ID, and urdr cannot see
+   that.
    `Isolate` records where the old epoch ends on each shard, revokes all
    grants and pauses all subscribers. From then on the database refuses every
    process that opened it before, and no App can open it.
@@ -1445,10 +1444,8 @@ that lost the last commits.
    | Read models | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before the next step. |
 
 6. **Resume** with the epoch of step 3. `Resume` inspects again and refuses a
-   database with problems. If there are none, the registry consumes the right to
-   open that epoch. After an ambiguous result, repeat the call. It succeeds if the
-   database already opened. If the database stayed isolated but the registry
-   consumed the right, isolate in a new epoch and repeat all the checks.
+   database with problems. After an ambiguous result, repeat the call. It
+   succeeds if the database already opened.
 7. **Start the Apps** with new database credentials. Commands work again. Every
    subscriber stays paused, also one whose name the backup does not have.
    First call `Stream.Delete` again for the streams that were deleted after the
@@ -1460,8 +1457,7 @@ that lost the last commits.
    ones that send.
 
 ```go
-epochs := recovery.EpochDirectory("/mnt/recovery/shop-epochs")
-storage, err := postgres.OpenRecovery(ctx, url, epochs) // Or foundationdb.OpenRecovery.
+storage, err := postgres.OpenRecovery(ctx, url) // Or foundationdb.OpenRecovery.
 if err != nil {
 	return err
 }
@@ -1474,14 +1470,6 @@ if err != nil {
 	return err
 }
 ```
-
-Provision a private directory on independent durable storage before first
-use. `EpochDirectory` needs atomic directory creation and directory sync.
-Keep all entries permanently. Do not replace the directory with an empty
-one or restore it with the Cell. If its history is missing, stop recovery.
-If these filesystem guarantees are unavailable, implement `EpochRegistry`
-with conditional, durable writes on a separate service. Its calls must
-be independent of the Cell, which may be locked during `Resume`.
 
 The [example](../recovery/example_test.go) shows all the calls. Nothing
 resumes by itself. The steps cover one event database. urdr does not coordinate

@@ -44,12 +44,11 @@ type fdbStorage struct {
 	domain string
 	shards int
 	copies *int
-	epochs recovery.EpochRegistry
 }
 
 func newFDBStorage(t *testing.T, shards int) fdbStorage {
 	fdbtest.RequireClusters(t)
-	return fdbStorage{t: t, file: baseCluster, domain: rand.Text(), shards: shards, copies: new(int), epochs: recovery.EpochDirectory(t.TempDir())}
+	return fdbStorage{t: t, file: baseCluster, domain: rand.Text(), shards: shards, copies: new(int)}
 }
 
 func (s fdbStorage) Open(context.Context) (urdr.Cell, error) {
@@ -62,7 +61,7 @@ func (s fdbStorage) Open(context.Context) (urdr.Cell, error) {
 }
 
 func (s fdbStorage) Recover(ctx context.Context) (recovery.Storage, error) {
-	return OpenDomainRecovery(ctx, s.file, s.domain, s.domain, s.shards, s.epochs)
+	return OpenDomainRecovery(ctx, s.file, s.domain, s.domain, s.shards)
 }
 
 func (s fdbStorage) gateway(t *testing.T) *gateway {
@@ -201,10 +200,7 @@ func TestInterruptedIsolate(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch := recovery.NewEpoch()
-	if ok, err := s.epochs.Reserve(ctx, epoch); err != nil || !ok {
-		t.Fatal("reserve", err)
-	}
-	if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch, true) }); err != nil {
+	if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.CommitDecision(ctx, decision("a", "two", 2, 1)); !cellatomic.IsRestored(err) {
@@ -436,10 +432,7 @@ func TestSlowIsolate(t *testing.T) {
 	}
 	startList(t, g)
 	epoch := recovery.NewEpoch()
-	if ok, err := s.epochs.Reserve(ctx, epoch); err != nil || !ok {
-		t.Fatal("reserve", err)
-	}
-	if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch, true) }); err != nil {
+	if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch) }); err != nil {
 		t.Fatal(err)
 	}
 	r, err := s.Recover(ctx)

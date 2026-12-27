@@ -25,13 +25,12 @@ import (
 )
 
 type pgStorage struct {
-	t      *testing.T
-	pool   *pgxpool.Pool
-	epochs recovery.EpochRegistry
+	t    *testing.T
+	pool *pgxpool.Pool
 }
 
 func newPGStorage(t *testing.T, pool *pgxpool.Pool) pgStorage {
-	return pgStorage{t: t, pool: pool, epochs: recovery.EpochDirectory(t.TempDir())}
+	return pgStorage{t: t, pool: pool}
 }
 
 // another returns a pool that its Cell or recovery.Storage can close.
@@ -58,12 +57,12 @@ func (s pgStorage) Recover(ctx context.Context) (recovery.Storage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return postgres.NewRecovery(ctx, pool, s.epochs)
+	return postgres.NewRecovery(ctx, pool)
 }
 
 func (s pgStorage) Backup(t *testing.T) func() celltest.Storage {
 	restore := postgrestest.Backup(t, s.pool)
-	return func() celltest.Storage { return pgStorage{t, restore(), s.epochs} }
+	return func() celltest.Storage { return pgStorage{t, restore()} }
 }
 
 func TestRestore(t *testing.T) {
@@ -338,7 +337,7 @@ func TestInspectFindsDamage(t *testing.T) {
 		"emission   ":  `UPDATE urdr_emission_records SET value='bad' WHERE key LIKE 'contract/%'`,
 	} {
 		t.Run(want, func(t *testing.T) {
-			copied := pgStorage{t, backup(), s.epochs}
+			copied := pgStorage{t, backup()}
 			if _, err := copied.pool.Exec(ctx, damage); err != nil {
 				t.Fatal(err)
 			}
