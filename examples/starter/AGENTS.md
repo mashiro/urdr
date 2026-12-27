@@ -77,8 +77,8 @@ go run ./cmd/server
   handler. Deduplicate by `Delivery.Position` and return success after
   the write commits. The same handler can rebuild with `Stream.Replay`
   without changing the live View's progress. When a row combines many
-  streams, `urdr.ApplyOnce` deduplicates for a handler of batches, for
-  `urdr.ObserveBatch` and `Stream.ReplayBatch`.
+  streams, insert the position into a table with a unique key in the same
+  transaction as the write, and skip an event whose position is there.
 - **Command ids and expected versions.** A command's optional
   `command_id` is a UUID the client makes: a request sent again with it
   gets the recorded outcome, if any. On an existing task, the optional

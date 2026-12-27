@@ -1972,7 +1972,7 @@ need them — never in `urdr` or `store`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `NewList`, `By`, `Ascending`, `Descending`, `WithListVersion`, `WithFormerList`, `WithSameRowsAsState`, `RowsBy`, `LoadBoth`, `Loaded`, `View`, `Action`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -1980,7 +1980,7 @@ need them — never in `urdr` or `store`.
 | `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
-| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
+| `github.com/mashiro/urdr/receipts/postgres` | Evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/urdrtest` | Unit and integration testing helpers |
 | `github.com/mashiro/urdr/admin` | Embedded web console, `Standalone`, `Serve`, `BasicAuth`, `AuthFunc` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | Code generator for command/query wiring and event unions |
@@ -2422,7 +2422,7 @@ row of the read model holds, whatever database it is in:
 | A row or document holds | Apply an event by | Extra data |
 | --- | --- | --- |
 | Data of one stream | Writing only when `d.Version` is newer than the stored version | A version per row |
-| Data of many streams, such as a total per SKU | `urdr.ApplyOnce` | A receipt per event |
+| Data of many streams, such as a total per SKU | Recording `d.Position` in the same transaction | A receipt per event |
 | Data in a service without transactions | A conditional write on `d.Version`, or an idempotency key made from the model's name and `d.Position` | Whatever the service keeps |
 
 **One stream per row.** Store `d.Version` with the data and make the check
@@ -2439,40 +2439,36 @@ whole row. When a write depends on earlier ones, such as adding to a count,
 use receipts or rebuild into a separate destination.
 
 **Many streams per row.** Versions of different streams cannot be compared,
-so record each event. `urdr.ApplyOnce` leaves out events that already have a
-receipt and passes on the rest in order. It gets the transaction and the
-receipts from an `urdr.Receipts`. For a model written through `pgx`, that is
-the `receipts/postgres` package, whatever Cell the App uses:
+so record each event. Write the receipt of the event and the total in the same
+transaction. This works with any database that has transactions, whatever
+Cell the App uses:
 
 ```go
-import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
-
-// CREATE TABLE sku_receipts (position text COLLATE "C" PRIMARY KEY)
-receipts := pgreceipts.New(pool, "sku_receipts")
-apply := urdr.ApplyOnce(receipts,
-    func(ctx context.Context, tx pgx.Tx, batch []urdr.Delivery[*cartv1.CartEvent]) error {
-        return addToSkus(ctx, tx, batch) // write through tx only
+// CREATE TABLE seen (position text COLLATE "C" PRIMARY KEY)
+urdr.Observe(totals, carts, func(ctx context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
+    return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+        seen, err := tx.Exec(ctx, `INSERT INTO seen (position) VALUES ($1) ON CONFLICT DO NOTHING`, d.Position)
+        if err != nil || seen.RowsAffected() == 0 {
+            return err
+        }
+        return addToTotals(ctx, tx, d.Event) // write through tx only
     })
-urdr.ObserveBatch(totals, carts, apply)
+})
 ```
 
-For another database, implement `urdr.Receipts` once. The
-[source](../receipts/postgres/postgres.go) of `receipts/postgres` can serve as a
-sample. It needs two operations: a transaction, and an insert that reports
-which positions were new. Two concurrent transactions must not both commit one
-position as new. A unique key usually ensures this. Positions can differ in
-case alone, so the column must compare them byte for byte. Some databases
-ignore case by default, and would lose events.
+Two concurrent transactions must not both commit one position as new. A unique
+key ensures this. Positions can differ in case alone, so the column must
+compare them byte for byte. Some databases ignore case by default, and would
+lose events.
 
-The receipts must be in the same database as the model, and each model needs
-its own. Keep them as long as the model: positions are unordered, so there is
-no point below which they can be deleted. A replay into the same model adds
-only the events it lacks. To build it again from nothing, start with empty
-receipts too.
+Each model needs receipts of its own, kept as long as the model: positions are
+unordered, so there is no point below which they can be deleted. A replay into
+the same model adds only the events it lacks. To build it again from nothing,
+start with an empty table of receipts too.
 
-Handlers for different shards run at once and can update the same rows. Add up
-the batch first and update the rows in a fixed order, such as by SKU, to
-avoid deadlocks. `receipts/postgres` runs the transaction again after one.
+Handlers for different shards run at once and can update the same rows. With
+`ObserveBatch`, one transaction can take the whole batch. Add it up first and
+update the rows in a fixed order, such as by SKU, to avoid deadlocks.
 
 **No shared transaction.** Do not save a receipt separately from the write. A
 crash between the two loses or repeats the change. If the service offers

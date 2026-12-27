@@ -526,9 +526,6 @@ release wait in the same way before activation.
   ordered batches for one stream type within a shard. A successful handler
   acknowledges the entire batch. A failed attempt may repeat writes.
   Receipts and effects belong in the same destination transaction.
-  `ApplyOnce` filters out events with a receipt. The application supplies
-  the transaction and stores the receipts, in any database. `receipts/postgres`
-  does both for a read model written through `pgx`.
 - **Tracked Views** (optional): one generation of a View commits its updates
   together with one record per event, under the View's name, the generation's
   random ID and the event's position. A record is `applied` or `omitted` and
@@ -924,8 +921,8 @@ that were deleted after the backup come back. See
 - Archiving tiers and crypto-shredding.
 - Moving a log between databases (export and import it offline, outside
   urdr).
-- Adapters for an application's own database, except for the receipts and the
-  evidence of `receipts/postgres`.
+- Adapters for an application's own database, except for the evidence of
+  `receipts/postgres`.
 
 ## Storage
 

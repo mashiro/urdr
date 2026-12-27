@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"slices"
 	"sync"
 	"testing"
 
@@ -25,42 +24,11 @@ func open(t *testing.T, sql string) *pgxpool.Pool {
 	return pool
 }
 
-func TestTakeReturnsTheNewPositions(t *testing.T) {
-	t.Parallel()
-	pool := open(t, `CREATE SCHEMA reports; CREATE TABLE reports."Sku receipts" (position text COLLATE "C" PRIMARY KEY)`)
-	r := postgres.New(pool, "reports.Sku receipts")
-	take := func(result error, positions ...string) (taken []string) {
-		t.Helper()
-		err := r.Transact(t.Context(), func(tx pgx.Tx) (err error) {
-			if taken, err = r.Take(t.Context(), tx, positions); err != nil {
-				return err
-			}
-			return result
-		})
-		if !errors.Is(err, result) {
-			t.Fatal(err)
-		}
-		slices.Sort(taken)
-		return taken
-	}
-	if got := take(errors.New("failed"), "a", "b"); !slices.Equal(got, []string{"a", "b"}) {
-		t.Fatalf("took %q", got)
-	}
-	// The failure took them back. Positions can differ in case alone.
-	if got := take(nil, "a", "A"); !slices.Equal(got, []string{"A", "a"}) {
-		t.Fatalf("took %q after a failure", got)
-	}
-	if got := take(nil, "a", "b"); !slices.Equal(got, []string{"b"}) {
-		t.Fatalf("took %q, want the new one", got)
-	}
-}
-
 // Batches of two shards can update the same rows in another order.
 func TestTransactRunsAgainAfterADeadlock(t *testing.T) {
 	t.Parallel()
-	pool := open(t, `CREATE TABLE receipts (position text COLLATE "C" PRIMARY KEY);
-		CREATE TABLE totals (sku text PRIMARY KEY, total bigint NOT NULL); INSERT INTO totals VALUES ('x', 0), ('y', 0)`)
-	r := postgres.New(pool, "receipts")
+	pool := open(t, `CREATE TABLE totals (sku text PRIMARY KEY, total bigint NOT NULL); INSERT INTO totals VALUES ('x', 0), ('y', 0)`)
+	r := postgres.NewViews(pool)
 	var holding, wg sync.WaitGroup
 	holding.Add(2)
 	var mu sync.Mutex
@@ -98,39 +66,13 @@ func TestTransactRunsAgainAfterADeadlock(t *testing.T) {
 	}
 }
 
-// Without a unique key every event would look new each time.
-func TestTakeRefusesATableWithoutAUniqueKey(t *testing.T) {
-	t.Parallel()
-	r := postgres.New(open(t, `CREATE TABLE receipts (position text)`), "receipts")
-	if err := r.Transact(t.Context(), func(tx pgx.Tx) error {
-		_, err := r.Take(t.Context(), tx, []string{"a"})
-		return err
-	}); err == nil {
-		t.Error("the table was accepted")
-	}
-}
-
-func TestNewRefusesAMalformedName(t *testing.T) {
-	t.Parallel()
-	for _, table := range []string{"", ".receipts", "reports."} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("New accepted %q", table)
-				}
-			}()
-			postgres.New(new(pgxpool.Pool), table)
-		}()
-	}
-}
-
 func TestTransactReturnsOtherErrorsAtOnce(t *testing.T) {
 	t.Parallel()
-	r := postgres.New(open(t, `SELECT 1`), "missing")
+	r := postgres.NewViews(open(t, `SELECT 1`))
 	runs := 0
 	err := r.Transact(t.Context(), func(tx pgx.Tx) error {
 		runs++
-		_, err := r.Take(context.WithoutCancel(t.Context()), tx, []string{"a"})
+		_, err := tx.Exec(context.WithoutCancel(t.Context()), `SELECT FROM missing`)
 		return err
 	})
 	if err == nil || runs != 1 {
@@ -138,17 +80,18 @@ func TestTransactReturnsOtherErrorsAtOnce(t *testing.T) {
 	}
 }
 
-// The index of the receipts holds the whole position, and PostgreSQL limits an
+// The index of the results holds the whole position, and PostgreSQL limits an
 // entry to 2704 bytes. Random bytes, because it would compress others.
-func TestTakeAcceptsTheLongestPosition(t *testing.T) {
+func TestViewsClaimTheLongestPosition(t *testing.T) {
 	t.Parallel()
-	r := postgres.New(open(t, `CREATE TABLE receipts (position text COLLATE "C" PRIMARY KEY)`), "receipts")
+	s := postgres.NewViews(open(t, postgres.ViewSchema))
+	g := register(t, s, generation("v1", "first"))
 	source, key := make([]byte, store.MaxSource), make([]byte, store.MaxKey)
 	_, _ = rand.Read(source)
 	_, _ = rand.Read(key)
 	pos := store.Position{Source: string(source), Epoch: store.NewEpoch(), Shard: store.MaxShards - 1, Key: string(key)}.String()
-	if err := r.Transact(t.Context(), func(tx pgx.Tx) error {
-		_, err := r.Take(t.Context(), tx, []string{pos})
+	if err := s.Transact(t.Context(), func(tx pgx.Tx) error {
+		_, err := s.Claim(t.Context(), tx, g, []string{pos})
 		return err
 	}); err != nil {
 		t.Error(err)

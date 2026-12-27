@@ -123,7 +123,7 @@ generated `Bind…` and `Serve…`. Other RPCs and startup code are omitted here
 When a single process keeps the index in memory, it rebuilds an empty index
 from history on restart and uses the same deduplication for replay and ordinary
 delivery. When several processes share the totals, the application provides the
-connection and tables. Processing equivalent to `ApplyOnce` adds only the
+connection and tables. Processing each event once adds only the
 events not yet applied, in the same transaction. The unit of deduplication is a
 single event, even if a batch is split or sent again.
 
@@ -482,7 +482,7 @@ operation and the number of events committed during failures separately.
 | Update on the application side | Minimum record | Available operations |
 | --- | --- | --- |
 | Full replacement with the latest state | The last version per stream. Keep the version after a cancellation too | Rejects old write-backs. Provides no evidence of application for individual events |
-| Aggregates of independent increments and decrements | A unique `ApplyOnce` receipt in the same transaction as the update | Deduplication. If the transaction fails, both are rolled back |
+| Aggregates of independent increments and decrements | A unique receipt in the same transaction as the update | Deduplication. If the transaction fails, both are rolled back |
 | A View with evidence | The processing result, with `(view ID, internal generation, eventID)` as its primary key | `Applied`. Skips and public switching too, where the destination store supports them |
 
 One receipt proves all the updates needed for its event. Updates that commit
