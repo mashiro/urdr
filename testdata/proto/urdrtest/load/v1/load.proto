@@ -18,9 +18,7 @@ service LoadService {
     option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
-  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = true;
-  }
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse);
 }
 
 message CreateCartRequest {
@@ -86,7 +84,7 @@ message GetTotalsResponse {
 }
 
 message GetSkuTotalsRequest {
-  string after = 1 [(urdr.v1.after) = true];
+  string after = 1;
   string sku = 2 [(buf.validate.field).string.min_len = 1];
 }
 

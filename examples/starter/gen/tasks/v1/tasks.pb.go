@@ -236,8 +236,8 @@ type CreateTaskResponse_builder struct {
 	// expected_version.
 	Version uint64
 	// Names the command's event, for a query that waits until a View has
-	// handled it (urdr.v1.after). No query here needs to: all read the events
-	// themselves.
+	// handled it (urdr.View.Await). No query here needs to: all read the
+	// events themselves.
 	Token string
 	// The record of the decision that this response is for.
 	Decision *v1.Decision

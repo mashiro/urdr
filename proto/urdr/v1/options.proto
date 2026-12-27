@@ -18,8 +18,8 @@ extend google.protobuf.MethodOptions {
   // Marks an RPC as a command. Its request marks one stream, or two.
   bool command = 369840;
   // Marks an RPC as a query. Its request marks the stream whose state
-  // answers it, or the token to await before the application's tables do, or
-  // its response marks the rows of a list.
+  // answers it, or its response marks the rows of a list. The service's
+  // implementation answers other queries itself, and they have no mark.
   bool query = 369841;
 }
 
@@ -49,14 +49,11 @@ extend google.protobuf.FieldOptions {
   // In a command's request, marks the uint64 field that holds the version
   // the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
   bool expected_version = 369842;
-  // In a query's request without a stream, marks the string field that holds
-  // the command token to await (urdr.AwaitQuery).
-  bool after = 369843;
   // In the response of a command or of a query on a stream, marks the uint64
   // field for the stream's version.
   bool version = 369844;
-  // In a command's response, marks the string field for the command token,
-  // which a query's after awaits.
+  // In a command's response, marks the string field for the command token
+  // (urdr.View.Await).
   bool token = 369845;
   // In a query's response, marks the repeated field for the rows of a list
   // (urdr.NewList), whose message is the row. The query answers a page, so the

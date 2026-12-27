@@ -536,8 +536,8 @@ release wait in the same way before activation.
   under the version of the [emission contract](#emission-contract).
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
-- **Queries** read stream state or call application handlers. Generated
-  queries with `after` can wait on the View that feeds the index.
+- **Queries** read stream state or call application handlers. A query
+  can wait on the View that feeds the index.
 
 ## 6. Reacting to events
 

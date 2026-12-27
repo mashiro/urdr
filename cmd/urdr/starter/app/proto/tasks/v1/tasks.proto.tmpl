@@ -68,8 +68,8 @@ message CreateTaskResponse {
   // expected_version.
   uint64 version = 2 [(urdr.v1.version) = true];
   // Names the command's event, for a query that waits until a View has
-  // handled it (urdr.v1.after). No query here needs to: all read the events
-  // themselves.
+  // handled it (urdr.View.Await). No query here needs to: all read the
+  // events themselves.
   string token = 3 [(urdr.v1.token) = true];
   // The record of the decision that this response is for.
   urdr.v1.Decision decision = 4;

@@ -1154,19 +1154,19 @@ const file_urdrtest_load_v1_load_proto_rawDesc = "" +
 	"\x10GetTotalsRequest\x12 \n" +
 	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x05R\x05items\"M\n" +
-	"\x13GetSkuTotalsRequest\x12\x1b\n" +
-	"\x05after\x18\x01 \x01(\tB\x05\x98˴\x01\x01R\x05after\x12\x19\n" +
+	"\x05items\x18\x01 \x01(\x05R\x05items\"F\n" +
+	"\x13GetSkuTotalsRequest\x12\x14\n" +
+	"\x05after\x18\x01 \x01(\tR\x05after\x12\x19\n" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\",\n" +
 	"\x14GetSkuTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x03R\x05items2\xd7\x03\n" +
+	"\x05items\x18\x01 \x01(\x03R\x05items2\xd0\x03\n" +
 	"\vLoadService\x12^\n" +
 	"\n" +
 	"CreateCart\x12#.urdrtest.load.v1.CreateCartRequest\x1a$.urdrtest.load.v1.CreateCartResponse\"\x05\x80˴\x01\x01\x12U\n" +
 	"\aAddItem\x12 .urdrtest.load.v1.AddItemRequest\x1a!.urdrtest.load.v1.AddItemResponse\"\x05\x80˴\x01\x01\x12U\n" +
 	"\aGetCart\x12 .urdrtest.load.v1.GetCartRequest\x1a!.urdrtest.load.v1.GetCartResponse\"\x05\x88˴\x01\x01\x12T\n" +
-	"\tGetTotals\x12\".urdrtest.load.v1.GetTotalsRequest\x1a#.urdrtest.load.v1.GetTotalsResponse\x12d\n" +
-	"\fGetSkuTotals\x12%.urdrtest.load.v1.GetSkuTotalsRequest\x1a&.urdrtest.load.v1.GetSkuTotalsResponse\"\x05\x88˴\x01\x01B\xc1\x01\n" +
+	"\tGetTotals\x12\".urdrtest.load.v1.GetTotalsRequest\x1a#.urdrtest.load.v1.GetTotalsResponse\x12]\n" +
+	"\fGetSkuTotals\x12%.urdrtest.load.v1.GetSkuTotalsRequest\x1a&.urdrtest.load.v1.GetSkuTotalsResponseB\xc1\x01\n" +
 	"\x14com.urdrtest.load.v1B\tLoadProtoP\x01Z<github.com/mashiro/urdr/internal/gen/urdrtest/load/v1;loadv1\xa2\x02\x03ULX\xaa\x02\x10Urdrtest.Load.V1\xca\x02\x10Urdrtest\\Load\\V1\xe2\x02\x1cUrdrtest\\Load\\V1\\GPBMetadata\xea\x02\x12Urdrtest::Load::V1b\x06proto3"
 
 var file_urdrtest_load_v1_load_proto_msgTypes = make([]protoimpl.MessageInfo, 14)

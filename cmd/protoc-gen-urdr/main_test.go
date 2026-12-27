@@ -100,6 +100,15 @@ func drop(f *descriptorpb.FileDescriptorProto, msg, name string) {
 	m.Field = slices.DeleteFunc(m.Field, func(other *descriptorpb.FieldDescriptorProto) bool { return other == d })
 }
 
+// another adds a copy of the field with the name another.
+func another(f *descriptorpb.FileDescriptorProto, msg, name string) *descriptorpb.FieldDescriptorProto {
+	m, d := message(f, msg), proto.Clone(field(f, msg, name)).(*descriptorpb.FieldDescriptorProto)
+	rename(d, "another")
+	d.Number = proto.Int32(99)
+	m.Field = append(m.Field, d)
+	return d
+}
+
 func rename(d *descriptorpb.FieldDescriptorProto, name string) {
 	d.Name, d.JsonName = proto.String(name), proto.String(name)
 }
@@ -230,7 +239,7 @@ func TestMarkedResponseFieldsAnswer(t *testing.T) {
 }
 
 func TestMarksInAnUnmarkedRPCAreRefused(t *testing.T) {
-	for _, rpc := range []string{"Deposit", "GetAccount", "ListLedger"} {
+	for _, rpc := range []string{"Deposit", "GetAccount", "ListAccounts"} {
 		_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
 			for _, m := range f.GetService()[0].GetMethod() {
 				if m.GetName() == rpc {
@@ -488,10 +497,8 @@ func TestGeneratesTheQueries(t *testing.T) {
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
 		"return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead, urdr.WithResponseVersion((*GetAccountResponse).SetVersion))",
-		"func NewAccountServiceListLedgerQuery(urdrAwaiter urdr.Awaiter,",
-		"return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)",
-		"func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse], listAccountsQuery urdr.Handler[*ListAccountsRequest, *ListAccountsResponse]) AccountServiceQueries {",
-		"func (q AccountServiceQueries) ListLedger(ctx context.Context, req *ListLedgerRequest) (*ListLedgerResponse, error) {",
+		"func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listAccountsQuery urdr.Handler[*ListAccountsRequest, *ListAccountsResponse]) AccountServiceQueries {",
+		"func (q AccountServiceQueries) ListAccounts(ctx context.Context, req *ListAccountsRequest) (*ListAccountsResponse, error) {",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
@@ -510,11 +517,6 @@ func TestAStateQueryAnswersWithTheVersionItsResponseMarks(t *testing.T) {
 	}
 	out, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
 		rename(field(f, "GetAccountResponse", "version"), "revision")
-		// A query on a stream has nothing to await, whatever a name says.
-		message(f, "GetAccountRequest").Field = append(message(f, "GetAccountRequest").Field, &descriptorpb.FieldDescriptorProto{
-			Name: proto.String("after"), Number: proto.Int32(9), JsonName: proto.String("after"),
-			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
-		})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -531,13 +533,9 @@ func TestQueryOptionErrors(t *testing.T) {
 	}{
 		"neither": {func(f *descriptorpb.FileDescriptorProto) {
 			mark(f, "GetAccountRequest", "account_id", nil)
-		}, "marks a field (urdr.v1.stream) or (urdr.v1.after)"},
-		"both": {func(f *descriptorpb.FileDescriptorProto) {
-			mark(f, "ListLedgerRequest", "account_id", anyStream())
-		}, "(urdr.v1.after) is for a query without a stream"},
+		}, "marks a field (urdr.v1.stream), or its response the rows"},
 		"two streams": {func(f *descriptorpb.FileDescriptorProto) {
-			mark(f, "ListLedgerRequest", "account_id", anyStream())
-			mark(f, "ListLedgerRequest", "after", anyStream())
+			another(f, "GetAccountRequest", "account_id")
 		}, "marks 2"},
 		"no rule": {func(f *descriptorpb.FileDescriptorProto) {
 			mark(f, "GetAccountRequest", "account_id", anyStream())
@@ -546,31 +544,19 @@ func TestQueryOptionErrors(t *testing.T) {
 			mark(f, "GetAccountRequest", "account_id", newStream())
 		}, "GetAccountRequest.account_id must set (urdr.v1.stream).existing = true: a query"},
 		"a stream id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			mark(f, "ListLedgerRequest", "page_size", anyStream())
+			field(f, "GetAccountRequest", "account_id").Type = descriptorpb.FieldDescriptorProto_TYPE_INT32.Enum()
 		}, "is not a string"},
-		"an after that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "after", urdrv1.E_After, proto.Bool(false))
-			flag(f, "ListLedgerRequest", "page_size", urdrv1.E_After, proto.Bool(true))
-		}, "is not a string"},
-		"an after without its mark": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "after", urdrv1.E_After, nil)
-		}, "ListLedgerRequest.after has no effect without (urdr.v1.after) = true"},
 		"a command's mark": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "page_token", urdrv1.E_CommandId, proto.Bool(true))
+			another(f, "GetAccountRequest", "account_id").Options = nil
+			flag(f, "GetAccountRequest", "another", urdrv1.E_CommandId, proto.Bool(true))
 		}, "(urdr.v1.command_id) is for a command"},
-		"a version without a stream": {func(f *descriptorpb.FileDescriptorProto) {
-			version := proto.Clone(field(f, "GetAccountResponse", "version")).(*descriptorpb.FieldDescriptorProto)
-			version.Number = proto.Int32(9)
-			response := message(f, "ListLedgerResponse")
-			response.Field = append(response.Field, version)
-		}, "(urdr.v1.version) is for a query on a stream"},
 		"a value without rows": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerRequest", "account_id", urdrv1.E_By, proto.Bool(true))
+			another(f, "GetAccountRequest", "account_id").Options = nil
+			flag(f, "GetAccountRequest", "another", urdrv1.E_By, proto.Bool(true))
 		}, "(urdr.v1.by) is for a query whose response marks (urdr.v1.rows)"},
 		"rows that are no messages": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "ListLedgerResponse", "amounts", urdrv1.E_Rows, proto.Bool(true))
-			flag(f, "ListLedgerRequest", "account_id", urdrv1.E_By, proto.Bool(true))
-			drop(f, "ListLedgerRequest", "after")
+			rows := field(f, "ListAccountsResponse", "accounts")
+			rows.Type, rows.TypeName = descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(), nil
 		}, "the rows of a list are a repeated message"},
 		"a filter that nothing reads": {func(f *descriptorpb.FileDescriptorProto) {
 			flag(f, "ListAccountsRequest", "email", urdrv1.E_By, nil)
@@ -578,9 +564,9 @@ func TestQueryOptionErrors(t *testing.T) {
 		"a list without a next page": {func(f *descriptorpb.FileDescriptorProto) {
 			drop(f, "ListAccountsResponse", "next_page_token")
 		}, "needs page_size and page_token in the request and next_page_token in the response"},
-		"a list with a token to await": {func(f *descriptorpb.FileDescriptorProto) {
+		"a list with a command ID": {func(f *descriptorpb.FileDescriptorProto) {
 			flag(f, "ListAccountsRequest", "email", urdrv1.E_By, proto.Bool(true))
-			flag(f, "ListAccountsRequest", "email", urdrv1.E_After, proto.Bool(true))
+			flag(f, "ListAccountsRequest", "email", urdrv1.E_CommandId, proto.Bool(true))
 		}, "ListAccountsRequest.email has a mark that a query with (urdr.v1.rows) does not take"},
 		"rows of a command": {func(f *descriptorpb.FileDescriptorProto) {
 			flag(f, "DepositResponse", "decision", urdrv1.E_Rows, proto.Bool(true))
@@ -633,7 +619,7 @@ func TestAListQueryTakesTheListOfItsRows(t *testing.T) {
 func TestAnRPCNamedAfterAnotherRPCsHandlerIsRefused(t *testing.T) {
 	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
 		for _, m := range f.GetService()[0].GetMethod() {
-			if m.GetName() == "ListLedger" {
+			if m.GetName() == "ListAccounts" {
 				m.Name = proto.String("GetAccountHandler")
 			}
 		}
@@ -672,9 +658,10 @@ func TestAServiceWithOnlyQueries(t *testing.T) {
 func TestAnUnmarkedRPCNamedAfterAHandlerIsLeftAlone(t *testing.T) {
 	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
 		for _, m := range f.GetService()[0].GetMethod() {
-			if m.GetName() == "ListLedger" {
+			if m.GetName() == "ListAccounts" {
 				m.Name, m.Options = proto.String("GetAccountHandler"), nil
-				unmark(f, "ListLedgerRequest")
+				unmark(f, "ListAccountsRequest")
+				unmark(f, "ListAccountsResponse")
 			}
 		}
 	})
@@ -805,9 +792,6 @@ func TestRequestMarkErrors(t *testing.T) {
 			flag(f, "DepositRequest", "command_id", urdrv1.E_CommandId, nil)
 			flag(f, "DepositRequest", "account_id", urdrv1.E_CommandId, on)
 		}, "marked both (urdr.v1.stream) and (urdr.v1.command_id)"},
-		"a query's mark": {func(f *descriptorpb.FileDescriptorProto) {
-			flag(f, "DepositRequest", "command_id", urdrv1.E_After, on)
-		}, "(urdr.v1.after) is for a query"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := run(t, tc.edit)

@@ -106,7 +106,7 @@ message GetCartRequest {
 }
 
 message GetSkuTotalsRequest {
-  string after = 1 [(urdr.v1.after) = true];
+  string after = 1;
   string sku = 2;
 }
 

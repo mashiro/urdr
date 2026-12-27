@@ -19,6 +19,7 @@ type server struct {
 	loadv1.LoadServiceQueries
 	carts   *urdr.Stream[loadcart.State, *loadv1.CartEvent]
 	reports *pgxpool.Pool
+	totals  *urdr.View
 }
 
 func newServer(ctx context.Context, s urdr.Cell, reports *pgxpool.Pool, reportWriters int, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
@@ -33,6 +34,7 @@ func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, repor
 		return nil, nil, err
 	}
 	totals := urdr.NewView(app, "sku_index", urdr.WithWorkers(32))
+	srv.totals = totals
 	reportWriter := coalesce.New(5*time.Second, coalesce.Limits{
 		Writers: reportWriters, MaxConns: reports.Stat().MaxConns(),
 	}, srv.writeReports)
@@ -46,7 +48,6 @@ func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, repor
 	)
 	srv.LoadServiceQueries = loadv1.BindLoadServiceQueries(
 		loadv1.NewLoadServiceGetCartQuery(carts, loadcart.State.Get),
-		loadv1.NewLoadServiceGetSkuTotalsQuery(totals, srv.getSkuTotals),
 	)
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err
@@ -114,7 +115,10 @@ func (s *server) GetTotals(ctx context.Context, req *loadv1.GetTotalsRequest) (*
 	return loadv1.GetTotalsResponse_builder{Items: c.Items}.Build(), nil
 }
 
-func (s *server) getSkuTotals(ctx context.Context, req *loadv1.GetSkuTotalsRequest) (*loadv1.GetSkuTotalsResponse, error) {
+func (s *server) GetSkuTotals(ctx context.Context, req *loadv1.GetSkuTotalsRequest) (*loadv1.GetSkuTotalsResponse, error) {
+	if err := s.totals.Await(ctx, req.GetAfter()); err != nil {
+		return nil, err
+	}
 	var items int64
 	err := s.reports.QueryRow(ctx, "SELECT COALESCE((SELECT items FROM totals WHERE sku=$1),0)", req.GetSku()).Scan(&items)
 	if err != nil {

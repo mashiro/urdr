@@ -9,11 +9,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/urdrtest"
 )
 
 // Get answers GetAccount from an account's state.
@@ -69,111 +67,6 @@ func TestStateQueryAnswersFromTheStreamsState(t *testing.T) {
 		})
 	_, err = failing(ctx, getAccountReq("1"))
 	wantCode(t, err, connect.CodeInternal)
-}
-
-// listLedger lists an account's movements, a page at a time.
-func listLedger(db *pgxpool.Pool) urdr.Handler[*testv1.ListLedgerRequest, *testv1.ListLedgerResponse] {
-	return func(ctx context.Context, q *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
-		type movement struct {
-			version, amount int64
-		}
-		page, err := urdr.Paginate(ctx, q.GetPageToken(), q.GetPageSize(),
-			func(ctx context.Context, after *int64, limit int) ([]movement, error) {
-				var from int64
-				if after != nil {
-					from = *after
-				}
-				rows, err := db.Query(ctx, `
-					SELECT version, amount FROM ledger WHERE account_id = $1 AND version > $2
-					ORDER BY version LIMIT $3`, q.GetAccountId(), from, limit)
-				if err != nil {
-					return nil, err
-				}
-				defer rows.Close()
-				var out []movement
-				for rows.Next() {
-					var m movement
-					if err := rows.Scan(&m.version, &m.amount); err != nil {
-						return nil, err
-					}
-					out = append(out, m)
-				}
-				return out, rows.Err()
-			},
-			func(m movement) int64 { return m.version },
-			urdr.WithPageSize(2, 3))
-		if err != nil {
-			return nil, err
-		}
-		resp := testv1.ListLedgerResponse_builder{NextPageToken: page.Next}.Build()
-		for _, m := range page.Items {
-			resp.SetAmounts(append(resp.GetAmounts(), m.amount))
-		}
-		return resp, nil
-	}
-}
-
-func listLedgerReq(id, after, token string, size int32) *testv1.ListLedgerRequest {
-	return testv1.ListLedgerRequest_builder{AccountId: id, After: after, PageToken: token, PageSize: size}.Build()
-}
-
-func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	ledger := urdr.NewView(f.app, "ledger")
-	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
-	f.migrate(t, ledgerTable)
-	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(f.db))
-	urdrtest.Run(t, f.app)
-
-	var last urdr.Result[Account]
-	for amount := int64(1); amount <= 5; amount++ {
-		r, err := f.deposit.Execute(ctx, depositReq("1", amount))
-		if err != nil {
-			t.Fatal(err)
-		}
-		last = r
-	}
-	// Pages of the default size, the first after the last deposit.
-	var got []int64
-	token := ""
-	for i := 0; ; i++ {
-		after := ""
-		if i == 0 {
-			after = last.Token
-		}
-		page, err := list(ctx, listLedgerReq("1", after, token, 0))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n := len(page.GetAmounts()); n > 2 || (n < 2 && page.GetNextPageToken() != "") {
-			t.Fatalf("page %d = %v, want 2 amounts and a token, or fewer and none", i, page)
-		}
-		got = append(got, page.GetAmounts()...)
-		token = page.GetNextPageToken()
-		if token == "" {
-			break
-		}
-	}
-	if len(got) != 5 || got[0] != 1 || got[4] != 5 {
-		t.Errorf("amounts = %v, want 1 to 5", got)
-	}
-	// A page size above the most is the most.
-	page, err := list(ctx, listLedgerReq("1", "", "", 100))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.GetAmounts()) != 3 || page.GetNextPageToken() == "" {
-		t.Errorf("page = %v, want 3 amounts and a token", page)
-	}
-
-	_, err = list(ctx, listLedgerReq("1", "", "", -1))
-	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = list(ctx, listLedgerReq("1", "", "not a token", 0))
-	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = list(ctx, listLedgerReq("1", "0:9999", "", 0))
-	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
 func TestPaginateRefusesAnotherKindOfToken(t *testing.T) {
@@ -336,9 +229,7 @@ func TestQueryErrors(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := urdr.NewView(f.app, "ledger")
-	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
-	f.migrate(t, ledgerTable)
+	f.migrate(t)
 	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
@@ -350,21 +241,6 @@ func TestQueryErrors(t *testing.T) {
 		urdr.WithResponseVersion((*testv1.GetAccountResponse).SetVersion))
 	_, err := none(ctx, getAccountReq("1"))
 	wantCode(t, err, connect.CodeInternal)
-
-	// The observer does not run, so waiting runs into the deadline.
-	deposited, err := f.deposit.Execute(ctx, depositReq("1", 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(f.db))
-	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	_, err = list(short, listLedgerReq("1", deposited.Token, "", 0))
-	wantCode(t, err, connect.CodeDeadlineExceeded)
-	var ce *connect.Error
-	if !errors.As(err, &ce) {
-		t.Errorf("err = %T, want a *connect.Error", err)
-	}
 }
 
 // textOnly encodes itself as text, and does not decode itself.

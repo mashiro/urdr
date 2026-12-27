@@ -359,14 +359,6 @@ var file_urdr_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 	{
 		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
 		ExtensionType: (*bool)(nil),
-		Field:         369843,
-		Name:          "urdr.v1.after",
-		Tag:           "varint,369843,opt,name=after",
-		Filename:      "urdr/v1/options.proto",
-	},
-	{
-		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
-		ExtensionType: (*bool)(nil),
 		Field:         369844,
 		Name:          "urdr.v1.version",
 		Tag:           "varint,369844,opt,name=version",
@@ -405,8 +397,8 @@ var (
 	// optional bool command = 369840;
 	E_Command = &file_urdr_v1_options_proto_extTypes[0]
 	// Marks an RPC as a query. Its request marks the stream whose state
-	// answers it, or the token to await before the application's tables do, or
-	// its response marks the rows of a list.
+	// answers it, or its response marks the rows of a list. The service's
+	// implementation answers other queries itself, and they have no mark.
 	//
 	// optional bool query = 369841;
 	E_Query = &file_urdr_v1_options_proto_extTypes[1]
@@ -448,33 +440,28 @@ var (
 	//
 	// optional bool expected_version = 369842;
 	E_ExpectedVersion = &file_urdr_v1_options_proto_extTypes[5]
-	// In a query's request without a stream, marks the string field that holds
-	// the command token to await (urdr.AwaitQuery).
-	//
-	// optional bool after = 369843;
-	E_After = &file_urdr_v1_options_proto_extTypes[6]
 	// In the response of a command or of a query on a stream, marks the uint64
 	// field for the stream's version.
 	//
 	// optional bool version = 369844;
-	E_Version = &file_urdr_v1_options_proto_extTypes[7]
-	// In a command's response, marks the string field for the command token,
-	// which a query's after awaits.
+	E_Version = &file_urdr_v1_options_proto_extTypes[6]
+	// In a command's response, marks the string field for the command token
+	// (urdr.View.Await).
 	//
 	// optional bool token = 369845;
-	E_Token = &file_urdr_v1_options_proto_extTypes[8]
+	E_Token = &file_urdr_v1_options_proto_extTypes[7]
 	// In a query's response, marks the repeated field for the rows of a list
 	// (urdr.NewList), whose message is the row. The query answers a page, so the
 	// request has the fields page_size (int32) and page_token (string), and the
 	// response has next_page_token (string). They have no others, except for by.
 	//
 	// optional bool rows = 369851;
-	E_Rows = &file_urdr_v1_options_proto_extTypes[9]
+	E_Rows = &file_urdr_v1_options_proto_extTypes[8]
 	// In the request of a query with rows, marks the field that holds the value to
 	// find them by (urdr.By). Without one the query reads the whole list.
 	//
 	// optional bool by = 369852;
-	E_By = &file_urdr_v1_options_proto_extTypes[10]
+	E_By = &file_urdr_v1_options_proto_extTypes[9]
 )
 
 var File_urdr_v1_options_proto protoreflect.FileDescriptor
@@ -497,8 +484,7 @@ const file_urdr_v1_options_proto_rawDesc = "" +
 	"\x06stream\x12\x1d.google.protobuf.FieldOptions\x18\xb0\xc9\x16 \x01(\v2\x16.urdr.v1.StreamOptionsR\x06stream:>\n" +
 	"\n" +
 	"command_id\x12\x1d.google.protobuf.FieldOptions\x18\xb1\xc9\x16 \x01(\bR\tcommandId:J\n" +
-	"\x10expected_version\x12\x1d.google.protobuf.FieldOptions\x18\xb2\xc9\x16 \x01(\bR\x0fexpectedVersion:5\n" +
-	"\x05after\x12\x1d.google.protobuf.FieldOptions\x18\xb3\xc9\x16 \x01(\bR\x05after:9\n" +
+	"\x10expected_version\x12\x1d.google.protobuf.FieldOptions\x18\xb2\xc9\x16 \x01(\bR\x0fexpectedVersion:9\n" +
 	"\aversion\x12\x1d.google.protobuf.FieldOptions\x18\xb4\xc9\x16 \x01(\bR\aversion:5\n" +
 	"\x05token\x12\x1d.google.protobuf.FieldOptions\x18\xb5\xc9\x16 \x01(\bR\x05token:3\n" +
 	"\x04rows\x12\x1d.google.protobuf.FieldOptions\x18\xbb\xc9\x16 \x01(\bR\x04rows:/\n" +
@@ -520,17 +506,16 @@ var file_urdr_v1_options_proto_depIdxs = []int32{
 	4,  // 3: urdr.v1.stream:extendee -> google.protobuf.FieldOptions
 	4,  // 4: urdr.v1.command_id:extendee -> google.protobuf.FieldOptions
 	4,  // 5: urdr.v1.expected_version:extendee -> google.protobuf.FieldOptions
-	4,  // 6: urdr.v1.after:extendee -> google.protobuf.FieldOptions
-	4,  // 7: urdr.v1.version:extendee -> google.protobuf.FieldOptions
-	4,  // 8: urdr.v1.token:extendee -> google.protobuf.FieldOptions
-	4,  // 9: urdr.v1.rows:extendee -> google.protobuf.FieldOptions
-	4,  // 10: urdr.v1.by:extendee -> google.protobuf.FieldOptions
-	0,  // 11: urdr.v1.events:type_name -> urdr.v1.EventsOptions
-	1,  // 12: urdr.v1.stream:type_name -> urdr.v1.StreamOptions
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	11, // [11:13] is the sub-list for extension type_name
-	0,  // [0:11] is the sub-list for extension extendee
+	4,  // 6: urdr.v1.version:extendee -> google.protobuf.FieldOptions
+	4,  // 7: urdr.v1.token:extendee -> google.protobuf.FieldOptions
+	4,  // 8: urdr.v1.rows:extendee -> google.protobuf.FieldOptions
+	4,  // 9: urdr.v1.by:extendee -> google.protobuf.FieldOptions
+	0,  // 10: urdr.v1.events:type_name -> urdr.v1.EventsOptions
+	1,  // 11: urdr.v1.stream:type_name -> urdr.v1.StreamOptions
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	10, // [10:12] is the sub-list for extension type_name
+	0,  // [0:10] is the sub-list for extension extendee
 	0,  // [0:0] is the sub-list for field type_name
 }
 
@@ -551,7 +536,7 @@ func file_urdr_v1_options_proto_init() {
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_options_proto_rawDesc), len(file_urdr_v1_options_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   2,
-			NumExtensions: 11,
+			NumExtensions: 10,
 			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_options_proto_goTypes,

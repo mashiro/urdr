@@ -113,7 +113,9 @@ type Server struct {
 	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
 	cartv1.CartServiceQueries
-	carts *urdr.Stream[Cart, *cartv1.CartEvent]
+	carts  *urdr.Stream[Cart, *cartv1.CartEvent]
+	totals *urdr.View
+	index  *skuIndex
 }
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
@@ -142,9 +144,8 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
-			cartv1.NewCartServiceGetSkuTotalsQuery(totals, index.get),
 		),
-		carts: carts,
+		carts: carts, totals: totals, index: index,
 	}
 	return app, urdr.Server{
 		Services: []urdr.ServeOption{
@@ -167,10 +168,19 @@ func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*
 	return cartv1.GetTotalsResponse_builder{Items: summarizeCart(req.GetCartId(), state).GetItems()}.Build(), nil
 }
 
-func (idx *skuIndex) get(_ context.Context, req *cartv1.GetSkuTotalsRequest) (*cartv1.GetSkuTotalsResponse, error) {
+// GetSkuTotals reads the index after the View handled the command whose token
+// the request names.
+func (s *Server) GetSkuTotals(ctx context.Context, req *cartv1.GetSkuTotalsRequest) (*cartv1.GetSkuTotalsResponse, error) {
+	if err := s.totals.Await(ctx, req.GetAfter()); err != nil {
+		return nil, err
+	}
+	return cartv1.GetSkuTotalsResponse_builder{Items: s.index.count(req.GetSku())}.Build(), nil
+}
+
+func (idx *skuIndex) count(sku string) int64 {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	return cartv1.GetSkuTotalsResponse_builder{Items: idx.counts[req.GetSku()]}.Build(), nil
+	return idx.counts[sku]
 }
 
 // ListCarts folds the small example history on demand to include recent writes.

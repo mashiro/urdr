@@ -51,10 +51,6 @@ func (accountRPCs) Transfer(context.Context, *testv1.TransferRequest) (*testv1.T
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }
 
-func (accountRPCs) ListLedger(context.Context, *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
-}
-
 func (accountRPCs) ListAccounts(context.Context, *testv1.ListAccountsRequest) (*testv1.ListAccountsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }
