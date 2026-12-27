@@ -5,7 +5,7 @@ and the ledgers that it requires. It shows only what there is. -->
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { ago, clock } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { ledgerName, live } from '#lib/live.svelte.js';
+	import { live } from '#lib/live.svelte.js';
 	import { kindName, stageAbout, stageName } from '#lib/operations.js';
 	import { cn } from '#lib/utils.js';
 	import { AuditStatus_State, LedgerStatus_State, type GetStatusResponse } from '#gen/urdr/v1/admin_pb.js';
@@ -24,7 +24,6 @@ and the ledgers that it requires. It shows only what there is. -->
 		[LedgerStatus_State.UNSPECIFIED]: ['Unknown', ''],
 		[LedgerStatus_State.REQUIRED]: ['Required, not checked here', ''],
 		[LedgerStatus_State.READY]: ['Ready', 'border-success/40 bg-success/10'],
-		[LedgerStatus_State.PARTIAL]: ['Partly required', 'border-warning/50 bg-warning/10'],
 		[LedgerStatus_State.UNAVAILABLE]: ['Unavailable', 'border-warning/50 bg-warning/10'],
 		[LedgerStatus_State.OTHER]: ['Another ledger', 'border-destructive/40 bg-destructive/10']
 	};
@@ -91,7 +90,7 @@ and the ledgers that it requires. It shows only what there is. -->
 			{#each status.ledgers as l (`${l.kind}/${l.id}/${l.state}`)}
 				<li class="flex flex-wrap items-center gap-2">
 					{@render state(ledgers[l.state] ?? ledgers[LedgerStatus_State.UNSPECIFIED])}
-					<span class="first-letter:uppercase">{ledgerName(l)}</span>
+					<span>Skips</span>
 					{#if l.id}<span class="text-muted-foreground font-mono text-xs">{l.id}</span>{/if}
 					{#if l.reactors.length}<span class="font-mono text-xs">{l.reactors.join(', ')}</span>{/if}
 				</li>

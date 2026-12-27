@@ -310,12 +310,10 @@ The token covers every event on both streams. See
   the stream, and change it whenever that function could choose another one
   for a request that was already sent. Binding a command by hand panics
   without this option when the command has an ID and its request a
-  `urdr.v1.Resend`. `Schedule` and `ScheduleAt` do not need it, because
-  the release that runs the command chooses its streams.
+  `urdr.v1.Resend`.
 - `urdr.WithExpectedVersion(func(C) uint64)`: rejects with `Aborted` (not
   recorded) when the stream's current version differs from a non-zero
-  expected version. For `Send`/scheduled commands, returns
-  `FailedPrecondition` (recorded).
+  expected version. For `Send`, returns `FailedPrecondition` (recorded).
 - `urdr.WithNewID[C](urdr.NewID)`: generates a UUIDv7 stream ID when the
   request's stream ID is empty. A command ID makes that choice deterministic.
   The request the handler gets still has the empty ID. `urdr.StreamID(ctx)`
@@ -659,15 +657,6 @@ a new RPC. An App takes one command for each request message. To look the
 decision up in a process of the new version, bind a command with the old
 accessors and the old `WithTargetRules` name in a second App on the same Cell.
 
-A scheduled command does not wait for the old rules. The release that runs it
-chooses the streams, as for a new request, so its handler never gets the state of
-a stream that its own binding does not name. The binding can also take one stream
-instead of two, or streams of another type. If another release decided the command
-on its streams already, it does not run again. Otherwise the outcome on those
-streams records that the command moved, and no process decides it there any more.
-A process leaves the command to other releases if its binding names no valid
-stream for the request, or the same one twice.
-
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty
 stream ID, the command ID determines the new one, so a request sent again
@@ -722,9 +711,8 @@ input loader or expected-version accessor, this follows
 
 `app.Serve` and `app.Handler` validate every RPC request against its
 `buf.validate` rules (`connectrpc.com/validate`) before the handler runs;
-pass `urdr.WithoutValidation()` to disable. Commands sent by Actions or
-timers bypass RPC interceptors, so domain invariants still belong in
-handlers.
+pass `urdr.WithoutValidation()` to disable. Commands sent by Actions
+bypass RPC interceptors, so domain invariants still belong in handlers.
 
 ### Generating the wiring (`protoc-gen-urdr`)
 
@@ -954,7 +942,8 @@ Choose by what the rule needs:
 A list finds rows by one value and sorts them by one. It does not add up
 streams, search in text or look for a range of values. Use a View for that. For
 the rows since some time, sort by it with `Descending` and stop at the first row
-that is older.
+that is older. [Work that is due later](#work-that-is-due-later) uses a list in
+the order of the due time.
 
 ### `Unique` (cross-stream uniqueness)
 
@@ -1081,9 +1070,7 @@ read the actor with `urdr.ActorFrom(ctx)`.
     `DeleteStreamRequest.ignored_subscribers`.
   - `Delete` works in the Cell alone. Delete what the application keeps
     elsewhere, such as rows in the tables of a View, in the application, for
-    example when a View gets an event that says so. A
-    [scheduled command](#timers-and-reservations) on a deleted stream ends
-    without a decision when it is due.
+    example when a View gets an event that says so.
   - A restore of an earlier backup brings the stream back. Keep a record of what
     you deleted and [delete it again](OPERATIONS.md#restoring-an-earlier-state).
 
@@ -1091,7 +1078,7 @@ read the actor with `urdr.ActorFrom(ctx)`.
 
 Two kinds of group follow the events in the background. A **View** keeps a
 read model up to date. An **Action** does everything else: it calls other
-systems, sends commands and sets timers. This section is about Actions.
+systems and sends commands. This section is about Actions.
 [Views and Actions](#views-and-actions) has the rules that both share.
 
 ```go
@@ -1133,7 +1120,7 @@ urdr.On(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, "charge-order",
   ```
 
 A handler can run again for the same event, after an error or a crash. There
-are five ways to act from one. Each takes a name that is the same on every
+are four ways to act from one. Each takes a name that is the same on every
 run. Make the names constants of up to 512 bytes.
 
 | To | Use | On a repeated run |
@@ -1142,7 +1129,6 @@ run. Make the names constants of up to 512 bytes.
 | Keep a result or a choice | `urdr.Step`, `urdr.StepResult` | The recorded result is returned |
 | Run a command of this App | `cmd.Send`, `cmd.SendAccepted` | The first outcome is returned |
 | Run a command of another App | `remote.Send`, `remote.SendAccepted` | The saved request gets the first decision |
-| Do something later | `cmd.Schedule`, `cmd.Cancel` | The first change stays |
 
 To use one name for several items of an event, pass an item that is the same on
 every run, such as a SKU: `a.ItemEffect`, `urdr.WithStepItem`, `cmd.SendItem`
@@ -1153,7 +1139,7 @@ one. Do not use a loop index that may change on retry.
   message it returns. `urdr.Step` is for work that returns only an error. The
   first successful write fixes the result, even if two attempts compute
   different ones. The function can still run twice when the process stops
-  before that write, so give external writes a key too. Keep sends, timers and
+  before that write, so give external writes a key too. Keep sends and
   other steps outside of the function. The recorded step must fit in 64 KiB. It
   is removed once the event was passed. The type of the result is stored with it.
   See [Changing a step](#changing-a-step) before you change it.
@@ -1179,7 +1165,6 @@ one. Do not use a loop index that may change on retry.
   have the command decided again, send it under a new effect name.
 - **Remote commands.** See
   [durable remote commands](#independent-databases-and-durable-remote-commands).
-- **Timers.** See [Timers and reservations](#timers-and-reservations).
 
 **Failures**
 
@@ -1356,7 +1341,7 @@ release does not decide on it:
   earlier attempt, and gets that outcome. Without an ID nothing was decided: if a commit
   of the command may have gone through, `Execute` fails with `Unknown` and no reason
   instead.
-- An event of an Action or a scheduled command that meets this waits for a process of
+- An event of an Action that meets this waits for a process of
   the new release. That is no failed attempt, and it is never given up for it.
 - A query answers with the events that the release knows, and so does `State` outside
   a command. A release does not use a snapshot of one that knows other events of the
@@ -1502,19 +1487,16 @@ stopped. Each gets the streams that `billing` had parked.
   grants have run out, and activates the new owner. The group handles nothing
   meanwhile, but events are stored as usual unless something else in the change
   closes them. It takes one lease at most after a worker has crashed.
-- A worker of the former release that goes on later cannot acknowledge, record
-  an effect or a step, or change a timer. It cannot be kept from a request that
+- A worker of the former release that goes on later cannot acknowledge or
+  record an effect or a step. It cannot be kept from a request that
   it has already sent, so the destination still has to deduplicate.
 - An effect without a known outcome (`Send`) stays with the release that
   sent it. `Complete` waits until that one has found out.
 - A skip that is recorded goes with the group. New skips are refused from the
   moment that `Complete` stops the grants until the new owner is active.
-- Results of steps and timers belong to the processing ID and go with
+- Results of steps belong to the processing ID and go with
   it. The new release reuses a recorded result for a parked event, so the step
   has to keep its name and type.
-- Handlers that share timers through `WithTimersOf` stay in one Action.
-  `ops.BeginEmissionChange` refuses a split that separates them, because the owner
-  of a timer checks the order of its changes in one group.
 - A condition on a [View](#actions-that-wait-for-a-view) goes with its handler.
   An event that waits also waits in the new Action. A condition that the
   handler did not have, or `WithPublicView` in place of `WithAppliedView`,
@@ -1555,8 +1537,7 @@ urdr.On(orderMail, orders, (*orderv1.OrderEvent).GetPlaced, "order-confirmation"
 In `confirm`, `a.Effect("confirmation")`, a send or a step with that name is then
 what `mail-sent` was in the former release. The registration does not change, so
 this needs no operation. Releases with the old and the new names can run together,
-and you can go back. Timers go on too, and `WithTimersOf` takes the new name of
-their handler. The Action keeps its own name.
+and you can go back. The Action keeps its own name.
 
 - The stored name is the **first** one that the handler or the effect ever had. It
   stays the same at a second rename: only the name in the code changes.
@@ -1568,7 +1549,7 @@ their handler. The Action keeps its own name.
 - No other handler, and no other effect or step of the handler, can use a stored
   name. Registration panics, and so does a call with the stored name of a renamed
   effect. An effect and a step with the same name are renamed together.
-- Logs, `urdr pending-sends`, `urdr scheduled` and the console show both names. The
+- Logs, `urdr pending-sends` and the console show both names. The
   operations of package `ops` take the stored one.
 
 This is only for a change of the name. To have a rejected command decided again,
@@ -1696,8 +1677,8 @@ the console offer the common ones without code.
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <relay> <version>`,
   `skip [--event <position>]`,
-  `parked <name>`, `requests [--operation <id>] [--since <time>] [--until <time>]`, `scheduled`,
-  `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `evidence`, `streams`, `read`, `event <position>`, `state`,
+  `parked <name>`, `requests [--operation <id>] [--since <time>] [--until <time>]`,
+  `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
 ## 10. The application & Testing
@@ -1778,8 +1759,8 @@ example also passes a pgx tracer to its PostgreSQL driver.
 
 ### Running background work in its own processes
 
-By default every process serves requests and runs the Views, Actions, relays
-and scheduled commands. To scale or deploy them separately, register the same
+By default every process serves requests and runs the Views, Actions and
+relays. To scale or deploy them separately, register the same
 application in both and choose what each one runs:
 
 ```go
@@ -1802,7 +1783,7 @@ the same `DATABASE_URL`. On one host they also need different `ADDR`s.
 
 - To give one slow Action its own processes, name it with
   `urdr.RunWith(urdr.Only(notifier))` there and `urdr.Except(notifier)`
-  elsewhere. Work that no process runs waits, including scheduled commands.
+  elsewhere. Work that no process runs waits.
 - `Await` works in the API for a View that a worker runs. An index kept
   in memory does not, so use a shared destination.
 - Separate processes do not protect events during a rolling deploy. Two
@@ -1867,8 +1848,7 @@ app := urdr.New(cell,
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
   and seeds new subscribers. Applications migrate their own databases.
 - `app.Run(ctx, opts...)`: unlike `urdr.Run`, serves nothing. It runs
-  Views, Actions, relays and scheduled commands (`urdr.Only(...)`,
-  `urdr.Except(...)`, `urdr.Schedules`).
+  Views, Actions and relays (`urdr.Only(...)`, `urdr.Except(...)`).
 - `app.Serve(ctx, addr, opts...)`: starts extensions, runs `app.Run`
   (configured via `urdr.RunWith`), and serves Connect/gRPC/gRPC-Web over
   HTTP/1.1 + h2c with `GET /readyz`. Use `app.Handler` / `app.AdminHandler`
@@ -1904,8 +1884,7 @@ app := urdr.New(cell,
   `urdrtest.WithIDs`, `urdrtest.Upcast`.
 - **Pure View and Action tests (no database)**:
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
-  `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
-  `urdrtest.Scheduled`, `urdrtest.Canceled`. For a handler that takes the
+  `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`. For a handler that takes the
   state, `urdrtest.WithHistory(events...)` gives the earlier events of the
   stream.
 - **The other side of a command client**: `urdrtest.Destination(handle)` wraps
@@ -1950,7 +1929,7 @@ app := urdr.New(cell,
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
-| Sending a command, running a step or setting a timer outside of an Action's handler | compiler (`ActionContext`) |
+| Sending a command or running a step outside of an Action's handler | compiler (`ActionContext`) |
 | Serving a query that needs evidence with one that only waits for passage | compiler (`AppliedHandler`) |
 | Writing a tracked View through another kind of database transaction | compiler (`TrackedView[Tx]`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
@@ -1967,8 +1946,8 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the records that a restore needs: `RecordTimers`, `RecordSkips` |
-| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
+| `github.com/mashiro/urdr/ops` | For whoever runs the application, not for its handlers: `ReadStatus`, `Pause`, `Resume`, `ListParked`, `SkipFailed`, `BeginEmissionChange`, `PrepareLists`, `CheckLists`, `RetireLists`, `BeginSwitch`, `BeginRebuild`, and the record that a restore needs: `RecordSkips` |
+| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
@@ -2059,7 +2038,7 @@ subscriber grants and inspection. The operational methods use the generated
   replayed result pins the fold to the original versions.
 - State entries have versions. One conditional write applies a list of
   changes on one shard together. A missing entry has version zero. Step
-  results, timers and the record of what operators did use these entries.
+  results and the record of what operators did use these entries.
 - Each Cell chooses how to keep failures. `Ack` records them, and
   `PullDelivery` returns the one that a grant retries. `ReadFailure` returns
   the first one for the status, and `ListParked` pages through the parked
@@ -2067,11 +2046,6 @@ subscriber grants and inspection. The operational methods use the generated
 - `SkipFailure` gives up on a failed event. A skip has to hold until the
   subscriber has passed the event, whatever else fails before. `PullDelivery`
   marks the skipped events of a grant, which the worker leaves out.
-- `ChangeTimer` changes a timer, its due index, its committed firing and the
-  record of a reservation in one transaction. Only the events of one stream
-  change a timer, in the order of their versions, and only under the grant
-  that delivered them. The last change survives cancellation and firing.
-  `ApplyState` refuses the entries of timers.
 - Each subscriber can hold one current grant per shard. Ack advances
   through the whole grant by default. Set `through_position` to the last
   completed event to acknowledge only a prefix and release the suffix.
@@ -2109,7 +2083,7 @@ handlers per group. Use generated case getters with `On` and `ObserveTo`.
 Handlers of an Action run in order. A failure can repeat earlier effects. Give
 independent work separate groups. A View accepts one observer per stream type or
 a single batch observer. Use `urdrtest.React` to exercise either group without a
-database. Set `Envelope.Position` there for a handler that sends, sets a timer or
+database. Set `Envelope.Position` there for a handler that sends or
 calls `Effect` or `ItemEffect`, since the key derives from it.
 
 #### Operating recorded sends
@@ -2197,112 +2171,60 @@ same position can still run.
 registration. Pause stops new
 grants and allows outstanding work to finish.
 
-## Timers and reservations
+## Work that is due later
 
-A timer sends a command of the same Cell at a later time. The name of a timer
-is its owner, the command and an ID that you choose. Set and cancel it from the
-handlers of events:
-
-```go
-orderTimers := urdr.NewAction(app, "order-timers")
-urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPlaced, "expire-unpaid",
-	func(ctx context.Context, a urdr.ActionContext, _ *orderv1.Placed) error {
-		return cancelUnpaid.Schedule(ctx, a, "unpaid/"+a.ID, a.RecordedAt.Add(30*time.Minute),
-			orderv1.CancelUnpaidRequest_builder{OrderId: a.ID}.Build())
-	})
-urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPaid, "keep-paid",
-	func(ctx context.Context, a urdr.ActionContext, _ *orderv1.Paid) error {
-		return cancelUnpaid.Cancel(ctx, a, "unpaid/"+a.ID)
-	}, urdr.WithTimersOf("expire-unpaid"))
-```
-
-- **Owner.** In an Action the owner is the processing ID, so the name does not
-  depend on the group. `urdr.WithTimersOf` lets another handler of the same
-  Action use the timers of an earlier one. The Cell stores this in the contract
-  of the group.
-- **One stream.** The first event that schedules or cancels a timer decides
-  which stream owns it. An event of another stream fails with
-  `FailedPrecondition`. When several streams should share a due time, send a
-  command to one of them and let its events set the timer. The scheduled
-  command can run on any stream of the Cell.
-- **Order.** Changes apply in the order of the stream's versions, also when a
-  cancellation is stored before an earlier event schedules the timer. The last
-  change that an event makes to a timer counts. A redelivered event changes
-  nothing. The time of its first delivery stays, and another command fails with
-  `FailedPrecondition`. Derive the command from the event.
-- **Firing.** When the command is due, the Cell commits that it fires and
-  detaches it from the name. A cancellation that commits before this stops the
-  command. A later one does not, and neither does a new schedule of the timer.
-  Only a process that has the command and chooses its streams in the same way
-  commits the firing. Until one runs, the command waits and can still be canceled.
-  The command is tried until it is accepted, its rejection is recorded or its
-  stream was deleted. Every attempt has the same command ID, so it takes effect
-  once. The Cell keeps the outcome of a fired command without a time limit.
-- **Skips.** A skip of a failed event keeps the timers that its handlers
-  already set, and those of earlier events. Afterwards a worker that still
-  handles the event can neither schedule nor cancel. If the event was meant to
-  cancel a timer, cancel that timer yourself.
-
-Outside of these handlers, make a reservation. Save it before the first call,
-because it identifies the schedule in every later one:
+To do something at a later time, keep the streams that wait in a
+[list](#lists) in the order of their due time. Look at the list periodically and
+send a command for each row that is due. This cancels orders that are not paid
+within 30 minutes:
 
 ```go
-r, err := remind.NewReservation(ctx, "reminder/"+orderID)
-// Save r, for example with the request that asks for the reminder.
-status, err := remind.ScheduleAt(ctx, r, 0, due, req)
-status, err = remind.Reserved(ctx, r, req)   // what became of it
-status, err = remind.Unschedule(ctx, r, req) // cancels r and nothing else
+unpaid := urdr.NewList(orders, "unpaid", Order.UnpaidRow, // nil once it is paid or canceled
+	urdr.Ascending((*shopv1.UnpaidOrder).GetDueAt))
+
+func cancelDue(ctx context.Context) {
+	for token := ""; ; {
+		page, err := unpaid.Page(ctx, token, 100)
+		if err != nil {
+			slog.ErrorContext(ctx, "listing unpaid orders", "err", err)
+			return
+		}
+		for _, o := range page.Items {
+			if o.GetDueAt().AsTime().After(time.Now()) {
+				return
+			}
+			if _, err := cancelUnpaid.Execute(ctx, shopv1.CancelUnpaidRequest_builder{
+				OrderId: o.GetOrderId(), CommandId: "unpaid/" + o.GetOrderId(),
+			}.Build()); err != nil {
+				slog.ErrorContext(ctx, "canceling an unpaid order", "order", o.GetOrderId(), "err", err)
+			}
+		}
+		if token = page.Next; token == "" {
+			return
+		}
+	}
+}
 ```
 
-One reservation holds a name at a time. Its generation grows with every
-schedule, cancellation and firing. `ScheduleAt` takes the generation that the
-caller expects: 0 for a new name, and otherwise `status.Current`. A call that
-got no answer can be repeated with the same arguments. It then returns what
-became of the reservation, such as `ReservationFired`, and never schedules it
-again. Take the time from the request or from stored data, not from the clock.
+Call it from a goroutine of yours, for example once a minute. The event that
+places the order carries the due time, and the state keeps it for the row.
 
-| `ScheduleAt` returns | Meaning |
-| --- | --- |
-| `Aborted` | The name has another generation. Look at it again before you decide. |
-| `AlreadyExists` | Another reservation holds the name. Cancel that one first. |
-| `FailedPrecondition` | The reservation was made with another command or time, or was canceled before it was scheduled. |
-| `FailedPrecondition` with `ReasonOutcomeUnknown` | The reservation is from before a restore, and the Cell has no record of it. It does not schedule it. |
-
-`Unschedule` succeeds also when it comes too late, so read `status.State`. After
-`ReservationFiring` or `ReservationFired` the command was not stopped. An
-`Unschedule` that arrives before the `ScheduleAt` cancels the reservation for
-good. All calls pass `WithAuthorization`, which gets the scheduled command. A
-reservation gives nobody a permission. After a restore the same calls still
-find the reservation and change nothing. `Unschedule` of a held one fails with
-`FailedPrecondition`. See
-[scheduled commands after a restore](OPERATIONS.md#scheduled-commands-after-a-restore).
-
-The Cell keeps a small record of every timer name and every reservation ID for
-good. Without it a late event or a late call could bring a canceled command
-back.
-
-A backup forgets what fired or was canceled after it was taken. To carry
-commands over a restore, keep the evidence outside every backup and open the
-Cell with it:
-
-```go
-cell = ops.RecordTimers(cell, recovery.TimerDirectory("/srv/urdr/timers"))
-app := urdr.New(cell)
-```
-
-`Migrate` binds the Cell to the ledger. From then on the Cell refuses to
-schedule, cancel or fire a command without it, so pass the same ledger to every
-App and to `admin.Standalone`. A cancellation is in the ledger before
-`Unschedule` confirms it, and a firing is there before the command first runs.
-While the ledger is unavailable, handlers that change timers fail and are
-retried, and nothing fires. Commands from before the ledger go on, but they
-cannot be rebooked if they have not changed since then.
-
-`recovery.TimerDirectory` needs a shared filesystem and keeps a few small files
-per scheduled command for good. Implement `recovery.TimerLedger` over replicated
-storage when that is not enough. A Cell without a ledger works too. After a
-restore its held commands can only be canceled. See
-[operating the ledger](OPERATIONS.md#the-ledger-of-scheduled-commands).
+- **Go on until the last page that is due.** With one page of 100 rows for each
+  minute, no more than 100 orders are canceled in a minute.
+- **Refuse what is no longer due.** The order can be paid after the page was
+  read. The handler of the command looks at the present state and rejects the
+  command if the order is paid. Nothing has to be canceled when a payment comes in.
+- **Several processes can do this at once.** They see the same rows and send
+  the same command ID, so each order is decided once. Take the ID from the row,
+  and not from the process or the clock.
+- **Nothing is lost** if a process stops or a command fails. The row stays in the
+  list, and the next look finds it. A command that was rejected keeps its
+  outcome, so give the row a new due time and the command a new ID if it has to
+  be tried again.
+- **Large numbers.** The function sends one command after the other. Send several
+  at once if they take longer than the interval. On FoundationDB the rows of an
+  index in the order of a time are next to each other, so all orders write to one
+  place. Measure this for a shop with more than a few thousand orders per second.
 
 ## Application-owned read models
 
@@ -2828,7 +2750,7 @@ support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `Step`), and `Await`.
 `ops.ReadStatus`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
 subscriber's progress. A Cell supports administration, steps,
-commands, timers, unique claims and commands on any two streams of that Cell. Use a new
+commands, unique claims and commands on any two streams of that Cell. Use a new
 subscriber name to consume the log from the beginning.
 
 ### In-process Cells
@@ -2988,7 +2910,7 @@ Both databases support single-stream commands
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
 services, as [Independent storage service](#independent-storage-service)
 lists. A Cell also runs Actions with `Command.Send`, `Step` and
-`StepResult`. Timers, `WithGiveUpAfter` and skipping are
+`StepResult`. `WithGiveUpAfter` and skipping are
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
 Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`

@@ -13,8 +13,7 @@ import (
 )
 
 // staleStore answers one read of a follower's progress, once armed, as
-// caught up: a status read while a scheduled command runs can miss it and
-// its events alike.
+// caught up: a status read while an event is stored can miss it.
 type staleStore struct {
 	urdr.Cell
 	armed atomic.Bool

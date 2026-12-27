@@ -20,7 +20,7 @@ type Metadata struct {
 	// RunID is shared by the events that one run of the command appended.
 	RunID string
 	// CausedBy is the opaque position of the event whose handler
-	// sent or scheduled the command, or empty when a request ran it.
+	// sent the command, or empty when a request ran it.
 	CausedBy string
 	// CorrelationID is shared by everything that follows from one request:
 	// WithCorrelationID's, or the first command's RunID.

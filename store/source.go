@@ -34,9 +34,9 @@ type Position struct {
 // The limits hold for every storage. A storage can have lower ones, which only
 // its adapter knows.
 const (
-	// MaxShards is the largest number of shards of a log. Every worker visits
-	// each shard for its timers a few times a second, an operator's list reads
-	// one shard after another, and a cursor can hold a position for each shard.
+	// MaxShards is the largest number of shards of a log. An operator's list
+	// reads one shard after another, and a cursor can hold a position for each
+	// shard.
 	// The ID of an operator request also has room for no more.
 	MaxShards = 1024
 	// MaxSource is the largest number of bytes in the identity of a database,

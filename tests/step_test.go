@@ -269,22 +269,20 @@ func TestAStepsFunctionSendsNoCommand(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	r := urdr.NewAction(app, "billing")
-	var errs []error
+	var sendErr error
 	reacting.OnEvery(r, accounts, "billing", func(ctx context.Context, re reacting.Event[*testv1.AccountEvent]) error {
 		return urdr.Step(ctx, re.A, "deposit", func(ctx context.Context) error {
 			_, _, err := deposit.Send(ctx, re.A, "deposit", depositReq(re.ID, 1))
-			errs = append(errs, err, deposit.Schedule(ctx, re.A, "fee", feeDue, depositReq(re.ID, 1)), deposit.Cancel(ctx, re.A, "fee"))
-			return errors.Join(errs...)
+			sendErr = err
+			return err
 		})
 	})
 	got := urdrtest.React(t, r, accounts, accountEvent("1", opened))
 	if got.Err == nil || len(urdrtest.Sent[*testv1.DepositRequest](got)) != 0 {
 		t.Errorf("the reaction = %v, having sent %v; want it to fail and send nothing", got.Err, urdrtest.Sent[*testv1.DepositRequest](got))
 	}
-	for i, what := range []string{"Send", "Schedule", "Cancel"} {
-		if errs[i] == nil || !strings.Contains(errs[i].Error(), what+" was called in a step's function") {
-			t.Errorf("%s in a step's function = %v, want an error", what, errs[i])
-		}
+	if sendErr == nil || !strings.Contains(sendErr.Error(), "Send was called in a step's function") {
+		t.Errorf("Send in a step's function = %v, want an error", sendErr)
 	}
 }
 
@@ -631,50 +629,13 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 	}
 }
 
-// The retry reuses the recorded charge and schedules one timer.
-// The worker removes the charge after acknowledging the event.
-func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	var pay payments
-	var failed atomic.Bool
-	due := time.Now().Add(time.Hour)
-	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
-		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
-			if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
-				return err
-			}
-			if err := f.deposit.Schedule(ctx, r, "fee/"+r.ID, due, depositReq(r.ID, 1)); err != nil {
-				return err
-			}
-			if !failed.Swap(true) {
-				return errors.New("failed after the step and the timer")
-			}
-			return nil
-		})
-	f.migrate(t)
-	urdrtest.Run(t, f.app)
-	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, f.app)
-	if n := pay.charges.Load(); n != 1 {
-		t.Errorf("the account was charged %d times, want once", n)
-	}
-	timers := scheduled(t, f)
-	if timers != 1 {
-		t.Errorf("%d commands scheduled, want the reaction's timer", timers)
-	}
-	waitForStepCleanup(t, f.cell, "billing/opened")
-}
-
-// Send, Schedule and Cancel fail in a step's function as the group
-// runs it, not only in urdrtest.React: FailedPrecondition, which fails
-// the reaction, so that it is retried.
+// Send fails in a step's function as the group runs it, not only in
+// urdrtest.React: FailedPrecondition, which fails the reaction, so that it is
+// retried.
 func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	var errs []error
+	var sendErr error
 	var tries atomic.Int32
 	urdr.On(urdr.NewAction(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened, "billing/opened",
 		func(ctx context.Context, r urdr.ActionContext, _ *testv1.Opened) error {
@@ -683,8 +644,8 @@ func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
 					return nil
 				}
 				_, _, err := f.deposit.Send(ctx, r, "deposit", depositReq(r.ID, 1))
-				errs = append(errs, err, f.deposit.Schedule(ctx, r, "fee", time.Now().Add(time.Hour), depositReq(r.ID, 1)), f.deposit.Cancel(ctx, r, "fee"))
-				return errors.Join(errs...)
+				sendErr = err
+				return err
 			})
 		})
 	f.migrate(t)
@@ -693,13 +654,8 @@ func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	if len(errs) != 3 {
-		t.Fatalf("the step's function returned %d errors, want 3: %v", len(errs), errs)
-	}
-	for i, what := range []string{"Send", "Schedule", "Cancel"} {
-		if connect.CodeOf(errs[i]) != connect.CodeFailedPrecondition || !strings.Contains(errs[i].Error(), what+" was called in a step's function") {
-			t.Errorf("%s in a step's function = %v, want FailedPrecondition", what, errs[i])
-		}
+	if connect.CodeOf(sendErr) != connect.CodeFailedPrecondition || !strings.Contains(sendErr.Error(), "Send was called in a step's function") {
+		t.Errorf("Send in a step's function = %v, want FailedPrecondition", sendErr)
 	}
 	if n := tries.Load(); n != 2 {
 		t.Errorf("the step ran %d times, want twice: the failed try recorded nothing", n)

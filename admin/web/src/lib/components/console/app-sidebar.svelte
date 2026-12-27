@@ -16,15 +16,14 @@ beside each page. -->
 		const s = live.status;
 		const reactors = s?.reactors ?? [];
 		return {
-			'/reactors': reactors.some((p) => p.error) ? { n: reactors.filter((p) => p.error).length, tone: 'warn' } : undefined,
-			'/scheduled': s?.overdue ? { n: s.overdue, tone: 'warn' } : undefined
+			'/reactors': reactors.some((p) => p.error) ? { n: reactors.filter((p) => p.error).length, tone: 'warn' } : undefined
 		};
 	});
 	const readable = $derived(live.readableTypes.length > 0);
 	const health = $derived(live.error ? 'down' : healthOf(live.status));
 	const healthText = {
 		ok: 'Everything runs',
-		warn: 'Something retries or is overdue',
+		warn: 'Something retries',
 		bad: 'A worker stopped',
 		unknown: 'Reading the status',
 		down: 'AdminService does not answer'

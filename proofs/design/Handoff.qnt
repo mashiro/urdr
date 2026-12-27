@@ -1,7 +1,7 @@
 // A Split moves processing ID R and leaves O.
 // Both need A1, parked behind a cursor at B1. R is mandatory for A1 and
 // alone needs View evidence. A later optional event has an unconsumed
-// skip mark covering both IDs. They have no ordering or timer dependency.
+// skip mark covering both IDs. They have no ordering dependency.
 // One old grant can finish during drain. After fencing, two durable copy
 // pages are private until publication. Stuttering models pauses between
 // commits. Conflicting administrative changes are excluded, the target
@@ -11,10 +11,10 @@ module Handoff {
   type Migration = {
     fault: str, phase: str, old: Lane, dest: Lane,
     oldOwnsR: bool, newOwnsR: bool,
-    evidence: bool, saved: bool, timer: bool,
+    evidence: bool, saved: bool,
     // History of old-grant commits and Step use. R is done by 1 (old
     // Group) or 2 (new Group). Zero means no completion yet.
-    doneBy: int, savedAtFence: bool, timerAtFence: bool,
+    doneBy: int, savedAtFence: bool,
     ackAtFence: bool, oldPassedFirst: bool, replayed: bool
   }
   var s: Migration
@@ -25,8 +25,8 @@ module Handoff {
       old: { parked: true, waiting: waitForView, marked: true },
       dest: { parked: false, waiting: false, marked: false },
       oldOwnsR: true, newOwnsR: false, evidence: not(waitForView),
-      saved: false, timer: false, doneBy: 0,
-      savedAtFence: false, timerAtFence: false, ackAtFence: false,
+      saved: false, doneBy: 0,
+      savedAtFence: false, ackAtFence: false,
       oldPassedFirst: false, replayed: false
     }
   }
@@ -63,10 +63,6 @@ module Handoff {
     beforeFence, s.old.parked, not(s.old.waiting), not(s.saved),
     s' = { ...s, saved: true }
   }
-  action oldTimerWrite = all {
-    oldAuthorized, not(s.old.waiting), not(s.timer),
-    s' = { ...s, timer: true }
-  }
   action oldAck = all {
     oldAuthorized, not(s.old.waiting), s.saved,
     s' = { ...s, old: { ...s.old, parked: false }, doneBy: 1 }
@@ -80,7 +76,7 @@ module Handoff {
   action freeze = all {
     s.phase == "drain",
     s' = { ...s, phase: "sealed", savedAtFence: s.saved,
-      timerAtFence: s.timer, ackAtFence: s.doneBy == 1 }
+      ackAtFence: s.doneBy == 1 }
   }
   action copyProgress = all {
     s.phase == "sealed",
@@ -121,16 +117,14 @@ module Handoff {
   }
 
   action step = any {
-    proveOld, saveStep, oldTimerWrite, oldAck, drain, freeze, copyProgress,
+    proveOld, saveStep, oldAck, drain, freeze, copyProgress,
     copyMetadata, activate, finishO, proveNew, finishR, collectStep, s' = s
   }
 
   // Exactly one visible R contract. A private page never owns work.
   val uniqueOwner = s.oldOwnsR != s.newOwnsR and s.newOwnsR == published
-  // The frozen grant cannot change the timer on another shard or Ack.
-  val frozen = beforeFence or and {
-    s.timerAtFence == s.timer, s.ackAtFence == (s.doneBy == 1)
-  }
+  // The frozen grant cannot Ack.
+  val frozen = beforeFence or s.ackAtFence == (s.doneBy == 1)
   // Compare the R lane to actual handler completion, including an Ack
   // during drain. O alone is allowed to proceed without the View.
   val obligations = and {

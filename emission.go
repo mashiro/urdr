@@ -1,7 +1,6 @@
 package urdr
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -238,7 +237,7 @@ const maxContractChanges = 8
 // has its own.
 type workFrom struct{ source string }
 
-// work is where an event or a timer comes from. What is done because of it must
+// work is where an event comes from. What is done because of it must
 // not get into the Cell after a restore, which may not have the event. Without
 // an epoch it is unknown, and nothing is refused.
 type work struct{ source, epoch string }
@@ -281,17 +280,6 @@ type epochState struct {
 func (c epochState) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	r.SetSourceEpoch(c.epoch)
 	return c.Cell.ApplyState(ctx, r)
-}
-
-func (c epochState) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
-	r.SetSourceEpoch(c.epoch)
-	return c.Cell.ChangeTimer(ctx, r)
-}
-
-// stateIn returns the Cell for state that ctx writes: under the epoch of its
-// work, or else under the one of this App.
-func (a *App) stateIn(ctx context.Context) epochState {
-	return epochState{a.cell, cmp.Or(a.workIn(ctx).epoch, a.cell.Epoch())}
 }
 
 // underContract sends decisions under the contract. When the Cell has a later

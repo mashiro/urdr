@@ -339,16 +339,12 @@ func RunContext(ctx context.Context, t testing.TB, app *urdr.App, opts ...urdr.R
 // SettleTimeout is how long Settle waits.
 var SettleTimeout = 10 * time.Second
 
-// Settle waits until every group of the app
-// has passed every event stored so far and no scheduled command is
-// overdue, so that the test can read their tables or check their side
-// effects. It fails the test when a group has stopped, or when that
+// Settle waits until every group of the app has passed every event stored so
+// far, so that the test can read their tables or check their side effects. It fails the test when a group has stopped, or when that
 // does not happen within SettleTimeout (e.g. a reaction keeps failing).
 // The app must be running (Run). It returns once two statuses read one
 // after the other are settled at the same positions, since one status can
-// miss a scheduled command scheduled and run while it is read. A command
-// whose schedule is cancelled or replaced while it runs is missed if it
-// still runs at both reads. A paused group (ops.Pause) is not
+// miss an event that a command of an Action stored while it is read. A paused group (ops.Pause) is not
 // waited for, since it passes no event until it is resumed: Settle
 // returns with its events not reacted to, though a reaction that was in
 // progress when it was paused may still be running.
@@ -371,7 +367,7 @@ func Settle(t testing.TB, app *urdr.App) {
 				}
 			}
 		}
-		if len(waiting) == 0 && s.Overdue == 0 {
+		if len(waiting) == 0 {
 			var at []uint64
 			for _, p := range s.Groups {
 				at = append(at, p.TotalEvents)
@@ -387,8 +383,7 @@ func Settle(t testing.TB, app *urdr.App) {
 			if len(failing) > 0 {
 				t.Fatalf("background work did not settle: %s", strings.Join(failing, "; "))
 			}
-			t.Fatalf("background work did not settle within %v: waiting on %s; %d scheduled commands overdue",
-				SettleTimeout, strings.Join(waiting, ", "), s.Overdue)
+			t.Fatalf("background work did not settle within %v: waiting on %s", SettleTimeout, strings.Join(waiting, ", "))
 		}
 		select {
 		case <-t.Context().Done():

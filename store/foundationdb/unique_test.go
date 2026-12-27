@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"crypto/rand"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,22 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
+
+// pollCounter counts the transactions of a gateway.
+type pollCounter struct {
+	fdb.Transactor
+	n atomic.Int64
+}
+
+func (c *pollCounter) ReadTransact(f func(fdb.ReadTransaction) (any, error)) (any, error) {
+	c.n.Add(1)
+	return c.Transactor.ReadTransact(f)
+}
+
+func (c *pollCounter) Transact(f func(fdb.Transaction) (any, error)) (any, error) {
+	c.n.Add(1)
+	return c.Transactor.Transact(f)
+}
 
 // Observe the real conflict sets before commit. Snapshot reads (the
 // audit flag) are intentionally absent from the read conflict set.

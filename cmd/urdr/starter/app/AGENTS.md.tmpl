@@ -40,7 +40,7 @@ go run ./cmd/server
   of a service that `tasks.New` serves with `Serve…WithResend`. Such a command
   needs `urdr.WithAuthorization` or `urdr.WithoutAuthorization`, and no interceptor may change its request.
   protovalidate rules check an RPC's request before the handler, not a
-  command an Action sends or schedules: a rule it must keep is in the
+  command an Action sends: a rule it must keep is in the
   handler too.
 - **Stored events stay as written.** Add a field to an event or a case
   to `TaskEvent`; never change a field's or a case's number, the

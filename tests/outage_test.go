@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -236,9 +235,9 @@ func TestAnOutageInApplicationCodeIsNotRecorded(t *testing.T) {
 	}
 }
 
-// A scheduled command, or one a reaction sends, that meets an outage is
-// tried again until it runs, once.
-func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
+// A command that a reaction sends and that meets an outage is tried again
+// until it runs, once.
+func TestAnOutageInASentCommandIsRetried(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
@@ -266,21 +265,15 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
 
-	if _, err := scheduleNew(ctx, deposit, "later", time.Now(), limitedReq("scheduled", 4)); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := f.deposit.Execute(ctx, depositReq("source", 1)); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "both commands run", func() bool { return f.balance(t, "scheduled") == 4 && f.balance(t, "sent") == 3 })
+	eventually(t, "the command runs", func() bool { return f.balance(t, "sent") == 3 })
 	urdrtest.Settle(t, f.app)
-	if got := scheduled(t, f); got != 0 {
-		t.Errorf("scheduled = %d, want the command cleared", got)
-	}
 	mu.Lock()
 	defer mu.Unlock()
-	if loads["scheduled"] != 2 || loads["sent"] != 2 {
-		t.Errorf("loads = %v, want each command tried twice", loads)
+	if loads["sent"] != 2 {
+		t.Errorf("loads = %v, want the command tried twice", loads)
 	}
 }
 

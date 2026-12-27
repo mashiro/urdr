@@ -92,26 +92,3 @@ func (g Granted) CheckEffect(r *v.RecordEffectRequest) error {
 	}
 	return g.skipped(ActionPosition(r))
 }
-
-// TimerCause returns the event that a reaction changes the timer for, if its
-// handler may change it.
-func (g Granted) TimerCause(n *v.TimerName, r *v.TimerReaction) (*TimerCause, error) {
-	h, err := g.handler(r.GetProcessingId())
-	if err != nil {
-		return nil, err
-	}
-	kind, owner := v.TimerName_KIND_REACTOR, g.Subscriber
-	if h != nil {
-		kind, owner = v.TimerName_KIND_ACTION, h.GetProcessingId()
-		if h.GetTimerOwner() != "" {
-			owner = h.GetTimerOwner()
-		}
-	}
-	if n.GetKind() != kind || n.GetOwner() != owner {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "the handler does not own the timer")
-	}
-	if err := g.skipped(r.GetPosition()); err != nil {
-		return nil, err
-	}
-	return &TimerCause{Stream: recordStream(g.Event), Version: g.Event.GetVersion(), Position: r.GetPosition()}, nil
-}

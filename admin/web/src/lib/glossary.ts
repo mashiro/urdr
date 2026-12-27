@@ -23,8 +23,6 @@ export const glossary = {
 	streamType: 'A kind of stream, holding its events in one protobuf oneof union, each case an event.',
 	command:
 		'A command decides on a stream’s state and appends the events it decides, or is refused. Commands are the only way events are written.',
-	scheduled:
-		'Commands to run later: timers that event handlers set, or commands an application scheduled. One past its time and not yet run is overdue.',
 	audit:
 		'FoundationDB lets the Cell deliver events only for a while after a check of the whole log. A stale audit starts again with the next pull. A damaged log stops the Cell until it is restored.',
 	ledger:

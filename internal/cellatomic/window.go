@@ -77,8 +77,7 @@ func Undecided(r *v.LookupDecisionRequest) string {
 // different retentions run together during a deployment, so the time of a
 // prepared request comes from the request: its outcome stays for as long as any
 // process may decide it, also beyond the retention, and for ever if it has no
-// decide_before. A committed firing is tried until a worker records that it is
-// done, however long the workers were down, so its outcome stays.
+// decide_before.
 //
 // The caller must store the time with the decision, so that another retention
 // does not change it, and judge by the same clock, and not later, whether the
@@ -86,7 +85,7 @@ func Undecided(r *v.LookupDecisionRequest) string {
 // then finds it.
 func OutcomeExpiry(r *v.CommitDecisionRequest, now time.Time, retention time.Duration) (time.Time, error) {
 	var end time.Time
-	if retention > 0 && !r.GetFiring() {
+	if retention > 0 {
 		end = now.Add(retention)
 	}
 	if !r.GetPrepared() {

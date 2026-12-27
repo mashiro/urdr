@@ -62,10 +62,9 @@ func (n namedRelease) register(f *fixture, commands urdrv1connect.CommandService
 	action := urdr.NewAction(f.app, "payments")
 	bank := remoteTo(f.app, "bank", commands)
 	name := func(s string) string { return n.prefix + s }
-	var opts, cancel []urdr.ActionOption
+	var opts []urdr.ActionOption
 	if n.stored {
 		opts = append(opts, urdr.WithStoredName("pay"))
-		cancel = append(cancel, urdr.WithStoredName("cancel"))
 		for _, e := range namedEffects {
 			if n.newEffects {
 				break
@@ -95,18 +94,12 @@ func (n namedRelease) register(f *fixture, commands urdrv1connect.CommandService
 				return err
 			}
 		}
-		if err := f.deposit.Schedule(ctx, a, "bonus/"+a.ID, time.Now().Add(time.Hour), depositReq("bonus", 1)); err != nil {
-			return err
-		}
 		if _, err := bank.Send(ctx, a, name("pay"), depositReq("target", 1)); err != nil {
 			return err
 		}
 		d.add("done " + a.ID + " with receipt " + receipt.GetId() + " and " + a.Effect(name("notice")) + a.ItemEffect(name("notice"), "x"))
 		return end(ctx)
 	}, opts...)
-	urdr.On(action, f.accounts, (*testv1.AccountEvent).GetWithdrawn, name("cancel"), func(ctx context.Context, a urdr.ActionContext, _ *testv1.Withdrawn) error {
-		return f.deposit.Cancel(ctx, a, "bonus/"+a.ID)
-	}, append(cancel, urdr.WithTimersOf(name("pay")))...)
 	return action
 }
 
@@ -117,8 +110,8 @@ var (
 )
 
 // TestARenamedHandlerKeepsItsWork stops a release at the end of its handler. The
-// next one has other names in its code. Nothing happens twice, the event does
-// not wait, and a timer still belongs to the handler.
+// next one has other names in its code. Nothing happens twice and the event does
+// not wait.
 func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -197,21 +190,6 @@ func TestARenamedHandlerKeepsItsWork(t *testing.T) {
 			got := all.sorted()
 			if got = slices.Compact(got); len(got) != 3 {
 				t.Errorf("the handlers did %q, want one charge, one receipt and the same keys", got)
-			}
-			for _, by := range []string{"", "pay"} {
-				if n := scheduledOf(t, next.app, by); len(n) != 1 || n[0].GetProcessingId() != "pay" || n[0].GetHandlerName() != c.next.shown("pay") {
-					t.Errorf("the scheduled commands of %q = %v, want one of the handler", by, n)
-				}
-			}
-			withdrawn, err := next.withdraw.Execute(ctx, withdrawReq("source", 1))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := action.Await(ctx, withdrawn.Token); err != nil {
-				t.Fatal(err)
-			}
-			if n := scheduledOf(t, next.app, ""); len(n) != 0 {
-				t.Errorf("the scheduled commands = %v, want the timer canceled", n)
 			}
 		})
 	}
@@ -306,13 +284,4 @@ type signalled struct {
 func (s signalled) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
 	defer s.reached()
 	return s.CommandServiceClient.ExecuteCommand(ctx, r)
-}
-
-func scheduledOf(t *testing.T, app *urdr.App, handler string) []*v.ScheduledCommand {
-	t.Helper()
-	out, err := operatorClient(t, app).ListScheduledCommands(t.Context(), v.ListScheduledCommandsRequest_builder{ProcessingId: handler}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.GetCommands()
 }

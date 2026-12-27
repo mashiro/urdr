@@ -62,7 +62,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 				t.Fatal(err)
 			}
 			if sub == "skip" {
-				if err := other.applyPollTest(ctx, cellstate.Put(cellstate.Failing(sub), cellstate.Failure{Position: pos}, 0)); err != nil {
+				if err := other.applyTestState(ctx, cellstate.Put(cellstate.Failing(sub), cellstate.Failure{Position: pos}, 0)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -304,4 +304,12 @@ func TestAPullThatLostAShardDoesNotConflictWithItsWinner(t *testing.T) {
 	if db.attempts != 2 {
 		t.Errorf("the pull ran %d times, want 2", db.attempts)
 	}
+}
+
+// applyTestState changes state that ApplyState leaves to other calls.
+func (g *gateway) applyTestState(ctx context.Context, change *v.StateChange) error {
+	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {
+		return g.applyState(tx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{change}}.Build())
+	})
+	return err
 }

@@ -13,7 +13,7 @@ and [API guide](../API.md).
 [Quint models](../../proofs/README.md)
 
 [Go example](#usage) · [Writes](#writes) · [Delivery](#delivery) ·
-[Deployment](#deploy) · [Effects and timers](#effects) ·
+[Deployment](#deploy) · [Effects](#effects) ·
 [Views](#views) · [Restore](#restore) · [Implementation order](#cost)
 
 **Implementation status on 2026-12-24**
@@ -65,9 +65,6 @@ atomicity across shops, a mandatory broker or a resident deployment server.
 - **Ordinary remote commands gain no uniform write before sending.** The design
   separates paths where the same destination can safely accept the same request
   again from paths that must record an unknown delivery.
-- **Timers are limited to commands in the same Cell.** The design distinguishes
-  an old registration after cancellation, redelivery after firing, and reuse of
-  an ID after a restore.
 - **Existing delivery is the baseline.** Parallelism within a grant is treated
   as an experiment. Isolating a local failure and limiting load during a total
   failure are designed separately.
@@ -261,7 +258,7 @@ can both be `AlreadyExists`. The latter is not recorded and can succeed later.
 If the record cannot be confirmed, do not treat the Connect code alone as a
 committed rejection. Reconcile with the same key. An ordinary authorization
 failure, a failure to load input and an expired deadline do not prove a
-rejection either. Timers and Actions use the same test. The retention
+rejection either. Actions use the same test. The retention
 conditions, including those for late resends, follow section 6.
 
 | Example operation | Result |
@@ -399,7 +396,7 @@ detected, the audit's stop mark and the stop bits of all shards are updated in
 the same transaction. Only configurations where all shards fit within the limit
 are allowed. A write that used an old hint also conflicts and sees the stop
 when it retries. The same stop condition applies to acquiring and changing
-grants, Ack, Step and timers. Extending the audit deadline does not touch these
+grants, Ack and Step. Extending the audit deadline does not touch these
 bits, and neither a contract change nor a new deployment clears them. Damage to
 a single lane stays confined to that lane.
 
@@ -566,17 +563,12 @@ its processing as successful, skips, automatic give-up, and a completion Ack
 that moves past the target. Other streams proceed through parking as described
 in section 4.1. An operator skip or automatic give-up checks for undecided
 work, revokes any grant that contains the target and commits the mark in the
-same transaction. That transaction is serialized with Step, timer changes and
+same transaction. That transaction is serialized with Step and
 reservations of effects. A worker that has already lost its right cannot make
 even a first reservation. Paths that do not write before sending also need the
 check in section 6.1.
 
-A skip does not roll back communication already sent or timer changes already
-committed. Existing reservations remain even if they have not fired, and can
-fire later. The result of the operation shows the IDs of the affected
-reservations and their state when checked. If firing must be prevented, confirm
-that the owner's cancellation preceded the right to fire. Where an action
-cannot be cancelled, an ordinary skip must not carry that meaning. Process an
+A skip does not roll back communication already sent. Process an
 event again through a separate business command. Repair a read model by
 rebuilding it as a new generation.
 
@@ -676,7 +668,7 @@ making processing required uses the following procedure.
    types are not stopped.
 2. **Drain or hand over.** Let the current owner acquire work through C. Check
    work that is not yet acquired, running, parked or waiting on a dependency,
-   along with unresolved effects, Steps and timers. Required work must be
+   along with unresolved effects and Steps. Required work must be
    resolved or moved to an owner that continues equivalent processing. If
    completion needs emission that is closed, prepare a compatible owner or
    abort. New obligations start after C as a rule. Removing a requirement needs
@@ -686,7 +678,7 @@ making processing required uses the following procedure.
    and existing effects.
 3. **Freeze.** Stop new grants and renewals, and wait for acknowledgements of
    existing grants until they expire. Advance the fence so that late
-   acknowledgements, failure records, Steps, timer changes and effect
+   acknowledgements, failure records, Steps and effect
    reservations are rejected. Check again, including whatever committed just
    before. Only a compatible change that keeps the range of obligations and can
    take over all unfinished work may start from this stage without stopping
@@ -713,14 +705,14 @@ ID, and the unneeded wait is removed from the other side. Unprocessed work
 before the progress position is not discarded until the side that must execute
 it has resolved the park. Each page leaves a point to resume from. If another
 operation conflicts during the copy, the state is checked again.
-Steps, effects and timers are referenced by stable processing ID, which avoids
+Steps and effects are referenced by stable processing ID, which avoids
 copying the entire history. Both contracts and the references are switched at
 once. The old state is collected after the new owner is confirmed to have
 passed.
 
 Processing that requires mutual ordering is not separated. The move is also
 rejected for an unresolved effect whose original destination or request cannot
-be kept, and for only one side of a timer that several processing IDs share.
+be kept.
 Communication that a revoked worker has already sent cannot be cancelled.
 
 A change inside the Cell that a worker makes because of a delivered event
@@ -731,12 +723,12 @@ processing ID, and that the delivering side still holds unexpired authority and
 ownership. The generation given to the current `ApplyState` is not enough. Both
 direct implementations and HTTP get dedicated conditional operations, so that an
 old protocol cannot leave out the check. These are additional reads for
-processing that uses Steps, timers and similar features. This transaction does
+processing that uses Steps and similar features. This transaction does
 not extend to an application database or an external API.
 
 <a id="effects"></a>
 
-## 6. External effects and timers
+## 6. External effects
 
 ### 6.1 Identify the same send
 
@@ -787,7 +779,7 @@ executed again under the same conditions. Until every decision is known, a skip,
 removal of the owner or a change to a different destination does not
 discard this range. A query that finds no acceptance cannot rule out delayed
 communication by itself. A value rebuilt by `Respond` can differ between
-versions. Branches for later effects or timers use only the facts of the
+versions. Branches for later effects use only the facts of the
 decision that the destination fixed. If a dynamic branch is needed, the choice
 is committed conditionally before the branch to a Step keyed by
 `(eventID, processing ID, branch name)`, and on a conflict the winning value is
@@ -881,88 +873,6 @@ isolated. Section 8.1 applies when a restore lost the record. This authority
 allows no new send, no ordinary acknowledgement and no overwriting of an
 outcome. After resuming, the owner reads the confirmed outcome, processes the
 rest and then acknowledges.
-
-### 6.3 One name, one order and one firing for each timer
-
-- A name is `(persistent processing owner, command type to send, timer ID)`.
-  Several event types that schedule and cancel the timer can use the same owner.
-  The name does not depend on the number of workers or the Group name.
-- **One logical stream is the only origin of changes from reactions to one
-  timer.** The owning origin and the last changed version are saved even when a
-  cancellation arrives first. Changes within one event collapse into the last
-  one declared, and only a newer version is adopted. A resend of the same
-  version does not advance the generation, and different content is an error.
-  The due time is not recomputed from the current time on each resend. It is an
-  absolute time based on the event or the due time recorded the first time. A
-  change to the same name from another stream is rejected. If a shared due time
-  is needed, send the change commands to one owning stream, such as the order.
-- This is an intentional restriction that ends the current comparison of
-  recorded times between different shards. Uses that change one timer from
-  different streams need migration even within one shard. The **destination** of
-  the send can be another stream in the same Cell. Direct reservations live in a
-  separate namespace.
-- The timer, the identity of its last change and the due index change in the
-  same transaction. After a firing or cancellation, the payload is removed, and
-  the last version and the information for matching the change remain. A late
-  old schedule does not revive the timer. Checking the generation and committing
-  the right to fire happen in the same transaction. If a cancellation commits
-  before that, nothing is sent. A later cancellation does not withdraw a
-  committed firing, even before communication. Cleaning up an old attempt does
-  not erase the reservation that replaced it. Committing the right to fire
-  leaves an independent request waiting to fire, so that reusing the name later
-  does not lose the committed firing. The outcome of a firing does not expire
-  before the period in which it can be resent has ended.
-- Check that the process can run the command, by its type and by whether it can
-  choose streams for the request, before committing the right to fire.
-  The due index holds the type, so that a scheduler passes over the
-  others without reading their requests. One round reads a limited number of
-  entries of a shard, and the next one goes on there up to the time at which the
-  first began. Workers share a poll lease only if they can run the same commands,
-  and one that refuses a command gives the lease up. Otherwise an old release
-  could keep the shard from the new one.
-- The release that runs a scheduled command chooses its streams. Its handler was
-  written for these, and would decide on the wrong state if it got the ones that
-  another release chose, such as the two accounts of a transfer in the other
-  order. The outcome under the operation ID on the scheduled streams keeps two
-  releases from deciding the command both. A release that chooses others first
-  records there that the command moved, with the new streams and a new command ID.
-  Every attempt follows these records from the start. The Cell keeps them as long
-  as the outcome of a firing, whatever the retention of outcomes is. The claim of
-  an attempt adds its streams to the index that a deletion of a stream looks at,
-  so that no record on the way disappears before the command has ended.
-  [MovedCommand](../../proofs/protocol/MovedCommand.qnt) checks it.
-- A firing uses an immutable operation ID made from the `eventID` at the time of
-  the reservation and the timer name, together with the target, the request and
-  the first target epoch. A direct reservation stores an ID that is never
-  reused, one for each reservation. Reconciling the original reservation uses
-  the original ID even after a restore. A new reservation after a restore
-  follows section 8.1 and uses a different ID. If something must be sent
-  externally after a local firing, an Action handles the committed event. A
-  direct timer to another Cell is outside this scope.
-
-**Direct reservations.** The design changes the current API, which cancels by
-name alone. Before the first send, the caller fixes
-`(source, first epoch, command type, name, reservation ID)`. A new reservation
-uses a new ID. `ScheduleAt` takes this tuple, the expected generation of the
-name, an absolute due time, the target and the request. `Unschedule` uses the
-same tuple and cancels **only that reservation**. Each request is authorized,
-and only queries are allowed for an old epoch.
-
-- Each name keeps a generation even while it is free. One transaction checks
-  that the reservation ID is unused, the expected generation matches and the
-  name is free. The generation advances whenever a schedule, a cancellation or a
-  committed firing changes the state of the name. Another reservation is never
-  overwritten.
-- The operation outcome is recorded, with schedules and cancellations told
-  apart, and commits together with the state change. A resend of a committed
-  operation returns the original outcome, and a changed schedule under the same
-  ID is rejected. If a cancellation arrives before the schedule, that
-  reservation ID becomes cancelled and the late schedule is rejected. Other
-  reservations do not change. A cancellation after a committed firing reports
-  that the firing is already committed.
-- The information needed to refuse reuse remains after a reservation ends.
-  However many times the cancellation of an old reservation A is resent, its
-  successor B remains. Resending the schedule of A does not fire it again.
 
 <a id="views"></a>
 
@@ -1119,7 +1029,7 @@ never run at the same time.
    Cell and the participating application databases. Do not publish until the
    rejection of old authority is confirmed.
 2. **Check consistency.** Inspect the log, outcomes,
-   subscriptions, unfinished deployments, authority and timers. On FoundationDB,
+   subscriptions, unfinished deployments and authority. On FoundationDB,
    confirm that the binding outside the domain and the source match, isolate the
    old audit deadline and `audit_cut`, and audit the entire history again. The
    current `Audit` skips lanes that are already `Halted`. Reconcile isolated
@@ -1137,23 +1047,7 @@ never run at the same time.
    that are never rolled back for sends from events that the restore removed.
    The absence of a Step in the Cell is not grounds for treating something as
    unsent. An individual operation that cannot be reconciled is `Unknown`, and a
-   range that cannot even be enumerated stops sending. Reservations that may
-   already have fired are treated the same way.
-
-   All reservations of the old epoch stop firing, and one that was accepted is
-   linked to its outcome. Use history that is never rolled back to confirm the
-   original obligation, including cancellations, replacements, commits of the
-   right to fire and new reservations made after the restore point. A
-   reservation that was cancelled or replaced before its firing committed stays
-   void. One whose firing committed is reconciled as the independent firing
-   request it was at that time. Isolate it if this is unknown. For an obligation
-   that survives, a rebooking operation assigns the new epoch and a new ID only
-   if it can be proved that the reservation did not fire or was not accepted,
-   and future acceptance of the old attempts can also be refused. One
-   transaction saves the invalidation of the old ID, the mapping from old to new
-   and the new reservation. Redelivery of the original event does not revive an
-   invalidated reservation. A reservation that a person makes as a new business
-   decision is distinguished from one carried over by the restore.
+   range that cannot even be enumerated stops sending.
 5. **Resume.** Check the roles, emission conditions and dependencies again, and
    give new processing authority only to the proven range. Do not resend an old
    operation with its epoch replaced. Carry it over as a new recovery operation
@@ -1200,7 +1094,7 @@ During isolation, ordinary redelivery does not fill this gap.
 
 - For each unit of processing that has returned to an unprocessed state,
   reconcile the original eventID, processing ID, contract and destination of
-  that time, the committed branches and needed Steps, the request, reservations,
+  that time, the committed branches and needed Steps, the request,
   attempts and outcomes. Everything except what the fixed contract determines
   uniquely needs confirmation from the destination or from records that are
   never rolled back. If the candidates for a dynamic destination or the
@@ -1306,7 +1200,7 @@ reconciliation.
 | Number of shards S, number of running subscriptions G | Emission control O(S), and progress and the search for work O(G×S). Concurrent new generations count toward G | The number of shards is chosen at creation. Resharding without downtime is out of scope. Also measure empty reads, audits and the release of waits |
 | Parking | By default at most 16×G×S parked heads. Stop positions, unconsumed skip marks and wait information add to this | Keeps no copy of later events. The amount of operation history grows separately |
 | View | Keeping the latest version is proportional to the number of streams. Increments and evidence are proportional to the number of targets in each generation | Collect one generation at a time after resolving old authority and unacquired dependencies. Measure contention on the publication management row and on popular aggregate rows |
-| Actions, timers and administration | Unfinished Steps, delivery records, last changes, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
+| Actions and administration | Unfinished Steps, delivery records, tombstones and operation outcomes | Lifetimes differ. Do not delete unresolved or resendable items based on count alone. Keep the external ledger that supports restore while a backup that may be used or an unresolved operation remains. Monitor the cost of searching history separately from the amount stored permanently |
 
 FoundationDB keeps a structure in which several streams of one shard can commit
 independently. No shared counter that orders everything is added. Before adding
@@ -1324,7 +1218,7 @@ authority or processing IDs.
    and contract differences part of a contract shared by direct connections and
    HTTP. Compare the cost of the ordinary path first.
 2. **Get failures and deployment working.** Deploy the list and notifications
-   separately, using processing IDs, redelivery, timers, emission control,
+   separately, using processing IDs, redelivery, emission control,
    compatibility checks, Replace and Split. Verify recovery from a total outage
    and an incompatible rollback. A registration that asks for an unimplemented
    guarantee is rejected.
@@ -1339,8 +1233,8 @@ authority or processing IDs.
    [measurement conditions](EVIDENCE.md#measurement).
 
 Start with a new domain and no compatibility layer. To move existing data,
-freeze processing and establish the mapping of outcomes, unresolved effects,
-reservations and deletion records to new IDs. Never infer a missing mapping
+freeze processing and establish the mapping of outcomes, unresolved effects
+and deletion records to new IDs. Never infer a missing mapping
 from the order of retries or discard existing data automatically.
 
 **Adoption depends on the cost of ordinary purchases and the business

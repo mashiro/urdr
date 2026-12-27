@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/group.proto.
  */
 export const file_urdr_v1_group: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIsIBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMSEwoLc2tpcF9sZWRnZXIYbiABKAkixgEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSEwoLdGltZXJfb3duZXIYMyABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCBIgCgV3YWl0cxhGIAMoCzIRLnVyZHIudjEuVmlld1dhaXQiKAoIVmlld1dhaXQSDAoEdmlldxgBIAEoCRIOCgZwdWJsaWMYAiABKAhCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM");
+  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIsIBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMSEwoLc2tpcF9sZWRnZXIYbiABKAkisQEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCBIgCgV3YWl0cxhGIAMoCzIRLnVyZHIudjEuVmlld1dhaXQiKAoIVmlld1dhaXQSDAoEdmlldxgBIAEoCRIOCgZwdWJsaWMYAiABKAhCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM");
 
 /**
  * GroupContract pins the handlers before a View or Action can pull.
@@ -114,15 +114,6 @@ export type GroupHandler = Message<"urdr.v1.GroupHandler"> & {
    * @generated from field: string conversion = 50;
    */
   conversion: string;
-
-  /**
-   * The handler of this group that owns the timers this one changes, by its
-   * processing ID. Empty for timers of its own. Handlers that share timers
-   * cannot move to different groups.
-   *
-   * @generated from field: string timer_owner = 51;
-   */
-  timerOwner: string;
 
   /**
    * The handler may decline its own work without skipping the event.

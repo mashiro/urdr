@@ -100,14 +100,13 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 
 // openTestCell returns the Cell with a function that starts another epoch, as an
 // operator does after a restore, and opens it again. c is then from before. A
-// lifetime of 0 is the default one of tokens. restart takes the ledger of the
-// timers, if the Cell has one.
-func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(recovery.TimerLedger) urdr.Cell) {
+// lifetime of 0 is the default one of tokens.
+func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func() urdr.Cell) {
 	t.Helper()
 	pool, c, open := openRecoveryCell(t, shards, retention, lifetime, opts...)
-	return pool, c, func(ledger recovery.TimerLedger) urdr.Cell {
+	return pool, c, func() urdr.Cell {
 		t.Helper()
-		return open(func(s recovery.Storage) { resumeTestBackup(t, s, ledger) })
+		return open(func(s recovery.Storage) { resumeTestBackup(t, s) })
 	}
 }
 
@@ -186,7 +185,7 @@ func openDatabase(t *testing.T, shards int, retention, lifetime time.Duration, o
 	return pool, c, reopen, storage
 }
 
-func resumeTestBackup(t *testing.T, s recovery.Storage, ledger recovery.TimerLedger) {
+func resumeTestBackup(t *testing.T, s recovery.Storage) {
 	t.Helper()
 	if err := s.Isolate(t.Context(), recovery.NewEpoch()); err != nil {
 		t.Fatal(err)
@@ -198,11 +197,6 @@ func resumeTestBackup(t *testing.T, s recovery.Storage, ledger recovery.TimerLed
 	a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
 	for _, q := range report.Questions {
 		a.Evidence[q] = "nothing was lost"
-	}
-	if ledger != nil {
-		if a.Timers, _, err = recovery.ReviewTimers(t.Context(), s, ledger); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if err := s.Resume(t.Context(), a); err != nil {
 		t.Fatal(err)

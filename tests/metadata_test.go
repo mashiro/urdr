@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
@@ -44,7 +43,8 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 			if _, _, err := f.deposit.Send(ctx, r.A, "deposit", depositReq(r.ID, 100)); err != nil {
 				return err
 			}
-			return f.withdraw.Schedule(ctx, r.A, "now/"+r.ID, time.Now(), withdrawReq(r.ID, 1))
+			_, _, err := f.withdraw.Send(ctx, r.A, "fee", withdrawReq(r.ID, 1))
+			return err
 		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
 			testv1.AccountEvent_MoneyIn_case:
 		}
@@ -59,7 +59,7 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the scheduled withdrawal is made", func() bool { _, ok := s.at(3); return ok })
+	eventually(t, "the withdrawal is made", func() bool { _, ok := s.at(3); return ok })
 
 	open, _ := s.at(1)
 	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || open.CausedBy != "" ||

@@ -138,8 +138,8 @@ func readLoadLog(t *testing.T, path string) []*sentCommand {
 	return sent
 }
 
-// The application is killed again and again while it runs commands,
-// reactions and timers, then run once more with every command sent again
+// The application is killed again and again while it runs commands
+// and reactions, then run once more with every command sent again
 // by its id, as a client retrying would. Every command has run once, as
 // its client was told if it was. Every deposit was reacted to, with its mail sent at least once
 // under its idempotency key and its command sent once; nothing failed.
@@ -185,7 +185,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	}
 	t.Logf("%d rounds: %d commands sent, %d decided, failed %v, the rest cut short", rounds, len(sent), acked, failed)
 
-	a := c.app(20 * time.Millisecond)
+	a := c.app()
 	urdrtest.Run(t, a.app)
 	ctx := t.Context()
 	want := 0
@@ -237,8 +237,6 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			t.Fatalf("the groups are still %d events behind", behind)
 		}
 	}
-	urdrtest.Settle(t, a.app)
-	eventually(t, "every timer runs", func() bool { return len(timers(t, c.cell)) == 0 })
 	urdrtest.Settle(t, a.app)
 
 	// Each accepted client command must have exactly one set of events.

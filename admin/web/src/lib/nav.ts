@@ -1,7 +1,6 @@
 // nav lists the console's pages, in the groups the sidebar and the command
 // palette show them in.
 import ActivityIcon from '@lucide/svelte/icons/activity';
-import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 import InboxIcon from '@lucide/svelte/icons/inbox';
 import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
 import ListIcon from '@lucide/svelte/icons/list';
@@ -35,8 +34,7 @@ export const groups: { label: string; pages: Page[] }[] = [
 	{
 		label: 'Background work',
 		pages: [
-			{ label: 'Reactors', icon: ZapIcon, href: links.reactors, route: '/reactors', about: 'What reacts to the events' },
-			{ label: 'Scheduled', icon: CalendarClockIcon, href: () => links.scheduled(), route: '/scheduled', about: 'Commands to run later' }
+			{ label: 'Reactors', icon: ZapIcon, href: links.reactors, route: '/reactors', about: 'What reacts to the events' }
 		]
 	},
 	{

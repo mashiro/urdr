@@ -382,7 +382,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			Epoch:            run.id.GetEpoch(),
 			Prepared:         run.prepared,
 			DecideBefore:     run.decideBefore,
-			Firing:           run.firing,
 			Effect:           run.effect,
 		}.Build()
 		var next S
@@ -628,8 +627,12 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.C
 	if err := run.adopts(out.GetEpoch()); err != nil {
 		return zero, err
 	}
-	if err := c.outcome(run, out); err != nil {
-		return zero, err
+	if len(out.GetRejection()) > 0 {
+		rejection, err := engine.UnmarshalRejection(out.GetRejection())
+		if err != nil {
+			return zero, err
+		}
+		return zero, decision.Recorded(rejection, c.decision(run, out))
 	}
 	if observation.replayed {
 		var err error
@@ -787,9 +790,6 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		wg.Go(func() { a.runUniqueSweep(ctx) })
 	}
 	wg.Go(func() { a.keepLists(ctx) })
-	if c.runs(Schedules) && len(a.commands) > 0 {
-		wg.Go(func() { a.runCellTimers(ctx) })
-	}
 	for _, r := range reactors {
 		if !c.has(r) {
 			if c.runs(r.asFollower()) && r.standsBy(r.refusal()) {

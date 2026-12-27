@@ -40,7 +40,6 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"ownerless":   checkOwnerlessWork,
 		"view":        checkReplaceView,
 		"conversion":  checkHandoverConversion,
-		"timers":      checkSharedTimers,
 		"durability":  checkHandoverDurability,
 		"optional":    checkHandoverOptional,
 		"omission":    checkHandoverOmission,
@@ -226,18 +225,6 @@ func (e *handoverCell) step(name, grant, position, id, step string) error {
 	return err
 }
 
-// timer sets a timer of an owner, or cancels it without a delay.
-func (e *handoverCell) timer(name, grant, position, id, owner, timer string, after time.Duration) error {
-	r := v.TimerReaction_builder{Subscriber: name, GrantId: grant, Position: position, ProcessingId: id}
-	if after > 0 {
-		r.Schedule = scheduledRequest(name, time.Now().Add(after))
-	}
-	_, err := e.ChangeTimer(e.t.Context(), v.ChangeTimerRequest_builder{SourceEpoch: e.epoch, Reaction: r.Build(),
-		Timer: cellstate.NameMessage(store.TimerName{Kind: store.TimerOfAction, Owner: owner, Command: "add", ID: timer}),
-	}.Build())
-	return err
-}
-
 // checkReplace gives a group another contract while a worker of the former
 // release is busy and others store events.
 func checkReplace(t *testing.T, e *handoverCell) {
@@ -302,16 +289,12 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 	busy := e.pull("orders", one)
 	id, rec := busy.GetGrant().GetGrantId(), busy.GetGrant().GetRecords()[0]
 	effect := effectRequest("orders", id, rec.GetPosition(), e.epoch)
-	timer := func(name string) error {
-		return e.timer("orders", id, rec.GetPosition(), "send", "send", name, time.Hour)
-	}
 	step := func(name string) error { return e.step("orders", id, rec.GetPosition(), "send", name) }
 	op := e.mustMove("two", declare(orders()), replace("orders", two))
 	if _, err := e.freeze(op); err != nil {
 		t.Fatal(err)
 	}
 	// It has not lost its grant yet.
-	e.must(timer("frozen"))
 	e.must(step("frozen"))
 	late := func(when string) {
 		t.Helper()
@@ -320,7 +303,6 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 		e.want("a renewal "+when, err, code(connect.CodeAborted))
 		_, err = e.RecordEffect(t.Context(), effect)
 		e.want("an effect "+when, err, code(connect.CodeAborted))
-		e.want("a timer "+when, timer(when), code(connect.CodeAborted))
 		e.want("a step "+when, step(when), code(connect.CodeAborted))
 		_, err = e.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: "orders", GrantId: id}.Build())
 		e.want("a release "+when, err, code(connect.CodeAborted))
@@ -422,7 +404,6 @@ func checkSplit(t *testing.T, e *handoverCell) {
 	d := e.pull("orders", one)
 	first := d.GetGrant().GetRecords()[0]
 	e.must(e.step("orders", d.GetGrant().GetGrantId(), first.GetPosition(), "mail", "sent"))
-	e.must(e.timer("orders", d.GetGrant().GetGrantId(), first.GetPosition(), "mail", "mail", "remind", time.Hour))
 	e.must(e.ack("orders", d, v.ParkedEvent_builder{Position: first.GetPosition(), Error: "no"}.Build()))
 	e.place("next", 0, paid)
 
@@ -456,7 +437,6 @@ func checkSplit(t *testing.T, e *handoverCell) {
 					mine, other = other, mine
 				}
 				e.want("a step that the group gave away", e.step(name, grant, first.GetPosition(), other, name), code(connect.CodeFailedPrecondition))
-				e.want("a timer that the group gave away", e.timer(name, grant, first.GetPosition(), other, other, "remind", time.Hour), code(connect.CodeFailedPrecondition))
 				e.must(e.step(name, grant, first.GetPosition(), mine, name))
 				if name == "mails" {
 					// The new owner finds what the former one has recorded.
@@ -464,13 +444,6 @@ func checkSplit(t *testing.T, e *handoverCell) {
 					if err != nil || string(out.GetStepValue()) != "orders" {
 						t.Fatal("the new owner does not find the step:", out, err)
 					}
-				}
-			}
-			for _, rec := range d.GetGrant().GetRecords() {
-				// The timer belongs to the processing ID and to the stream that set
-				// it, and only the new owner changes it.
-				if name == "mails" && rec.GetStreamId() == "bad" && rec.GetVersion() == 2 {
-					e.must(e.timer(name, d.GetGrant().GetGrantId(), rec.GetPosition(), "mail", "mail", "remind", 0))
 				}
 			}
 			e.must(e.ack(name, d))
@@ -482,9 +455,6 @@ func checkSplit(t *testing.T, e *handoverCell) {
 		}
 	}
 	e.want("the group that has both again", e.start("orders", one), code(connect.CodeFailedPrecondition))
-	if left, err := cellstate.Schedules(ctx, e, store.ScheduleFilter{Owner: store.TimerOwner{Kind: store.TimerOfAction, Name: "mail"}}); err != nil || len(left) > 0 {
-		t.Fatal("the new owner did not cancel the timer:", left, err)
-	}
 }
 
 // checkSplitPages stops between the pages of a split.
@@ -1027,7 +997,6 @@ func checkRestoredHandover(t *testing.T, s Storage) {
 		wantRestored(t, "aborting "+when, old.abort(op))
 		wantRestored(t, "acknowledging "+when, old.ack("orders", busy))
 		pos := busy.GetGrant().GetRecords()[0].GetPosition()
-		wantRestored(t, "a timer "+when, old.timer("orders", busy.GetGrant().GetGrantId(), pos, "ship", "ship", "late", time.Hour))
 		wantRestored(t, "a step "+when, old.step("orders", busy.GetGrant().GetGrantId(), pos, "ship", "late"))
 	}
 	old.must(storage.Isolate(t.Context(), epoch))

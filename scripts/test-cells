@@ -104,7 +104,7 @@ run_suite() {
             TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
-            TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
+            TestSlowIsolate TestRestoreWakesSweeps TestAStaleProcessKeepsOutcomes
             TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestErasedProof TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit

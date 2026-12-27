@@ -45,7 +45,6 @@ func Example() {
 			recovery.Deletions:  "ticket 12: no account was deleted after the backup",
 			recovery.Decisions:  "ticket 12: no skip or pause after the backup",
 			recovery.Sends:      "ticket 13: compared the payment provider's log",
-			recovery.Schedules:  "ticket 13: scheduled three reminders under new IDs",
 			recovery.ReadModels: "ticket 14: rebuilt the search index",
 		},
 	}
@@ -58,7 +57,6 @@ func Example() {
 	// answer: deletions
 	// answer: decisions
 	// answer: sends
-	// answer: schedules
 	// answer: read-models
 	// open
 }

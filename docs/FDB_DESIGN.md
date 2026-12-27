@@ -115,7 +115,7 @@ cross-cell atomicity up front. Scope uniqueness to a cell. Arbitrary
 [SQL Tx](../store/sql.go) callbacks cannot run in FDB. A future typed
 transaction interface could run retry-safe urdr mutations with confirmed
 sequences before commit. Reject unsupported callbacks explicitly. No App
-SQL participates. Full Store parity also requires reactor steps, timers,
+SQL participates. Full Store parity also requires reactor steps,
 controls, replay, notices and admin operations.
 
 ## Layout B — experiment with sparse positions

@@ -163,7 +163,7 @@ func outsideSteps(ctx context.Context, what string) error {
 	if ctx.Value(stepKey{}) == nil {
 		return nil
 	}
-	return connect.Errorf(connect.CodeFailedPrecondition, "urdr: %s was called in a step's function: a handler sends, schedules and runs its steps outside of a step", what)
+	return connect.Errorf(connect.CodeFailedPrecondition, "urdr: %s was called in a step's function: a handler sends and runs its steps outside of a step", what)
 }
 
 // collect keeps steps of parked events and of the unacknowledged suffix.

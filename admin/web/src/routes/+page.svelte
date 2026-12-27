@@ -1,6 +1,5 @@
 <script lang="ts">
 	import ActivityIcon from '@lucide/svelte/icons/activity';
-	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import LayersIcon from '@lucide/svelte/icons/layers';
 	import ZapIcon from '@lucide/svelte/icons/zap';
@@ -39,13 +38,13 @@
 
 {#if !status}
 	<Skeleton class="h-20 rounded-xl" />
-	<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 		{#each [0, 1, 2] as i (i)}<Skeleton class="h-28 rounded-xl" />{/each}
 	</div>
 {:else}
 	<Attention {status} />
 
-	<section aria-label="Summary" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+	<section aria-label="Summary" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 		<Stat
 			label="Events stored"
 			icon={DatabaseIcon}
@@ -61,15 +60,6 @@
 			note={all.length ? `of ${all.length} reactors` : 'none runs'}
 		>
 			{count(running)}<span class="text-muted-foreground text-lg font-normal"> / {count(all.length)}</span>
-		</Stat>
-		<Stat
-			label="Overdue scheduled commands"
-			icon={CalendarClockIcon}
-			tone={status.overdue ? 'warn' : 'default'}
-			note="due and not yet run"
-		>
-			{#snippet help()}<Term term="scheduled">Overdue scheduled commands</Term>{/snippet}
-			{#if status.overdue}<a class="link" href={links.scheduled()}>{count(status.overdue)}</a>{:else}0{/if}
 		</Stat>
 	</section>
 

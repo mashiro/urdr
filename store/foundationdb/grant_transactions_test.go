@@ -76,7 +76,7 @@ func TestGrantTransactionCount(t *testing.T) {
 			skipped, active := write("a"), write("b")
 			f := map[string]cellstate.Failure{"failure": {Position: active}, "skip": {Skipped: []string{skipped}}}
 			if state != "healthy" {
-				if err := c.applyPollTest(ctx, cellstate.Put(cellstate.Failing("items"), f[state], 0)); err != nil {
+				if err := c.applyTestState(ctx, cellstate.Put(cellstate.Failing("items"), f[state], 0)); err != nil {
 					t.Fatal(err)
 				}
 			}

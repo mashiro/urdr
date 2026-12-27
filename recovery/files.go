@@ -14,6 +14,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// ledgerKey names the file with the identity of the ledger.
+const ledgerKey = "ledger"
+
 func ledgerIdentity(ctx context.Context, d string) (id string, err error) {
 	err = withLedger(ctx, d, func(root *os.Root) error {
 		if found, err := readLedgerFile(root, ledgerKey, &id); found || err != nil {

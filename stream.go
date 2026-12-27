@@ -508,9 +508,8 @@ func WithIgnoredSubscribers(names ...string) DeleteOption {
 // in this App has passed its last event, subject to WithIgnoredSubscribers.
 //
 // It deletes in the Cell alone. Delete what the application keeps elsewhere, such
-// as the tables of its Views, in the application. A scheduled command on the
-// stream ends without a decision when it is due. A restore of the Cell from an
-// earlier backup brings a deleted stream back, so delete it again then.
+// as the tables of its Views, in the application. A restore of the Cell
+// from an earlier backup brings a deleted stream back, so delete it again then.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOption) error {
 	var o deleteOptions
 	for _, opt := range opts {

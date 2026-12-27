@@ -4,13 +4,11 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/urdrtest"
 )
 
 func expecting(req *testv1.WithdrawRequest, version uint64) *testv1.WithdrawRequest {
@@ -177,33 +175,4 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 	if got.res.Version != fast.Version || f.balance(t, "1") != 6 {
 		t.Errorf("version %d (the other's %d), balance %d; want the other's outcome and 6", got.res.Version, fast.Version, f.balance(t, "1"))
 	}
-}
-
-// A scheduled command (as one a reaction sends) cannot change its
-// message: a stream at another version than it expects is its decision,
-// recorded, and it is not retried.
-func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	f.migrate(t)
-	for range 2 {
-		if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	due := time.Now()
-	r, err := scheduleNew(ctx, f.withdraw, "stale", due, expecting(withdrawReq("1", 4), 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Run(t, f.app)
-	urdrtest.Settle(t, f.app)
-	scheduled := scheduled(t, f)
-	if scheduled != 0 || f.balance(t, "1") != 20 {
-		t.Errorf("%d scheduled, balance %d; want the command rejected, not retried, and 20", scheduled, f.balance(t, "1"))
-	}
-	// The rejection ended the reservation.
-	status, err := f.withdraw.ScheduleAt(ctx, r, 0, due, expecting(withdrawReq("1", 4), 1))
-	wantStatus(t, "the same call after the rejection", status, err, urdr.ReservationFired, 1, 2)
 }

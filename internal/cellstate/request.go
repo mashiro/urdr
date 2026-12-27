@@ -29,11 +29,6 @@ const (
 	RequestResume      RequestKind = "resume"
 	RequestSkipFailed  RequestKind = "skip_failed"
 	RequestPause       RequestKind = "pause"
-	RequestUnschedule  RequestKind = "unschedule"
-	// RequestGiveUpFiring ends the attempts of a committed firing.
-	RequestGiveUpFiring RequestKind = "give_up_firing"
-	// RequestRebook ends an operation from before a restore.
-	RequestRebook RequestKind = "rebook"
 	// RequestHandlerVersion moves a group to another handler version.
 	RequestHandlerVersion RequestKind = "handler_version"
 	// The operations of several stages have a request for each stage.
@@ -53,9 +48,7 @@ type Request struct {
 	Name     string
 	Position string
 	// Error is what a skipped event failed with.
-	Error string `json:",omitempty"`
-	// Evidence is why a RequestRebook is safe, as the operator said.
-	Evidence    string `json:",omitempty"`
+	Error       string `json:",omitempty"`
 	Actor       string
 	RequestedAt time.Time
 	// HandlerVersion is the version a RequestHandlerVersion selected.

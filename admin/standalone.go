@@ -42,17 +42,17 @@ type config struct {
 	readOnly bool
 }
 
-// WithActor sets who the pauses, resumes, skips, handler versions and
-// unschedulings are recorded as requested by: a label the operator
-// chooses, not a proof of who they are.
+// WithActor sets who the pauses, resumes, skips and handler versions are
+// recorded as requested by: a label the operator chooses, not a proof of
+// who they are.
 func WithActor(name string) Option {
 	return func(c *config) { c.actor = name }
 }
 
 // WithAuth makes Standalone serve only the requests the auth
 // authenticates, the console's files too, and refuse the others. The
-// user it authenticates is who the pauses, resumes, skips, handler
-// versions and unschedulings are recorded as requested by, and a user who
+// user it authenticates is who the pauses, resumes, skips and handler
+// versions are recorded as requested by, and a user who
 // is not an operator is refused what changes the application, as
 // WithReadOnly refuses it. WithAuth panics on the zero Auth, and
 // Standalone panics when WithActor is given too.
@@ -88,8 +88,7 @@ func WithOnlyHosts(names ...string) Option {
 }
 
 // WithReadOnly makes Standalone refuse what changes the application
-// (pausing, resuming, skipping, setting a handler version and
-// unscheduling) with PermissionDenied, to every user.
+// (pausing, resuming, skipping and setting a handler version) with PermissionDenied, to every user.
 func WithReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
 }
@@ -97,9 +96,8 @@ func WithReadOnly() Option {
 // Standalone returns an HTTP handler serving urdr.v1.AdminService over
 // Connect for the application registered in the Cell. It reports the
 // status, reads the events of every stream type recorded (as stored, since
-// upcasting is the application's code) and the scheduled commands, pauses
-// and resumes groups, sets their handler versions, skips failures and
-// cancels scheduled commands. It serves the web console at "/"
+// upcasting is the application's code), pauses and resumes groups, sets
+// their handler versions and skips failures. It serves the web console at "/"
 // (ConsoleHandler). The Cell must be migrated by the application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a
 // BaseContext that ends when it shuts down, or Close it after a while.
@@ -248,15 +246,12 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &decoder{streams: map[string]string{}, unions: map[string]*message{}, commands: map[string]*message{}}
+	d := &decoder{streams: map[string]string{}, unions: map[string]*message{}}
 	for _, s := range app.GetStreamTypes() {
 		d.streams[s.GetName()] = s.GetUnion()
 	}
 	for _, u := range app.GetUnions() {
 		d.unions[u.GetName()] = newMessage(u.GetName(), u.GetFiles())
-	}
-	for _, c := range app.GetCommands() {
-		d.commands[c.GetName()] = newMessage(c.GetName(), c.GetFiles())
 	}
 	return d, nil
 }
@@ -290,15 +285,13 @@ func (a *standalone) Actor(ctx context.Context) string {
 
 // decoder reads events with the descriptors recorded.
 type decoder struct {
-	// streams are the stream types' unions' names, unions the unions by
-	// name, and commands the commands' messages by name.
-	streams  map[string]string
-	unions   map[string]*message
-	commands map[string]*message
+	// streams are the stream types' unions' names, and unions the unions by
+	// name.
+	streams map[string]string
+	unions  map[string]*message
 }
 
-// message is a message recorded (an event union, a command), with what
-// decodes it.
+// message is an event union recorded, with what decodes it.
 type message struct {
 	desc  protoreflect.MessageDescriptor
 	types *dynamicpb.Types
@@ -335,12 +328,6 @@ func (d *decoder) Event(r store.Record) (*urdrv1.AdminEvent, error) {
 	e := urdrv1.AdminEvent_builder{Event: adminsvc.EventOf(r, name, r.Data)}
 	e.Json = d.unions[name].json(r.Data)
 	return e.Build(), nil
-}
-
-// Command implements adminsvc.Events: a command of a type recorded, as
-// JSON unless its descriptors recorded do not decode it.
-func (d *decoder) Command(name string, data []byte) string {
-	return d.commands[name].json(data)
 }
 
 // json returns the message's data in proto3 JSON, or nothing when m is nil

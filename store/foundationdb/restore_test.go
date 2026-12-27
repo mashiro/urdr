@@ -17,7 +17,6 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
@@ -73,15 +72,6 @@ func (s fdbStorage) gateway(t *testing.T) *gateway {
 		t.Fatal(err)
 	}
 	return g
-}
-
-func (s fdbStorage) cell(t *testing.T) urdr.Cell {
-	t.Helper()
-	c, err := s.Open(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
 }
 
 func (s fdbStorage) edit(t *testing.T, fn func(fdb.Transaction)) {
@@ -606,79 +596,29 @@ func TestAStaleProcessKeepsOutcomes(t *testing.T) {
 	}
 }
 
-// An idle process answers its polls from memory until a watch fires. A restore
+// An idle process answers its sweeps from memory until a watch fires. A restore
 // has to change what each of them watches.
-func TestRestoreWakesPolls(t *testing.T) {
-	for queue, poll := range map[string]func(context.Context, *gateway) error{
-		dueWake: func(ctx context.Context, g *gateway) error {
-			_, err := g.ScanState(ctx, v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: "worker", Limit: 1}.Build())
-			return err
-		},
-		sweepQueue: func(ctx context.Context, g *gateway) error {
-			_, err := g.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build())
-			return err
-		},
-	} {
-		t.Run(queue, func(t *testing.T) {
-			s := newFDBStorage(t, 1)
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			g := s.gateway(t)
-			if err := poll(ctx, g); err != nil {
-				t.Fatal(err)
-			}
-			slot, ok := g.polls.Load(queueKey{prefix: queue})
-			if !ok || slot.(*queuePoll).watch == nil {
-				t.Fatal("the poll does not sleep")
-			}
-			s.isolate(t)
-			for watch := slot.(*queuePoll).watch; !watch.IsReady(); time.Sleep(time.Millisecond) {
-				if ctx.Err() != nil {
-					t.Fatal("the restore did not wake the poll")
-				}
-			}
-			if err := poll(ctx, g); !cellatomic.IsRestored(err) {
-				t.Fatal("a poll of the old process:", err)
-			}
-		})
-	}
-}
-
-// A process that knows of the lease of another one has no watch. It asks again
-// when the lease ends.
-func TestStalePollOfALeasedShard(t *testing.T) {
+func TestRestoreWakesSweeps(t *testing.T) {
 	s := newFDBStorage(t, 1)
-	ctx := t.Context()
-	g, other := s.gateway(t), s.gateway(t)
-	start := time.Now()
-	now := start
-	g.setClock(func() time.Time { return now })
-	c := s.cell(t)
-	timer := cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "add", ID: "k"})
-	if _, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Reserve: v.TimerReservation_builder{
-		Epoch: c.Epoch(), ReservationId: "k", Schedule: v.ScheduledRequest_builder{
-			Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "a"}.Build()}, Due: timestamppb.New(start.Add(-time.Minute)),
-		}.Build(),
-	}.Build()}.Build()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	g := s.gateway(t)
+	poll := v.SweepUniqueRequest_builder{Poll: true}.Build()
+	if _, err := g.SweepUnique(ctx, poll); err != nil {
 		t.Fatal(err)
 	}
-	poll := func(g *gateway, id string) (int, error) {
-		out, err := g.ScanState(ctx, v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: id, Limit: 1}.Build())
-		return len(out.GetEntries()), err
-	}
-	if n, err := poll(other, "owner"); n != 1 || err != nil {
-		t.Fatal(n, err)
-	}
-	if n, err := poll(g, "standby"); n != 0 || err != nil {
-		t.Fatal(n, err)
+	watch := g.sweep.watch
+	if watch == nil {
+		t.Fatal("the sweep does not sleep")
 	}
 	s.isolate(t)
-	if n, err := poll(g, "standby"); n != 0 || err != nil {
-		t.Fatal("a poll during the lease:", n, err)
+	for ; !watch.IsReady(); time.Sleep(time.Millisecond) {
+		if ctx.Err() != nil {
+			t.Fatal("the restore did not wake the sweep")
+		}
 	}
-	now = time.Now().Add(pollLease)
-	if _, err := poll(g, "standby"); !cellatomic.IsRestored(err) {
-		t.Fatal("a poll after the lease:", err)
+	if _, err := g.SweepUnique(ctx, poll); !cellatomic.IsRestored(err) {
+		t.Fatal("a sweep of the old process:", err)
 	}
 }
 
@@ -919,10 +859,7 @@ func TestInspectFindsDamage(t *testing.T) {
 		"log count": func(tx fdb.Transaction) { tx.Clear(g.key(j, "counter")) },
 		"streams":   func(tx fdb.Transaction) { tx.Set(g.streamKey("head", ref), []byte("bad")) },
 		"outcomes":  func(tx fdb.Transaction) { tx.Set(g.streamKey("outcome", ref, "one"), []byte("bad")) },
-		"schedules": func(tx fdb.Transaction) {
-			tx.Set(g.key(j, "state", cellstate.TimerKey(cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "add", ID: "one"}))), []byte("bad"))
-		},
-		"progress": func(tx fdb.Transaction) { tx.Set(g.key(j, "lane", "list"), []byte("bad")) },
+		"progress":  func(tx fdb.Transaction) { tx.Set(g.key(j, "lane", "list"), []byte("bad")) },
 		"outcomes of another stream": func(tx fdb.Transaction) {
 			from, to := g.streamKey("outcome", ref, "one"), g.streamKey("outcome", ref, "copy")
 			raw := tx.Get(from).MustGet()

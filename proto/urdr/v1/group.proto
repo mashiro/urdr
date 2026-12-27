@@ -36,10 +36,6 @@ message GroupHandler {
   // The rules that convert stored events before the cases are compared. Empty
   // without any. The Cell compares it and does not interpret it.
   string conversion = 50;
-  // The handler of this group that owns the timers this one changes, by its
-  // processing ID. Empty for timers of its own. Handlers that share timers
-  // cannot move to different groups.
-  string timer_owner = 51;
   // The handler may decline its own work without skipping the event.
   bool optional_processing = 62;
   // The tracked Views that must have applied an event before an Action gets

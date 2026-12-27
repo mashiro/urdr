@@ -16,11 +16,12 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
+	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
+	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/testutil/reacting"
 	"github.com/mashiro/urdr/ops"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -60,13 +61,18 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	cell := urdrtest.NewCluster()
-	for j := range cell.Shards() {
-		if err := cellstate.Apply(t.Context(), cell, j, cellstate.Put(cellstate.TimerLedgerKey, cellstate.TimerLedgerMark{Ledger: "secret-ledger"}, 0)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	app := urdr.New(troubledCell{cell, since}, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
-	reacting.NewRelay(app, "mail")
+	mail := urdr.NewAction(app, "mail")
+	skips := recovery.SkipDirectory(t.TempDir())
+	ledger, err := skips.Identity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.RecordSkips(t.Context(), mail, skips); err != nil {
+		t.Fatal(err)
+	}
+	urdr.On(mail, urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task"), (*task.TaskEvent).GetCreated, "mail",
+		func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +120,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		"urdr.sends.unknown{urdr.reactor=mail}":                                            4,
 		"urdr.operator.skips{urdr.reactor=mail}":                                           5,
 		"urdr.frozen{urdr.reactor=mail}":                                                   1,
-		"urdr.ledger{urdr.ledger.kind=timers,urdr.ledger.state=required}":                  1,
+		"urdr.ledger{urdr.ledger.kind=skips,urdr.ledger.state=ready}":                      1,
 		"urdr.audit{urdr.audit.state=fresh}":                                               0,
 		"urdr.audit{urdr.audit.state=stale}":                                               1,
 		"urdr.audit{urdr.audit.state=damaged}":                                             0,
@@ -137,7 +143,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		}
 	}
 	for name := range seen {
-		if strings.Contains(name, "secret") || strings.Contains(name, "list") {
+		if strings.Contains(name, "secret") || strings.Contains(name, ledger) || strings.Contains(name, "list") {
 			t.Errorf("a label has a value of the application: %s", name)
 		}
 	}

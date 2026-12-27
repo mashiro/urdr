@@ -161,13 +161,8 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatalf("the balance is %v, %v; want 6", got, err)
 			}
 			stop()
-			due := time.Now()
-			bonus, err := scheduleNew(ctx, before.deposit, "bonus", due, depositReq("1", 100))
-			if err != nil {
-				t.Fatal(err)
-			}
 
-			after := observe(t, connected(restart(nil)), "late")
+			after := observe(t, connected(restart()), "late")
 			// Another process of before went on. It can do nothing.
 			if _, err := before.deposit.Execute(ctx, depositReq("1", 9)); connect.CodeOf(err) != connect.CodeAborted || !urdr.BeforeRestore(err) {
 				t.Errorf("a command in the old process: %v", err)
@@ -196,20 +191,6 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatalf("a cursor of a subscription from before: %v", err)
 			}
 			client := operatorClient(t, after.app, urdr.AdminStreams(after.accounts))
-			held, err := client.ListScheduledCommands(ctx, &urdrv1.ListScheduledCommandsRequest{})
-			if err != nil || len(held.GetCommands()) != 1 || !held.GetCommands()[0].GetHeld() {
-				t.Fatalf("a schedule from before = %v, %v; want it held", held, err)
-			}
-			// Its outcome is still known, and a lost one is not made up.
-			status, err := after.deposit.ScheduleAt(ctx, bonus, 0, due, depositReq("1", 100))
-			wantStatus(t, "scheduling it again", status, err, urdr.ReservationScheduled, 1, 1)
-			if !status.Held {
-				t.Errorf("%+v, want it held", status)
-			}
-			lost := bonus
-			lost.ID = "lost"
-			_, err = after.deposit.ScheduleAt(ctx, lost, 0, due, depositReq("1", 100))
-			wantReason(t, err, urdr.ReasonOutcomeUnknown)
 			if _, err := watch(t, client, urdrv1.WatchEventsRequest_builder{Cursor: watched}.Build()).Receive(); connect.CodeOf(err) != connect.CodeInvalidArgument || !urdr.BeforeRestore(err) {
 				t.Fatalf("a cursor of a watch from before: %v", err)
 			}

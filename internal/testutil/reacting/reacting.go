@@ -4,7 +4,6 @@ package reacting
 
 import (
 	"context"
-	"slices"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -16,22 +15,20 @@ import (
 // Event is what a handler of OnEvery gets.
 type Event[E proto.Message] struct {
 	urdr.Envelope[E]
-	// A is the context to send, schedule and run steps with.
+	// A is the context to send and run steps with.
 	A urdr.ActionContext
 }
 
 // OnEvery registers fn for each case of the stream's events. The first case has
-// the processing ID id, and the others have it with a slash and their name. All
-// of them share the timers of id.
+// the processing ID id, and the others have it with a slash and their name.
 func OnEvery[S urdr.State[S, E], E proto.Message](action *urdr.Action, stream *urdr.Stream[S, E], id string, fn func(context.Context, Event[E]) error, opts ...urdr.ActionOption) {
 	var union E
 	cases := union.ProtoReflect().Descriptor().Oneofs().Get(0).Fields()
 	for i := range cases.Len() {
 		c := cases.Get(i)
-		name, opts := id, opts
+		name := id
 		if i > 0 {
 			name += "/" + string(c.Name())
-			opts = append(slices.Clone(opts), urdr.WithTimersOf(id))
 		}
 		urdr.On(action, stream, caseOf[E](c), name, func(ctx context.Context, a urdr.ActionContext, event proto.Message) error {
 			e := union.ProtoReflect().New()

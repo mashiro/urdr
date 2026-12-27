@@ -196,7 +196,6 @@ type GroupHandler struct {
 	xxx_hidden_Cases              []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
 	xxx_hidden_ProcessingId       string                 `protobuf:"bytes,4,opt,name=processing_id,json=processingId,proto3"`
 	xxx_hidden_Conversion         string                 `protobuf:"bytes,50,opt,name=conversion,proto3"`
-	xxx_hidden_TimerOwner         string                 `protobuf:"bytes,51,opt,name=timer_owner,json=timerOwner,proto3"`
 	xxx_hidden_OptionalProcessing bool                   `protobuf:"varint,62,opt,name=optional_processing,json=optionalProcessing,proto3"`
 	xxx_hidden_Waits              *[]*ViewWait           `protobuf:"bytes,70,rep,name=waits,proto3"`
 	unknownFields                 protoimpl.UnknownFields
@@ -263,13 +262,6 @@ func (x *GroupHandler) GetConversion() string {
 	return ""
 }
 
-func (x *GroupHandler) GetTimerOwner() string {
-	if x != nil {
-		return x.xxx_hidden_TimerOwner
-	}
-	return ""
-}
-
 func (x *GroupHandler) GetOptionalProcessing() bool {
 	if x != nil {
 		return x.xxx_hidden_OptionalProcessing
@@ -306,10 +298,6 @@ func (x *GroupHandler) SetConversion(v string) {
 	x.xxx_hidden_Conversion = v
 }
 
-func (x *GroupHandler) SetTimerOwner(v string) {
-	x.xxx_hidden_TimerOwner = v
-}
-
 func (x *GroupHandler) SetOptionalProcessing(v bool) {
 	x.xxx_hidden_OptionalProcessing = v
 }
@@ -329,10 +317,6 @@ type GroupHandler_builder struct {
 	// The rules that convert stored events before the cases are compared. Empty
 	// without any. The Cell compares it and does not interpret it.
 	Conversion string
-	// The handler of this group that owns the timers this one changes, by its
-	// processing ID. Empty for timers of its own. Handlers that share timers
-	// cannot move to different groups.
-	TimerOwner string
 	// The handler may decline its own work without skipping the event.
 	OptionalProcessing bool
 	// The tracked Views that must have applied an event before an Action gets
@@ -349,7 +333,6 @@ func (b0 GroupHandler_builder) Build() *GroupHandler {
 	x.xxx_hidden_Cases = b.Cases
 	x.xxx_hidden_ProcessingId = b.ProcessingId
 	x.xxx_hidden_Conversion = b.Conversion
-	x.xxx_hidden_TimerOwner = b.TimerOwner
 	x.xxx_hidden_OptionalProcessing = b.OptionalProcessing
 	x.xxx_hidden_Waits = &b.Waits
 	return m0
@@ -447,7 +430,7 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"generation\x12-\n" +
 	"\x13give_up_after_nanos\x18? \x01(\x03R\x10giveUpAfterNanos\x12\x1f\n" +
 	"\vskip_ledger\x18n \x01(\tR\n" +
-	"skipLedger\"\xa6\x02\n" +
+	"skipLedger\"\x85\x02\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -457,9 +440,7 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\x12\x1e\n" +
 	"\n" +
 	"conversion\x182 \x01(\tR\n" +
-	"conversion\x12\x1f\n" +
-	"\vtimer_owner\x183 \x01(\tR\n" +
-	"timerOwner\x12/\n" +
+	"conversion\x12/\n" +
 	"\x13optional_processing\x18> \x01(\bR\x12optionalProcessing\x12'\n" +
 	"\x05waits\x18F \x03(\v2\x11.urdr.v1.ViewWaitR\x05waits\"6\n" +
 	"\bViewWait\x12\x12\n" +

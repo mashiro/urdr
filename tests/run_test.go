@@ -4,12 +4,10 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/reacting"
-	"github.com/mashiro/urdr/ops"
 )
 
 // worker is an app on the fixture's database with the ledger observer and
@@ -77,9 +75,6 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	run(t, api.app, urdr.Only())
 	run(t, f.app, urdr.Only())
 
-	if _, err := scheduleNew(ctx, f.deposit, "bonus", time.Now(), depositReq("1", 5)); err != nil {
-		t.Fatal(err)
-	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {
 		t.Fatal(err)
@@ -94,12 +89,8 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	if err := witness.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	s, err := ops.ReadStatus(ctx, api.app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if api.reacted.Load() != 0 || passed(t, f.cell, "ledger", res.Token) || s.Overdue != 1 {
-		t.Fatalf("reacted, overdue = %d, %d; want 0, 1: the API runs no background work", api.reacted.Load(), s.Overdue)
+	if api.reacted.Load() != 0 || passed(t, f.cell, "ledger", res.Token) {
+		t.Fatalf("reacted = %d; want 0: the API runs no background work", api.reacted.Load())
 	}
 
 	worker := newWorker(f)
@@ -109,41 +100,8 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	if err := api.ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the worker reacts and the scheduled deposit is made", func() bool {
-		return worker.reacted.Load() == 2 && f.balance(t, "1") == 6
-	})
+	eventually(t, "the worker reacts", func() bool { return worker.reacted.Load() == 1 })
 	if api.reacted.Load() != 0 {
 		t.Error("the API reacted, which it does not run")
-	}
-}
-
-func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	f.migrate(t, ledgerTable)
-	w := newWorker(f)
-	run(t, w.app, urdr.Except(urdr.Schedules, w.ledger))
-
-	if _, err := scheduleNew(ctx, f.deposit, "bonus", time.Now(), depositReq("1", 5)); err != nil {
-		t.Fatal(err)
-	}
-	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the group runs", func() bool { return passed(t, f.cell, "mail", res.Token) })
-	s, err := ops.ReadStatus(ctx, w.app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Overdue != 1 || f.balance(t, "1") != 1 {
-		t.Errorf("overdue, balance = %d, %d; want 1, 1: the schedule waits for a process running schedules", s.Overdue, f.balance(t, "1"))
-	}
-	// Only() runs nothing but the schedules when asked.
-	run(t, f.app, urdr.Only(urdr.Schedules))
-	eventually(t, "the scheduled deposit is made", func() bool { return f.balance(t, "1") == 6 })
-	if passed(t, f.cell, "ledger", res.Token) {
-		t.Error("the ledger advanced, which no process runs")
 	}
 }

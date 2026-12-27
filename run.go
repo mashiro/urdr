@@ -55,7 +55,7 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 // function needs: it prints an error to stderr and exits with status 1. To
 // handle signals and errors yourself, call RunContext; to control each step,
 // call New, App.Migrate and App.Serve. It is not App.Run, which runs only an
-// App's Views, Actions, relays and scheduled commands, and serves nothing.
+// App's Views, Actions and relays, and serves nothing.
 //
 // It reads these environment variables. Those that are not set it takes from
 // the files .env.local and .env in the working directory, if they exist, the

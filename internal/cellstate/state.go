@@ -24,13 +24,13 @@ func Validate(shards int, j int32, keys ...string) error {
 	return nil
 }
 
-// CheckApply validates the changes of an ApplyState call. Effects and timers
-// have calls of their own, which check who may change them and keep their
-// entries consistent.
+// CheckApply validates the changes of an ApplyState call. Effects have a
+// call of their own, which checks who may change them and keeps their entries
+// consistent.
 func CheckApply(shards int, r *v.ApplyStateRequest) error {
 	keys := Keys(r)
 	for _, k := range keys {
-		for _, owned := range []string{EffectPrefix, OutstandingPrefix, TimerPrefix, duePrefix} {
+		for _, owned := range []string{EffectPrefix, OutstandingPrefix} {
 			if strings.HasPrefix(k, owned) {
 				return connect.Errorf(connect.CodeFailedPrecondition, "%s entries have a call of their own", owned)
 			}

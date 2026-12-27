@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -24,7 +23,7 @@ type Reacted struct {
 	t testing.TB
 	// Err is the error the reaction failed with, which Run would retry,
 	// or nil. Commands sent before it are still listed (Sent), as they are
-	// sent at runtime; timer changes are not, as they are not stored.
+	// sent at runtime.
 	Err error
 	// Skipped is the message of the error a handler gave up on the event
 	// with (urdr.Skip), or empty.
@@ -35,9 +34,8 @@ type Reacted struct {
 	// among them, nor a call of a name whose function already ran in the
 	// reaction without an error; a call after one that failed runs the
 	// function again, and is listed again.
-	Steps  []string
-	sent   []sentCommand
-	timers []engine.TimerChange
+	Steps []string
+	sent  []sentCommand
 }
 
 // React runs the handlers that a View or an Action has for the stream's events
@@ -50,20 +48,18 @@ type Reacted struct {
 //     Rejecting says otherwise. Send's result for an accepted command names the
 //     streams, with the ids WithNewID made. Its versions, position and state are
 //     zero.
-//   - Timers (Command.Schedule and Cancel) are recorded.
 //   - Steps (urdr.Step, urdr.StepResult) run their functions. Reacted.Steps
 //     names the ones that ran. Recorded and RecordedResult give a step as
 //     recorded already, as it is when the event is handled again.
 //   - Remote commands (RemoteCommand.Send) go to their destination without a
 //     record in the Cell. Give the test a fake CommandServiceClient.
 //
-// Read the commands and timers with Sent, Scheduled and Canceled. A handler
-// that reaches the App's store another way (Execute, a stream's History or
-// StateAt, ScheduleAt) needs an App with a store. For the state, register it
+// Read the commands with Sent. A handler that reaches the App's store another
+// way (Execute, a stream's History or StateAt) needs an App with a store. For the state, register it
 // with urdr.OnWithState and pass WithHistory.
 //
 // The event's Type is the stream's. Its ID, Version, Position and Metadata are
-// as given. Position is required for a send, a timer or an effect key, which
+// as given. Position is required for a send or an effect key, which
 // derive from it, and Metadata.Actor is who the handler acts as
 // (urdr.ActorFrom). React fails the test when nothing handles the stream's
 // events.
@@ -99,7 +95,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTar
 	if errors.Is(err, engine.ErrNoHandler) {
 		t.Fatal(err)
 	}
-	return Reacted{t: t, Err: err, Skipped: res.Skipped, Steps: effects.steps, sent: effects.sent, timers: res.Timers}
+	return Reacted{t: t, Err: err, Skipped: res.Skipped, Steps: effects.steps, sent: effects.sent}
 }
 
 type sentCommand struct {
@@ -277,34 +273,6 @@ func Sent[C proto.Message](r Reacted) []C {
 		}
 	}
 	return sent
-}
-
-// Scheduled returns the command of type C that the reaction set its timer
-// id to send, and when; ok is false when the reaction did not set that
-// timer (or canceled it).
-func Scheduled[C proto.Message](r Reacted, id string) (cmd C, at time.Time, ok bool) {
-	r.t.Helper()
-	tm, ok := r.timer(string(messageName[C]()), id)
-	if !ok || tm == nil {
-		return cmd, at, false
-	}
-	return decode[C](r.t, tm.GetRequest()), tm.GetDue().AsTime(), true
-}
-
-// Canceled reports whether the reaction canceled its timer id of the
-// command type C.
-func Canceled[C proto.Message](r Reacted, id string) bool {
-	tm, ok := r.timer(string(messageName[C]()), id)
-	return ok && tm == nil
-}
-
-func (r Reacted) timer(command, id string) (*v.ScheduledRequest, bool) {
-	for _, change := range r.timers {
-		if change.Timer.Command == command && change.Timer.ID == id {
-			return change.Schedule, true
-		}
-	}
-	return nil, false
 }
 
 // ThenSent fails the test unless the reaction succeeded and sent exactly

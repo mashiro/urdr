@@ -54,73 +54,6 @@ type Step struct {
 	Data    []byte
 }
 
-// TimerKind is what owns a timer. Each kind is a namespace of its own.
-type TimerKind string
-
-const (
-	// TimerOfReactor is a timer of the group with the owner's name.
-	TimerOfReactor TimerKind = "reactor"
-	// TimerOfAction is a timer of the processing ID with the owner's name.
-	TimerOfAction TimerKind = "action"
-	// TimerDirect is a reservation. It has no owner.
-	TimerDirect TimerKind = "direct"
-)
-
-// TimerName identifies a timer in a Cell. It does not depend on a group, a
-// process or a release.
-type TimerName struct {
-	Kind  TimerKind
-	Owner string `json:",omitempty"`
-	// Command is the full name of the command message.
-	Command string
-	ID      string
-}
-
-// Of returns the owner of the timer.
-func (n TimerName) Of() TimerOwner { return TimerOwner{Kind: n.Kind, Name: n.Owner} }
-
-// TimerOwner is what may change a group of timers.
-type TimerOwner struct {
-	Kind TimerKind
-	Name string
-}
-
-// Scheduled is a command scheduled to run when due.
-type Scheduled struct {
-	// Key is the operation ID under which the command runs.
-	Key   string
-	Timer TimerName
-	Data  []byte
-	// Targets are the streams that the command chose when it was scheduled. A
-	// release that chooses others moves the command to them. InputDigest is what
-	// the decision is recorded under.
-	Targets []StreamRef
-	// MadeUnder is the operation ID that the ids of new streams are made from.
-	// Rebooking the command changes the Key and not this.
-	MadeUnder    string
-	InputDigest  []byte `json:",omitempty"`
-	Due          time.Time
-	TraceContext string `json:",omitempty"`
-	Origin       Origin
-	Next         time.Time
-	Attempts     int `json:",omitempty"`
-	// Firing reports that the right to run the command is committed. Nothing
-	// that happens to the timer withdraws it.
-	Firing bool `json:"-"`
-	// Held reports a schedule from before the database was restored. It does
-	// not run until an operator cancels or rebooks it.
-	Held bool `json:"-"`
-}
-
-// ScheduleFilter selects scheduled commands.
-type ScheduleFilter struct {
-	Command string
-	// Owner selects the timers of one owner when it is set.
-	Owner TimerOwner
-	After Scheduled
-	Limit int
-}
-
 // StreamFilter selects streams of Type in UTF-8 byte order.
 type StreamFilter struct {
 	Type   string
@@ -247,7 +180,4 @@ type SnapshotWrite struct {
 	Snapshot     Snapshot
 }
 
-var (
-	ErrUnknownPosition = errors.New("urdr: no event has the key")
-	ErrNotScheduled    = errors.New("urdr: no command is scheduled with the key")
-)
+var ErrUnknownPosition = errors.New("urdr: no event has the key")

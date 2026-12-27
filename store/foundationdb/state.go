@@ -92,12 +92,6 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err := cellstate.Validate(g.shards, r.GetShard()); err != nil {
 		return nil, err
 	}
-	if id := r.GetPoller(); id != "" && r.GetLimit() != 0 && r.GetAfter() == "" && r.GetPrefix() == g.dueQueue() {
-		if len(id) > 128 || len(r.GetPollerGroup()) > 128 {
-			return nil, invalid()
-		}
-		return g.pollTimers(ctx, r)
-	}
 	rng, err := g.stateRange(r)
 	if err != nil {
 		return nil, err
@@ -110,7 +104,6 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	})
 }
 
-// A sleeping watch can answer an idle poll without packing any keys.
 func (g *gateway) stateRange(r *v.ScanStateRequest) (fdb.KeyRange, error) {
 	j := int(r.GetShard())
 	rng := statePrefix(g.key(j, "state", r.GetPrefix()))
@@ -239,6 +232,5 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 	if err := g.indexDelivery(tx, j, changes); err != nil {
 		return nil, err
 	}
-	g.wakeTimers(tx, j, keys)
 	return &v.ApplyStateResponse{}, nil
 }

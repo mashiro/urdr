@@ -88,11 +88,6 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 			c.Processors = append(c.Processors, id)
 		}
 	}
-	for i, h := range g.GetHandlers() {
-		if owner := h.GetTimerOwner(); owner != "" && !slices.Contains(c.Processors, owner) {
-			return invalid("handler %d uses the timers of %q, which is no processing ID of the group", i+1, owner)
-		}
-	}
 	// A server must not register what it cannot compare.
 	if newer(g) {
 		return Contract{}, incompatible("%s %q uses a contract that this Cell server does not know: upgrade the server", kind(g), name)
@@ -198,15 +193,8 @@ func ContractID(g *v.GroupContract) string {
 		b = binary.AppendVarint(b, g.GetGiveUpAfterNanos())
 	}
 	for i, h := range g.GetHandlers() {
-		if h.GetTimerOwner() != "" {
-			num(maxHandlers + 4)
-			num(i)
-			text(h.GetTimerOwner())
-		}
-	}
-	for i, h := range g.GetHandlers() {
 		if len(h.GetWaits()) > 0 {
-			num(maxHandlers + 5)
+			num(maxHandlers + 4)
 			num(i)
 			num(len(h.GetWaits()))
 			for _, w := range h.GetWaits() {
@@ -216,7 +204,7 @@ func ContractID(g *v.GroupContract) string {
 		}
 	}
 	if g.GetSkipLedger() != "" {
-		num(maxHandlers + 6)
+		num(maxHandlers + 5)
 		text(g.GetSkipLedger())
 	}
 	sum := sha256.Sum256(b)
@@ -462,7 +450,6 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
 		diff(what+"conversion", a.GetConversion(), b.GetConversion())
-		diff(what+"owner of the timers", a.GetTimerOwner(), b.GetTimerOwner())
 		diff(what+"optional processing", a.GetOptionalProcessing(), b.GetOptionalProcessing())
 		diff(what+"Views to wait for", waits(a), waits(b))
 		// A union can have many cases. Name only those that differ.
