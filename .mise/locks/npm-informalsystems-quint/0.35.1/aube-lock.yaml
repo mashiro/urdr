@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@informalsystems/quint':
-        specifier: 0.35.0
-        version: 0.35.0
+        specifier: 0.35.1
+        version: 0.35.1
 
 packages:
 
@@ -28,8 +28,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  '@informalsystems/quint@0.35.0':
-    resolution: {integrity: sha512-IMCoGVKZCmbTLvvaZnAdpYj8xIIde+8TEOhpVV/lsljWPl9+OdsRoZv8PpvV7KYXyvDlUGfVEf9TPQ8GDzjmeA==}
+  '@informalsystems/quint@0.35.1':
+    resolution: {integrity: sha512-iE+akSuruV0OmJzE6M4lv4DrjO2zINyQdpSrTwCMfcjYMnCaJO+rc4KwM5KXJv/iWlzcX3KzB6sFe6BaU3vXdQ==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -109,8 +109,8 @@ packages:
   '@types/seedrandom@3.0.8':
     resolution: {integrity: sha512-TY1eezMU2zH2ozQoAFAQFOPpvP15g+ZgSfTZt31AUUH/Rxtnz3H+A/Sv1Snw2/amp//omibc+AEkTaA8KUeOLQ==}
 
-  adm-zip@0.6.1:
-    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+  adm-zip@0.6.3:
+    resolution: {integrity: sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==}
     engines: {node: '>=14.0'}
 
   ansi-regex@5.0.1:
@@ -315,7 +315,7 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@informalsystems/quint@0.35.0':
+  '@informalsystems/quint@0.35.1':
     dependencies:
       '@grpc/grpc-js': 1.14.7
       '@grpc/proto-loader': 0.7.15
@@ -325,8 +325,9 @@ snapshots:
       '@types/line-column': 1.0.2
       '@types/lodash.clonedeep': 4.5.0
       '@types/seedrandom': 3.0.8
-      adm-zip: 0.6.1
+      adm-zip: 0.6.3
       antlr4ts: 0.5.0-alpha.4
+      bignumber.js: 9.3.1
       chalk: 4.1.2
       cli-progress: 3.12.0
       cross-spawn: 7.1.2
@@ -415,7 +416,7 @@ snapshots:
 
   '@types/seedrandom@3.0.8': {}
 
-  adm-zip@0.6.1: {}
+  adm-zip@0.6.3: {}
 
   ansi-regex@5.0.1: {}
 
