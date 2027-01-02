@@ -3,7 +3,7 @@ go = "1.27.5"
 buf = "1.76.0"
 golangci-lint = "2.16.0"
 node = "26.15.1"
-"npm:@informalsystems/quint" = "0.35.0"
+"npm:@informalsystems/quint" = "0.35.1"
 k6 = "2.4.0"
 shellcheck = "0.12.0"
 "github:mashiro/otelop" = "latest"
@@ -11,7 +11,7 @@ shellcheck = "0.12.0"
 # mise installs these only to run mise-tasks/test/proofs.
 [tasks."test:proofs".tools]
 java = "temurin-25.0.5.1+2.0.LTS"
-"github:apalache-mc/apalache" = { version = "0.62.4", asset_pattern = "apalache.tgz" }
+"github:apalache-mc/apalache" = { version = "0.63.0", asset_pattern = "apalache.tgz" }
 "github:quint-co/quint" = { version = "0.8.0", version_prefix = "evaluator/v" }
 
 [env]

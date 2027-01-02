@@ -32,36 +32,36 @@ url_api = "https://api.github.com/repos/bufbuild/buf/releases/assets/828462371"
 provenance = "minisign"
 
 [[tools."github:apalache-mc/apalache"]]
-version = "0.62.4"
+version = "0.63.0"
 backend = "github:apalache-mc/apalache"
-specifiers = ["0.62.4"]
+specifiers = ["0.63.0"]
 
 [tools."github:apalache-mc/apalache".options]
 asset_pattern = "apalache.tgz"
 
 [tools."github:apalache-mc/apalache"."platforms.linux-arm64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum = "sha256:0d135c7a5756a0bb47174a6767ca05dbebbc6ad3e2254f0f19fa574ea86d4da8"
 checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/730450817"
 
 [tools."github:apalache-mc/apalache"."platforms.linux-x64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum = "sha256:0d135c7a5756a0bb47174a6767ca05dbebbc6ad3e2254f0f19fa574ea86d4da8"
 checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/730450817"
 
 [tools."github:apalache-mc/apalache"."platforms.macos-arm64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum = "sha256:0d135c7a5756a0bb47174a6767ca05dbebbc6ad3e2254f0f19fa574ea86d4da8"
 checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/730450817"
 
 [tools."github:apalache-mc/apalache"."platforms.macos-x64"]
-checksum = "sha256:8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2"
+checksum = "sha256:0d135c7a5756a0bb47174a6767ca05dbebbc6ad3e2254f0f19fa574ea86d4da8"
 checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378609"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/730450817"
 
 [[tools."github:mashiro/otelop"]]
 version = "3.2.0"
@@ -246,10 +246,10 @@ checksum = "sha256:e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61
 url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-x64.tar.gz"
 
 [[tools."npm:@informalsystems/quint"]]
-version = "0.35.0"
-aube = { path = ".mise/locks/npm-informalsystems-quint/0.35.0", digest = "sha256:88adffc94fbd0b5794cfc7ec5f8f6cc5c4cdc6a4625a0ac9a8b5ca4d81331435" }
+version = "0.35.1"
+aube = { path = ".mise/locks/npm-informalsystems-quint/0.35.1", digest = "sha256:b36167d01caa4f9f01d36c6d814819851f3979425096a1aaa9b1224cde460af6" }
 backend = "npm:@informalsystems/quint"
-specifiers = ["0.35.0"]
+specifiers = ["0.35.1"]
 
 [tools."npm:@informalsystems/quint".provenance]
 repository = "github.com/quint-co/quint"
